@@ -31,6 +31,8 @@ jobs:
         with:
           bun-version-file: package.json
 
+      - name: Test migration order guard
+        run: bash scripts/test-d1-migration-order.sh
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -119,11 +121,7 @@ jobs:
       - name: Verify no diverged migration state
         run: |
           pending="$(bun run --cwd apps/api wrangler d1 migrations list openmemory-auth --remote)"
-          echo "$pending"
-          if echo "$pending" | grep -q "0006_team_accounts" && ! echo "$pending" | grep -q "0004_oauth_consent_lookup"; then
-            echo "::error::0006_team_accounts is recorded applied while 0004_oauth_consent_lookup is still pending — an earlier 0006 revision diverged. Do not apply; follow docs/validation-2026-10-17.md."
-            exit 1
-          fi
+          printf '%s\n' "$pending" | bash scripts/check-d1-migration-order.sh
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -205,8 +203,6 @@ jobs:
     env:
       HAS_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
       HAS_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       OPENMEMORY_ALERT_MIN_REQUESTS: ${{ github.event.inputs.min_requests || '20' }}
       OPENMEMORY_ANALYTICS_DATASET: openmemory_events
     steps:
@@ -231,6 +227,9 @@ jobs:
       - name: Check Analytics Engine thresholds
         if: github.event_name != 'pull_request' && env.HAS_CLOUDFLARE_API_TOKEN == 'true' && env.HAS_CLOUDFLARE_ACCOUNT_ID == 'true'
         run: bun run observability:alerts
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Skip remote threshold check
         if: github.event_name == 'pull_request' || env.HAS_CLOUDFLARE_API_TOKEN != 'true' || env.HAS_CLOUDFLARE_ACCOUNT_ID != 'true'
