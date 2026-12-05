@@ -33,6 +33,8 @@ jobs:
 
       - name: Test migration order guard
         run: bash scripts/test-d1-migration-order.sh
+      - name: Test D1 recovery receipt
+        run: bash scripts/test-d1-recovery-receipt.sh
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -92,7 +94,7 @@ jobs:
   d1-migrations:
     name: D1 migrations (production)
     runs-on: ubuntu-latest
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -105,29 +107,22 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Back up production D1
-        run: bun run --cwd apps/api wrangler d1 export openmemory-auth --remote --output ../d1-backup-${{ github.sha }}.sql
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Upload backup artifact
-        uses: actions/upload-artifact@v5
-        with:
-          name: d1-backup-${{ github.sha }}
-          path: d1-backup-${{ github.sha }}.sql
-          retention-days: 30
-
       - name: Verify no diverged migration state
         run: |
-          pending="$(bun run --cwd apps/api wrangler d1 migrations list openmemory-auth --remote)"
+          pending="$(bun run --cwd apps/api wrangler d1 migrations list openmemory-auth --remote --config wrangler.jsonc)"
           printf '%s\n' "$pending" | bash scripts/check-d1-migration-order.sh
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
+      - name: Verify private D1 recovery point
+        run: bash scripts/check-d1-recovery-point.sh
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
       - name: Apply migrations
-        run: bun run --cwd apps/api wrangler d1 migrations apply openmemory-auth --remote
+        run: bun run db:migrate:remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

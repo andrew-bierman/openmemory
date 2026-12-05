@@ -173,11 +173,12 @@ Preferred production deploy path:
    keep `apps/api/wrangler.jsonc` aligned for app-local Wrangler commands.
 4. Use the dashboard integration for deploy auth instead of storing a deploy token in GitHub.
 
-Run remote D1 migrations before deploying changes that add schema migrations:
-
-```sh
-CLOUDFLARE_ACCOUNT_ID=<account-id> bun run db:migrate:remote
-```
+Before applying production D1 migrations, both the main-branch CI job and the
+manual API deploy verify migration order and require a D1 Time Travel recovery
+point for `openmemory-auth`. The recovery check verifies the bookmark through
+Cloudflare and logs only the UTC timestamp. An authorized operator can use that
+timestamp to retrieve the bookmark from Cloudflare within the database's
+Time Travel retention window. A missing or invalid receipt blocks migration.
 
 The `0003_workspaces.sql` migration creates the account workspace and team
 member tables used by `/v1/account` and the hosted admin panel.
