@@ -12,6 +12,10 @@ bun run dev:api
 bun run dev:web
 ```
 
+Tool versions are pinned in `mise.toml` (Node 24.22.1, Bun 1.4.4). Do not
+commit a `.tool-versions` file: Cloudflare Workers Builds reads it and fails
+provisioning the build from it.
+
 Use non-default ports already configured in the repo. Several agents and local
 projects may run on this machine, so avoid assuming default ports are free.
 
@@ -22,7 +26,7 @@ Run the baseline checks:
 ```sh
 bun run format
 bun run security:secrets
-bun run check
+bun run verify
 bun run build
 bun run test:integration:local
 bun run test:e2e:local
@@ -33,6 +37,10 @@ For Cloudflare deployment changes, also run:
 ```sh
 CLOUDFLARE_ACCOUNT_ID=<account-id> bunx wrangler versions upload --dry-run
 ```
+
+Unit suites run under `bun test` through the pinned canary declared in
+`.bun-canary-version`; plain `bun test` on a stable Bun install fails some
+suites, so run tests through `bun run test` / `bun run verify`.
 
 For production smoke testing after deploys:
 
@@ -76,6 +84,14 @@ Use focused PRs with:
 - Screenshots for visible UI changes.
 
 Gitmoji commit messages are preferred for this repository.
+
+## License
+
+OpenMemory is licensed under the GNU Affero General Public License v3.0. By
+contributing, you agree that your contributions are licensed under AGPL-3.0,
+and you confirm you have the right to submit them under those terms. Forks and
+deployments of OpenMemory must publish their corresponding source under
+AGPL-3.0, including when they offer it as a network service.
 
 ## Secrets
 

@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "vite dev --host 127.0.0.1 --port 54152",
     "build": "vite build",
-    "check-types": "tsc --noEmit",
-    "test": "vitest run src --passWithNoTests"
+    "check-types": "bun check --no-script",
+    "test": "cd ../.. && bunx bun@$(cat .bun-canary-version) test apps/web/src"
   },
   "dependencies": {
     "@openmemory/client": "workspace:*",

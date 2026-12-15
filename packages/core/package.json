@@ -7,8 +7,8 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "check-types": "tsc --noEmit",
-    "test": "vitest run src"
+    "check-types": "bun check --no-script",
+    "test": "bun test src"
   },
   "dependencies": {
     "zod": "^3.25.76"

@@ -1,7 +1,6 @@
 {
   "extends": "@openmemory/typescript-config/react-library",
   "compilerOptions": {
-    "baseUrl": ".",
     "types": ["node", "vite/client"]
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts"]

@@ -2,7 +2,6 @@
   "$schema": "https://turbo.build/schema.json",
   "tasks": {
     "check-types": {
-      "dependsOn": ["^check-types"],
       "outputs": []
     },
     "test": {
@@ -20,6 +19,30 @@
     "deploy": {
       "dependsOn": ["check-types", "test"],
       "outputs": []
+    },
+    "@openmemory/api#test": {
+      "dependsOn": ["^check-types"],
+      "outputs": [],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/auth-email/**",
+        "$TURBO_ROOT$/scripts/staging-qualification.ts",
+        "$TURBO_ROOT$/.bun-canary-version",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/apps/web/**"
+      ],
+      "passThroughEnv": ["XDG_CONFIG_HOME", "WRANGLER_SEND_METRICS"]
+    },
+    "@openmemory/web#test": {
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/.bun-canary-version"]
+    },
+    "@openmemory/api#check-types": {
+      "outputs": [],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/apps/auth-email/**",
+        "$TURBO_ROOT$/scripts/staging-qualification.ts"
+      ]
     }
   }
 }
