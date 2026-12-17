@@ -115,6 +115,7 @@ export async function runUnauthenticatedContract(
     headers: {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
+      ...(isLocal ? { authorization: "Bearer invalid" } : {}),
     },
     body: JSON.stringify({
       jsonrpc: "2.0",
