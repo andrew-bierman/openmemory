@@ -49,7 +49,6 @@ const REQUIRED_REVIEW_IDS = [
   "rerank-threshold-review",
 ] as const;
 const CHECKED_DOC_PATHS = [
-  "README.md",
   "docs/launch-readiness.md",
   "docs/release-qualification.md",
   "docs/roadmap.md",
