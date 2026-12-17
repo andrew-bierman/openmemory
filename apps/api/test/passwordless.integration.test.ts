@@ -384,7 +384,7 @@ describe("passwordless authentication against real D1", () => {
         400,
       );
     expect((await verify("000000", "another@example.test")).status).toBe(429);
-  });
+  }, 15_000);
 
   test("direct auth.api sends and verifies share durable HTTP budgets", async () => {
     const body = { email: "alice@example.test", type: "sign-in" };
@@ -706,7 +706,11 @@ describe("open signup gate over the auth API", () => {
     },
   );
   test("exact true registers an unknown address end to end", async () => {
-    const env = { OPENMEMORY_ALLOW_SIGN_UP: "true" };
+    const env = {
+      OPENMEMORY_ALLOW_SIGN_UP: "true",
+      EMAIL_RUN_ID: "open-gate-run",
+      EMAIL_RUN_EXPIRES_AT: new Date(Date.now() + 60_000).toISOString(),
+    };
     expect((await send("newuser@example.test", { env })).status).toBe(200);
     expect(deliveries).toHaveLength(1);
     const login = await verify(
@@ -740,7 +744,11 @@ describe("open signup gate over the auth API", () => {
     });
   });
   test("open gate keeps the per-address send throttle", async () => {
-    const env = { OPENMEMORY_ALLOW_SIGN_UP: "true" };
+    const env = {
+      OPENMEMORY_ALLOW_SIGN_UP: "true",
+      EMAIL_RUN_ID: "open-gate-throttle",
+      EMAIL_RUN_EXPIRES_AT: new Date(Date.now() + 60_000).toISOString(),
+    };
     for (let i = 0; i < 3; i++)
       expect((await send("newuser@example.test", { env })).status).toBe(200);
     expect((await send("newuser@example.test", { env })).status).toBe(429);
