@@ -1,0 +1,189 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  type EmailDeliveryEnv,
+  type EmailSender,
+  emailDeliveryReady,
+  sendOtpEmail,
+} from "../src/email-delivery";
+
+const accepted = () =>
+  Promise.resolve({ messageId: "<msg-1@biermancollective.com>" });
+
+const makeEnv = (
+  send: EmailSender["send"] = vi.fn(accepted),
+): EmailDeliveryEnv => ({
+  EMAIL: { send },
+  EMAIL_FROM: "login@biermancollective.com",
+  EMAIL_MODE: "production",
+  OPENMEMORY_AUTH_ALLOWED_EMAILS: "recipient@example.test",
+});
+
+const payload = {
+  email: "recipient@example.test",
+  otp: "012345",
+  type: "sign-in" as const,
+  expiresIn: 300,
+};
+
+describe("single-worker OTP email delivery", () => {
+  it("awaits acceptance and sends only fixed sender and bounded OTP content", async () => {
+    const send = vi.fn(accepted);
+    const env = makeEnv(send);
+    expect(emailDeliveryReady(env)).toBe(true);
+    const result = await sendOtpEmail(env, payload);
+    expect(result).toEqual({ ok: true, status: 204 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith({
+      from: env.EMAIL_FROM,
+      to: payload.email,
+      subject: "Your OpenMemory sign-in code",
+      text: "Your OpenMemory sign-in code is 012345. It expires in 5 minutes. If you did not request this code, ignore this email.",
+    });
+  });
+
+  it.each([
+    { ...payload, otp: "12345" },
+    { ...payload, expiresIn: 301 },
+    { ...payload, type: "reset-password" as never },
+    { ...payload, email: "other@example.test" },
+    { ...payload, email: "a\r\nb@example.test" },
+  ])("rejects invalid input without sending", async (input) => {
+    const send = vi.fn(accepted);
+    const result = await sendOtpEmail(makeEnv(send), input);
+    expect(result.ok).toBe(false);
+    expect(result.status).toBe(400);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(["EMAIL", "EMAIL_FROM", "EMAIL_MODE"] as const)(
+    "fails closed for missing %s",
+    async (key) => {
+      const send = vi.fn(accepted);
+      const env = { ...makeEnv(send), [key]: undefined };
+      expect(emailDeliveryReady(env)).toBe(false);
+      const result = await sendOtpEmail(env, payload);
+      expect(result).toEqual({ ok: false, status: 503 });
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it("fails closed when allowlist is empty and signup is closed", async () => {
+    const send = vi.fn(accepted);
+    const result = await sendOtpEmail(
+      { ...makeEnv(send), OPENMEMORY_AUTH_ALLOWED_EMAILS: "" },
+      payload,
+    );
+    expect(result).toEqual({ ok: false, status: 503 });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    () => Promise.reject(new Error("private provider error")),
+    () => Promise.resolve({ messageId: "" }),
+    () => Promise.resolve({ messageId: "   " }),
+    () => Promise.resolve(undefined),
+  ])("hides provider failure and never retries", async (provider) => {
+    const send = vi.fn(provider);
+    const result = await sendOtpEmail(makeEnv(send), payload);
+    expect(result).toEqual({ ok: false, status: 502 });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds an EMAIL.send implementation that never resolves", async () => {
+    const send = vi.fn(() => new Promise<{ messageId: string }>(() => {}));
+    const result = await sendOtpEmail(makeEnv(send), payload, {
+      timeoutMs: 25,
+    });
+    expect(result).toEqual({ ok: false, status: 502 });
+  });
+
+  it("requires staging budget and cutoff", async () => {
+    const send = vi.fn(accepted);
+    const env: EmailDeliveryEnv = {
+      ...makeEnv(send),
+      EMAIL_MODE: "staging",
+    };
+    expect(emailDeliveryReady(env)).toBe(false);
+    expect(await sendOtpEmail(env, payload)).toEqual({
+      ok: false,
+      status: 503,
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("staging send budget boundaries", () => {
+  const stage = (
+    first: () => Promise<{ attempts: number } | null>,
+    send: EmailSender["send"] = vi.fn(accepted),
+  ): EmailDeliveryEnv => ({
+    ...makeEnv(send),
+    EMAIL_MODE: "staging",
+    EMAIL_RUN_ID: "approved-test",
+    EMAIL_RUN_EXPIRES_AT: "2026-10-18T00:00:00Z",
+    SEND_BUDGET_DB: {
+      prepare: () => ({
+        bind() {
+          return this;
+        },
+        first: first as never,
+      }),
+    },
+  });
+
+  it("reserves before sending and refuses exhaustion", async () => {
+    const first = vi.fn(async () => null);
+    const send = vi.fn(accepted);
+    expect(
+      await sendOtpEmail(stage(first, send), payload, { now: () => 0 }),
+    ).toEqual({ ok: false, status: 429 });
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("does not refund a failed provider attempt", async () => {
+    const first = vi.fn(async () => ({ attempts: 1 }));
+    const send = vi.fn(async () => {
+      throw new Error("failure");
+    });
+    expect(
+      await sendOtpEmail(stage(first, send), payload, { now: () => 0 }),
+    ).toEqual({ ok: false, status: 502 });
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed on budget database error", async () => {
+    const send = vi.fn(accepted);
+    expect(
+      await sendOtpEmail(
+        stage(async () => {
+          throw Error("database");
+        }, send),
+        payload,
+        { now: () => 0 },
+      ),
+    ).toEqual({ ok: false, status: 502 });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("will not send after a reservation finishes past deadline", async () => {
+    let complete: (value: { attempts: number }) => void = () => {};
+    const send = vi.fn(accepted);
+    const result = await sendOtpEmail(
+      stage(
+        () =>
+          new Promise((resolve) => {
+            complete = resolve;
+          }),
+        send,
+      ),
+      payload,
+      { now: () => 0, timeoutMs: 25 },
+    );
+    expect(result).toEqual({ ok: false, status: 502 });
+    complete({ attempts: 1 });
+    await Promise.resolve();
+    expect(send).not.toHaveBeenCalled();
+  });
+});

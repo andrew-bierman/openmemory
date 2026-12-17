@@ -9,13 +9,10 @@ import {
   test,
 } from "vitest";
 import {
-  createAuthEmailWorker,
-  type EmailEnv,
-} from "../../auth-email/src/worker";
-import {
   createOpenMemoryAuth,
   handleOpenMemoryAuthRequest,
 } from "../src/better-auth";
+import { type EmailDeliveryEnv, sendOtpEmail } from "../src/email-delivery";
 import type { Env } from "../src/env";
 
 // Real local workerd-backed D1. Only the external email transport is replaced;
@@ -47,10 +44,19 @@ function environment(overrides: Partial<Env> = {}): Env {
     BETTER_AUTH_SECRET:
       "local-test-passwordless-secret-with-sufficient-entropy",
     OPENMEMORY_AUTH_ALLOWED_EMAILS: allowed,
-    AUTH_EMAIL: {
-      fetch: async (request: Request) => {
-        deliveries.push(await request.json());
-        return new Response(null, { status: deliveryStatus });
+    EMAIL_FROM: "login@biermancollective.com",
+    EMAIL_MODE: "production",
+    EMAIL: {
+      send: async (message) => {
+        const otp = required(message.text.match(/\b\d{6}\b/)?.[0]);
+        deliveries.push({
+          email: message.to,
+          otp,
+          type: "sign-in",
+          expiresIn: 300,
+        });
+        if (deliveryStatus >= 400) throw new Error("provider failure");
+        return { messageId: "<msg-1@biermancollective.com>" };
       },
     },
     ...overrides,
@@ -110,14 +116,6 @@ beforeAll(async () => {
     // D1 exec executes each physical line; preserve trigger bodies on one line.
     await db.exec(sql.replace(/--[^\n]*/g, "").replace(/\n/g, " "));
   }
-  const mailBudgetSql = await readFile(
-    resolve(
-      import.meta.dirname,
-      "../../auth-email/migrations/0001_send_budget.sql",
-    ),
-    "utf8",
-  );
-  await db.exec(mailBudgetSql.replace(/\n/g, " "));
 }, 30_000);
 afterAll(async () => {
   await mf?.dispose();
@@ -322,12 +320,13 @@ describe("passwordless authentication against real D1", () => {
 
   test("delivery absent or failing fails closed", async () => {
     expect(
-      (await send("alice@example.test", { env: { AUTH_EMAIL: undefined } }))
-        .status,
+      (await send("alice@example.test", { env: { EMAIL: undefined } })).status,
     ).toBe(503);
     expect(deliveries).toHaveLength(0);
     for (const missing of [
       { AUTH_DB: undefined },
+      { EMAIL_FROM: undefined },
+      { EMAIL_MODE: undefined },
       { BETTER_AUTH_SECRET: undefined },
       { OPENMEMORY_AUTH_ALLOWED_EMAILS: "" },
     ]) {
@@ -460,7 +459,9 @@ describe("passwordless authentication against real D1", () => {
       ).status,
     ).toBeGreaterThanOrEqual(400);
     for (const missing of [
-      { AUTH_EMAIL: undefined },
+      { EMAIL: undefined },
+      { EMAIL_FROM: undefined },
+      { EMAIL_MODE: undefined },
       { BETTER_AUTH_SECRET: undefined },
       { OPENMEMORY_AUTH_ALLOWED_EMAILS: "" },
     ]) {
@@ -582,19 +583,19 @@ describe("passwordless authentication against real D1", () => {
   });
 });
 
-describe("private Cloudflare Email Service adapter with real D1 and passwordless auth", () => {
+describe("single-worker Cloudflare Email Service with real D1 and passwordless auth", () => {
   function mailEnv(
-    send: NonNullable<EmailEnv["EMAIL"]>["send"] = async () => ({
+    sendFn: NonNullable<EmailDeliveryEnv["EMAIL"]>["send"] = async () => ({
       messageId: "<msg-1@biermancollective.com>",
     }),
-  ): EmailEnv {
+  ): Partial<Env> {
     return {
-      EMAIL: { send },
-      AUTH_EMAIL_FROM: "login@example.test",
-      AUTH_EMAIL_MODE: "staging",
-      AUTH_EMAIL_ALLOWED_RECIPIENTS: "alice@example.test",
-      AUTH_EMAIL_RUN_ID: "integration-run",
-      AUTH_EMAIL_RUN_EXPIRES_AT: new Date(Date.now() + 60_000).toISOString(),
+      EMAIL: { send: sendFn },
+      EMAIL_FROM: "login@biermancollective.com",
+      EMAIL_MODE: "staging",
+      OPENMEMORY_AUTH_ALLOWED_EMAILS: "alice@example.test",
+      EMAIL_RUN_ID: "integration-run",
+      EMAIL_RUN_EXPIRES_AT: new Date(Date.now() + 60_000).toISOString(),
       SEND_BUDGET_DB: db,
     };
   }
@@ -602,22 +603,16 @@ describe("private Cloudflare Email Service adapter with real D1 and passwordless
     "real OTP boundary handles provider acceptance %s",
     async (accept) => {
       let capturedCode = "";
-      const mail = createAuthEmailWorker();
       const env = mailEnv(async (message) => {
         expect(message.to).toBe("alice@example.test");
         capturedCode = required(message.text.match(/\b\d{6}\b/)?.[0]);
         if (!accept) throw new Error("provider failure");
         return { messageId: "<msg-1@biermancollective.com>" };
       });
-      const authOverrides = {
-        AUTH_EMAIL: { fetch: (req: Request) => mail.fetch(req, env) },
-      };
-      expect(
-        (await send("alice@example.test", { env: authOverrides })).status,
-      ).toBe(200);
+      expect((await send("alice@example.test", { env })).status).toBe(200);
       expect(capturedCode).toHaveLength(6);
       const login = await verify(capturedCode, "alice@example.test", {
-        env: authOverrides,
+        env,
       });
       expect(login.status).toBe(accept ? 200 : 400);
       expect(
@@ -631,29 +626,23 @@ describe("private Cloudflare Email Service adapter with real D1 and passwordless
         ).toEqual({ n: 0 });
     },
   );
-  test("D1 reserves at most twelve sends across concurrent adapter instances", async () => {
+  test("D1 reserves at most twelve sends across concurrent OTP deliveries", async () => {
     let sends = 0;
-    const env = mailEnv(async () => {
-      sends += 1;
-      return { messageId: "<msg-1@biermancollective.com>" };
-    });
-    const results = await Promise.all(
-      Array.from({ length: 20 }, () => {
-        const adapter = createAuthEmailWorker();
-        return adapter.fetch(
-          new Request("https://auth-email.internal/send", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              email: "alice@example.test",
-              otp: "123456",
-              type: "sign-in",
-              expiresIn: 300,
-            }),
-          }),
-          env,
-        );
+    const env = environment(
+      mailEnv(async () => {
+        sends += 1;
+        return { messageId: "<msg-1@biermancollective.com>" };
       }),
+    );
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        sendOtpEmail(env, {
+          email: "alice@example.test",
+          otp: "123456",
+          type: "sign-in",
+          expiresIn: 300,
+        }),
+      ),
     );
     expect(results.filter((response) => response.status === 204)).toHaveLength(
       12,
@@ -669,26 +658,18 @@ describe("private Cloudflare Email Service adapter with real D1 and passwordless
     ).toEqual({ attempts: 12 });
   });
   test("open signup gate bypasses recipients and enforces the budget in production mode", async () => {
-    const env: EmailEnv = {
+    const env = environment({
       ...mailEnv(),
-      AUTH_EMAIL_MODE: "production",
-      AUTH_EMAIL_ALLOWED_RECIPIENTS: "",
+      EMAIL_MODE: "production",
+      OPENMEMORY_AUTH_ALLOWED_EMAILS: "",
       OPENMEMORY_ALLOW_SIGN_UP: "true",
-    };
-    const mail = createAuthEmailWorker();
-    const response = await mail.fetch(
-      new Request("https://auth-email.internal/send", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          email: "newuser@example.test",
-          otp: "123456",
-          type: "sign-in",
-          expiresIn: 300,
-        }),
-      }),
-      env,
-    );
+    });
+    const response = await sendOtpEmail(env, {
+      email: "newuser@example.test",
+      otp: "123456",
+      type: "sign-in",
+      expiresIn: 300,
+    });
     expect(response.status).toBe(204);
     expect(
       await scalar(
@@ -697,25 +678,17 @@ describe("private Cloudflare Email Service adapter with real D1 and passwordless
     ).toEqual({ attempts: 1 });
   });
   test("closed gate in production mode still requires an allowlisted recipient", async () => {
-    const env: EmailEnv = {
+    const env = environment({
       ...mailEnv(),
-      AUTH_EMAIL_MODE: "production",
-      AUTH_EMAIL_ALLOWED_RECIPIENTS: "",
-    };
-    const mail = createAuthEmailWorker();
-    const response = await mail.fetch(
-      new Request("https://auth-email.internal/send", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          email: "newuser@example.test",
-          otp: "123456",
-          type: "sign-in",
-          expiresIn: 300,
-        }),
-      }),
-      env,
-    );
+      EMAIL_MODE: "production",
+      OPENMEMORY_AUTH_ALLOWED_EMAILS: "",
+    });
+    const response = await sendOtpEmail(env, {
+      email: "newuser@example.test",
+      otp: "123456",
+      type: "sign-in",
+      expiresIn: 300,
+    });
     expect(response.status).toBe(503);
   });
 });
