@@ -345,7 +345,43 @@ const HTML_SECURITY_HEADERS = {
   "cache-control": "no-store",
 } as const;
 
+class AuthGateError extends Error {
+  constructor(
+    readonly statusCode: number,
+    readonly payload: unknown,
+  ) {
+    super("auth_gate");
+  }
+}
+
 export const app = new Elysia({ adapter: CloudflareAdapter })
+  .onError(({ error, status }) => {
+    if (error instanceof AuthGateError) {
+      return status(error.statusCode, error.payload);
+    }
+  })
+  .onTransform(async ({ headers, request }) => {
+    const pathname = new URL(request.url).pathname;
+    if (!pathname.startsWith("/v1/")) return;
+    if (
+      pathname === "/v1/account" ||
+      pathname.startsWith("/v1/account/") ||
+      pathname.startsWith("/v1/oauth/")
+    ) {
+      const session = await resolveOpenMemorySession(env, request);
+      if (!session) {
+        throw new AuthGateError(401, { error: "unauthorized" as const });
+      }
+      return;
+    }
+    const { tenant, graph } = await withTenant(
+      request,
+      headers as Record<string, string | undefined>,
+    );
+    if (!graph) {
+      throw new AuthGateError(errorStatus(tenantError(tenant)), tenant);
+    }
+  })
   .get(
     "/login",
     () =>
