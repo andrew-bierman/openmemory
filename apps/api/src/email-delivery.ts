@@ -1,0 +1,165 @@
+export interface BudgetStatement {
+  bind(...values: (string | number)[]): BudgetStatement;
+  first<T>(): Promise<T | null>;
+}
+
+export interface EmailSender {
+  send(message: {
+    from: string;
+    to: string;
+    subject: string;
+    text: string;
+  }): Promise<{ messageId?: string } | void>;
+}
+
+export interface EmailDeliveryEnv {
+  EMAIL?: EmailSender;
+  EMAIL_FROM?: string;
+  EMAIL_MODE?: "staging" | "production";
+  EMAIL_RUN_ID?: string;
+  EMAIL_RUN_EXPIRES_AT?: string;
+  OPENMEMORY_ALLOW_SIGN_UP?: string;
+  OPENMEMORY_AUTH_ALLOWED_EMAILS?: string;
+  SEND_BUDGET_DB?: { prepare(query: string): BudgetStatement };
+  AUTH_DB?: { prepare(query: string): BudgetStatement };
+}
+
+export interface OtpEmailInput {
+  email: string;
+  otp: string;
+  type: "sign-in";
+  expiresIn: number;
+}
+
+export type EmailDeliveryResult =
+  { ok: true; status: 204 } | { ok: false; status: 400 | 429 | 502 | 503 };
+
+export const RESERVE_ATTEMPT_SQL = `INSERT INTO send_budget (run_id, attempts, expires_at)
+SELECT ?, 1, ? WHERE ? < ?
+ON CONFLICT(run_id) DO UPDATE SET attempts = attempts + 1
+WHERE attempts < 12 AND expires_at = excluded.expires_at AND expires_at > ?
+RETURNING attempts`;
+
+const emailPattern =
+  /^[a-zA-Z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/;
+
+export const isValidEmail = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= 254 && emailPattern.test(value);
+
+async function withinDeadline<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation(controller.signal),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error("Deadline exceeded"));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function emailDeliveryReady(
+  env: EmailDeliveryEnv,
+  now: () => number = Date.now,
+): boolean {
+  if (
+    !env.EMAIL ||
+    typeof env.EMAIL.send !== "function" ||
+    !isValidEmail(env.EMAIL_FROM) ||
+    !["staging", "production"].includes(env.EMAIL_MODE ?? "")
+  ) {
+    return false;
+  }
+  const gateOpen = env.OPENMEMORY_ALLOW_SIGN_UP === "true";
+  const budgetEnforced = env.EMAIL_MODE === "staging" || gateOpen;
+  if (!budgetEnforced) return true;
+
+  const db = env.SEND_BUDGET_DB ?? env.AUTH_DB;
+  const expiry = Date.parse(env.EMAIL_RUN_EXPIRES_AT ?? "");
+  return !!(
+    db &&
+    /^[a-zA-Z0-9_-]{1,80}$/.test(env.EMAIL_RUN_ID ?? "") &&
+    Number.isFinite(expiry) &&
+    expiry > now()
+  );
+}
+
+export async function sendOtpEmail(
+  env: EmailDeliveryEnv,
+  input: OtpEmailInput,
+  deps: { now?: () => number; timeoutMs?: number } = {},
+): Promise<EmailDeliveryResult> {
+  const now = deps.now ?? Date.now;
+  const timeoutMs = deps.timeoutMs ?? 10_000;
+  if (!emailDeliveryReady(env, now)) return { ok: false, status: 503 };
+
+  const gateOpen = env.OPENMEMORY_ALLOW_SIGN_UP === "true";
+  const recipients = gateOpen
+    ? []
+    : (env.OPENMEMORY_AUTH_ALLOWED_EMAILS ?? "")
+        .split(",")
+        .map((value) => value.trim().toLowerCase())
+        .filter(Boolean);
+  if (!gateOpen && (!recipients.length || !recipients.every(isValidEmail))) {
+    return { ok: false, status: 503 };
+  }
+
+  const normalizedEmail =
+    typeof input.email === "string" ? input.email.trim().toLowerCase() : "";
+  if (
+    !isValidEmail(normalizedEmail) ||
+    (!gateOpen && !recipients.includes(normalizedEmail)) ||
+    typeof input.otp !== "string" ||
+    !/^\d{6}$/.test(input.otp) ||
+    input.type !== "sign-in" ||
+    input.expiresIn !== 300
+  ) {
+    return { ok: false, status: 400 };
+  }
+
+  const sender = env.EMAIL!;
+  const from = env.EMAIL_FROM!;
+  const budgetEnforced = env.EMAIL_MODE === "staging" || gateOpen;
+  const expiry = Date.parse(env.EMAIL_RUN_EXPIRES_AT ?? "");
+  const db = env.SEND_BUDGET_DB ?? env.AUTH_DB;
+
+  try {
+    return await withinDeadline(async (signal) => {
+      if (budgetEnforced) {
+        const time = now();
+        const reserved = await db
+          ?.prepare(RESERVE_ATTEMPT_SQL)
+          .bind(env.EMAIL_RUN_ID ?? "", expiry, time, expiry, time)
+          .first<{ attempts: number }>();
+        if (!reserved || signal.aborted || now() >= expiry) {
+          return { ok: false, status: 429 as const };
+        }
+      }
+      const accepted = await sender.send({
+        from,
+        to: normalizedEmail,
+        subject: "Your OpenMemory sign-in code",
+        text: `Your OpenMemory sign-in code is ${input.otp}. It expires in 5 minutes. If you did not request this code, ignore this email.`,
+      });
+      if (
+        signal.aborted ||
+        typeof accepted?.messageId !== "string" ||
+        !accepted.messageId.trim()
+      ) {
+        return { ok: false, status: 502 as const };
+      }
+      return { ok: true, status: 204 as const };
+    }, timeoutMs);
+  } catch {
+    return { ok: false, status: 502 };
+  }
+}
