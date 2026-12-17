@@ -5,6 +5,7 @@ import type {
   R2Bucket,
   VectorizeIndex,
 } from "@cloudflare/workers-types";
+import type { EmailSender } from "./email-delivery";
 import type { MemoryExtractionMessage } from "./extraction-worker";
 import type { MemoryGraph } from "./memory-graph";
 import type { IngestionQueueMessage } from "./source-ingestion";
@@ -14,7 +15,12 @@ export type Env = {
   AUTH_DB?: D1Database;
   OPENMEMORY_AUTH_ALLOWED_EMAILS?: string;
   OPENMEMORY_ALLOW_SIGN_UP?: string;
-  AUTH_EMAIL?: { fetch(request: Request): Promise<Response> };
+  EMAIL?: EmailSender;
+  EMAIL_FROM?: string;
+  EMAIL_MODE?: "staging" | "production";
+  EMAIL_RUN_ID?: string;
+  EMAIL_RUN_EXPIRES_AT?: string;
+  SEND_BUDGET_DB?: D1Database;
   MEMORY_VECTORS?: VectorizeIndex;
   AI?: Ai;
   MEMORY_EXPORTS?: R2Bucket;
