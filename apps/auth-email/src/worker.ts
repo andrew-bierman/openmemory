@@ -82,9 +82,7 @@ async function withinDeadline<T>(
     clearTimeout(timer);
   }
 }
-export function createAuthEmailWorker(
-  deps: { now?: () => number } = {},
-) {
+export function createAuthEmailWorker(deps: { now?: () => number } = {}) {
   const now = deps.now ?? Date.now;
   return {
     async fetch(request: Request, env: EmailEnv): Promise<Response> {
