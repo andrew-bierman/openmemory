@@ -5,6 +5,7 @@ const persistTo = `.tmp/playwright-state-${Date.now()}`;
 export default defineConfig({
   testDir: "apps/web/e2e",
   fullyParallel: false,
+  workers: 1,
   timeout: 90_000,
   expect: {
     timeout: 10_000,
