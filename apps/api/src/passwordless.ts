@@ -8,6 +8,7 @@ import { setSessionCookie } from "better-auth/cookies";
 import { parseUserOutput } from "better-auth/db";
 import { emailOTP } from "better-auth/plugins";
 import { z } from "zod";
+import { emailDeliveryReady, sendOtpEmail } from "./email-delivery";
 import type { Env } from "./env";
 
 export function isAllowedAuthEmail(env: Env, email: string) {
@@ -35,7 +36,7 @@ export function signUpAllowed(env: Env) {
 export function passwordlessReady(env: Env) {
   return !!(
     env.AUTH_DB &&
-    env.AUTH_EMAIL &&
+    emailDeliveryReady(env) &&
     env.BETTER_AUTH_SECRET &&
     (signUpAllowed(env) || (env.OPENMEMORY_AUTH_ALLOWED_EMAILS ?? "").trim())
   );
@@ -73,8 +74,7 @@ async function throttle(
   action: "send" | "verify",
 ) {
   const db = env.AUTH_DB;
-  const delivery = env.AUTH_EMAIL;
-  if (!passwordlessReady(env) || !db || !delivery) throw unavailable();
+  if (!passwordlessReady(env) || !db) throw unavailable();
   // Only Cloudflare's overwritten connecting-IP header is trusted. Missing IPs
   // share a conservative bucket, including server API calls without headers.
   const ip = headers?.get("cf-connecting-ip") ?? "unknown";
@@ -107,7 +107,7 @@ async function throttle(
         message: "Please wait before trying again.",
       });
   }
-  return { db, delivery };
+  return { db };
 }
 
 export function passwordlessGuard(env: Env) {
@@ -170,12 +170,7 @@ export function passwordlessPlugin(env: Env) {
         },
         async (ctx) => {
           const email = ctx.body.email.trim().toLowerCase();
-          const { db, delivery } = await throttle(
-            env,
-            ctx.headers,
-            email,
-            "send",
-          );
+          const { db } = await throttle(env, ctx.headers, email, "send");
           if (!signUpAllowed(env)) {
             const user =
               await ctx.context.internalAdapter.findUserByEmail(email);
@@ -197,19 +192,13 @@ export function passwordlessPlugin(env: Env) {
             .bind(email, hash, Date.now() + 300_000)
             .run();
           try {
-            const response = await delivery.fetch(
-              new Request("https://auth-email.internal/send", {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({
-                  email,
-                  otp,
-                  type: "sign-in",
-                  expiresIn: 300,
-                }),
-              }),
-            );
-            if (!response.ok) throw unavailable();
+            const delivery = await sendOtpEmail(env, {
+              email,
+              otp,
+              type: "sign-in",
+              expiresIn: 300,
+            });
+            if (!delivery.ok) throw unavailable();
           } catch {
             await db
               .prepare(
@@ -220,7 +209,7 @@ export function passwordlessPlugin(env: Env) {
             // Preserve the same public send response for invited and unknown
             // addresses even when delivery fails; the invalidated code cannot log in.
             console.error(
-              JSON.stringify({ event: "auth_email_delivery_failed" }),
+              JSON.stringify({ event: "otp_email_delivery_failed" }),
             );
           }
           return ctx.json({ success: true });

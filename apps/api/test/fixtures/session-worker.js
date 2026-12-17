@@ -17,10 +17,10 @@ runtimeEnv.MEMORY_VECTORS = undefined;
 const invited = new Set();
 const mailbox = new Map();
 const delivery = {
-  async fetch(request) {
-    const message = await request.json();
-    mailbox.set(message.email, message.otp);
-    return new Response(null, { status: 204 });
+  async send(message) {
+    const otp = message.text.match(/\b\d{6}\b/)?.[0] ?? "";
+    mailbox.set(message.to, otp);
+    return { messageId: `<fixture-${Date.now()}@biermancollective.com>` };
   },
 };
 export default {
@@ -67,7 +67,9 @@ export default {
     }
     const fixtureEnv = {
       ...env,
-      AUTH_EMAIL: delivery,
+      EMAIL: delivery,
+      EMAIL_FROM: env.EMAIL_FROM ?? "login@biermancollective.com",
+      EMAIL_MODE: env.EMAIL_MODE ?? "production",
       AI: undefined,
       MEMORY_VECTORS: undefined,
       BETTER_AUTH_SECRET:
@@ -99,11 +101,10 @@ export default {
     let otp = "";
     const authEnv = {
       ...fixtureEnv,
-      AUTH_EMAIL: {
-        async fetch(input, init) {
-          const message = await new Request(input, init).json();
-          otp = message.otp;
-          return new Response(null, { status: 204 });
+      EMAIL: {
+        async send(message) {
+          otp = message.text.match(/\b\d{6}\b/)?.[0] ?? "";
+          return { messageId: `<fixture-${Date.now()}@biermancollective.com>` };
         },
       },
     };
