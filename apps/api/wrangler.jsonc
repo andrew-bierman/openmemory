@@ -112,5 +112,11 @@
       "database_id": "c36373fd-bd51-4a56-9d8c-653a72d51fc9",
       "migrations_dir": "drizzle"
     }
+  ],
+  "services": [
+    {
+      "binding": "AUTH_EMAIL",
+      "service": "openmemory-auth-email"
+    }
   ]
 }

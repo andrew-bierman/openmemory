@@ -582,10 +582,14 @@ describe("passwordless authentication against real D1", () => {
   });
 });
 
-describe("private Resend adapter with real D1 and passwordless auth", () => {
-  function mailEnv(): EmailEnv {
+describe("private Cloudflare Email Service adapter with real D1 and passwordless auth", () => {
+  function mailEnv(
+    send: NonNullable<EmailEnv["EMAIL"]>["send"] = async () => ({
+      messageId: "<msg-1@biermancollective.com>",
+    }),
+  ): EmailEnv {
     return {
-      RESEND_API_KEY: "synthetic-test-only-provider-key",
+      EMAIL: { send },
       AUTH_EMAIL_FROM: "login@example.test",
       AUTH_EMAIL_MODE: "staging",
       AUTH_EMAIL_ALLOWED_RECIPIENTS: "alice@example.test",
@@ -594,25 +598,17 @@ describe("private Resend adapter with real D1 and passwordless auth", () => {
       SEND_BUDGET_DB: db,
     };
   }
-  test.each([200, 503])(
-    "real OTP boundary handles provider status %s",
-    async (status) => {
+  test.each([true, false])(
+    "real OTP boundary handles provider acceptance %s",
+    async (accept) => {
       let capturedCode = "";
-      const mail = createAuthEmailWorker({
-        fetch: async (_url, init) => {
-          const payload = JSON.parse(String(init?.body)) as {
-            text: string;
-            to: string[];
-          };
-          expect(payload.to).toEqual(["alice@example.test"]);
-          capturedCode = required(payload.text.match(/\b\d{6}\b/)?.[0]);
-          return Response.json(
-            { id: "00000000-0000-4000-8000-000000000001" },
-            { status },
-          );
-        },
+      const mail = createAuthEmailWorker();
+      const env = mailEnv(async (message) => {
+        expect(message.to).toBe("alice@example.test");
+        capturedCode = required(message.text.match(/\b\d{6}\b/)?.[0]);
+        if (!accept) throw new Error("provider failure");
+        return { messageId: "<msg-1@biermancollective.com>" };
       });
-      const env = mailEnv();
       const authOverrides = {
         AUTH_EMAIL: { fetch: (req: Request) => mail.fetch(req, env) },
       };
@@ -623,13 +619,13 @@ describe("private Resend adapter with real D1 and passwordless auth", () => {
       const login = await verify(capturedCode, "alice@example.test", {
         env: authOverrides,
       });
-      expect(login.status).toBe(status === 200 ? 200 : 400);
+      expect(login.status).toBe(accept ? 200 : 400);
       expect(
         await scalar(
           "SELECT attempts FROM send_budget WHERE run_id='integration-run'",
         ),
       ).toEqual({ attempts: 1 });
-      if (status !== 200)
+      if (!accept)
         expect(
           await scalar("SELECT count(*) AS n FROM passwordless_otp"),
         ).toEqual({ n: 0 });
@@ -637,17 +633,13 @@ describe("private Resend adapter with real D1 and passwordless auth", () => {
   );
   test("D1 reserves at most twelve sends across concurrent adapter instances", async () => {
     let sends = 0;
-    const env = mailEnv();
+    const env = mailEnv(async () => {
+      sends += 1;
+      return { messageId: "<msg-1@biermancollective.com>" };
+    });
     const results = await Promise.all(
       Array.from({ length: 20 }, () => {
-        const adapter = createAuthEmailWorker({
-          fetch: async () => {
-            sends += 1;
-            return Response.json({
-              id: "00000000-0000-4000-8000-000000000001",
-            });
-          },
-        });
+        const adapter = createAuthEmailWorker();
         return adapter.fetch(
           new Request("https://auth-email.internal/send", {
             method: "POST",
@@ -683,10 +675,7 @@ describe("private Resend adapter with real D1 and passwordless auth", () => {
       AUTH_EMAIL_ALLOWED_RECIPIENTS: "",
       OPENMEMORY_ALLOW_SIGN_UP: "true",
     };
-    const mail = createAuthEmailWorker({
-      fetch: async () =>
-        Response.json({ id: "00000000-0000-4000-8000-000000000001" }),
-    });
+    const mail = createAuthEmailWorker();
     const response = await mail.fetch(
       new Request("https://auth-email.internal/send", {
         method: "POST",
@@ -713,10 +702,7 @@ describe("private Resend adapter with real D1 and passwordless auth", () => {
       AUTH_EMAIL_MODE: "production",
       AUTH_EMAIL_ALLOWED_RECIPIENTS: "",
     };
-    const mail = createAuthEmailWorker({
-      fetch: async () =>
-        Response.json({ id: "00000000-0000-4000-8000-000000000001" }),
-    });
+    const mail = createAuthEmailWorker();
     const response = await mail.fetch(
       new Request("https://auth-email.internal/send", {
         method: "POST",

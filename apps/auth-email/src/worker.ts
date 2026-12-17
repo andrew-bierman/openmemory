@@ -2,8 +2,16 @@ interface BudgetStatement {
   bind(...values: (string | number)[]): BudgetStatement;
   first<T>(): Promise<T | null>;
 }
+export interface EmailSender {
+  send(message: {
+    from: string;
+    to: string;
+    subject: string;
+    text: string;
+  }): Promise<{ messageId?: string } | void>;
+}
 export interface EmailEnv {
-  RESEND_API_KEY?: string;
+  EMAIL?: EmailSender;
   AUTH_EMAIL_FROM?: string;
   AUTH_EMAIL_MODE?: "staging" | "production";
   AUTH_EMAIL_ALLOWED_RECIPIENTS?: string;
@@ -74,10 +82,7 @@ async function withinDeadline<T>(
     clearTimeout(timer);
   }
 }
-export function createAuthEmailWorker(
-  deps: { fetch?: typeof fetch; now?: () => number } = {},
-) {
-  const send = deps.fetch ?? globalThis.fetch.bind(globalThis);
+export function createAuthEmailWorker(deps: { now?: () => number } = {}) {
   const now = deps.now ?? Date.now;
   return {
     async fetch(request: Request, env: EmailEnv): Promise<Response> {
@@ -97,9 +102,12 @@ export function createAuthEmailWorker(
         : (env.AUTH_EMAIL_ALLOWED_RECIPIENTS ?? "")
             .split(",")
             .map((value) => value.trim().toLowerCase());
+      const sender = env.EMAIL;
+      const from = env.AUTH_EMAIL_FROM;
       if (
-        !env.RESEND_API_KEY?.trim() ||
-        !isEmail(env.AUTH_EMAIL_FROM) ||
+        !sender ||
+        typeof sender.send !== "function" ||
+        !isEmail(from) ||
         (!gateOpen && (!recipients.length || !recipients.every(isEmail))) ||
         !["staging", "production"].includes(env.AUTH_EMAIL_MODE ?? "")
       )
@@ -157,33 +165,16 @@ export function createAuthEmailWorker(
             if (!reserved || signal.aborted || now() >= expiry)
               return fail(429);
           }
-          const response = await send("https://api.resend.com/emails", {
-            method: "POST",
-            redirect: "error",
-            signal,
-            headers: {
-              authorization: `Bearer ${env.RESEND_API_KEY}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({
-              from: env.AUTH_EMAIL_FROM,
-              to: [input.email.toLowerCase()],
-              subject: "Your OpenMemory sign-in code",
-              text: `Your OpenMemory sign-in code is ${input.otp}. It expires in 5 minutes. If you did not request this code, ignore this email.`,
-            }),
+          const accepted = await sender.send({
+            from,
+            to: input.email.toLowerCase(),
+            subject: "Your OpenMemory sign-in code",
+            text: `Your OpenMemory sign-in code is ${input.otp}. It expires in 5 minutes. If you did not request this code, ignore this email.`,
           });
-          if (!response.ok) {
-            void response.body?.cancel().catch(() => {});
-            return fail(502);
-          }
-          const accepted = JSON.parse(
-            await boundedText(response.body, 4096, signal),
-          );
           if (
-            typeof accepted?.id !== "string" ||
-            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-              accepted.id,
-            )
+            signal.aborted ||
+            typeof accepted?.messageId !== "string" ||
+            !accepted.messageId.trim()
           )
             return fail(502);
           return new Response(null, {

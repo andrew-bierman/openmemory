@@ -1,12 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAuthEmailWorker, type EmailEnv } from "../src/worker";
+import {
+  createAuthEmailWorker,
+  type EmailEnv,
+  type EmailSender,
+} from "../src/worker";
 
-const env: EmailEnv = {
-  RESEND_API_KEY: "test-only",
+const accepted = () =>
+  Promise.resolve({ messageId: "<msg-1@biermancollective.com>" });
+const makeEnv = (send: EmailSender["send"] = vi.fn(accepted)): EmailEnv => ({
+  EMAIL: { send },
   AUTH_EMAIL_FROM: "login@example.test",
   AUTH_EMAIL_MODE: "production",
   AUTH_EMAIL_ALLOWED_RECIPIENTS: "recipient@example.test",
-};
+});
 const payload = {
   email: "recipient@example.test",
   otp: "012345",
@@ -19,28 +25,17 @@ const request = (body: unknown = payload) =>
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-const accepted = () =>
-  Promise.resolve(
-    Response.json({ id: "00000000-0000-4000-8000-000000000001" }),
-  );
 afterEach(() => vi.useRealTimers());
 describe("private OTP delivery", () => {
   it("awaits acceptance and sends only fixed sender and bounded OTP content", async () => {
-    const fetcher = vi.fn(accepted);
-    const result = await createAuthEmailWorker({ fetch: fetcher }).fetch(
-      request(),
-      env,
-    );
+    const send = vi.fn(accepted);
+    const env = makeEnv(send);
+    const result = await createAuthEmailWorker().fetch(request(), env);
     expect(result.status).toBe(204);
-    const [url, options] = fetcher.mock.calls[0] as unknown as [
-      string,
-      RequestInit,
-    ];
-    expect(url).toBe("https://api.resend.com/emails");
-    expect(options.redirect).toBe("error");
-    expect(JSON.parse(String(options.body))).toEqual({
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith({
       from: env.AUTH_EMAIL_FROM,
-      to: [payload.email],
+      to: payload.email,
       subject: "Your OpenMemory sign-in code",
       text: "Your OpenMemory sign-in code is 012345. It expires in 5 minutes. If you did not request this code, ignore this email.",
     });
@@ -55,36 +50,32 @@ describe("private OTP delivery", () => {
     { ...payload, email: "a\r\nb@example.test" },
     "x".repeat(2049),
   ])("rejects invalid input without sending", async (body) => {
-    const fetcher = vi.fn(accepted);
+    const send = vi.fn(accepted);
     expect(
-      (
-        await createAuthEmailWorker({ fetch: fetcher }).fetch(
-          request(body),
-          env,
-        )
-      ).ok,
+      (await createAuthEmailWorker().fetch(request(body), makeEnv(send))).ok,
     ).toBe(false);
-    expect(fetcher).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
   it.each([
-    "RESEND_API_KEY",
+    "EMAIL",
     "AUTH_EMAIL_FROM",
     "AUTH_EMAIL_MODE",
     "AUTH_EMAIL_ALLOWED_RECIPIENTS",
   ])("fails closed for missing %s", async (key) => {
-    const fetcher = vi.fn(accepted);
+    const send = vi.fn(accepted);
     expect(
       (
-        await createAuthEmailWorker({ fetch: fetcher }).fetch(request(), {
-          ...env,
+        await createAuthEmailWorker().fetch(request(), {
+          ...makeEnv(send),
           [key]: undefined,
         })
       ).status,
     ).toBe(503);
-    expect(fetcher).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
   it("rejects other methods and paths", async () => {
-    const worker = createAuthEmailWorker({ fetch: vi.fn(accepted) });
+    const worker = createAuthEmailWorker();
+    const env = makeEnv();
     expect(
       (await worker.fetch(new Request("https://auth-email.internal/send"), env))
         .status,
@@ -99,54 +90,46 @@ describe("private OTP delivery", () => {
     ).toBe(404);
   });
   it.each([
-    () =>
-      Promise.resolve(new Response("private provider error", { status: 429 })),
-    () => Promise.reject(new Error("private key")),
-    () => Promise.resolve(Response.json({ id: "" })),
-    () => Promise.resolve(Response.json({ id: "not-an-id" })),
-    () => Promise.resolve(new Response("not json")),
+    () => Promise.reject(new Error("private provider error")),
+    () => Promise.resolve({ messageId: "" }),
+    () => Promise.resolve({ messageId: "   " }),
+    () => Promise.resolve(undefined),
   ])("hides provider failure and never retries", async (provider) => {
-    const fetcher = vi.fn(provider);
-    const response = await createAuthEmailWorker({ fetch: fetcher }).fetch(
+    const send = vi.fn(provider);
+    const response = await createAuthEmailWorker().fetch(
       request(),
-      env,
+      makeEnv(send),
     );
     expect(response.status).toBe(502);
     expect(await response.text()).toBe("Delivery unavailable");
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
   });
-  it("bounds even a fetch implementation that ignores abort", async () => {
+  it("bounds an EMAIL.send implementation that never resolves", async () => {
     vi.useFakeTimers();
-    const fetcher = vi.fn(() => new Promise<Response>(() => {}));
-    const pending = createAuthEmailWorker({ fetch: fetcher }).fetch(
-      request(),
-      env,
-    );
+    const send = vi.fn(() => new Promise<{ messageId: string }>(() => {}));
+    const pending = createAuthEmailWorker().fetch(request(), makeEnv(send));
     await vi.advanceTimersByTimeAsync(10001);
     expect((await pending).status).toBe(502);
-    expect(
-      (fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].signal
-        ?.aborted,
-    ).toBe(true);
   });
   it("requires staging budget and cutoff", async () => {
-    const fetcher = vi.fn(accepted);
+    const send = vi.fn(accepted);
     expect(
       (
-        await createAuthEmailWorker({ fetch: fetcher }).fetch(request(), {
-          ...env,
+        await createAuthEmailWorker().fetch(request(), {
+          ...makeEnv(send),
           AUTH_EMAIL_MODE: "staging",
         })
       ).status,
     ).toBe(503);
-    expect(fetcher).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 });
 describe("staging boundaries", () => {
   const stage = (
     first: () => Promise<{ attempts: number } | null>,
+    send: EmailSender["send"] = vi.fn(accepted),
   ): EmailEnv => ({
-    ...env,
+    ...makeEnv(send),
     AUTH_EMAIL_MODE: "staging",
     AUTH_EMAIL_RUN_ID: "approved-test",
     AUTH_EMAIL_RUN_EXPIRES_AT: "2026-10-18T00:00:00Z",
@@ -164,9 +147,9 @@ describe("staging boundaries", () => {
     const send = vi.fn(accepted);
     expect(
       (
-        await createAuthEmailWorker({ fetch: send, now: () => 0 }).fetch(
+        await createAuthEmailWorker({ now: () => 0 }).fetch(
           request(),
-          stage(first),
+          stage(first, send),
         )
       ).status,
     ).toBe(429);
@@ -175,12 +158,14 @@ describe("staging boundaries", () => {
   });
   it("does not refund a failed provider attempt", async () => {
     const first = vi.fn(async () => ({ attempts: 1 }));
-    const send = vi.fn(async () => new Response("failure", { status: 500 }));
+    const send = vi.fn(async () => {
+      throw new Error("failure");
+    });
     expect(
       (
-        await createAuthEmailWorker({ fetch: send, now: () => 0 }).fetch(
+        await createAuthEmailWorker({ now: () => 0 }).fetch(
           request(),
-          stage(first),
+          stage(first, send),
         )
       ).status,
     ).toBe(502);
@@ -191,11 +176,11 @@ describe("staging boundaries", () => {
     const send = vi.fn(accepted);
     expect(
       (
-        await createAuthEmailWorker({ fetch: send, now: () => 0 }).fetch(
+        await createAuthEmailWorker({ now: () => 0 }).fetch(
           request(),
           stage(async () => {
             throw Error("database");
-          }),
+          }, send),
         )
       ).status,
     ).toBe(502);
@@ -205,13 +190,14 @@ describe("staging boundaries", () => {
     vi.useFakeTimers();
     let complete: (value: { attempts: number }) => void = () => {};
     const send = vi.fn(accepted);
-    const result = createAuthEmailWorker({ fetch: send, now: () => 0 }).fetch(
+    const result = createAuthEmailWorker({ now: () => 0 }).fetch(
       request(),
       stage(
         () =>
           new Promise((resolve) => {
             complete = resolve;
           }),
+        send,
       ),
     );
     await vi.advanceTimersByTimeAsync(10001);
@@ -219,16 +205,5 @@ describe("staging boundaries", () => {
     complete({ attempts: 1 });
     await vi.advanceTimersByTimeAsync(1);
     expect(send).not.toHaveBeenCalled();
-  });
-  it.each([
-    () => new Response("x".repeat(4097)),
-    () => new Response(new ReadableStream({ start() {} })),
-  ])("bounds provider response bodies", async (makeResponse) => {
-    vi.useFakeTimers();
-    const result = createAuthEmailWorker({
-      fetch: async () => makeResponse(),
-    }).fetch(request(), env);
-    await vi.advanceTimersByTimeAsync(10001);
-    expect((await result).status).toBe(502);
   });
 });

@@ -7,6 +7,11 @@
   "preview_urls": false,
   "routes": [],
   "observability": { "enabled": false },
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
   "vars": {
     "AUTH_EMAIL_MODE": "staging",
     "AUTH_EMAIL_FROM": "REPLACE_WITH_VERIFIED_SENDER",
