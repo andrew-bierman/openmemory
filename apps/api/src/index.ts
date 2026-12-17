@@ -336,19 +336,28 @@ function tenantError(
   return "error" in tenant && tenant.error ? tenant.error : "unauthorized";
 }
 
+const HTML_SECURITY_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "content-security-policy":
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "cache-control": "no-store",
+} as const;
+
 export const app = new Elysia({ adapter: CloudflareAdapter })
   .get(
     "/login",
     () =>
       new Response(LOGIN_HTML, {
-        headers: { "content-type": "text/html" },
+        headers: HTML_SECURITY_HEADERS,
       }),
   )
   .get(
     "/consent",
     () =>
       new Response(CONSENT_HTML, {
-        headers: { "content-type": "text/html" },
+        headers: HTML_SECURITY_HEADERS,
       }),
   )
   .get("/health", () => ({
@@ -1377,7 +1386,7 @@ async function handleWorkerFetch(
     const pathname = new URL(request.url).pathname;
 
     if (request.method === "OPTIONS") {
-      response = new Response(null);
+      response = new Response(null, { status: 204 });
     } else if (rateLimit.limited) {
       response = jsonResponse(
         {
@@ -1425,7 +1434,7 @@ async function handleWorkerFetch(
     });
   }
 
-  const finalized = await withCors(response, request, {
+  const finalized = await withCors(response, request, requestEnv, {
     requestId,
     rateLimit,
   });
@@ -1450,6 +1459,7 @@ async function handleWorkerFetch(
 async function withCors(
   response: Response | Promise<Response>,
   request: Request,
+  requestEnv: Env,
   options: { requestId: string; rateLimit: RateLimitResult },
 ) {
   const resolved = await response;
@@ -1457,7 +1467,13 @@ async function withCors(
   if (new URL(request.url).pathname.startsWith("/v1/account"))
     headers.set("cache-control", "private, no-store");
 
-  for (const [key, value] of corsHeaders(request)) {
+  headers.set("x-content-type-options", "nosniff");
+  headers.set(
+    "strict-transport-security",
+    "max-age=31536000; includeSubDomains",
+  );
+
+  for (const [key, value] of corsHeaders(request, requestEnv)) {
     headers.set(key, value);
   }
 
@@ -1475,17 +1491,61 @@ async function withCors(
   });
 }
 
-function corsHeaders(request: Request) {
-  const origin = request.headers.get("origin") ?? "*";
+function normalizeOrigin(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    return new URL(value.trim()).origin;
+  } catch {
+    return null;
+  }
+}
 
-  return new Headers({
-    "access-control-allow-credentials": "true",
-    "access-control-allow-headers":
+function isAllowedCorsOrigin(
+  request: Request,
+  requestEnv: Env,
+  origin: string,
+): boolean {
+  const allowed = new Set<string>([new URL(request.url).origin]);
+  for (const candidate of [
+    requestEnv.BETTER_AUTH_URL,
+    requestEnv.OPENMEMORY_BASE_URL,
+    ...(requestEnv.OPENMEMORY_CORS_ALLOWED_ORIGINS ?? "").split(","),
+  ]) {
+    const normalized = normalizeOrigin(candidate);
+    if (normalized) allowed.add(normalized);
+  }
+  if (allowed.has(origin)) return true;
+
+  if (isLocalDevelopmentRequest(request)) {
+    try {
+      const parsed = new URL(origin);
+      return (
+        parsed.protocol === "http:" &&
+        (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function corsHeaders(request: Request, requestEnv: Env) {
+  const headers = new Headers({ vary: "Origin" });
+  const origin = request.headers.get("origin");
+  if (origin && isAllowedCorsOrigin(request, requestEnv, origin)) {
+    headers.set("access-control-allow-origin", origin);
+    headers.set("access-control-allow-credentials", "true");
+    headers.set(
+      "access-control-allow-headers",
       "authorization, content-type, x-openmemory-user-id",
-    "access-control-allow-methods": "GET, POST, PATCH, DELETE, OPTIONS",
-    "access-control-allow-origin": origin,
-    vary: "Origin",
-  });
+    );
+    headers.set(
+      "access-control-allow-methods",
+      "GET, POST, PATCH, DELETE, OPTIONS",
+    );
+  }
+  return headers;
 }
 
 const PAGE_STYLE = `
