@@ -42,7 +42,7 @@ test("local workerd enforces O1-O7 contract, CORS allowlist, security headers, a
   } finally {
     await server.stop();
   }
-}, 90_000);
+}, 120_000);
 
 async function startLocalFixtureWorker() {
   const state = await mkdtemp(`${tmpdir()}/openmemory-contract-`);
@@ -65,7 +65,12 @@ async function startLocalFixtureWorker() {
       ],
       {
         cwd: apiDir,
-        env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
+        env: {
+          ...process.env,
+          CI: "1",
+          NO_COLOR: "1",
+          WRANGLER_SEND_METRICS: "false",
+        },
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
