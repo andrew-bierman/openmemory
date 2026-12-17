@@ -25,7 +25,6 @@
       "outputs": [],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/apps/auth-email/**",
         "$TURBO_ROOT$/scripts/staging-qualification.ts",
         "$TURBO_ROOT$/.bun-canary-version",
         "$TURBO_ROOT$/package.json",
@@ -40,7 +39,6 @@
       "outputs": [],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/apps/auth-email/**",
         "$TURBO_ROOT$/scripts/staging-qualification.ts"
       ]
     }
