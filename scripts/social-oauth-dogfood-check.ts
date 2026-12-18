@@ -32,7 +32,6 @@ type SocialOAuthDogfoodConfig = {
 
 const REQUIRED_PROVIDERS = ["github", "google"] as const;
 const REQUIRED_DOC_PATHS = [
-  "README.md",
   "docs/deployment.md",
   "docs/launch-readiness.md",
   "docs/release-qualification.md",

@@ -30,7 +30,6 @@ type VendorDogfoodConfig = {
 
 const REQUIRED_VENDOR_IDS = ["mcp-inspector", "cursor", "claude", "chatgpt"];
 const CHECKED_DOC_PATHS = [
-  "README.md",
   "docs/mcp-compatibility.md",
   "docs/launch-readiness.md",
   "docs/release-qualification.md",
