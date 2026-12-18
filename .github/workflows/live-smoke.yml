@@ -11,14 +11,11 @@ on:
         default: https://openmemory-api.abbierman101.workers.dev
 
 jobs:
-  live-smoke:
-    name: Production API and UI smoke
+  live-contract:
+    name: Production unauthenticated contract (O1-O7)
     runs-on: ubuntu-latest
     env:
       OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory-api.abbierman101.workers.dev' }}
-      OPENMEMORY_LIVE_E2E: "true"
-      HAS_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
-      HAS_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -35,19 +32,103 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install Playwright Chromium
-        run: bunx playwright install --with-deps chromium
+      - name: Run unauthenticated contract checks
+        run: bun run --cwd apps/api test:live:contract
+
+  live-api-fixture:
+    name: Production API fixture smoke
+    runs-on: ubuntu-latest
+    env:
+      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory-api.abbierman101.workers.dev' }}
+      OPENMEMORY_LIVE_E2E: "true"
+      HAS_LIVE_API_FIXTURE: ${{ secrets.OPENMEMORY_LIVE_E2E_EMAIL != '' && secrets.OPENMEMORY_LIVE_E2E_TENANT_ID != '' && secrets.OPENMEMORY_LIVE_E2E_SESSION_COOKIE != '' && secrets.OPENMEMORY_LIVE_E2E_DISPOSABLE_APPROVAL != '' }}
+      HAS_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+      HAS_CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+    steps:
+      - name: Skip when disposable fixture is missing
+        if: env.HAS_LIVE_API_FIXTURE != 'true'
+        run: |
+          echo "::notice::Skipping API live fixture E2E: approved disposable fixture secrets (OPENMEMORY_LIVE_E2E_*) are not configured."
+
+      - name: Checkout
+        if: env.HAS_LIVE_API_FIXTURE == 'true'
+        uses: actions/checkout@v7
+
+      - name: Setup Node LTS
+        if: env.HAS_LIVE_API_FIXTURE == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24.22.1"
+      - name: Setup Bun
+        if: env.HAS_LIVE_API_FIXTURE == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        if: env.HAS_LIVE_API_FIXTURE == 'true'
+        run: bun install --frozen-lockfile
 
       - name: API live E2E
+        if: env.HAS_LIVE_API_FIXTURE == 'true'
         run: bun run --cwd apps/api test:live
-
-      - name: Hosted UI browser E2E
-        run: bun run test:e2e:ui
+        env:
+          OPENMEMORY_LIVE_E2E_EMAIL: ${{ secrets.OPENMEMORY_LIVE_E2E_EMAIL }}
+          OPENMEMORY_LIVE_E2E_TENANT_ID: ${{ secrets.OPENMEMORY_LIVE_E2E_TENANT_ID }}
+          OPENMEMORY_LIVE_E2E_SESSION_COOKIE: ${{ secrets.OPENMEMORY_LIVE_E2E_SESSION_COOKIE }}
+          OPENMEMORY_LIVE_E2E_DISPOSABLE_APPROVAL: ${{ secrets.OPENMEMORY_LIVE_E2E_DISPOSABLE_APPROVAL }}
 
       - name: Cleanup live smoke auth rows
-        if: always() && env.HAS_CLOUDFLARE_API_TOKEN == 'true' && env.HAS_CLOUDFLARE_ACCOUNT_ID == 'true'
+        if: always() && env.HAS_LIVE_API_FIXTURE == 'true' && env.HAS_CLOUDFLARE_API_TOKEN == 'true' && env.HAS_CLOUDFLARE_ACCOUNT_ID == 'true'
         run: |
           bun --cwd apps/api wrangler d1 execute openmemory-auth --remote --config wrangler.jsonc --file ../../scripts/cleanup-live-smoke-auth.sql
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  live-ui-fixture:
+    name: Production UI fixture smoke
+    runs-on: ubuntu-latest
+    env:
+      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory-api.abbierman101.workers.dev' }}
+      OPENMEMORY_LIVE_E2E: "true"
+      HAS_LIVE_UI_FIXTURE: ${{ secrets.OPENMEMORY_LIVE_UI_EMAIL != '' && secrets.OPENMEMORY_LIVE_UI_TENANT_ID != '' && secrets.OPENMEMORY_LIVE_UI_SESSION_COOKIE != '' && secrets.OPENMEMORY_LIVE_UI_DISPOSABLE_APPROVAL != '' }}
+    steps:
+      - name: Skip when disposable UI fixture is missing
+        if: env.HAS_LIVE_UI_FIXTURE != 'true'
+        run: |
+          echo "::notice::Skipping Hosted UI fixture E2E: approved disposable fixture secrets (OPENMEMORY_LIVE_UI_*) are not configured."
+
+      - name: Checkout
+        if: env.HAS_LIVE_UI_FIXTURE == 'true'
+        uses: actions/checkout@v7
+
+      - name: Setup Node LTS
+        if: env.HAS_LIVE_UI_FIXTURE == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24.22.1"
+      - name: Setup Bun
+        if: env.HAS_LIVE_UI_FIXTURE == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        if: env.HAS_LIVE_UI_FIXTURE == 'true'
+        run: bun install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        if: env.HAS_LIVE_UI_FIXTURE == 'true'
+        run: bunx playwright install --with-deps chromium
+
+      - name: Hosted UI browser E2E
+        if: env.HAS_LIVE_UI_FIXTURE == 'true'
+        run: bun run test:e2e:ui
+        env:
+          OPENMEMORY_LIVE_UI_EMAIL: ${{ secrets.OPENMEMORY_LIVE_UI_EMAIL }}
+          OPENMEMORY_LIVE_UI_TENANT_ID: ${{ secrets.OPENMEMORY_LIVE_UI_TENANT_ID }}
+          OPENMEMORY_LIVE_UI_SESSION_COOKIE: ${{ secrets.OPENMEMORY_LIVE_UI_SESSION_COOKIE }}
+          OPENMEMORY_LIVE_UI_DISPOSABLE_APPROVAL: ${{ secrets.OPENMEMORY_LIVE_UI_DISPOSABLE_APPROVAL }}
+          OPENMEMORY_LIVE_UI_INVITE_EMAIL: ${{ secrets.OPENMEMORY_LIVE_UI_INVITE_EMAIL }}
+          OPENMEMORY_LIVE_UI_INVITE_APPROVAL: ${{ secrets.OPENMEMORY_LIVE_UI_INVITE_APPROVAL }}

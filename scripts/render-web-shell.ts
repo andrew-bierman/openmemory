@@ -41,7 +41,17 @@ for (const expected of [
   }
 }
 
+const webHeadersPath = join(repoRoot, "apps/web/dist/client/_headers");
+const ASSET_SECURITY_HEADERS = `/*
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Frame-Options: DENY
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+`;
+
 await mkdir(dirname(webShellPath), { recursive: true });
 await writeFile(webShellPath, `${html}\n`);
+await writeFile(webHeadersPath, ASSET_SECURITY_HEADERS);
 
 console.log(`Rendered TanStack web shell to ${webShellPath}`);
