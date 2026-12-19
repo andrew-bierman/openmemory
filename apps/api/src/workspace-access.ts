@@ -204,6 +204,14 @@ export async function createWorkspaceInvitation(
     workspaceId,
     email,
   ];
+  const seatGuard = `((SELECT count(*) FROM workspace_member WHERE workspace_id=? AND accepted_at IS NOT NULL) + (SELECT count(*) FROM workspace_invitation WHERE workspace_id=? AND accepted_at IS NULL AND expires_at > ? AND lower(email) <> ?)) < ?`;
+  const seatArgs = [
+    workspaceId,
+    workspaceId,
+    now,
+    email,
+    limits.maxWorkspaceMembers,
+  ];
   const result = await db.batch([
     db
       .prepare(
@@ -213,7 +221,7 @@ export async function createWorkspaceInvitation(
     db
       .prepare(
         `INSERT INTO workspace_invitation(id,workspace_id,email,role,token_hash,inviter_user_id,inviter_member_id,target_user_id,expires_at,created_at)
- SELECT ?,?,?,?,?,?,?,(SELECT id FROM user WHERE lower(email)=?),?,? WHERE ${guards} RETURNING id`,
+ SELECT ?,?,?,?,?,?,?,(SELECT id FROM user WHERE lower(email)=?),?,? WHERE ${guards} AND ${seatGuard} RETURNING id`,
       )
       .bind(
         invitationId,
@@ -227,10 +235,37 @@ export async function createWorkspaceInvitation(
         expires,
         now,
         ...args,
+        ...seatArgs,
       ),
   ]);
-  if (!result[1].results.length)
+  if (!result[1].results.length) {
+    const refreshedMembers = await db
+      .prepare(
+        "SELECT count(*) AS count FROM workspace_member WHERE workspace_id=? AND accepted_at IS NOT NULL",
+      )
+      .bind(workspaceId)
+      .first<{ count: number }>();
+    const refreshedPending = await db
+      .prepare(
+        "SELECT count(*) AS count FROM workspace_invitation WHERE workspace_id=? AND accepted_at IS NULL AND expires_at > ? AND lower(email) <> ?",
+      )
+      .bind(workspaceId, now, email)
+      .first<{ count: number }>();
+    const currentSeats =
+      Number(refreshedMembers?.count ?? 0) +
+      Number(refreshedPending?.count ?? 0);
+    if (currentSeats >= limits.maxWorkspaceMembers) {
+      throw new PlanQuotaError({
+        status: 429,
+        code: "workspace_member_limit_exceeded",
+        message: `Workspace member limit (${limits.maxWorkspaceMembers}) reached for ${ownerPlan} plan.`,
+        plan: ownerPlan,
+        limit: limits.maxWorkspaceMembers,
+        used: currentSeats,
+      });
+    }
     throw new WorkspaceAccessError(409, "invitation_conflict");
+  }
   return {
     id: invitationId,
     invitationId,

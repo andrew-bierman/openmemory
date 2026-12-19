@@ -102,7 +102,8 @@ export async function sendOtpEmail(
   const timeoutMs = deps.timeoutMs ?? 10_000;
   if (!emailDeliveryReady(env, now)) return { ok: false, status: 503 };
 
-  const gateOpen = env.OPENMEMORY_ALLOW_SIGN_UP !== "false";
+  const normalizedGate = env.OPENMEMORY_ALLOW_SIGN_UP?.trim().toLowerCase();
+  const gateOpen = normalizedGate !== "false" && normalizedGate !== "0";
   const recipients = gateOpen
     ? []
     : (env.OPENMEMORY_AUTH_ALLOWED_EMAILS ?? "")

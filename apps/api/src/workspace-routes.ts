@@ -1,8 +1,18 @@
+import { normalizeTenantId } from "@openmemory/core";
 import { z } from "zod";
 import { getAccount } from "./account";
+import { getGraph } from "./auth";
 import { resolveOpenMemorySession } from "./better-auth";
 import type { Env } from "./env";
-import { PlanQuotaError, planErrorPayload } from "./plans";
+import {
+  enforceDailyQuota,
+  enforceTenantRateLimit,
+  getPlanLimits,
+  PlanQuotaError,
+  planErrorPayload,
+  planRateLimitHeaders,
+  resolveTenantPlan,
+} from "./plans";
 import {
   acceptWorkspaceInvitation,
   assertWorkspaceRequestOrigin,
@@ -42,6 +52,18 @@ export async function handleWorkspaceRequest(
     const session = await resolveOpenMemorySession(env, request);
     if (!session) return respond({ error: "unauthorized" }, 401);
     const actor = session.user.id;
+    const tenantId = normalizeTenantId(actor);
+    const plan = await resolveTenantPlan(env, {
+      userId: actor,
+      email: session.user.email,
+      isLocalHeader: false,
+    });
+    const limits = getPlanLimits(plan);
+    const actorGraph =
+      tenantId && env.MEMORY_GRAPHS ? getGraph(env, tenantId) : undefined;
+    if (actorGraph) {
+      await enforceTenantRateLimit(env, request, actorGraph, plan, limits);
+    }
     const url = new URL(request.url),
       method = request.method;
     const parts = url.pathname
@@ -161,12 +183,19 @@ export async function handleWorkspaceRequest(
         .extend({ q: z.string().min(1).max(500) })
         .strict()
         .parse(await request.json());
+      if (actorGraph) {
+        await enforceDailyQuota(actorGraph, plan, limits, "recalls", 1);
+      }
       return respond(await listSharedMemories(env, actor, workspaceId, body));
     }
     return respond({ error: "not_found" }, 404);
   } catch (error) {
     if (error instanceof PlanQuotaError)
-      return respond(planErrorPayload(env, error), error.status);
+      return respond(
+        planErrorPayload(env, error),
+        error.status,
+        planRateLimitHeaders(error),
+      );
     if (error instanceof WorkspaceAccessError)
       return respond({ error: error.error }, error.status);
     if (
@@ -189,12 +218,17 @@ export async function handleWorkspaceRequest(
     return respond({ error: "workspace_unavailable" }, 503);
   }
 }
-function respond(value: unknown, status = 200) {
+function respond(
+  value: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+) {
   return new Response(JSON.stringify(value), {
     status,
     headers: {
       "content-type": "application/json",
       "cache-control": "private, no-store",
+      ...extraHeaders,
     },
   });
 }

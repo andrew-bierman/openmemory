@@ -84,73 +84,84 @@ export async function createOAuthClient(env: Env, request: Request) {
   }
 
   const now = new Date();
-  const db = drizzle(env.AUTH_DB);
+  const nowEpoch = Math.floor(now.getTime() / 1000);
   const plan = await resolveTenantPlan(env, {
     userId: session.user.id,
     email: session.user.email,
   });
   const limits = getPlanLimits(plan);
-  const existingClients = await db
-    .select({ clientId: oauthClient.clientId })
-    .from(oauthClient)
-    .where(
-      and(
-        eq(oauthClient.userId, session.user.id),
-        eq(oauthClient.disabled, false),
-      ),
-    );
-  if (existingClients.length >= limits.maxOAuthClients) {
+  const clientId = `${CLIENT_ID_PREFIX}_${crypto.randomUUID()}`;
+  const redirectUrisJson = JSON.stringify(parsed.redirectUris);
+  const grantTypesJson = JSON.stringify([
+    "authorization_code",
+    "refresh_token",
+  ]);
+  const responseTypesJson = JSON.stringify(["code"]);
+  const scopesText = parsed.scopes.join(" ");
+  const metadataJson = JSON.stringify({
+    source: "openmemory-dashboard",
+    kind: "mcp",
+  });
+  const inserted = await env.AUTH_DB.prepare(
+    `INSERT INTO oauth_client (
+       id, client_id, client_secret, name, redirect_uris,
+       token_endpoint_auth_method, grant_types, response_types, scopes,
+       public, disabled, skip_consent, require_pkce, reference_id,
+       metadata, user_id, created_at, updated_at
+     )
+     SELECT ?, ?, NULL, ?, ?, 'none', ?, ?, ?, 1, 0, 0, 1, NULL, ?, ?, ?, ?
+     WHERE (
+       SELECT count(*) FROM oauth_client
+       WHERE user_id = ? AND coalesce(disabled, 0) = 0
+     ) < ?
+     RETURNING client_id`,
+  )
+    .bind(
+      crypto.randomUUID(),
+      clientId,
+      parsed.name,
+      redirectUrisJson,
+      grantTypesJson,
+      responseTypesJson,
+      scopesText,
+      metadataJson,
+      session.user.id,
+      nowEpoch,
+      nowEpoch,
+      session.user.id,
+      limits.maxOAuthClients,
+    )
+    .first<{ client_id: string }>();
+
+  if (!inserted) {
     const quotaError = new PlanQuotaError({
       status: 429,
       code: "oauth_client_limit_exceeded",
       message: `OAuth client limit (${limits.maxOAuthClients}) reached for ${plan} plan.`,
       plan,
       limit: limits.maxOAuthClients,
-      used: existingClients.length,
+      used: limits.maxOAuthClients,
     });
     return { status: 429 as const, body: planErrorPayload(env, quotaError) };
   }
-  const [created] = await db
-    .insert(oauthClient)
-    .values({
-      id: crypto.randomUUID(),
-      clientId: `${CLIENT_ID_PREFIX}_${crypto.randomUUID()}`,
-      clientSecret: null,
+
+  return {
+    status: 201,
+    body: serializeOAuthClient({
+      clientId: inserted.client_id,
       name: parsed.name,
-      redirectUris: JSON.stringify(parsed.redirectUris),
+      redirectUris: redirectUrisJson,
       tokenEndpointAuthMethod: "none",
-      grantTypes: JSON.stringify(["authorization_code", "refresh_token"]),
-      responseTypes: JSON.stringify(["code"]),
-      scopes: parsed.scopes.join(" "),
+      grantTypes: grantTypesJson,
+      responseTypes: responseTypesJson,
+      scopes: scopesText,
       public: true,
       disabled: false,
-      skipConsent: false,
       requirePKCE: true,
-      referenceId: null,
-      metadata: JSON.stringify({
-        source: "openmemory-dashboard",
-        kind: "mcp",
-      }),
-      userId: session.user.id,
       createdAt: now,
       updatedAt: now,
-    })
-    .returning({
-      clientId: oauthClient.clientId,
-      name: oauthClient.name,
-      redirectUris: oauthClient.redirectUris,
-      tokenEndpointAuthMethod: oauthClient.tokenEndpointAuthMethod,
-      grantTypes: oauthClient.grantTypes,
-      responseTypes: oauthClient.responseTypes,
-      scopes: oauthClient.scopes,
-      public: oauthClient.public,
-      disabled: oauthClient.disabled,
-      requirePKCE: oauthClient.requirePKCE,
-      createdAt: oauthClient.createdAt,
-      updatedAt: oauthClient.updatedAt,
-    });
-
-  return { status: 201, body: serializeOAuthClient(created) };
+    }),
+  };
 }
 
 export async function disableOAuthClient(

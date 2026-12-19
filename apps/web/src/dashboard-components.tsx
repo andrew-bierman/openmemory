@@ -118,6 +118,7 @@ export function MemoryDataTable({
       {
         accessorKey: "updatedAt",
         header: "Updated",
+        sortDescFirst: true,
         cell: ({ row }) => (
           <time dateTime={row.original.updatedAt}>
             {formatShortDate(row.original.updatedAt)}

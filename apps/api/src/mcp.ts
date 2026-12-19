@@ -28,7 +28,9 @@ import {
   getPlanLimits,
   PlanQuotaError,
   planErrorPayload,
+  planRateLimitHeaders,
   resolveTenantPlan,
+  throwWriteQuotaFailure,
 } from "./plans";
 import { buildRecallContext } from "./recall";
 import { listWorkspaces } from "./workspace-access";
@@ -126,6 +128,7 @@ async function handleMcpRequest(
     | "consumeDailyQuota"
     | "consumeWriteQuota"
     | "createMemory"
+    | "createMemoryWithQuota"
     | "forgetMemory"
     | "getProfile"
     | "listMemories"
@@ -141,7 +144,11 @@ async function handleMcpRequest(
       await enforceTenantRateLimit(env, request, graph, plan, limits);
     } catch (error) {
       if (error instanceof PlanQuotaError) {
-        return json(planErrorPayload(env, error), error.status);
+        return json(
+          planErrorPayload(env, error),
+          error.status,
+          planRateLimitHeaders(error),
+        );
       }
       throw error;
     }
@@ -231,8 +238,27 @@ async function handleMcpRequest(
       metadata: z.record(z.unknown()).optional(),
     },
     async ({ content, tags = [], type = "fact", metadata = {} }) => {
+      const parsed = CreateMemorySchema.parse({
+        content,
+        source: "mcp",
+        tags,
+        metadata,
+        type,
+      });
       try {
-        assertMemoryContentLength(plan, limits, content);
+        assertMemoryContentLength(plan, limits, parsed.content);
+        if (typeof graph.createMemoryWithQuota === "function") {
+          const created = await graph.createMemoryWithQuota(parsed, undefined, {
+            maxMemories: limits.maxMemories,
+            dailyWrites: limits.dailyWrites,
+          });
+          if (!created.ok) {
+            throwWriteQuotaFailure(plan, created.quota);
+          }
+          return textTool(
+            `Stored ${created.memory.id}: ${created.memory.content}`,
+          );
+        }
         if (typeof graph.consumeWriteQuota === "function") {
           await enforceWriteQuota(graph, plan, limits, {
             memoryDelta: 1,
@@ -248,15 +274,7 @@ async function handleMcpRequest(
         }
         throw error;
       }
-      const memory = await graph.createMemory(
-        CreateMemorySchema.parse({
-          content,
-          source: "mcp",
-          tags,
-          metadata,
-          type,
-        }),
-      );
+      const memory = await graph.createMemory(parsed);
 
       return textTool(`Stored ${memory.id}: ${memory.content}`);
     },
@@ -662,10 +680,14 @@ function normalizePromptLimit(value: string | undefined) {
     : 8;
 }
 
-function json(data: unknown, status: number) {
+function json(
+  data: unknown,
+  status: number,
+  extraHeaders: Record<string, string> = {},
+) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...extraHeaders },
   });
 }
 

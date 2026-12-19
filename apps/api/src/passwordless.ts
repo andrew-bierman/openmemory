@@ -10,6 +10,7 @@ import { emailOTP } from "better-auth/plugins";
 import { z } from "zod";
 import { emailDeliveryReady, sendOtpEmail } from "./email-delivery";
 import type { Env } from "./env";
+import { nextUtcMidnightIso, utcDayKey } from "./plans";
 
 export function isAllowedAuthEmail(env: Env, email: string) {
   const allowed = (env.OPENMEMORY_AUTH_ALLOWED_EMAILS ?? "")
@@ -31,7 +32,13 @@ export async function isAllowedAuthUser(env: Env, userId: string) {
 }
 
 export function signUpAllowed(env: Env) {
-  return env.OPENMEMORY_ALLOW_SIGN_UP !== "false";
+  const normalized = env.OPENMEMORY_ALLOW_SIGN_UP?.trim().toLowerCase();
+  return normalized !== "false" && normalized !== "0";
+}
+
+function parseDailyOtpCap(env: Env) {
+  const parsed = Number.parseInt(env.OPENMEMORY_DAILY_OTP_EMAIL_CAP ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 200;
 }
 
 export function passwordlessReady(env: Env) {
@@ -89,10 +96,19 @@ async function throttle(
     .prepare("DELETE FROM passwordless_otp WHERE expires_at <= ?")
     .bind(now)
     .run();
-  for (const [kind, value, maximum] of [
-    ["ip", ip, action === "send" ? 10 : 30],
-    ["email", email, action === "send" ? 3 : 5],
-  ] as const) {
+  const buckets: Array<readonly [string, string, number, number]> = [
+    ["ip", ip, action === "send" ? 10 : 30, now + window],
+    ["email", email, action === "send" ? 3 : 5, now + window],
+  ];
+  if (action === "send" && signUpAllowed(env)) {
+    buckets.push([
+      "global_daily",
+      utcDayKey(now),
+      parseDailyOtpCap(env),
+      Date.parse(nextUtcMidnightIso(now)),
+    ]);
+  }
+  for (const [kind, value, maximum, expiresAt] of buckets) {
     const key = await digest(env, `throttle:${action}:${kind}:${value}`);
     const row = await db
       .prepare(
@@ -101,7 +117,7 @@ async function throttle(
       expires_at = CASE WHEN expires_at <= ? THEN excluded.expires_at ELSE expires_at END
       RETURNING count`,
       )
-      .bind(key, now + window, now, now)
+      .bind(key, expiresAt, now, now)
       .first<{ count: number }>();
     if (!row || row.count > maximum)
       throw new APIError("TOO_MANY_REQUESTS", {

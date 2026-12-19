@@ -507,6 +507,19 @@ async function readAccount(
   const activeMembers = members.filter(
     (member) => member.acceptedAt !== null || member.status === "active",
   ).length;
+  let pendingInvitations = 0;
+  if (env.AUTH_DB) {
+    try {
+      const pendingRow = await env.AUTH_DB.prepare(
+        "SELECT count(*) AS count FROM workspace_invitation WHERE workspace_id=? AND accepted_at IS NULL AND expires_at > ?",
+      )
+        .bind(context.workspace.id, Math.floor(Date.now() / 1000))
+        .first<{ count: number }>();
+      pendingInvitations = Number(pendingRow?.count ?? 0);
+    } catch {
+      pendingInvitations = 0;
+    }
+  }
 
   return {
     user: {
@@ -528,7 +541,7 @@ async function readAccount(
     usage: {
       ...graphUsage,
       oauthClients: activeClients.length,
-      workspaceMembers: activeMembers,
+      workspaceMembers: activeMembers + pendingInvitations,
     },
     ...(requestUrl ? { limitRequestUrl: requestUrl } : {}),
     members: members

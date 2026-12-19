@@ -2262,13 +2262,15 @@ test("shared pagination crosses stale directory pages and account cleanup revoke
       { token: invitation.token },
     ),
   );
-  await expectOk(
-    await worker.fetch("/api/__test/pro-email", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email: sharer.email, enabled: true }),
-    }),
-  );
+  for (const email of [sharer.email, reader.email]) {
+    await expectOk(
+      await worker.fetch("/api/__test/pro-email", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email, enabled: true }),
+      }),
+    );
+  }
   type Item = { shareId: string; memoryId: string; content: string };
   type Page = { items: Item[]; nextCursor?: string };
   const expected = new Set<string>();
