@@ -190,4 +190,32 @@ describe("scheduled health monitor", () => {
     });
     expect(result.checks.every((check) => !check.ok)).toBe(true);
   });
+
+  test("defaults monitor base URL to the custom production domain", async () => {
+    const requestedUrls: string[] = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.endsWith("/health")) {
+        return Response.json({ ok: true, service: "openmemory-api" });
+      }
+      return Response.json({
+        resource: "https://openmemory.biermancollective.com/mcp",
+        authorization_servers: [
+          "https://openmemory.biermancollective.com/.well-known/oauth-authorization-server/api/auth",
+        ],
+      });
+    });
+
+    const result = await runScheduledHealthMonitor({} as Env, {
+      fetch: fetcher as typeof fetch,
+    });
+
+    expect(result.status).toBe("healthy");
+    expect(result.baseUrl).toBe("https://openmemory.biermancollective.com");
+    expect(requestedUrls).toEqual([
+      "https://openmemory.biermancollective.com/health",
+      "https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mcp",
+    ]);
+  });
 });
