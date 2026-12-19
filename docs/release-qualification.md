@@ -234,6 +234,15 @@ bun run rag:production-review:check
 Use the manual `RAG Production Review` workflow in strict mode for the durable
 GitHub Actions record.
 
+## Cutting a GitHub Release
+
+Use the `Release` workflow (`.github/workflows/release.yml`) to validate, tag, and publish a GitHub Release cleanly:
+
+- **Manual dispatch from `main`:** trigger `Release` with a semantic version tag (for example `v0.2.0` for a stable release that updates `/releases/latest`, or `v0.2.0-alpha.1` for a prerelease). With `prerelease: auto`, tags containing `-` are published as prereleases and clean `vMAJOR.MINOR.PATCH` tags update `/releases/latest`.
+- **Tag push:** pushing a `v*` tag runs `bun run release:validate`, runs the 1,000-memory scale gate, attaches `.tmp/benchmark-reports/*.jsonl`, and publishes the GitHub Release with generated notes and qualification metadata.
+
+Before cutting a release, keep `server.json` version metadata aligned with the release and verify it with `bun run mcp:server-manifest:check`.
+
 ## Release Evidence
 
 For each release, record:

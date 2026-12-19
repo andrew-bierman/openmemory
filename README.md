@@ -65,7 +65,7 @@ Architecture, the full API, auth, testing, and the roadmap live in [docs/](docs/
 - [MCP setup](docs/mcp.md)
 - [Deployment](docs/deployment.md)
 - [Operations](docs/operations.md)
-- [Roadmap](docs/roadmap.md)
+- [Roadmap](ROADMAP.md) ([detailed engineering roadmap](docs/roadmap.md))
 
 ## License
 

@@ -19,8 +19,12 @@
 - `bun run verify` passes across Bun fmt, Bun check, canary Bun lint, Turbo,
   Vitest, and Wrangler-backed API integration tests.
 - `bun run --cwd apps/web build` produces a production TanStack Start build.
-- CI, manual deploy, manual live-smoke, and manual release-qualification
-  workflows are defined in `.github/workflows`.
+- CI, manual deploy, manual live-smoke, manual release-qualification, and
+  automated release-tagging workflows are defined in `.github/workflows`.
+- Official MCP Registry metadata lives in root `server.json` pointing to
+  `https://openmemory.biermancollective.com/mcp` and is checked by
+  `bun run mcp:server-manifest:check`.
+- High-level milestones are summarized in root `ROADMAP.md`.
 - CI runs local type/build checks, Wrangler-backed integration tests, and local browser E2E against the TanStack dashboard.
 - Cloudflare production resources are provisioned in the personal account:
   - D1 `openmemory-auth` bound as `AUTH_DB`

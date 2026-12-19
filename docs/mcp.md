@@ -166,3 +166,13 @@ validated with:
 ```sh
 bun run mcp:profiles:check
 ```
+
+## MCP Registry Metadata
+
+Official MCP Registry metadata lives in [`server.json`](../server.json) and
+points to `https://openmemory.biermancollective.com/mcp`. Validate it locally
+with:
+
+```sh
+bun run mcp:server-manifest:check
+```

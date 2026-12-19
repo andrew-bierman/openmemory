@@ -1,0 +1,235 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Semantic version tag to cut (e.g. v0.2.0 or v0.2.0-alpha.1)
+        required: true
+        type: string
+      prerelease:
+        description: Release channel (auto marks tags with '-' as prerelease; stable tags update /releases/latest)
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - "false"
+          - "true"
+      draft:
+        description: Publish as a draft GitHub Release
+        required: false
+        default: false
+        type: boolean
+      scale_graph_size:
+        description: Optional graph size for the high-volume local scale gate. Use 0 to skip.
+        required: false
+        default: "1000"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}-${{ github.event.inputs.tag || '' }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Validate and publish release
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    steps:
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+          INPUT_DRAFT: ${{ github.event.inputs.draft }}
+          INPUT_SCALE_GRAPH_SIZE: ${{ github.event.inputs.scale_graph_size }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$REF_NAME"
+            prerelease_mode="auto"
+            is_draft="false"
+            scale_graph_size="1000"
+          else
+            tag="$INPUT_TAG"
+            prerelease_mode="${INPUT_PRERELEASE:-auto}"
+            is_draft="${INPUT_DRAFT:-false}"
+            scale_graph_size="${INPUT_SCALE_GRAPH_SIZE:-1000}"
+          fi
+
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag '$tag' must match vMAJOR.MINOR.PATCH[-PRERELEASE] (for example v0.2.0 or v0.2.0-alpha.1)."
+            exit 1
+          fi
+
+          if ! [[ "$scale_graph_size" =~ ^[0-9]+$ ]]; then
+            echo "::error::scale_graph_size '$scale_graph_size' must be a non-negative integer."
+            exit 1
+          fi
+
+          if [ "$prerelease_mode" = "true" ]; then
+            is_prerelease="true"
+          elif [ "$prerelease_mode" = "false" ]; then
+            is_prerelease="false"
+          elif [[ "$tag" == *-* ]]; then
+            is_prerelease="true"
+          else
+            is_prerelease="false"
+          fi
+
+          if [ "$is_prerelease" = "false" ] && [ "$is_draft" = "false" ]; then
+            make_latest="true"
+          else
+            make_latest="false"
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "prerelease=$is_prerelease"
+            echo "draft=$is_draft"
+            echo "make_latest=$make_latest"
+            echo "scale_graph_size=$scale_graph_size"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Ensure tag does not already exist
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
+            echo "::error::Tag '$RELEASE_TAG' already exists. Choose a new semantic version tag."
+            exit 1
+          fi
+
+      - name: Setup Node LTS
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24.22.1"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Cache Bun downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
+
+      - name: Install Playwright Chromium
+        run: bunx playwright install --with-deps chromium
+
+      - name: Run release validation
+        run: bun run release:validate
+
+      - name: Run high-volume local scale gate
+        if: ${{ steps.meta.outputs.scale_graph_size != '0' }}
+        run: bun run test:scale:local
+        env:
+          OPENMEMORY_SCALE_GRAPH_SIZE: ${{ steps.meta.outputs.scale_graph_size }}
+
+      - name: Upload benchmark reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-benchmark-reports
+          path: .tmp/benchmark-reports/*.jsonl
+          if-no-files-found: ignore
+
+      - name: Create and push release tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$RELEASE_TAG" -m "Release $RELEASE_TAG"
+          git push origin "refs/tags/$RELEASE_TAG"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          IS_DRAFT: ${{ steps.meta.outputs.draft }}
+          MAKE_LATEST: ${{ steps.meta.outputs.make_latest }}
+          SCALE_GRAPH_SIZE: ${{ steps.meta.outputs.scale_graph_size }}
+          COMMIT_SHA: ${{ github.sha }}
+          WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          notes="$(printf '%s\n' \
+            "## Release Qualification" \
+            "" \
+            "- Commit: \`${COMMIT_SHA}\`" \
+            "- Local release gate: \`bun run release:validate\` passed" \
+            "- High-volume local scale gate: \`OPENMEMORY_SCALE_GRAPH_SIZE=${SCALE_GRAPH_SIZE}\`" \
+            "- Workflow run: ${WORKFLOW_RUN_URL}" \
+            "- MCP endpoint: \`https://openmemory.biermancollective.com/mcp\` (metadata in \`server.json\`)" \
+            "" \
+            "---")"
+
+          args=(
+            "$RELEASE_TAG"
+            --title "OpenMemory ${RELEASE_TAG}"
+            --notes "$notes"
+            --generate-notes
+          )
+
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+
+          if [ "$IS_DRAFT" = "true" ]; then
+            args+=(--draft)
+          elif [ "$MAKE_LATEST" = "true" ]; then
+            args+=(--latest)
+          else
+            args+=(--latest=false)
+          fi
+
+          assets=()
+          shopt -s nullglob
+          for report in .tmp/benchmark-reports/*.jsonl; do
+            assets+=("$report")
+          done
+          shopt -u nullglob
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::GitHub Release '$RELEASE_TAG' already exists."
+            exit 1
+          fi
+
+          gh release create "${args[@]}" "${assets[@]}"
