@@ -41,6 +41,7 @@ import {
   isAuthRoute,
   resolveOpenMemorySession,
 } from "./better-auth";
+import { checkDeepReadiness } from "./deep-readiness";
 import type { Env } from "./env";
 import { deleteTenantExports, tenantExportPrefix } from "./export-storage";
 import {
@@ -401,6 +402,10 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     service: "openmemory-api",
     features: ["graph-memory", "profile", "context", "mcp-json-rpc"],
   }))
+  .get("/health/ready", async ({ status }) => {
+    const ready = await checkDeepReadiness(env);
+    return status(ready.status, ready.body);
+  })
   .get("/v1/account", async ({ request, status }) => {
     const result = await getAccount(env, request);
     return status(result.status, result.body);
