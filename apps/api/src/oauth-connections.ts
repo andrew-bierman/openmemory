@@ -10,6 +10,12 @@ import {
 } from "./db/schema";
 import type { Env } from "./env";
 import { readOAuthClientRequest } from "./oauth-client-request";
+import {
+  getPlanLimits,
+  PlanQuotaError,
+  planErrorPayload,
+  resolveTenantPlan,
+} from "./plans";
 
 const DEFAULT_MCP_SCOPES = ["openid", "profile", "memory:read", "memory:write"];
 const ALLOWED_MCP_SCOPES = [...DEFAULT_MCP_SCOPES, "memory:shared:read"];
@@ -79,6 +85,31 @@ export async function createOAuthClient(env: Env, request: Request) {
 
   const now = new Date();
   const db = drizzle(env.AUTH_DB);
+  const plan = await resolveTenantPlan(env, {
+    userId: session.user.id,
+    email: session.user.email,
+  });
+  const limits = getPlanLimits(plan);
+  const existingClients = await db
+    .select({ clientId: oauthClient.clientId })
+    .from(oauthClient)
+    .where(
+      and(
+        eq(oauthClient.userId, session.user.id),
+        eq(oauthClient.disabled, false),
+      ),
+    );
+  if (existingClients.length >= limits.maxOAuthClients) {
+    const quotaError = new PlanQuotaError({
+      status: 429,
+      code: "oauth_client_limit_exceeded",
+      message: `OAuth client limit (${limits.maxOAuthClients}) reached for ${plan} plan.`,
+      plan,
+      limit: limits.maxOAuthClients,
+      used: existingClients.length,
+    });
+    return { status: 429 as const, body: planErrorPayload(env, quotaError) };
+  }
   const [created] = await db
     .insert(oauthClient)
     .values({

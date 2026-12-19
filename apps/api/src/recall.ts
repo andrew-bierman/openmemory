@@ -27,7 +27,8 @@ type RerankMetadata = {
   reason?: string;
 };
 
-type RerankFailureReason = "timeout" | "provider_error" | "invalid_output";
+type RerankFailureReason =
+  "timeout" | "provider_error" | "invalid_output" | "plan_requires_pro";
 
 class RerankFailure extends Error {
   constructor(readonly reason: RerankFailureReason) {
@@ -46,6 +47,7 @@ export async function searchMemories(
   tenantId: string,
   graph: RecallGraph,
   input: Partial<SearchInput> & { q: string },
+  options: { allowAiRerank?: boolean } = {},
 ) {
   const data = SearchSchema.parse({
     limit: 10,
@@ -55,7 +57,7 @@ export async function searchMemories(
   const semanticIds = await semanticSearch(env, tenantId, data.q, data.limit);
   const results = await graph.search({ ...data, semanticIds });
 
-  return rerankSearchResults(env, data.q, results);
+  return rerankSearchResults(env, data.q, results, options);
 }
 
 export async function buildRecallContext(
@@ -63,14 +65,21 @@ export async function buildRecallContext(
   tenantId: string,
   graph: RecallGraph,
   input: ContextInput,
+  options: { allowAiRerank?: boolean } = {},
 ): Promise<RecallContext> {
   const data = ContextSchema.parse(input);
-  const memories = await searchMemories(env, tenantId, graph, {
-    q: data.q,
-    limit: data.limit,
-    tags: [],
-    includeHistorical: data.includeHistorical,
-  });
+  const memories = await searchMemories(
+    env,
+    tenantId,
+    graph,
+    {
+      q: data.q,
+      limit: data.limit,
+      tags: [],
+      includeHistorical: data.includeHistorical,
+    },
+    options,
+  );
   const profile = data.includeProfile ? await graph.getProfile() : undefined;
 
   return {
@@ -86,9 +95,20 @@ export async function rerankSearchResults(
   env: Env,
   query: string,
   results: SearchResult[],
+  options: { allowAiRerank?: boolean } = {},
 ) {
   if (!env.AI || !env.OPENMEMORY_RERANK_MODEL || results.length < 2) {
     return results.map((result) => annotateRerank(result, "skipped"));
+  }
+  if (options.allowAiRerank === false) {
+    return results.map((result) =>
+      annotateRerank(
+        result,
+        "skipped",
+        env.OPENMEMORY_RERANK_MODEL,
+        "plan_requires_pro",
+      ),
+    );
   }
 
   const candidates = results.slice(0, 12);

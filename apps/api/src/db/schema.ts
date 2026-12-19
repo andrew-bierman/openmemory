@@ -144,6 +144,7 @@ export const workspace = sqliteTable("workspace", {
     .notNull()
     .references(() => authUser.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
+  plan: text("plan").notNull().default("free"),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
   updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
 });

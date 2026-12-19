@@ -68,6 +68,19 @@ import {
   logRequest,
   type RateLimitResult,
 } from "./operational-controls";
+import {
+  assertAsyncIngestionAllowed,
+  assertMemoryContentLength,
+  assertSourceContentLength,
+  enforceDailyQuota,
+  enforceTenantRateLimit,
+  enforceWriteQuota,
+  formatLimitMessage,
+  getPlanLimits,
+  PlanQuotaError,
+  planErrorPayload,
+  resolveTenantPlan,
+} from "./plans";
 import { getReadinessSnapshot } from "./readiness";
 import { buildRecallContext, searchMemories } from "./recall";
 import {
@@ -76,6 +89,8 @@ import {
   indexMemory,
 } from "./semantic-index";
 import {
+  chunkConversationMessages,
+  chunkSourceContent,
   getGraphForTenant,
   type IngestionQueueMessage,
   indexMemoryWithGeneration,
@@ -293,15 +308,24 @@ async function withTenant(request: Request, headers: HeaderSource) {
       tenant: auth,
       graph: undefined,
       sessionTenant: undefined,
+      plan: "free" as const,
+      limits: getPlanLimits("free"),
     };
   }
 
   const sessionTenant = await resolveSessionTenant(env, request);
   if (sessionTenant) {
+    const plan = await resolveTenantPlan(env, {
+      userId: sessionTenant.userId,
+      email: sessionTenant.email,
+      isLocalHeader: false,
+    });
     return {
       tenant: sessionTenant,
       graph: getGraph(env, sessionTenant.tenantId),
       sessionTenant,
+      plan,
+      limits: getPlanLimits(plan),
     };
   }
 
@@ -313,13 +337,18 @@ async function withTenant(request: Request, headers: HeaderSource) {
       tenant,
       graph: undefined,
       sessionTenant: undefined,
+      plan: "free" as const,
+      limits: getPlanLimits("free"),
     };
   }
 
+  const plan = await resolveTenantPlan(env, { isLocalHeader: true });
   return {
     tenant,
     graph: getGraph(env, tenant.tenantId),
     sessionTenant: undefined,
+    plan,
+    limits: getPlanLimits(plan),
   };
 }
 
@@ -360,6 +389,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     if (error instanceof AuthGateError) {
       return status(error.statusCode, error.payload);
     }
+    if (error instanceof PlanQuotaError) {
+      return status(error.status, planErrorPayload(env, error));
+    }
   })
   .onTransform(async ({ headers, request }) => {
     const pathname = new URL(request.url).pathname;
@@ -375,13 +407,14 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
       return;
     }
-    const { tenant, graph } = await withTenant(
+    const { tenant, graph, plan, limits } = await withTenant(
       request,
       headers as Record<string, string | undefined>,
     );
     if (!graph) {
       throw new AuthGateError(errorStatus(tenantError(tenant)), tenant);
     }
+    await enforceTenantRateLimit(env, request, graph, plan, limits);
   })
   .get(
     "/login",
@@ -540,10 +573,19 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .post(
     "/v1/memories",
     async ({ body, headers, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+      const { tenant, graph, plan, limits } = await withTenant(
+        request,
+        headers,
+      );
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
+
+      assertMemoryContentLength(plan, limits, body.content);
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: 1,
+        writeCost: 1,
+      });
 
       const generation = await graph.getIngestionGeneration();
       const memory = await graph.createMemory(
@@ -573,10 +615,19 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .post(
     "/v1/ingest",
     async ({ body, headers, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+      const { tenant, graph, plan, limits } = await withTenant(
+        request,
+        headers,
+      );
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
+
+      assertMemoryContentLength(plan, limits, body.content);
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: 1,
+        writeCost: 1,
+      });
 
       const generation = await graph.getIngestionGeneration();
       const memory = await graph.createMemory(
@@ -606,7 +657,10 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .post(
     "/v1/sources",
     async ({ body, headers, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+      const { tenant, graph, plan, limits } = await withTenant(
+        request,
+        headers,
+      );
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
@@ -616,6 +670,15 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         tags: [],
         metadata: {},
         ...body,
+      });
+      assertSourceContentLength(plan, limits, input.content.length);
+      const chunks = chunkSourceContent(input.content, {
+        chunkSize: input.chunkSize,
+        overlap: input.overlap,
+      });
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: chunks.length,
+        writeCost: Math.max(1, chunks.length),
       });
       const sourceId = createSourceId();
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
@@ -636,10 +699,14 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .post(
     "/v1/sources/async",
     async ({ body, headers, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+      const { tenant, graph, plan, limits } = await withTenant(
+        request,
+        headers,
+      );
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
+      assertAsyncIngestionAllowed(plan, limits);
       if (!env.SOURCE_INGESTION_QUEUE) {
         return status(503, {
           error: "source_ingestion_queue_unavailable" as const,
@@ -651,6 +718,15 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         tags: [],
         metadata: {},
         ...body,
+      });
+      assertSourceContentLength(plan, limits, input.content.length);
+      const chunks = chunkSourceContent(input.content, {
+        chunkSize: input.chunkSize,
+        overlap: input.overlap,
+      });
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: chunks.length,
+        writeCost: Math.max(1, chunks.length),
       });
       const sourceId = createSourceId();
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
@@ -681,7 +757,10 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .post(
     "/v1/conversations",
     async ({ body, headers, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+      const { tenant, graph, plan, limits } = await withTenant(
+        request,
+        headers,
+      );
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
@@ -691,6 +770,19 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         tags: [],
         metadata: {},
         ...body,
+      });
+      const totalChars = input.messages.reduce(
+        (sum, message) => sum + message.content.length,
+        0,
+      );
+      assertSourceContentLength(plan, limits, totalChars);
+      const chunks = chunkConversationMessages(input.messages, {
+        chunkSize: input.chunkSize,
+        overlap: input.overlap,
+      });
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: chunks.length,
+        writeCost: Math.max(1, chunks.length),
       });
       const sourceId = createSourceId();
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
@@ -711,10 +803,14 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .post(
     "/v1/conversations/async",
     async ({ body, headers, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+      const { tenant, graph, plan, limits } = await withTenant(
+        request,
+        headers,
+      );
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
+      assertAsyncIngestionAllowed(plan, limits);
       if (!env.SOURCE_INGESTION_QUEUE) {
         return status(503, {
           error: "source_ingestion_queue_unavailable" as const,
@@ -726,6 +822,19 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         tags: [],
         metadata: {},
         ...body,
+      });
+      const totalChars = input.messages.reduce(
+        (sum, message) => sum + message.content.length,
+        0,
+      );
+      assertSourceContentLength(plan, limits, totalChars);
+      const chunks = chunkConversationMessages(input.messages, {
+        chunkSize: input.chunkSize,
+        overlap: input.overlap,
+      });
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: chunks.length,
+        writeCost: Math.max(1, chunks.length),
       });
       const sourceId = createSourceId();
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
@@ -800,10 +909,19 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .patch(
     "/v1/memories/:id",
     async ({ body, headers, params, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+      const { tenant, graph, plan, limits } = await withTenant(
+        request,
+        headers,
+      );
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
+
+      assertMemoryContentLength(plan, limits, body.content);
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: 0,
+        writeCost: 1,
+      });
 
       const generation = await graph.getIngestionGeneration();
       const memory = await graph.updateMemory(
@@ -849,16 +967,22 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .post(
     "/v1/search",
     async ({ body, headers, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+      const { tenant, graph, plan, limits } = await withTenant(
+        request,
+        headers,
+      );
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
+
+      await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
       return searchMemories(
         env,
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         body,
+        { allowAiRerank: limits.allowAiRerank },
       );
     },
     { body: searchBody },
@@ -866,16 +990,22 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .post(
     "/v1/context",
     async ({ body, headers, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+      const { tenant, graph, plan, limits } = await withTenant(
+        request,
+        headers,
+      );
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
+
+      await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
       return buildRecallContext(
         env,
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         ContextSchema.parse(body),
+        { allowAiRerank: limits.allowAiRerank },
       );
     },
     { body: contextBody },
@@ -934,10 +1064,12 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     },
   )
   .post("/v1/exports", async ({ headers, request, status }) => {
-    const { tenant, graph } = await withTenant(request, headers);
+    const { tenant, graph, plan, limits } = await withTenant(request, headers);
     if (!graph) {
       return status(errorStatus(tenantError(tenant)), tenant);
     }
+
+    await enforceDailyQuota(graph, plan, limits, "exports", 1);
 
     const tenantId = "tenantId" in tenant ? tenant.tenantId : "unknown";
     const graphExport = await graph.exportGraph();
@@ -1011,7 +1143,10 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .post(
     "/v1/imports",
     async ({ body, headers, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+      const { tenant, graph, plan, limits } = await withTenant(
+        request,
+        headers,
+      );
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
@@ -1032,6 +1167,27 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           message: "The import payload must be an OpenMemory graph export.",
         });
       }
+
+      for (const memory of graphExport.data.memories) {
+        assertMemoryContentLength(plan, limits, memory.content);
+      }
+      const incomingActive = graphExport.data.memories.filter(
+        (memory) => memory.status === "active" && memory.isLatest,
+      ).length;
+      if (body.mode === "replace" && incomingActive > limits.maxMemories) {
+        throw new PlanQuotaError({
+          status: 429,
+          code: "memory_limit_exceeded",
+          message: `Active memory limit (${limits.maxMemories}) reached for ${plan} plan.`,
+          plan,
+          limit: limits.maxMemories,
+          used: incomingActive,
+        });
+      }
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: body.mode === "merge" ? incomingActive : 0,
+        writeCost: Math.max(1, incomingActive),
+      });
 
       try {
         if (body.mode === "merge") {
@@ -1429,10 +1585,17 @@ async function handleWorkerFetch(
     if (request.method === "OPTIONS") {
       response = new Response(null, { status: 204 });
     } else if (rateLimit.limited) {
+      const formatted = formatLimitMessage(
+        requestEnv,
+        "Too many requests. Try again after the retry window.",
+      );
       response = jsonResponse(
         {
           error: "rate_limited",
-          message: "Too many requests. Try again after the retry window.",
+          message: formatted.message,
+          ...(formatted.limitRequestUrl
+            ? { limitRequestUrl: formatted.limitRequestUrl }
+            : {}),
           requestId,
           retryAfterSeconds: rateLimit.retryAfterSeconds,
         },
@@ -1635,7 +1798,7 @@ const LOGIN_HTML = `<!doctype html>
   <main>
     <div class="panel auth-card stack">
       <h2>Sign in</h2>
-      <p>Use your invited email address. No password needed.</p>
+      <p>Sign in or create your OpenMemory workspace with a one-time email code. No password needed.</p>
       <div id="error" role="alert" class="error hidden"></div>
       <p id="status" role="status">Checking sign-in availability…</p>
       <form id="authForm" class="stack">
@@ -1719,7 +1882,7 @@ const LOGIN_HTML = `<!doctype html>
         const capabilities = await response.json();
         emailEnabled = capabilities.emailOTP === true;
         setBusy(false);
-        status.textContent = emailEnabled ? "Private beta: sign-in is available to invited accounts." : "Email sign-in is currently unavailable. Contact your administrator.";
+        status.textContent = emailEnabled ? "Enter your email to receive a one-time sign-in code." : "Email sign-in is currently unavailable. Contact your administrator.";
         for (const provider of ["google", "github"]) {
           if (!Array.isArray(capabilities.socialProviders) || !capabilities.socialProviders.includes(provider)) continue;
           const button = document.createElement("button");

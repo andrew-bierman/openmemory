@@ -1,4 +1,9 @@
 import type { Env } from "./env";
+import {
+  getPlanLimits,
+  PlanQuotaError,
+  resolveWorkspaceOwnerPlan,
+} from "./plans";
 
 export type WorkspaceRole = "owner" | "admin" | "member";
 export type WorkspaceAccess = {
@@ -154,12 +159,38 @@ export async function createWorkspaceInvitation(
     .bind(workspaceId, email)
     .first();
   if (existing) throw new WorkspaceAccessError(409, "already_member");
+  const now = Math.floor(Date.now() / 1000);
+  const ownerPlan = await resolveWorkspaceOwnerPlan(env, workspaceId);
+  const limits = getPlanLimits(ownerPlan);
+  const memberCountRow = await db
+    .prepare(
+      "SELECT count(*) AS count FROM workspace_member WHERE workspace_id=? AND accepted_at IS NOT NULL",
+    )
+    .bind(workspaceId)
+    .first<{ count: number }>();
+  const pendingCountRow = await db
+    .prepare(
+      "SELECT count(*) AS count FROM workspace_invitation WHERE workspace_id=? AND accepted_at IS NULL AND expires_at > ? AND lower(email) <> ?",
+    )
+    .bind(workspaceId, now, email)
+    .first<{ count: number }>();
+  const usedSeats =
+    Number(memberCountRow?.count ?? 0) + Number(pendingCountRow?.count ?? 0);
+  if (usedSeats >= limits.maxWorkspaceMembers) {
+    throw new PlanQuotaError({
+      status: 429,
+      code: "workspace_member_limit_exceeded",
+      message: `Workspace member limit (${limits.maxWorkspaceMembers}) reached for ${ownerPlan} plan.`,
+      plan: ownerPlan,
+      limit: limits.maxWorkspaceMembers,
+      used: usedSeats,
+    });
+  }
   const invitationId = crypto.randomUUID();
   const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (v) =>
     v.toString(16).padStart(2, "0"),
   ).join("");
   const hash = await digest(token),
-    now = Math.floor(Date.now() / 1000),
     expires = now + 7 * 86400;
   const guards = `${authority} AND NOT EXISTS(SELECT 1 FROM workspace_invitation pending JOIN workspace pw ON pw.id=pending.workspace_id WHERE pending.workspace_id=? AND pending.email=? AND pending.role='admin' AND pw.owner_user_id<>?) AND NOT EXISTS(SELECT 1 FROM workspace_member WHERE workspace_id=? AND lower(email)=? AND accepted_at IS NOT NULL)`;
   const args = [

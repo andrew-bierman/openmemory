@@ -79,8 +79,8 @@ export function emailDeliveryReady(
   ) {
     return false;
   }
-  const gateOpen = env.OPENMEMORY_ALLOW_SIGN_UP === "true";
-  const budgetEnforced = env.EMAIL_MODE === "staging" || gateOpen;
+  const budgetEnforced =
+    env.EMAIL_MODE === "staging" || Boolean(env.EMAIL_RUN_ID?.trim());
   if (!budgetEnforced) return true;
 
   const db = env.SEND_BUDGET_DB ?? env.AUTH_DB;
@@ -102,7 +102,7 @@ export async function sendOtpEmail(
   const timeoutMs = deps.timeoutMs ?? 10_000;
   if (!emailDeliveryReady(env, now)) return { ok: false, status: 503 };
 
-  const gateOpen = env.OPENMEMORY_ALLOW_SIGN_UP === "true";
+  const gateOpen = env.OPENMEMORY_ALLOW_SIGN_UP !== "false";
   const recipients = gateOpen
     ? []
     : (env.OPENMEMORY_AUTH_ALLOWED_EMAILS ?? "")
@@ -128,7 +128,8 @@ export async function sendOtpEmail(
 
   const sender = env.EMAIL!;
   const from = env.EMAIL_FROM!;
-  const budgetEnforced = env.EMAIL_MODE === "staging" || gateOpen;
+  const budgetEnforced =
+    env.EMAIL_MODE === "staging" || Boolean(env.EMAIL_RUN_ID?.trim());
   const expiry = Date.parse(env.EMAIL_RUN_EXPIRES_AT ?? "");
   const db = env.SEND_BUDGET_DB ?? env.AUTH_DB;
 

@@ -1,8 +1,20 @@
-import type { GraphRelationshipDefinition } from "@openmemory/core";
+import type {
+  GraphRelationshipDefinition,
+  OpenMemoryPlan,
+  PlanLimits,
+  PlanUsageSnapshot,
+} from "@openmemory/core";
 import { isLocalDevelopmentRequest, type resolveSessionTenant } from "./auth";
 import { resolveAuthBaseUrl } from "./better-auth";
 import type { Env } from "./env";
 import { getRateLimitSettings } from "./operational-controls";
+import {
+  getPlanLimits,
+  limitRequestUrl,
+  nextUtcMidnightIso,
+  resolveTenantPlan,
+  utcDayKey,
+} from "./plans";
 import {
   getSemanticIndexDiagnostic,
   type SemanticIndexDiagnostic,
@@ -12,6 +24,7 @@ type GraphReadiness = {
   getIndexInventory(): Promise<IndexInventory>;
   getRelationshipCatalog(): Promise<GraphRelationshipDefinition[]>;
   getStats(): Promise<GraphStats>;
+  getUsageSnapshot?: () => Promise<PlanUsageSnapshot>;
 };
 
 type IndexInventory = {
@@ -87,6 +100,10 @@ export type ReadinessSnapshot = {
     enabled: boolean;
     limitPerMinute: number;
   };
+  plan: OpenMemoryPlan;
+  limits: PlanLimits;
+  usage: PlanUsageSnapshot;
+  limitRequestUrl?: string;
   exports: {
     r2Configured: boolean;
   };
@@ -126,11 +143,13 @@ export async function getReadinessSnapshot({
   sessionTenant?: Awaited<ReturnType<typeof resolveSessionTenant>>;
   tenantId: string;
 }): Promise<ReadinessSnapshot> {
-  const [stats, relationships, indexInventory] = await Promise.all([
-    graph.getStats(),
-    graph.getRelationshipCatalog(),
-    graph.getIndexInventory(),
-  ]);
+  const [stats, relationships, indexInventory, usageSnapshot] =
+    await Promise.all([
+      graph.getStats(),
+      graph.getRelationshipCatalog(),
+      graph.getIndexInventory(),
+      graph.getUsageSnapshot?.(),
+    ]);
   const semanticIndex = await getSemanticIndexDiagnostic(
     env,
     tenantId,
@@ -141,6 +160,21 @@ export async function getReadinessSnapshot({
   const rateLimit = getRateLimitSettings(request, env);
   const localDevelopment = isLocalDevelopmentRequest(request);
   const source = sessionTenant ? "session" : "local-header";
+  const plan = await resolveTenantPlan(env, {
+    userId: sessionTenant?.userId,
+    email: sessionTenant?.email,
+    isLocalHeader: !sessionTenant,
+  });
+  const limits = getPlanLimits(plan);
+  const requestUrl = limitRequestUrl(env);
+  const usage: PlanUsageSnapshot = usageSnapshot ?? {
+    activeMemories: stats.activeMemories,
+    dailyWrites: 0,
+    dailyRecalls: 0,
+    dailyExports: 0,
+    dayUtc: utcDayKey(),
+    resetsAt: nextUtcMidnightIso(),
+  };
   const rerank = getRerankReadiness(env);
   const socialProviders = getSocialProviderReadiness(env);
 
@@ -190,8 +224,12 @@ export async function getReadinessSnapshot({
     },
     rateLimit: {
       enabled: rateLimit.enabled,
-      limitPerMinute: rateLimit.limit,
+      limitPerMinute: Math.min(rateLimit.limit, limits.requestsPerMinute),
     },
+    plan,
+    limits,
+    usage,
+    ...(requestUrl ? { limitRequestUrl: requestUrl } : {}),
     exports: {
       r2Configured: Boolean(env.MEMORY_EXPORTS),
     },

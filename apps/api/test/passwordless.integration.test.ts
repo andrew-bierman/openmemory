@@ -43,6 +43,7 @@ function environment(overrides: Partial<Env> = {}): Env {
     BETTER_AUTH_URL: origin,
     BETTER_AUTH_SECRET:
       "local-test-passwordless-secret-with-sufficient-entropy",
+    OPENMEMORY_ALLOW_SIGN_UP: "false",
     OPENMEMORY_AUTH_ALLOWED_EMAILS: allowed,
     EMAIL_FROM: "login@biermancollective.com",
     EMAIL_MODE: "production",
@@ -248,7 +249,7 @@ describe("passwordless authentication against real D1", () => {
       .run();
     await db
       .prepare(
-        "INSERT INTO workspace VALUES('workspace-alice','existing-alice','Existing team',unixepoch(),unixepoch())",
+        "INSERT INTO workspace(id,owner_user_id,name,created_at,updated_at) VALUES('workspace-alice','existing-alice','Existing team',unixepoch(),unixepoch())",
       )
       .run();
     await db
@@ -694,22 +695,18 @@ describe("single-worker Cloudflare Email Service with real D1 and passwordless a
 });
 
 describe("open signup gate over the auth API", () => {
-  test.each(["1", "yes", "false", " true"])(
-    "non-exact flag value %s keeps the gate closed",
-    async (value) => {
-      const env = { OPENMEMORY_ALLOW_SIGN_UP: value };
-      expect((await send("newuser@example.test", { env })).status).toBe(200);
-      expect(deliveries).toHaveLength(0);
-      expect(
-        (await verify("123456", "newuser@example.test", { env })).status,
-      ).toBe(400);
-    },
-  );
-  test("exact true registers an unknown address end to end", async () => {
+  test("explicit false keeps the gate closed to unknown addresses", async () => {
+    const env = { OPENMEMORY_ALLOW_SIGN_UP: "false" };
+    expect((await send("newuser@example.test", { env })).status).toBe(200);
+    expect(deliveries).toHaveLength(0);
+    expect(
+      (await verify("123456", "newuser@example.test", { env })).status,
+    ).toBe(400);
+  });
+  test("default open multi-tenant signup registers an unknown address end to end without allowlist", async () => {
     const env = {
-      OPENMEMORY_ALLOW_SIGN_UP: "true",
-      EMAIL_RUN_ID: "open-gate-run",
-      EMAIL_RUN_EXPIRES_AT: new Date(Date.now() + 60_000).toISOString(),
+      OPENMEMORY_ALLOW_SIGN_UP: undefined,
+      OPENMEMORY_AUTH_ALLOWED_EMAILS: "",
     };
     expect((await send("newuser@example.test", { env })).status).toBe(200);
     expect(deliveries).toHaveLength(1);

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { getAccount } from "./account";
 import { resolveOpenMemorySession } from "./better-auth";
 import type { Env } from "./env";
+import { PlanQuotaError, planErrorPayload } from "./plans";
 import {
   acceptWorkspaceInvitation,
   assertWorkspaceRequestOrigin,
@@ -164,6 +165,8 @@ export async function handleWorkspaceRequest(
     }
     return respond({ error: "not_found" }, 404);
   } catch (error) {
+    if (error instanceof PlanQuotaError)
+      return respond(planErrorPayload(env, error), error.status);
     if (error instanceof WorkspaceAccessError)
       return respond({ error: error.error }, error.status);
     if (

@@ -546,3 +546,46 @@ export const normalizeTenantId = (value: string) =>
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, "-")
     .slice(0, 120);
+
+export const PLAN_LIMITS = {
+  free: {
+    maxMemories: 250,
+    maxMemoryChars: 8_000,
+    maxSourceChars: 32_000,
+    dailyWrites: 50,
+    dailyRecalls: 100,
+    dailyExports: 3,
+    requestsPerMinute: 60,
+    maxOAuthClients: 3,
+    maxWorkspaceMembers: 3,
+    allowAiRerank: false,
+    allowAsyncIngestion: false,
+  },
+  pro: {
+    maxMemories: 25_000,
+    maxMemoryChars: 200_000,
+    maxSourceChars: 500_000,
+    dailyWrites: 5_000,
+    dailyRecalls: 10_000,
+    dailyExports: 100,
+    requestsPerMinute: 600,
+    maxOAuthClients: 50,
+    maxWorkspaceMembers: 50,
+    allowAiRerank: true,
+    allowAsyncIngestion: true,
+  },
+} as const;
+
+export type OpenMemoryPlan = keyof typeof PLAN_LIMITS;
+export type PlanLimits = (typeof PLAN_LIMITS)[OpenMemoryPlan];
+
+export type PlanUsageSnapshot = {
+  activeMemories: number;
+  dailyWrites: number;
+  dailyRecalls: number;
+  dailyExports: number;
+  oauthClients?: number;
+  workspaceMembers?: number;
+  dayUtc: string;
+  resetsAt: string;
+};

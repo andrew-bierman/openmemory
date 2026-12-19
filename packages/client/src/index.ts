@@ -94,6 +94,33 @@ export type CreateOAuthClientInput = {
   scopes?: string[];
 };
 
+export type OpenMemoryPlan = "free" | "pro";
+
+export type PlanLimits = {
+  maxMemories: number;
+  maxMemoryChars: number;
+  maxSourceChars: number;
+  dailyWrites: number;
+  dailyRecalls: number;
+  dailyExports: number;
+  requestsPerMinute: number;
+  maxOAuthClients: number;
+  maxWorkspaceMembers: number;
+  allowAiRerank: boolean;
+  allowAsyncIngestion: boolean;
+};
+
+export type PlanUsageSnapshot = {
+  activeMemories: number;
+  dailyWrites: number;
+  dailyRecalls: number;
+  dailyExports: number;
+  oauthClients?: number;
+  workspaceMembers?: number;
+  dayUtc: string;
+  resetsAt: string;
+};
+
 export type Account = {
   user: {
     id: string;
@@ -103,11 +130,16 @@ export type Account = {
   workspace: {
     id: string;
     name: string;
+    plan?: OpenMemoryPlan;
     tenantId: string;
     ownerUserId: string;
     createdAt: string;
     updatedAt: string;
   };
+  plan?: OpenMemoryPlan;
+  limits?: PlanLimits;
+  usage?: PlanUsageSnapshot;
+  limitRequestUrl?: string;
   members: WorkspaceMember[];
 };
 
@@ -396,6 +428,10 @@ export type ReadinessSnapshot = {
     enabled: boolean;
     limitPerMinute: number;
   };
+  plan?: OpenMemoryPlan;
+  limits?: PlanLimits;
+  usage?: PlanUsageSnapshot;
+  limitRequestUrl?: string;
   exports: {
     r2Configured: boolean;
   };
@@ -457,11 +493,17 @@ export type OpenMemoryClientOptions = {
 };
 
 export class OpenMemoryApiError extends Error {
+  public readonly code?: string;
+  public readonly limitRequestUrl?: string;
+
   constructor(
     message: string,
     public readonly status: number,
+    details?: { code?: string; limitRequestUrl?: string },
   ) {
     super(message);
+    this.code = details?.code;
+    this.limitRequestUrl = details?.limitRequestUrl;
   }
 }
 
@@ -503,16 +545,20 @@ export function createOpenMemoryClient(
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     const data = await response.json();
-    if (!response.ok)
+    if (!response.ok) {
+      const details = extractApiErrorDetails(data);
       throw new OpenMemoryApiError(
-        typeof data === "object" &&
+        details.message ??
+          (typeof data === "object" &&
           data !== null &&
           "error" in data &&
           typeof data.error === "string"
-          ? data.error
-          : "Team request failed",
+            ? data.error
+            : "Team request failed"),
         response.status,
+        details,
       );
+    }
     return data as T;
   }
   const teamPath = (workspaceId: string) =>
@@ -817,13 +863,38 @@ type EdenClient = {
 async function unwrap<T>(resultPromise: EdenResult) {
   const result = await resultPromise;
   if (result.error || result.data === undefined) {
+    const details = extractApiErrorDetails(result.error);
     throw new OpenMemoryApiError(
-      formatEdenError(result.error),
+      details.message ?? formatEdenError(result.error),
       result.status ?? result.response?.status ?? 500,
+      details,
     );
   }
 
   return result.data as T;
+}
+
+function extractApiErrorDetails(error: unknown): {
+  code?: string;
+  limitRequestUrl?: string;
+  message?: string;
+} {
+  if (!error || typeof error !== "object") {
+    return {};
+  }
+  const record = error as Record<string, unknown>;
+  const payload =
+    record.value && typeof record.value === "object"
+      ? (record.value as Record<string, unknown>)
+      : record;
+  return {
+    code: typeof payload.error === "string" ? payload.error : undefined,
+    limitRequestUrl:
+      typeof payload.limitRequestUrl === "string"
+        ? payload.limitRequestUrl
+        : undefined,
+    message: typeof payload.message === "string" ? payload.message : undefined,
+  };
 }
 
 function formatEdenError(error: unknown) {

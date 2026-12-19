@@ -112,7 +112,8 @@
   "vars": {
     "EMBEDDING_MODEL": "@cf/baai/bge-small-en-v1.5",
     "EMAIL_FROM": "login@biermancollective.com",
-    "EMAIL_MODE": "production"
+    "EMAIL_MODE": "production",
+    "OPENMEMORY_SUPPORT_REPO": "andrew-bierman/openmemory"
   },
   "d1_databases": [
     {

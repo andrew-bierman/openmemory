@@ -15,6 +15,7 @@ const makeEnv = (
   EMAIL: { send },
   EMAIL_FROM: "login@biermancollective.com",
   EMAIL_MODE: "production",
+  OPENMEMORY_ALLOW_SIGN_UP: "false",
   OPENMEMORY_AUTH_ALLOWED_EMAILS: "recipient@example.test",
 });
 
@@ -45,11 +46,15 @@ describe("single-worker OTP email delivery", () => {
     { ...payload, otp: "12345" },
     { ...payload, expiresIn: 301 },
     { ...payload, type: "reset-password" as never },
+    // other@example.test is rejected when signup is closed (tested below)
     { ...payload, email: "other@example.test" },
     { ...payload, email: "a\r\nb@example.test" },
   ])("rejects invalid input without sending", async (input) => {
     const send = vi.fn(accepted);
-    const result = await sendOtpEmail(makeEnv(send), input);
+    const result = await sendOtpEmail(
+      { ...makeEnv(send), OPENMEMORY_ALLOW_SIGN_UP: "false" },
+      input,
+    );
     expect(result.ok).toBe(false);
     expect(result.status).toBe(400);
     expect(send).not.toHaveBeenCalled();
@@ -70,11 +75,31 @@ describe("single-worker OTP email delivery", () => {
   it("fails closed when allowlist is empty and signup is closed", async () => {
     const send = vi.fn(accepted);
     const result = await sendOtpEmail(
-      { ...makeEnv(send), OPENMEMORY_AUTH_ALLOWED_EMAILS: "" },
+      {
+        ...makeEnv(send),
+        OPENMEMORY_ALLOW_SIGN_UP: "false",
+        OPENMEMORY_AUTH_ALLOWED_EMAILS: "",
+      },
       payload,
     );
     expect(result).toEqual({ ok: false, status: 503 });
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("allows open multi-tenant OTP delivery in production by default without allowlist", async () => {
+    const send = vi.fn(accepted);
+    const env: EmailDeliveryEnv = {
+      EMAIL: { send },
+      EMAIL_FROM: "login@biermancollective.com",
+      EMAIL_MODE: "production",
+    };
+    expect(emailDeliveryReady(env)).toBe(true);
+    const result = await sendOtpEmail(env, {
+      ...payload,
+      email: "external-user@example.test",
+    });
+    expect(result).toEqual({ ok: true, status: 204 });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it.each([

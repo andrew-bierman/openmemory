@@ -13,6 +13,7 @@ Status: alpha. The API, MCP endpoint and dashboard work. Hosted sign-in with Git
 - Ingests documents and chat transcripts and keeps where each memory came from
 - Export, restore and full account deletion
 - Each user's graph is isolated; team workspaces never merge personal memories
+- Multi-tenant out of the box with `free` and `pro` usage tiers (`OPENMEMORY_PRO_EMAILS`, `OPENMEMORY_SUPPORT_REPO`) and a GitHub issue CTA to request higher limits
 - A dashboard to capture, search and inspect memories
 
 Full capability list: [docs/features.md](docs/features.md).

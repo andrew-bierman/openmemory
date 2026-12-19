@@ -346,6 +346,7 @@ function createAuthDatabase(env: Env): BetterAuthOptions["database"] {
 
 function createSocialProviders(env: Env) {
   if (!env.AUTH_DB || !env.BETTER_AUTH_SECRET) return {};
+  const allowSignUp = signUpAllowed(env);
   const {
     GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET,
@@ -356,7 +357,7 @@ function createSocialProviders(env: Env) {
     ...(GITHUB_CLIENT_ID && GITHUB_CLIENT_SECRET
       ? {
           github: {
-            disableSignUp: true,
+            disableSignUp: !allowSignUp,
             clientId: GITHUB_CLIENT_ID,
             clientSecret: GITHUB_CLIENT_SECRET,
             getUserInfo: async (
@@ -368,7 +369,7 @@ function createSocialProviders(env: Env) {
               }).getUserInfo(token);
               return info?.user.emailVerified &&
                 info.user.email &&
-                isAllowedAuthEmail(env, info.user.email)
+                (allowSignUp || isAllowedAuthEmail(env, info.user.email))
                 ? info
                 : null;
             },
@@ -378,7 +379,7 @@ function createSocialProviders(env: Env) {
     ...(GOOGLE_CLIENT_ID && GOOGLE_CLIENT_SECRET
       ? {
           google: {
-            disableSignUp: true,
+            disableSignUp: !allowSignUp,
             clientId: GOOGLE_CLIENT_ID,
             clientSecret: GOOGLE_CLIENT_SECRET,
             getUserInfo: async (
@@ -390,7 +391,7 @@ function createSocialProviders(env: Env) {
               }).getUserInfo(token);
               return info?.user.emailVerified &&
                 info.user.email &&
-                isAllowedAuthEmail(env, info.user.email)
+                (allowSignUp || isAllowedAuthEmail(env, info.user.email))
                 ? info
                 : null;
             },

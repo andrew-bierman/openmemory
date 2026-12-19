@@ -1,0 +1,28 @@
+name: Usage / Pro tier request
+description: Request higher hosted limits or Pro tier access for your OpenMemory workspace.
+title: "Request higher usage / Pro tier"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Request higher daily writes/recalls, larger memory capacity, or Pro tier features (Workers AI reranking, async queue/workflow ingestion, higher rate limits).
+        **Never include credentials, OAuth tokens, or private memory content.**
+  - type: input
+    id: limits
+    attributes:
+      label: Requested tier / limits
+      placeholder: "Pro tier (or specific daily writes/recalls/memory count)"
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use case
+      description: Briefly describe how you are using OpenMemory (MCP clients, tools, approximate volume).
+    validations:
+      required: true
+  - type: input
+    id: contact
+    attributes:
+      label: Account identifier (optional)
+      description: Public GitHub handle or workspace name (do not paste secrets).

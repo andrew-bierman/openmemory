@@ -65,7 +65,13 @@ export async function resolveSessionTenant(env: Env, request: Request) {
     const tenantId =
       typeof rawTenant === "string" ? normalizeTenantId(rawTenant) : undefined;
 
-    return tenantId ? { tenantId } : undefined;
+    return tenantId && session
+      ? {
+          tenantId,
+          userId: session.user.id,
+          email: session.user.email,
+        }
+      : undefined;
   } catch {
     return undefined;
   }

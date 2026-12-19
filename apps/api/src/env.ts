@@ -15,6 +15,9 @@ export type Env = {
   AUTH_DB?: D1Database;
   OPENMEMORY_AUTH_ALLOWED_EMAILS?: string;
   OPENMEMORY_ALLOW_SIGN_UP?: string;
+  OPENMEMORY_PRO_EMAILS?: string;
+  OPENMEMORY_SUPPORT_REPO?: string;
+  OPENMEMORY_LOCAL_PLAN?: string;
   EMAIL?: EmailSender;
   EMAIL_FROM?: string;
   EMAIL_MODE?: "staging" | "production";

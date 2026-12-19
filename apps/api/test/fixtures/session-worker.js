@@ -15,6 +15,8 @@ export {
 runtimeEnv.AI = undefined;
 runtimeEnv.MEMORY_VECTORS = undefined;
 const invited = new Set();
+const proEmails = new Set();
+let allowSignUp = true;
 const mailbox = new Map();
 const delivery = {
   async send(message) {
@@ -62,8 +64,18 @@ export default {
     if (url.pathname === "/api/__test/remove-invite") {
       const { email } = await request.json();
       invited.delete(email.trim().toLowerCase());
+      allowSignUp = false;
+      runtimeEnv.OPENMEMORY_ALLOW_SIGN_UP = "false";
       runtimeEnv.OPENMEMORY_AUTH_ALLOWED_EMAILS = [...invited].join(",");
       return Response.json({ success: true });
+    }
+    if (url.pathname === "/api/__test/pro-email") {
+      const { email, enabled = true } = await request.json();
+      const normalizedEmail = email.trim().toLowerCase();
+      if (enabled) proEmails.add(normalizedEmail);
+      else proEmails.delete(normalizedEmail);
+      runtimeEnv.OPENMEMORY_PRO_EMAILS = [...proEmails].join(",");
+      return Response.json({ success: true, proEmails: [...proEmails] });
     }
     const fixtureEnv = {
       ...env,
@@ -75,9 +87,19 @@ export default {
       BETTER_AUTH_SECRET:
         env.BETTER_AUTH_SECRET ??
         "local-fixture-secret-with-at-least-32-characters",
+      OPENMEMORY_ALLOW_SIGN_UP: allowSignUp ? "true" : "false",
       OPENMEMORY_AUTH_ALLOWED_EMAILS: [...invited].join(","),
+      OPENMEMORY_PRO_EMAILS:
+        proEmails.size > 0
+          ? [...proEmails].join(",")
+          : (env.OPENMEMORY_PRO_EMAILS ?? ""),
+      OPENMEMORY_SUPPORT_REPO:
+        env.OPENMEMORY_SUPPORT_REPO ?? "andrew-bierman/openmemory",
     };
     runtimeEnv.BETTER_AUTH_SECRET = fixtureEnv.BETTER_AUTH_SECRET;
+    runtimeEnv.OPENMEMORY_ALLOW_SIGN_UP = fixtureEnv.OPENMEMORY_ALLOW_SIGN_UP;
+    runtimeEnv.OPENMEMORY_PRO_EMAILS = fixtureEnv.OPENMEMORY_PRO_EMAILS;
+    runtimeEnv.OPENMEMORY_SUPPORT_REPO = fixtureEnv.OPENMEMORY_SUPPORT_REPO;
     if (url.pathname !== "/api/__test/session") {
       return worker.fetch(request, fixtureEnv, ctx);
     }

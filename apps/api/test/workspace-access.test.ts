@@ -28,7 +28,7 @@ function database(migrate = true) {
       "INSERT INTO user(id,name,email,email_verified,created_at,updated_at) VALUES(?,?,?,0,1,1)",
     ).run(id, id, `${id}@example.com`);
   db.exec(
-    "INSERT INTO workspace VALUES('team','owner','Team',1,1); INSERT INTO workspace_member VALUES('owner-instance','team','owner','owner@example.com','owner','active',1,1); INSERT INTO workspace_member VALUES('legacy-instance','team','member','member@example.com','member','active',1,1)",
+    "INSERT INTO workspace(id, owner_user_id, name, created_at, updated_at) VALUES('team','owner','Team',1,1); INSERT INTO workspace_member VALUES('owner-instance','team','owner','owner@example.com','owner','active',1,1); INSERT INTO workspace_member VALUES('legacy-instance','team','member','member@example.com','member','active',1,1)",
   );
   const migration = new URL(
     "../drizzle/0006_team_accounts.sql",
@@ -36,6 +36,11 @@ function database(migrate = true) {
   );
   if (migrate && existsSync(migration))
     db.exec(readFileSync(migration, "utf8"));
+  const planMigration = new URL(
+    "../drizzle/0009_workspace_plan.sql",
+    import.meta.url,
+  );
+  if (existsSync(planMigration)) db.exec(readFileSync(planMigration, "utf8"));
   return db;
 }
 
@@ -96,10 +101,10 @@ describe("accepted workspace membership", () => {
   test("migration does not fabricate acceptance for missing or deleted owners", async () => {
     const db = database(false);
     db.exec(
-      "PRAGMA foreign_keys=OFF; INSERT INTO workspace VALUES('orphan','missing-user','Orphan',1,1); INSERT INTO workspace_member VALUES('orphan-member','orphan','missing-user','ghost@example.com','owner','active',1,1); INSERT INTO workspace VALUES('empty-orphan','missing-user','Empty orphan',1,1); PRAGMA foreign_keys=ON",
+      "PRAGMA foreign_keys=OFF; INSERT INTO workspace(id, owner_user_id, name, created_at, updated_at) VALUES('orphan','missing-user','Orphan',1,1); INSERT INTO workspace_member VALUES('orphan-member','orphan','missing-user','ghost@example.com','owner','active',1,1); INSERT INTO workspace(id, owner_user_id, name, created_at, updated_at) VALUES('empty-orphan','missing-user','Empty orphan',1,1); PRAGMA foreign_keys=ON",
     );
     db.exec(
-      "INSERT INTO workspace VALUES('deleted-owner-team','other','Deleted owner',1,1); DELETE FROM user WHERE id='other'",
+      "INSERT INTO workspace(id, owner_user_id, name, created_at, updated_at) VALUES('deleted-owner-team','other','Deleted owner',1,1); DELETE FROM user WHERE id='other'",
     );
     db.exec(
       readFileSync(
@@ -473,6 +478,7 @@ describe("workspace invitation authority on actual SQLite", () => {
   });
   test("owner/admin/member hierarchy and leave preserve owner and membership identity", async () => {
     const { env, sqlite } = fixture();
+    sqlite.exec("UPDATE workspace SET plan = 'pro' WHERE id = 'team'");
     const admin = await join(env, "admin", "admin"),
       member = await join(env, "member");
     await expect(
