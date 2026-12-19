@@ -35,6 +35,42 @@ jobs:
       - name: Run unauthenticated contract checks
         run: bun run --cwd apps/api test:live:contract
 
+  live-ui-smoke:
+    name: Production Hosted UI browser smoke
+    runs-on: ubuntu-latest
+    env:
+      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory-api.abbierman101.workers.dev' }}
+      OPENMEMORY_LIVE_UI_SMOKE: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node LTS
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24.22.1"
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
+
+      - name: Install Playwright Chromium
+        run: bunx playwright install --with-deps chromium
+
+      - name: Hosted UI browser smoke
+        run: bun run test:e2e:ui:smoke
+
   live-api-fixture:
     name: Production API fixture smoke
     runs-on: ubuntu-latest
@@ -132,3 +168,35 @@ jobs:
           OPENMEMORY_LIVE_UI_DISPOSABLE_APPROVAL: ${{ secrets.OPENMEMORY_LIVE_UI_DISPOSABLE_APPROVAL }}
           OPENMEMORY_LIVE_UI_INVITE_EMAIL: ${{ secrets.OPENMEMORY_LIVE_UI_INVITE_EMAIL }}
           OPENMEMORY_LIVE_UI_INVITE_APPROVAL: ${{ secrets.OPENMEMORY_LIVE_UI_INVITE_APPROVAL }}
+
+  consecutive-failure-alert:
+    name: Consecutive failure alert
+    needs: [live-contract, live-ui-smoke, live-api-fixture, live-ui-fixture]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Check for 3 consecutive Live Smoke failures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          CONTRACT_RESULT: ${{ needs.live-contract.result }}
+          UI_SMOKE_RESULT: ${{ needs.live-ui-smoke.result }}
+          API_FIXTURE_RESULT: ${{ needs.live-api-fixture.result }}
+          UI_FIXTURE_RESULT: ${{ needs.live-ui-fixture.result }}
+        run: |
+          if [ "$CONTRACT_RESULT" != "failure" ] && [ "$UI_SMOKE_RESULT" != "failure" ] && [ "$API_FIXTURE_RESULT" != "failure" ] && [ "$UI_FIXTURE_RESULT" != "failure" ]; then
+            echo "Current Live Smoke run passed."
+            exit 0
+          fi
+
+          prev_failures=$(gh api \
+            "repos/${{ github.repository }}/actions/workflows/live-smoke.yml/runs?per_page=10&status=completed" \
+            --jq "[.workflow_runs[] | select((.id | tostring) != \"${CURRENT_RUN_ID}\")][:2] | map(select(.conclusion == \"failure\")) | length")
+
+          if [ "${prev_failures:-0}" -ge 2 ]; then
+            echo "::error::Live Smoke has failed 3 consecutive runs — investigate immediately."
+            exit 1
+          fi
+          echo "::warning::Current Live Smoke run failed (previous consecutive failures: ${prev_failures:-0})."

@@ -47,6 +47,38 @@ https://openmemory-api.abbierman101.workers.dev/.well-known/oauth-protected-reso
 
 - `context`: returns profile plus relevant recall context for a client-provided task or question.
 
+## Client Setup Examples
+
+### Claude Code
+
+```sh
+claude mcp add --transport http openmemory https://openmemory-api.abbierman101.workers.dev/mcp
+```
+
+### Cursor (`~/.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "openmemory": {
+      "url": "https://openmemory-api.abbierman101.workers.dev/mcp"
+    }
+  }
+}
+```
+
+### Gemini CLI (`~/.gemini/settings.json`)
+
+```json
+{
+  "mcpServers": {
+    "openmemory": {
+      "httpUrl": "https://openmemory-api.abbierman101.workers.dev/mcp"
+    }
+  }
+}
+```
+
 ## Generic Client Config
 
 Use this shape for MCP clients that support streamable HTTP plus OAuth:

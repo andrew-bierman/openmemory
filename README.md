@@ -19,15 +19,19 @@ Full capability list: [docs/features.md](docs/features.md).
 
 ## Run it locally
 
-You need Bun 1.4.4 or later and Wrangler logged in to a Cloudflare account.
+You need Bun 1.4.4 or later. No Cloudflare login is required for local development.
 
 ```sh
 bun install
+bun run db:migrate:local
 bun run dev:api
 bun run dev:web
 ```
 
-To create the Cloudflare resources in a fresh account, run `bun run setup:cloudflare`. Deploying: [docs/deployment.md](docs/deployment.md).
+- API & MCP server: `http://127.0.0.1:54150`
+- Web dashboard: `http://127.0.0.1:54152`
+
+Local requests default to the `local-user` tenant (`x-openmemory-user-id: local-user`). To provision Cloudflare resources and deploy your own hosted copy, log in with Wrangler and run `bun run setup:cloudflare`. Deploying: [docs/deployment.md](docs/deployment.md).
 
 ## Connect an MCP client
 
@@ -37,7 +41,7 @@ Streamable HTTP MCP endpoint:
 https://openmemory-api.abbierman101.workers.dev/mcp
 ```
 
-For clients that support streamable HTTP plus OAuth:
+For clients that support streamable HTTP plus OAuth (Claude Code, Cursor, Gemini CLI, ChatGPT):
 
 ```json
 {
@@ -49,7 +53,7 @@ For clients that support streamable HTTP plus OAuth:
 }
 ```
 
-Details and discovery URLs: [docs/mcp.md](docs/mcp.md).
+Copy-pasteable snippets for Claude Code, Cursor, and Gemini CLI plus OAuth discovery details: [docs/mcp.md](docs/mcp.md).
 
 ## Docs
 
