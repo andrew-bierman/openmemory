@@ -27,7 +27,7 @@ type MonitorDeps = {
   now: () => Date;
 };
 
-const DEFAULT_BASE_URL = "https://openmemory-api.abbierman101.workers.dev";
+const DEFAULT_BASE_URL = "https://openmemory.biermancollective.com";
 const PAGERDUTY_EVENTS_URL = "https://events.pagerduty.com/v2/enqueue";
 
 export async function runScheduledHealthMonitor(

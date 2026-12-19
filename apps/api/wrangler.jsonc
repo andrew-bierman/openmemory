@@ -4,8 +4,10 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-06-01",
   "compatibility_flags": ["nodejs_compat"],
-  "workers_dev": true,
+  "workers_dev": false,
   "preview_urls": false,
+  // Production custom-domain routes live in root wrangler.jsonc so app-local
+  // `wrangler dev --local` preserves http://127.0.0.1:<port> origins.
   "triggers": {
     "crons": ["*/15 * * * *"]
   },

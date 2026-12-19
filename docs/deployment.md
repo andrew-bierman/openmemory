@@ -4,7 +4,7 @@
 
 The API is deployed to Cloudflare Workers:
 
-- `https://openmemory-api.abbierman101.workers.dev`
+- `https://openmemory.biermancollective.com`
 - HTTP API, Better Auth routes, the TanStack hosted dashboard, static web
   assets, and `/mcp` currently deploy as one Worker.
 - D1 `openmemory-auth` is bound as `AUTH_DB`.

@@ -47,7 +47,7 @@ third-party benchmark corpus imports remain active work.
 
 - Repo: https://github.com/andrew-bierman/openmemory
 - Release: https://github.com/andrew-bierman/openmemory/releases/tag/v0.1.0-alpha.1
-- Hosted alpha Worker: https://openmemory-api.abbierman101.workers.dev
+- Hosted alpha Worker: https://openmemory.biermancollective.com
 - Setup docs: [README](../README.md)
 - MCP docs: [mcp.md](mcp.md)
 - Operations docs: [operations.md](operations.md)

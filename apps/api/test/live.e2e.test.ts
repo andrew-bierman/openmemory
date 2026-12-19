@@ -8,7 +8,7 @@ const runLiveE2E = process.env.OPENMEMORY_LIVE_E2E === "true";
 const runLiveBenchmark = process.env.OPENMEMORY_LIVE_BENCHMARK === "true";
 const baseUrl =
   process.env.OPENMEMORY_LIVE_BASE_URL ??
-  "https://openmemory-api.abbierman101.workers.dev";
+  "https://openmemory.biermancollective.com";
 const origin = baseUrl;
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const liveGraphSize = parseLiveGraphSize(

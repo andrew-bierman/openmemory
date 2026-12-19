@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "bun run --cwd ../.. web:ensure-assets && wrangler dev --local --port 54150",
     "dev:remote": "bun run --cwd ../.. web:ensure-assets && wrangler dev --remote",
-    "deploy": "bun run --cwd ../.. build:web-shell && wrangler deploy --keep-vars",
+    "deploy": "bun run --cwd ../.. build:web-shell && wrangler deploy --config ../../wrangler.jsonc --keep-vars",
     "check-types": "bun check --no-script && cd test && bun check --no-script",
     "test": "bun run --cwd ../.. build:web-shell && cd ../.. && bunx bun@$(cat .bun-canary-version) test $(find apps/api/test -name '*.test.ts' ! -name '*.integration.test.ts' ! -name 'live.e2e.test.ts')",
     "test:vitest": "bun run --cwd ../.. build:web-shell && cd ../.. && vitest run apps/api/test && python3 apps/api/test/budget_sql_test.py",
