@@ -25,6 +25,7 @@ Run the baseline checks:
 
 ```sh
 bun run format
+bun run tool-versions:check
 bun run security:secrets
 bun run verify
 bun run build

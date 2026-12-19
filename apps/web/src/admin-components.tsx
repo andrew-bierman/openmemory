@@ -21,16 +21,19 @@ export type AuthUser = {
 };
 
 export function AccountStatus({
+  apiUrl,
   sessionUser,
   tenantId,
   usesLocalTenant,
   onSignOut,
 }: Readonly<{
+  apiUrl: string;
   sessionUser: AuthUser | null;
   tenantId: string;
   usesLocalTenant: boolean;
   onSignOut: () => Promise<void>;
 }>) {
+  const loginHref = `${cleanBaseUrl(apiUrl)}/login`;
   return (
     <Card className="sidebar-section">
       <div className="section-label">Account</div>
@@ -51,7 +54,14 @@ export function AccountStatus({
         <Button onClick={() => void onSignOut()} size="sm" type="button">
           Sign out
         </Button>
-      ) : null}
+      ) : (
+        <a
+          className="inline-flex h-8 items-center justify-center rounded-md border border-input bg-background px-3 text-xs font-medium hover:bg-accent hover:text-accent-foreground"
+          href={loginHref}
+        >
+          Sign in
+        </a>
+      )}
     </Card>
   );
 }
@@ -127,7 +137,11 @@ export function AdminWorkspace({
             <h2>Account</h2>
           </div>
           <Badge variant={sessionUser ? "default" : "outline"}>
-            {sessionUser ? "Signed in" : "Local mode"}
+            {sessionUser
+              ? "Signed in"
+              : usesLocalTenant
+                ? "Local mode"
+                : "Signed out"}
           </Badge>
         </div>
         <div className="status-strip">
@@ -155,7 +169,12 @@ export function AdminWorkspace({
           ) : (
             <>
               <p>Sign in with a code sent to your invited email address.</p>
-              <a href={`${baseUrl}/login`}>Sign in to OpenMemory</a>
+              <a
+                className="inline-flex h-9 w-fit items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+                href={`${baseUrl}/login`}
+              >
+                Sign in to OpenMemory
+              </a>
             </>
           )}
         </div>

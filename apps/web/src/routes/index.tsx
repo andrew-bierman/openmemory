@@ -957,6 +957,7 @@ function Home() {
         </Card>
 
         <AccountStatus
+          apiUrl={apiBaseUrl}
           onSignOut={signOut}
           sessionUser={sessionUser}
           tenantId={tenantId}
