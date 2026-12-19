@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 
 const baseUrl =
   process.env.OPENMEMORY_LIVE_BASE_URL ??
-  "https://openmemory-api.abbierman101.workers.dev";
+  "https://openmemory.biermancollective.com";
 const origin = baseUrl;
 const callbackUrl = "http://127.0.0.1:6276/oauth/callback";
 const scope = "openid profile memory:read memory:write";

@@ -37,7 +37,7 @@
   - Workers Analytics Engine `openmemory_events` bound as
     `OPENMEMORY_ANALYTICS`
   - Worker secrets for `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL`
-- The API Worker is deployed at `https://openmemory-api.abbierman101.workers.dev`.
+- The API Worker is deployed at `https://openmemory.biermancollective.com`.
 - Worker-hosted login, signup, consent, and dashboard flows use Better Auth session cookies.
 - `apps/web` now has a polished hosted-dashboard direction with memory health metrics, capture cadence charts, memory-type distribution, hosted profile editing, onboarding empty states, admin settings, MCP setup, graph operations signals, and a library-backed Obsidian-style knowledge map over graph-shaped memory data.
 - Opt-in production API E2E covers hosted UI response, Better Auth session,

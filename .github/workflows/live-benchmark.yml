@@ -8,7 +8,7 @@ on:
       base_url:
         description: Deployed Worker URL to benchmark
         required: false
-        default: https://openmemory-api.abbierman101.workers.dev
+        default: https://openmemory.biermancollective.com
       graph_size:
         description: Synthetic graph size. The test clamps this between 40 and 160.
         required: false
@@ -19,7 +19,7 @@ jobs:
     name: Hosted graph benchmark
     runs-on: ubuntu-latest
     env:
-      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory-api.abbierman101.workers.dev' }}
+      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory.biermancollective.com' }}
       OPENMEMORY_LIVE_GRAPH_SIZE: ${{ github.event.inputs.graph_size || '80' }}
     steps:
       - name: Checkout

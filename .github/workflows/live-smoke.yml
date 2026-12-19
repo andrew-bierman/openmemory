@@ -8,14 +8,14 @@ on:
       base_url:
         description: Deployed Worker URL to test
         required: false
-        default: https://openmemory-api.abbierman101.workers.dev
+        default: https://openmemory.biermancollective.com
 
 jobs:
   live-contract:
     name: Production unauthenticated contract (O1-O7)
     runs-on: ubuntu-latest
     env:
-      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory-api.abbierman101.workers.dev' }}
+      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory.biermancollective.com' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -39,7 +39,7 @@ jobs:
     name: Production Hosted UI browser smoke
     runs-on: ubuntu-latest
     env:
-      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory-api.abbierman101.workers.dev' }}
+      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory.biermancollective.com' }}
       OPENMEMORY_LIVE_UI_SMOKE: "true"
     steps:
       - name: Checkout
@@ -75,7 +75,7 @@ jobs:
     name: Production API fixture smoke
     runs-on: ubuntu-latest
     env:
-      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory-api.abbierman101.workers.dev' }}
+      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory.biermancollective.com' }}
       OPENMEMORY_LIVE_E2E: "true"
       HAS_LIVE_API_FIXTURE: ${{ secrets.OPENMEMORY_LIVE_E2E_EMAIL != '' && secrets.OPENMEMORY_LIVE_E2E_TENANT_ID != '' && secrets.OPENMEMORY_LIVE_E2E_SESSION_COOKIE != '' && secrets.OPENMEMORY_LIVE_E2E_DISPOSABLE_APPROVAL != '' }}
       HAS_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
@@ -126,7 +126,7 @@ jobs:
     name: Production UI fixture smoke
     runs-on: ubuntu-latest
     env:
-      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory-api.abbierman101.workers.dev' }}
+      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory.biermancollective.com' }}
       OPENMEMORY_LIVE_E2E: "true"
       HAS_LIVE_UI_FIXTURE: ${{ secrets.OPENMEMORY_LIVE_UI_EMAIL != '' && secrets.OPENMEMORY_LIVE_UI_TENANT_ID != '' && secrets.OPENMEMORY_LIVE_UI_SESSION_COOKIE != '' && secrets.OPENMEMORY_LIVE_UI_DISPOSABLE_APPROVAL != '' }}
     steps:

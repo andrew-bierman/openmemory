@@ -6,14 +6,14 @@ on:
       base_url:
         description: Deployed Worker URL to inspect
         required: false
-        default: https://openmemory-api.abbierman101.workers.dev
+        default: https://openmemory.biermancollective.com
 
 jobs:
   inspector-dogfood:
     name: Run MCP Inspector CLI against production
     runs-on: ubuntu-latest
     env:
-      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory-api.abbierman101.workers.dev' }}
+      OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory.biermancollective.com' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7

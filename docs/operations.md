@@ -7,7 +7,7 @@ limits, observability, and data retention.
 ## Production Surfaces
 
 - Worker: `openmemory-api`
-- Production URL: `https://openmemory-api.abbierman101.workers.dev`
+- Production URL: `https://openmemory.biermancollective.com`
 - D1 database: `openmemory-auth`
 - Durable Object class: `MemoryGraph`
 - Vectorize index: `openmemory-vectors`
@@ -19,7 +19,7 @@ Use rollback when a deploy causes sustained 5xxs, auth failures, broken MCP
 flows, data-write errors, or unacceptable latency.
 
 1. Confirm the current failure:
-   - `curl -i https://openmemory-api.abbierman101.workers.dev/health`
+   - `curl -i https://openmemory.biermancollective.com/health`
    - search logs for `openmemory.request_error`
    - check 429, 401/403, and 5xx rates
    - capture `x-openmemory-request-id` and Cloudflare ray IDs

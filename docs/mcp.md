@@ -3,7 +3,7 @@
 OpenMemory exposes a streamable HTTP MCP endpoint at:
 
 ```txt
-https://openmemory-api.abbierman101.workers.dev/mcp
+https://openmemory.biermancollective.com/mcp
 ```
 
 The MCP server uses OAuth-backed identity in production. Local development can use the tenant header flow for fast iteration, but deployed clients should use OAuth discovery plus either dashboard-managed public PKCE client registration or dynamic client registration.
@@ -15,20 +15,20 @@ Implementation note: OpenMemory currently serves MCP from the main API Worker us
 OAuth authorization server metadata:
 
 ```txt
-https://openmemory-api.abbierman101.workers.dev/.well-known/oauth-authorization-server
+https://openmemory.biermancollective.com/.well-known/oauth-authorization-server
 ```
 
 The TanStack dashboard also shows the Better Auth issuer-scoped metadata URL
 used by local and hosted clients:
 
 ```txt
-https://openmemory-api.abbierman101.workers.dev/.well-known/oauth-authorization-server/api/auth
+https://openmemory.biermancollective.com/.well-known/oauth-authorization-server/api/auth
 ```
 
 Protected resource metadata:
 
 ```txt
-https://openmemory-api.abbierman101.workers.dev/.well-known/oauth-protected-resource/mcp
+https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mcp
 ```
 
 ## Tools
@@ -52,7 +52,7 @@ https://openmemory-api.abbierman101.workers.dev/.well-known/oauth-protected-reso
 ### Claude Code
 
 ```sh
-claude mcp add --transport http openmemory https://openmemory-api.abbierman101.workers.dev/mcp
+claude mcp add --transport http openmemory https://openmemory.biermancollective.com/mcp
 ```
 
 ### Cursor (`~/.cursor/mcp.json`)
@@ -61,7 +61,7 @@ claude mcp add --transport http openmemory https://openmemory-api.abbierman101.w
 {
   "mcpServers": {
     "openmemory": {
-      "url": "https://openmemory-api.abbierman101.workers.dev/mcp"
+      "url": "https://openmemory.biermancollective.com/mcp"
     }
   }
 }
@@ -73,7 +73,7 @@ claude mcp add --transport http openmemory https://openmemory-api.abbierman101.w
 {
   "mcpServers": {
     "openmemory": {
-      "httpUrl": "https://openmemory-api.abbierman101.workers.dev/mcp"
+      "httpUrl": "https://openmemory.biermancollective.com/mcp"
     }
   }
 }
@@ -86,9 +86,9 @@ Use this shape for MCP clients that support streamable HTTP plus OAuth:
 ```json
 {
   "transport": "streamable-http",
-  "url": "https://openmemory-api.abbierman101.workers.dev/mcp",
-  "authorizationServer": "https://openmemory-api.abbierman101.workers.dev/.well-known/oauth-authorization-server/api/auth",
-  "protectedResource": "https://openmemory-api.abbierman101.workers.dev/.well-known/oauth-protected-resource/mcp",
+  "url": "https://openmemory.biermancollective.com/mcp",
+  "authorizationServer": "https://openmemory.biermancollective.com/.well-known/oauth-authorization-server/api/auth",
+  "protectedResource": "https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mcp",
   "scopes": ["openid", "profile", "memory:read", "memory:write"]
 }
 ```
@@ -123,25 +123,25 @@ OAuth clients:
 
 ```sh
 curl -H "Cookie: better-auth.session_token=..." \
-  https://openmemory-api.abbierman101.workers.dev/v1/oauth/clients
+  https://openmemory.biermancollective.com/v1/oauth/clients
 
 curl -X POST -H "Cookie: better-auth.session_token=..." \
   -H "Content-Type: application/json" \
   -d '{"name":"Cursor MCP","redirectUris":["http://127.0.0.1:39123/callback"]}' \
-  https://openmemory-api.abbierman101.workers.dev/v1/oauth/clients
+  https://openmemory.biermancollective.com/v1/oauth/clients
 
 curl -X DELETE -H "Cookie: better-auth.session_token=..." \
-  https://openmemory-api.abbierman101.workers.dev/v1/oauth/clients/<client-id>
+  https://openmemory.biermancollective.com/v1/oauth/clients/<client-id>
 ```
 
 Authenticated users can also inspect and revoke OAuth/MCP grants:
 
 ```sh
 curl -H "Cookie: better-auth.session_token=..." \
-  https://openmemory-api.abbierman101.workers.dev/v1/oauth/connections
+  https://openmemory.biermancollective.com/v1/oauth/connections
 
 curl -X DELETE -H "Cookie: better-auth.session_token=..." \
-  https://openmemory-api.abbierman101.workers.dev/v1/oauth/connections/<client-id>
+  https://openmemory.biermancollective.com/v1/oauth/connections/<client-id>
 ```
 
 The TanStack app MCP panel shows the streamable HTTP URL, OAuth issuer,

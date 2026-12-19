@@ -62,7 +62,7 @@ Generic MCP clients should use:
 
 ```txt
 Transport: streamable-http
-URL: https://openmemory-api.abbierman101.workers.dev/mcp
+URL: https://openmemory.biermancollective.com/mcp
 Accept: application/json, text/event-stream
 Content-Type: application/json
 Scopes: openid profile memory:read memory:write

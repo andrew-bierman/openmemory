@@ -38,7 +38,7 @@ Local requests default to the `local-user` tenant (`x-openmemory-user-id: local-
 Streamable HTTP MCP endpoint:
 
 ```txt
-https://openmemory-api.abbierman101.workers.dev/mcp
+https://openmemory.biermancollective.com/mcp
 ```
 
 For clients that support streamable HTTP plus OAuth (Claude Code, Cursor, Gemini CLI, ChatGPT):
@@ -46,9 +46,9 @@ For clients that support streamable HTTP plus OAuth (Claude Code, Cursor, Gemini
 ```json
 {
   "transport": "streamable-http",
-  "url": "https://openmemory-api.abbierman101.workers.dev/mcp",
-  "authorizationServer": "https://openmemory-api.abbierman101.workers.dev/.well-known/oauth-authorization-server/api/auth",
-  "protectedResource": "https://openmemory-api.abbierman101.workers.dev/.well-known/oauth-protected-resource/mcp",
+  "url": "https://openmemory.biermancollective.com/mcp",
+  "authorizationServer": "https://openmemory.biermancollective.com/.well-known/oauth-authorization-server/api/auth",
+  "protectedResource": "https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mcp",
   "scopes": ["openid", "profile", "memory:read", "memory:write"]
 }
 ```

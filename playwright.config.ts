@@ -7,7 +7,7 @@ export default defineConfig({
   use: {
     baseURL:
       process.env.OPENMEMORY_LIVE_BASE_URL ??
-      "https://openmemory-api.abbierman101.workers.dev",
+      "https://openmemory.biermancollective.com",
     trace: "retain-on-failure",
   },
   projects: [
