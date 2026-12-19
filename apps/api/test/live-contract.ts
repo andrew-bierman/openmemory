@@ -32,6 +32,38 @@ export async function runUnauthenticatedContract(
     expect.arrayContaining(["graph-memory", "mcp-json-rpc"]),
   );
 
+  const readyRes = await fetch(`${baseUrl}/health/ready`);
+  const ready = (await readyRes.json()) as {
+    ok: boolean;
+    service: string;
+    checks: {
+      authDb: boolean;
+      authSchema: boolean;
+      emailDelivery: boolean;
+      passwordless: boolean;
+      durableObjects: boolean;
+    };
+  };
+  expect(ready.service).toBe("openmemory-api");
+  expect(typeof ready.ok).toBe("boolean");
+  expect(typeof ready.checks.authDb).toBe("boolean");
+  expect(typeof ready.checks.authSchema).toBe("boolean");
+  expect(typeof ready.checks.durableObjects).toBe("boolean");
+  if (!isLocal) {
+    expect(readyRes.status).toBe(200);
+    expect(ready).toMatchObject({
+      ok: true,
+      service: "openmemory-api",
+      checks: {
+        authDb: true,
+        authSchema: true,
+        emailDelivery: true,
+        passwordless: true,
+        durableObjects: true,
+      },
+    });
+  }
+
   const rootRes = await fetch(`${baseUrl}/`);
   expect(rootRes.status).toBe(200);
   const rootHtml = await rootRes.text();
