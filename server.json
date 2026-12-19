@@ -1,0 +1,19 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.andrew-bierman/openmemory",
+  "title": "OpenMemory",
+  "description": "Per-user graph memory for AI tools and MCP clients over streamable HTTP and OAuth.",
+  "version": "0.1.0-alpha",
+  "websiteUrl": "https://openmemory.biermancollective.com",
+  "repository": {
+    "url": "https://github.com/andrew-bierman/openmemory",
+    "source": "github",
+    "id": "1265701071"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://openmemory.biermancollective.com/mcp"
+    }
+  ]
+}
