@@ -27,6 +27,9 @@ jobs:
       - name: Check
         run: bun run verify
 
+      - name: Build
+        run: bun run build
+
       - name: Verify no diverged migration state
         run: |
           pending="$(bun run --cwd apps/api wrangler d1 migrations list openmemory-auth --remote --config wrangler.jsonc)"
