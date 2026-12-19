@@ -26,11 +26,12 @@ export async function isAllowedAuthUser(env: Env, userId: string) {
   )
     .bind(userId)
     .first<{ email: string; email_verified: number }>();
-  return !!user?.email_verified && isAllowedAuthEmail(env, user.email);
+  if (!user?.email_verified) return false;
+  return signUpAllowed(env) || isAllowedAuthEmail(env, user.email);
 }
 
 export function signUpAllowed(env: Env) {
-  return env.OPENMEMORY_ALLOW_SIGN_UP === "true";
+  return env.OPENMEMORY_ALLOW_SIGN_UP !== "false";
 }
 
 export function passwordlessReady(env: Env) {

@@ -1,6 +1,12 @@
-import { normalizeTenantId } from "@openmemory/core";
+import {
+  normalizeTenantId,
+  type OpenMemoryPlan,
+  type PlanLimits,
+  type PlanUsageSnapshot,
+} from "@openmemory/core";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import { getGraph } from "./auth";
 import { resolveOpenMemorySession } from "./better-auth";
 import {
   authAccount,
@@ -14,6 +20,16 @@ import {
   workspaceMember,
 } from "./db/schema";
 import type { Env } from "./env";
+import {
+  getPlanLimits,
+  limitRequestUrl,
+  nextUtcMidnightIso,
+  PlanQuotaError,
+  planErrorPayload,
+  resolveTenantPlan,
+  userPlan,
+  utcDayKey,
+} from "./plans";
 import {
   assertWorkspaceRequestOrigin,
   createWorkspaceInvitation,
@@ -29,6 +45,7 @@ type AccountResult =
   | { status: 409; body: { error: "account_confirmation_mismatch" } }
   | { status: 403; body: { error: "owner_member_required" } }
   | { status: 404; body: { error: "not_found" } }
+  | { status: 429; body: ReturnType<typeof planErrorPayload> }
   | { status: 503; body: { error: "auth_db_unavailable" } };
 
 type AccountContext =
@@ -56,11 +73,16 @@ export type AccountResponse = {
   workspace: {
     id: string;
     name: string;
+    plan: OpenMemoryPlan;
     tenantId: string;
     ownerUserId: string;
     createdAt: string;
     updatedAt: string;
   };
+  plan: OpenMemoryPlan;
+  limits: PlanLimits;
+  usage: PlanUsageSnapshot;
+  limitRequestUrl?: string;
   members: WorkspaceMemberResponse[];
 };
 
@@ -100,7 +122,7 @@ export async function getAccount(env: Env, request: Request) {
 
   return {
     status: 200,
-    body: await readAccount(context),
+    body: await readAccount(env, context),
   } satisfies AccountResult;
 }
 
@@ -124,7 +146,7 @@ export async function renameWorkspace(
 
   return {
     status: 200,
-    body: await readAccount({
+    body: await readAccount(env, {
       ...context,
       workspace: renamedWorkspace ?? context.workspace,
     }),
@@ -151,7 +173,7 @@ export async function updateAccountProfile(
 
   return {
     status: 200,
-    body: await readAccount({
+    body: await readAccount(env, {
       ...context,
       user: {
         ...context.user,
@@ -183,6 +205,8 @@ export async function inviteWorkspaceMember(
       ),
     };
   } catch (error) {
+    if (error instanceof PlanQuotaError)
+      return { status: error.status, body: planErrorPayload(env, error) };
     if (error instanceof WorkspaceAccessError)
       return { status: error.status, body: { error: error.error } };
     throw error;
@@ -204,7 +228,7 @@ export async function removeWorkspaceMember(
       context.workspace.id,
       memberId,
     );
-    return { status: 200 as const, body: await readAccount(context) };
+    return { status: 200 as const, body: await readAccount(env, context) };
   } catch (error) {
     if (error instanceof WorkspaceAccessError)
       return { status: error.status, body: { error: error.error } };
@@ -346,7 +370,7 @@ async function getAccountContext(
   }
 
   const db = drizzle(env.AUTH_DB);
-  const accountWorkspace = await ensureWorkspace(db, {
+  const accountWorkspace = await ensureWorkspace(env, db, {
     email: session.user.email,
     name: session.user.name,
     userId: session.user.id,
@@ -361,6 +385,7 @@ async function getAccountContext(
 }
 
 async function ensureWorkspace(
+  env: Env,
   db: ReturnType<typeof drizzle>,
   user: { email: string; name: string; userId: string },
 ) {
@@ -382,6 +407,7 @@ async function ensureWorkspace(
       id: crypto.randomUUID(),
       ownerUserId: user.userId,
       name: `${user.name || user.email}'s workspace`,
+      plan: userPlan(env, user.email),
       createdAt: now,
       updatedAt: now,
     })
@@ -441,11 +467,46 @@ async function ensureOwnerMember(
   }
 }
 
-async function readAccount(context: Extract<AccountContext, { ok: true }>) {
-  const members = await context.db
-    .select()
-    .from(workspaceMember)
-    .where(eq(workspaceMember.workspaceId, context.workspace.id));
+async function readAccount(
+  env: Env,
+  context: Extract<AccountContext, { ok: true }>,
+): Promise<AccountResponse> {
+  const [members, activeClients] = await Promise.all([
+    context.db
+      .select()
+      .from(workspaceMember)
+      .where(eq(workspaceMember.workspaceId, context.workspace.id)),
+    context.db
+      .select({ clientId: oauthClient.clientId })
+      .from(oauthClient)
+      .where(
+        and(
+          eq(oauthClient.userId, context.user.id),
+          eq(oauthClient.disabled, false),
+        ),
+      ),
+  ]);
+  const tenantId = normalizeTenantId(context.user.id) ?? context.user.id;
+  const plan = await resolveTenantPlan(env, {
+    userId: context.user.id,
+    email: context.user.email,
+    workspacePlan: context.workspace.plan,
+  });
+  const limits = getPlanLimits(plan);
+  const requestUrl = limitRequestUrl(env);
+  const graphUsage = env.MEMORY_GRAPHS
+    ? await getGraph(env, tenantId).getUsageSnapshot()
+    : {
+        activeMemories: 0,
+        dailyWrites: 0,
+        dailyRecalls: 0,
+        dailyExports: 0,
+        dayUtc: utcDayKey(),
+        resetsAt: nextUtcMidnightIso(),
+      };
+  const activeMembers = members.filter(
+    (member) => member.acceptedAt !== null || member.status === "active",
+  ).length;
 
   return {
     user: {
@@ -456,11 +517,20 @@ async function readAccount(context: Extract<AccountContext, { ok: true }>) {
     workspace: {
       id: context.workspace.id,
       name: context.workspace.name,
-      tenantId: normalizeTenantId(context.user.id) ?? context.user.id,
+      plan,
+      tenantId,
       ownerUserId: context.workspace.ownerUserId,
       createdAt: toIso(context.workspace.createdAt),
       updatedAt: toIso(context.workspace.updatedAt),
     },
+    plan,
+    limits,
+    usage: {
+      ...graphUsage,
+      oauthClients: activeClients.length,
+      workspaceMembers: activeMembers,
+    },
+    ...(requestUrl ? { limitRequestUrl: requestUrl } : {}),
     members: members
       .map(serializeMember)
       .sort((left, right) => roleRank(left.role) - roleRank(right.role)),

@@ -1,0 +1,364 @@
+import {
+  type OpenMemoryPlan,
+  PLAN_LIMITS,
+  type PlanLimits,
+} from "@openmemory/core";
+import type { Env } from "./env";
+import type { MemoryGraph } from "./memory-graph";
+import { getRateLimitSettings } from "./operational-controls";
+
+const SUPPORT_REPO_PATTERN = /^[a-zA-Z0-9-]+\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/;
+const DAY_MS = 86_400_000;
+
+export function isProEmail(env: Env, email: string): boolean {
+  const allowlist = env.OPENMEMORY_PRO_EMAILS;
+  if (!allowlist) return false;
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return false;
+  return allowlist
+    .split(",")
+    .some((entry) => entry.trim().toLowerCase() === normalized);
+}
+
+export function userPlan(env: Env, email: string): OpenMemoryPlan {
+  return isProEmail(env, email) ? "pro" : "free";
+}
+
+export function normalizePlan(value: unknown): OpenMemoryPlan {
+  return value === "pro" ? "pro" : "free";
+}
+
+export function getPlanLimits(plan: OpenMemoryPlan): PlanLimits {
+  return PLAN_LIMITS[plan];
+}
+
+export function utcDayKey(now = Date.now()): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+export function nextUtcMidnightIso(now = Date.now()): string {
+  const start = Date.UTC(
+    new Date(now).getUTCFullYear(),
+    new Date(now).getUTCMonth(),
+    new Date(now).getUTCDate(),
+  );
+  return new Date(start + DAY_MS).toISOString();
+}
+
+export function limitRequestUrl(env: Env): string | undefined {
+  const raw = env.OPENMEMORY_SUPPORT_REPO?.trim();
+  if (!raw || !SUPPORT_REPO_PATTERN.test(raw)) return undefined;
+  const url = new URL(`https://github.com/${raw}/issues/new`);
+  url.searchParams.set("title", "Request higher usage / Pro tier");
+  url.searchParams.set(
+    "body",
+    [
+      "Requested tier / limits: Pro",
+      "Expected daily writes / recalls / memories: ",
+      "Use case: ",
+      "",
+      "Omit credentials, tokens, and private memory content.",
+    ].join("\n"),
+  );
+  return url.href;
+}
+
+export async function resolveTenantPlan(
+  env: Env,
+  context: {
+    userId?: string;
+    email?: string;
+    workspacePlan?: unknown;
+    isLocalHeader?: boolean;
+  },
+): Promise<OpenMemoryPlan> {
+  if (context.isLocalHeader) {
+    return env.OPENMEMORY_LOCAL_PLAN === "free" ? "free" : "pro";
+  }
+
+  if (context.email && isProEmail(env, context.email)) {
+    return "pro";
+  }
+  if (context.workspacePlan === "pro") {
+    return "pro";
+  }
+
+  if (env.AUTH_DB && context.userId) {
+    try {
+      const row = await env.AUTH_DB.prepare(
+        `SELECT u.email AS email, w.plan AS plan
+         FROM "user" u
+         LEFT JOIN workspace w ON w.owner_user_id = u.id
+         WHERE u.id = ?
+         LIMIT 1`,
+      )
+        .bind(context.userId)
+        .first<{ email?: string | null; plan?: string | null }>();
+      if (row?.email && isProEmail(env, row.email)) {
+        return "pro";
+      }
+      if (row?.plan === "pro") {
+        return "pro";
+      }
+    } catch {
+      // Fall back to email-only check when a lightweight unit mock omits workspace.plan.
+    }
+  }
+
+  return "free";
+}
+
+export async function resolveWorkspaceOwnerPlan(
+  env: Env,
+  workspaceId: string,
+): Promise<OpenMemoryPlan> {
+  if (!env.AUTH_DB) return "free";
+  try {
+    const row = await env.AUTH_DB.prepare(
+      `SELECT u.email AS email, w.plan AS plan
+       FROM workspace w
+       INNER JOIN "user" u ON u.id = w.owner_user_id
+       WHERE w.id = ?
+       LIMIT 1`,
+    )
+      .bind(workspaceId)
+      .first<{ email?: string | null; plan?: string | null }>();
+    if (row?.email && isProEmail(env, row.email)) return "pro";
+    if (row?.plan === "pro") return "pro";
+  } catch {
+    // Default to free if workspace lookup cannot resolve plan.
+  }
+  return "free";
+}
+
+export type PlanErrorCode =
+  | "memory_limit_exceeded"
+  | "memory_content_too_large"
+  | "source_content_too_large"
+  | "daily_write_limit_exceeded"
+  | "daily_recall_limit_exceeded"
+  | "daily_export_limit_exceeded"
+  | "plan_rate_limited"
+  | "oauth_client_limit_exceeded"
+  | "workspace_member_limit_exceeded"
+  | "pro_plan_required";
+
+export type PlanErrorOptions = {
+  status: 400 | 403 | 429;
+  code: PlanErrorCode;
+  message: string;
+  plan: OpenMemoryPlan;
+  limit?: number;
+  used?: number;
+  resetAt?: string;
+  retryAfterSeconds?: number;
+};
+
+export class PlanQuotaError extends Error {
+  readonly status: 400 | 403 | 429;
+  readonly code: PlanErrorCode;
+  readonly plan: OpenMemoryPlan;
+  readonly limit?: number;
+  readonly used?: number;
+  readonly resetAt?: string;
+  readonly retryAfterSeconds?: number;
+
+  constructor(options: PlanErrorOptions) {
+    super(options.message);
+    this.name = "PlanQuotaError";
+    this.status = options.status;
+    this.code = options.code;
+    this.plan = options.plan;
+    this.limit = options.limit;
+    this.used = options.used;
+    this.resetAt = options.resetAt;
+    this.retryAfterSeconds = options.retryAfterSeconds;
+  }
+}
+
+export function planErrorPayload(env: Env, error: PlanQuotaError) {
+  const url = limitRequestUrl(env);
+  const message = url
+    ? `${error.message} Request an increase via GitHub: ${url}`
+    : error.message;
+
+  return {
+    error: error.code,
+    message,
+    plan: error.plan,
+    ...(error.limit !== undefined ? { limit: error.limit } : {}),
+    ...(error.used !== undefined ? { used: error.used } : {}),
+    ...(error.resetAt ? { resetAt: error.resetAt } : {}),
+    ...(error.retryAfterSeconds !== undefined
+      ? { retryAfterSeconds: error.retryAfterSeconds }
+      : {}),
+    ...(url ? { limitRequestUrl: url } : {}),
+  };
+}
+
+export function formatLimitMessage(
+  env: Env,
+  message: string,
+): { message: string; limitRequestUrl?: string } {
+  const url = limitRequestUrl(env);
+  return {
+    message: url
+      ? `${message} Request an increase via GitHub: ${url}`
+      : message,
+    ...(url ? { limitRequestUrl: url } : {}),
+  };
+}
+
+export function assertMemoryContentLength(
+  plan: OpenMemoryPlan,
+  limits: PlanLimits,
+  content: string,
+) {
+  if (content.length > limits.maxMemoryChars) {
+    throw new PlanQuotaError({
+      status: 400,
+      code: "memory_content_too_large",
+      message: `Memory content exceeds ${limits.maxMemoryChars} character limit for ${plan} plan.`,
+      plan,
+      limit: limits.maxMemoryChars,
+      used: content.length,
+    });
+  }
+}
+
+export function assertSourceContentLength(
+  plan: OpenMemoryPlan,
+  limits: PlanLimits,
+  length: number,
+) {
+  if (length > limits.maxSourceChars) {
+    throw new PlanQuotaError({
+      status: 400,
+      code: "source_content_too_large",
+      message: `Source content exceeds ${limits.maxSourceChars} character limit for ${plan} plan.`,
+      plan,
+      limit: limits.maxSourceChars,
+      used: length,
+    });
+  }
+}
+
+export function assertAsyncIngestionAllowed(
+  plan: OpenMemoryPlan,
+  limits: PlanLimits,
+) {
+  if (!limits.allowAsyncIngestion) {
+    throw new PlanQuotaError({
+      status: 403,
+      code: "pro_plan_required",
+      message: "Async queue/workflow ingestion requires the Pro plan.",
+      plan,
+    });
+  }
+}
+
+export async function enforceTenantRateLimit(
+  env: Env,
+  request: Request,
+  graph: Pick<MemoryGraph, "checkRateLimit">,
+  plan: OpenMemoryPlan,
+  limits: PlanLimits,
+  now = Date.now(),
+) {
+  const globalSettings = getRateLimitSettings(request, env);
+  if (!globalSettings.enabled) return;
+  const effectiveLimit = Math.min(
+    globalSettings.limit,
+    limits.requestsPerMinute,
+  );
+  if (effectiveLimit <= 0) return;
+
+  const result = await graph.checkRateLimit({
+    key: "tenant:rpm",
+    limit: effectiveLimit,
+    now,
+  });
+  if (result.limited) {
+    throw new PlanQuotaError({
+      status: 429,
+      code: "plan_rate_limited",
+      message: `Rate limit (${effectiveLimit} requests/minute) reached for ${plan} plan.`,
+      plan,
+      limit: effectiveLimit,
+      retryAfterSeconds: result.retryAfterSeconds,
+    });
+  }
+}
+
+export async function enforceWriteQuota(
+  graph: Pick<MemoryGraph, "consumeWriteQuota">,
+  plan: OpenMemoryPlan,
+  limits: PlanLimits,
+  options: { memoryDelta?: number; writeCost?: number; now?: number } = {},
+) {
+  const check = await graph.consumeWriteQuota({
+    maxMemories: limits.maxMemories,
+    dailyWrites: limits.dailyWrites,
+    memoryDelta: options.memoryDelta ?? 1,
+    writeCost: options.writeCost ?? 1,
+    now: options.now,
+  });
+  if (!check.allowed) {
+    if (check.reason === "memory_limit_exceeded") {
+      throw new PlanQuotaError({
+        status: 429,
+        code: "memory_limit_exceeded",
+        message: `Active memory limit (${check.maxMemories}) reached for ${plan} plan.`,
+        plan,
+        limit: check.maxMemories,
+        used: check.activeMemories,
+      });
+    }
+    throw new PlanQuotaError({
+      status: 429,
+      code: "daily_write_limit_exceeded",
+      message: `Daily write limit (${check.dailyWriteLimit}) reached for ${plan} plan. Resets at ${check.resetsAt}.`,
+      plan,
+      limit: check.dailyWriteLimit,
+      used: check.dailyWrites,
+      resetAt: check.resetsAt,
+    });
+  }
+  return check;
+}
+
+export async function enforceDailyQuota(
+  graph: Pick<MemoryGraph, "consumeDailyQuota">,
+  plan: OpenMemoryPlan,
+  limits: PlanLimits,
+  metric: "recalls" | "exports",
+  amount = 1,
+  now?: number,
+) {
+  const limit =
+    metric === "recalls" ? limits.dailyRecalls : limits.dailyExports;
+  const check = await graph.consumeDailyQuota({
+    metric,
+    limit,
+    amount,
+    now,
+  });
+  if (!check.allowed) {
+    throw new PlanQuotaError({
+      status: 429,
+      code:
+        metric === "recalls"
+          ? "daily_recall_limit_exceeded"
+          : "daily_export_limit_exceeded",
+      message:
+        metric === "recalls"
+          ? `Daily recall limit (${check.limit}) reached for ${plan} plan. Resets at ${check.resetsAt}.`
+          : `Daily export limit (${check.limit}) reached for ${plan} plan. Resets at ${check.resetsAt}.`,
+      plan,
+      limit: check.limit,
+      used: check.used,
+      resetAt: check.resetsAt,
+    });
+  }
+  return check;
+}

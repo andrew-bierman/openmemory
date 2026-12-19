@@ -7,6 +7,7 @@ OpenMemory is open-source, Cloudflare-native memory infrastructure for AI tools 
 ## Shipped Foundation
 
 - **Per-user graph memory:** SQLite-backed Durable Object per user with facts, preferences, decisions, episodes, insights, profile entries, and typed graph relationships.
+- **Multi-tenant tiers & quotas:** Open self-serve multi-tenant sign-up with isolated per-user workspaces, code-level `free`/`pro` quotas (storage, daily UTC writes/recalls/exports, RPM, OAuth clients, workspace seats, Workers AI rerank, async ingestion), operator promotion via `OPENMEMORY_PRO_EMAILS` / D1, and a GitHub issue upgrade CTA (`OPENMEMORY_SUPPORT_REPO`).
 - **Hybrid recall:** Keyword, graph-traversal, and Vectorize/Workers AI semantic recall with deterministic reranking and opt-in Workers AI reranking.
 - **Streamable HTTP MCP + OAuth:** `remember`, `recall`, `profile`, and `forget` tools, `openmemory://profile` and `openmemory://recent` resources, and the `context` prompt over OAuth 2.1 PKCE.
 - **Ingestion & extraction:** Document and chat transcript chunking with provenance metadata, plus Cloudflare Queues and Workflows for async ingestion and entity/relationship extraction.

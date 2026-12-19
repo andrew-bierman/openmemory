@@ -58,6 +58,7 @@ import {
   AccountStatus,
   AdminWorkspace,
   type AuthUser,
+  safeGitHubIssueUrl,
 } from "../admin-components";
 import {
   DEFAULT_API_URL,
@@ -957,6 +958,7 @@ function Home() {
         </Card>
 
         <AccountStatus
+          account={account}
           apiUrl={apiBaseUrl}
           onSignOut={signOut}
           sessionUser={sessionUser}
@@ -1019,12 +1021,39 @@ function Home() {
               Inspect graph health, capture context, and manage the MCP surface
               that feeds external AI tools.
             </p>
+            {account?.limits && account.usage ? (
+              <p className="text-xs text-muted-foreground mt-1">
+                {account.plan === "pro" ? "Pro" : "Free"} tier ·{" "}
+                {account.usage.dailyWrites}/{account.limits.dailyWrites} writes
+                today · {account.usage.dailyRecalls}/
+                {account.limits.dailyRecalls} recalls today · Resets at midnight
+                UTC
+                {safeGitHubIssueUrl(account.limitRequestUrl) ? (
+                  <>
+                    {" · "}
+                    <a
+                      className="underline underline-offset-4 hover:text-foreground"
+                      href={safeGitHubIssueUrl(account.limitRequestUrl)}
+                      rel="noreferrer"
+                      target="_blank"
+                    >
+                      Request a higher limit on GitHub
+                    </a>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
           </div>
           <div className="header-actions">
             <div className="runtime-pill">
               <span>{usesLocalTenant ? "Local worker" : "Hosted worker"}</span>
               <strong>{sessionUser ? sessionUser.email : tenantId}</strong>
             </div>
+            {account?.plan ? (
+              <Badge variant={account.plan === "pro" ? "default" : "secondary"}>
+                {account.plan === "pro" ? "Pro" : "Free"}
+              </Badge>
+            ) : null}
             <Button
               disabled={isLoading}
               onClick={() => void refresh()}
@@ -1077,7 +1106,26 @@ function Home() {
         </form>
 
         {error || queryError ? (
-          <div className="error">{error ?? queryError}</div>
+          <div className="error">
+            <span>{error ?? queryError}</span>
+            {safeGitHubIssueUrl(
+              account?.limitRequestUrl ?? readiness?.limitRequestUrl,
+            ) ? (
+              <>
+                {" "}
+                <a
+                  className="underline underline-offset-4 font-medium"
+                  href={safeGitHubIssueUrl(
+                    account?.limitRequestUrl ?? readiness?.limitRequestUrl,
+                  )}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  Request a higher limit on GitHub
+                </a>
+              </>
+            ) : null}
+          </div>
         ) : null}
 
         <div

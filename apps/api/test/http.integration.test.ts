@@ -2210,13 +2210,15 @@ test("shared pages bound results and continue without dropping authorized record
 }, 30_000);
 
 test("shared pagination crosses stale directory pages and account cleanup revokes every grant", async () => {
+  const sharerEmail = `PageSharer-${crypto.randomUUID()}@example.com`;
   const worker = await startWorker({
     BETTER_AUTH_SECRET: "test-secret-that-is-long-enough-for-better-auth",
     OPENMEMORY_RATE_LIMIT_PER_MINUTE: "10000",
+    OPENMEMORY_PRO_EMAILS: sharerEmail,
   });
   workers.push(worker);
-  const signup = async (name: string) => {
-    const email = `${name}-${crypto.randomUUID()}@example.com`;
+  const signup = async (name: string, explicitEmail?: string) => {
+    const email = explicitEmail ?? `${name}-${crypto.randomUUID()}@example.com`;
     const response = await worker.fetch("/api/__test/session", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -2237,7 +2239,7 @@ test("shared pagination crosses stale directory pages and account cleanup revoke
     };
   };
   const reader = await signup("PageReader");
-  const sharer = await signup("PageSharer");
+  const sharer = await signup("PageSharer", sharerEmail);
   const outsider = await signup("PageOutsider");
   const team = `/v1/workspaces/${reader.account.workspace.id}`;
   const path = `${team}/shares`;
@@ -2259,6 +2261,13 @@ test("shared pagination crosses stale directory pages and account cleanup revoke
       "POST",
       { token: invitation.token },
     ),
+  );
+  await expectOk(
+    await worker.fetch("/api/__test/pro-email", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: sharer.email, enabled: true }),
+    }),
   );
   type Item = { shareId: string; memoryId: string; content: string };
   type Page = { items: Item[]; nextCursor?: string };
@@ -3754,6 +3763,139 @@ test("graph stats and recall stay bounded on a larger local graph", async () => 
   expect(results[0]?.content).toContain("Atlas");
   expect(elapsedMs).toBeLessThan(7_500);
 }, 180_000);
+
+test("multi-tenant signup isolates users and enforces free/pro tier limits with GitHub upgrade CTA", async () => {
+  const proEmail = `pro-${crypto.randomUUID()}@example.com`;
+  const worker = await startWorker({
+    BETTER_AUTH_SECRET: "test-secret-that-is-long-enough-for-better-auth",
+    OPENMEMORY_RATE_LIMIT_PER_MINUTE: "10000",
+    OPENMEMORY_PRO_EMAILS: proEmail,
+    OPENMEMORY_SUPPORT_REPO: "andrew-bierman/openmemory",
+  });
+  workers.push(worker);
+
+  const signup = async (name: string, email: string) => {
+    const response = await worker.fetch("/api/__test/session", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name, email }),
+    });
+    await expectOk(response);
+    const cookie = getCookieHeader(response);
+    const request = (path: string, method = "GET", body?: unknown) =>
+      worker.fetch(path, {
+        method,
+        headers: { cookie, "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    return { email, request };
+  };
+
+  const freeA = await signup(
+    "FreeA",
+    `free-a-${crypto.randomUUID()}@example.com`,
+  );
+  const freeB = await signup(
+    "FreeB",
+    `free-b-${crypto.randomUUID()}@example.com`,
+  );
+  const proUser = await signup("ProUser", proEmail);
+
+  const accountA = await getJson<{
+    plan: string;
+    limits: {
+      dailyWrites: number;
+      dailyExports: number;
+      maxMemoryChars: number;
+    };
+    usage: {
+      dailyWrites: number;
+      dailyExports: number;
+      activeMemories: number;
+    };
+    limitRequestUrl?: string;
+  }>(await freeA.request("/v1/account"));
+  expect(accountA.plan).toBe("free");
+  expect(accountA.limits.dailyWrites).toBe(50);
+  expect(accountA.limitRequestUrl).toMatch(
+    /^https:\/\/github\.com\/andrew-bierman\/openmemory\/issues\/new\?/,
+  );
+
+  const accountPro = await getJson<{
+    plan: string;
+    limits: { dailyWrites: number };
+  }>(await proUser.request("/v1/account"));
+  expect(accountPro.plan).toBe("pro");
+  expect(accountPro.limits.dailyWrites).toBe(5000);
+
+  // Tenant isolation: FreeA memory is invisible to FreeB
+  await expectOk(
+    await freeA.request("/v1/memories", "POST", {
+      content: "FreeA secret tenant memory",
+    }),
+  );
+  const freeBMemories = await getJson<Array<{ content: string }>>(
+    await freeB.request("/v1/memories"),
+  );
+  expect(freeBMemories).toEqual([]);
+
+  // Oversized memory rejected with 429 + GitHub upgrade CTA on free tier
+  const oversized = await freeA.request("/v1/memories", "POST", {
+    content: "x".repeat(accountA.limits.maxMemoryChars + 1),
+  });
+  expect(oversized.status).toBe(400);
+  const oversizedBody = (await oversized.json()) as {
+    error: string;
+    plan: string;
+    limitRequestUrl?: string;
+    message: string;
+  };
+  expect(oversizedBody.error).toBe("memory_content_too_large");
+  expect(oversizedBody.plan).toBe("free");
+  expect(oversizedBody.limitRequestUrl).toBe(accountA.limitRequestUrl);
+  expect(oversizedBody.message).toContain(accountA.limitRequestUrl!);
+
+  // Exhaust remaining daily writes on freeA (1 already written -> 49 more)
+  for (let i = 1; i < accountA.limits.dailyWrites; i += 1) {
+    await expectOk(
+      await freeA.request("/v1/memories", "POST", {
+        content: `FreeA memory ${i}`,
+      }),
+    );
+  }
+  const overDailyWrites = await freeA.request("/v1/memories", "POST", {
+    content: "FreeA over daily write quota",
+  });
+  expect(overDailyWrites.status).toBe(429);
+  const writeLimitBody = (await overDailyWrites.json()) as {
+    error: string;
+    limitRequestUrl?: string;
+  };
+  expect(writeLimitBody.error).toBe("daily_write_limit_exceeded");
+  expect(writeLimitBody.limitRequestUrl).toBe(accountA.limitRequestUrl);
+
+  // FreeA daily export quota
+  for (let i = 0; i < accountA.limits.dailyExports; i += 1) {
+    await expectOk(await freeA.request("/v1/exports", "POST", {}));
+  }
+  const overExports = await freeA.request("/v1/exports", "POST", {});
+  expect(overExports.status).toBe(429);
+  const exportLimitBody = (await overExports.json()) as {
+    error: string;
+    limitRequestUrl?: string;
+  };
+  expect(exportLimitBody.error).toBe("daily_export_limit_exceeded");
+  expect(exportLimitBody.limitRequestUrl).toBe(accountA.limitRequestUrl);
+
+  // Pro user bypasses free-tier 50 daily write cap
+  for (let i = 0; i < 52; i += 1) {
+    await expectOk(
+      await proUser.request("/v1/memories", "POST", {
+        content: `Pro memory ${i}`,
+      }),
+    );
+  }
+}, 90_000);
 
 test("auth helpers keep tenant headers local-only", () => {
   const local = new Request("http://127.0.0.1:54150/v1/memories");

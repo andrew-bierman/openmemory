@@ -20,6 +20,16 @@ import type { Env } from "./env";
 import { getRequiredMcpScopesForRequest } from "./mcp-scopes";
 import type { MemoryGraph } from "./memory-graph";
 import { isAllowedAuthUser } from "./passwordless";
+import {
+  assertMemoryContentLength,
+  enforceDailyQuota,
+  enforceTenantRateLimit,
+  enforceWriteQuota,
+  getPlanLimits,
+  PlanQuotaError,
+  planErrorPayload,
+  resolveTenantPlan,
+} from "./plans";
 import { buildRecallContext } from "./recall";
 import { listWorkspaces } from "./workspace-access";
 import { listSharedMemories, readSharedMemory } from "./workspace-sharing";
@@ -112,8 +122,30 @@ async function handleMcpRequest(
 
   const graph = getGraph(env, tenant.tenantId) as unknown as Pick<
     MemoryGraph,
-    "createMemory" | "forgetMemory" | "getProfile" | "listMemories" | "search"
+    | "checkRateLimit"
+    | "consumeDailyQuota"
+    | "consumeWriteQuota"
+    | "createMemory"
+    | "forgetMemory"
+    | "getProfile"
+    | "listMemories"
+    | "search"
   >;
+  const plan = await resolveTenantPlan(env, {
+    userId: options.authenticatedUserId,
+    isLocalHeader: !options.authenticatedUserId,
+  });
+  const limits = getPlanLimits(plan);
+  if (typeof graph.checkRateLimit === "function") {
+    try {
+      await enforceTenantRateLimit(env, request, graph, plan, limits);
+    } catch (error) {
+      if (error instanceof PlanQuotaError) {
+        return json(planErrorPayload(env, error), error.status);
+      }
+      throw error;
+    }
+  }
   const server = new McpServer({
     name: "openmemory",
     version: "0.1.0-alpha",
@@ -199,6 +231,23 @@ async function handleMcpRequest(
       metadata: z.record(z.unknown()).optional(),
     },
     async ({ content, tags = [], type = "fact", metadata = {} }) => {
+      try {
+        assertMemoryContentLength(plan, limits, content);
+        if (typeof graph.consumeWriteQuota === "function") {
+          await enforceWriteQuota(graph, plan, limits, {
+            memoryDelta: 1,
+            writeCost: 1,
+          });
+        }
+      } catch (error) {
+        if (error instanceof PlanQuotaError) {
+          return {
+            ...textTool(planErrorPayload(env, error).message),
+            isError: true,
+          };
+        }
+        throw error;
+      }
       const memory = await graph.createMemory(
         CreateMemorySchema.parse({
           content,
@@ -222,6 +271,19 @@ async function handleMcpRequest(
       includeHistorical: z.boolean().optional(),
     },
     async ({ query, limit = 8, includeHistorical = false }) => {
+      try {
+        if (typeof graph.consumeDailyQuota === "function") {
+          await enforceDailyQuota(graph, plan, limits, "recalls", 1);
+        }
+      } catch (error) {
+        if (error instanceof PlanQuotaError) {
+          return {
+            ...textTool(planErrorPayload(env, error).message),
+            isError: true,
+          };
+        }
+        throw error;
+      }
       const context = await buildRecallContext(
         env,
         tenant.tenantId,
@@ -232,6 +294,7 @@ async function handleMcpRequest(
           includeProfile: true,
           includeHistorical,
         }),
+        { allowAiRerank: limits.allowAiRerank },
       );
 
       return textTool(context.context || "No matching memories found.");
@@ -337,6 +400,27 @@ async function handleMcpRequest(
     },
     async ({ query = "current user context", limit }) => {
       const parsedLimit = normalizePromptLimit(limit);
+      try {
+        if (typeof graph.consumeDailyQuota === "function") {
+          await enforceDailyQuota(graph, plan, limits, "recalls", 1);
+        }
+      } catch (error) {
+        if (error instanceof PlanQuotaError) {
+          return {
+            description: "OpenMemory plan quota reached.",
+            messages: [
+              {
+                role: "user" as const,
+                content: {
+                  type: "text" as const,
+                  text: planErrorPayload(env, error).message,
+                },
+              },
+            ],
+          };
+        }
+        throw error;
+      }
       const context = await buildRecallContext(
         env,
         tenant.tenantId,
@@ -347,6 +431,7 @@ async function handleMcpRequest(
           includeProfile: true,
           includeHistorical: false,
         }),
+        { allowAiRerank: limits.allowAiRerank },
       );
 
       return {

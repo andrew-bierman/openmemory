@@ -12,6 +12,7 @@ import {
   GraphRelationshipCatalog,
   getGraphRelationshipDefinition,
   type MemoryRecord,
+  type PlanUsageSnapshot,
   type SearchInput,
   type SearchResult,
   SearchSchema,
@@ -19,6 +20,7 @@ import {
 } from "@openmemory/core";
 import type { ExtractedRelationship } from "./memory-signals";
 import type { RateLimitResult } from "./operational-controls";
+import { nextUtcMidnightIso, utcDayKey } from "./plans";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const IMPORT_PREVIEW_DETAIL_LIMIT = 25;
@@ -36,6 +38,42 @@ type RateLimitInput = {
   key: string;
   limit: number;
   now: number;
+};
+
+type DailyQuotaMetric = "writes" | "recalls" | "exports";
+
+type DailyQuotaCheckInput = {
+  metric: DailyQuotaMetric;
+  limit: number;
+  amount?: number;
+  now?: number;
+};
+
+type WriteQuotaCheckInput = {
+  maxMemories: number;
+  dailyWrites: number;
+  memoryDelta?: number;
+  writeCost?: number;
+  now?: number;
+};
+
+export type DailyQuotaCheckResult = {
+  allowed: boolean;
+  used: number;
+  limit: number;
+  dayUtc: string;
+  resetsAt: string;
+};
+
+export type WriteQuotaCheckResult = {
+  allowed: boolean;
+  reason?: "memory_limit_exceeded" | "daily_write_limit_exceeded";
+  activeMemories: number;
+  maxMemories: number;
+  dailyWrites: number;
+  dailyWriteLimit: number;
+  dayUtc: string;
+  resetsAt: string;
 };
 
 type IngestionJobInput = {
@@ -144,6 +182,151 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       retryAfterSeconds,
       scope: "global",
     };
+  }
+
+  async consumeDailyQuota(
+    input: DailyQuotaCheckInput,
+  ): Promise<DailyQuotaCheckResult> {
+    const now = input.now ?? Date.now();
+    const dayUtc = utcDayKey(now);
+    const resetsAt = nextUtcMidnightIso(now);
+    const amount = Math.max(1, Math.trunc(input.amount ?? 1));
+    const limit = Math.max(0, Math.trunc(input.limit));
+    this.pruneOldUsageCounters(now);
+
+    const current = this.readDailyCounter(dayUtc, input.metric);
+    if (current + amount > limit) {
+      return {
+        allowed: false,
+        used: current,
+        limit,
+        dayUtc,
+        resetsAt,
+      };
+    }
+
+    const updated = current + amount;
+    this.writeDailyCounter(dayUtc, input.metric, updated, now);
+    return {
+      allowed: true,
+      used: updated,
+      limit,
+      dayUtc,
+      resetsAt,
+    };
+  }
+
+  async consumeWriteQuota(
+    input: WriteQuotaCheckInput,
+  ): Promise<WriteQuotaCheckResult> {
+    const now = input.now ?? Date.now();
+    const dayUtc = utcDayKey(now);
+    const resetsAt = nextUtcMidnightIso(now);
+    const memoryDelta = Math.max(0, Math.trunc(input.memoryDelta ?? 1));
+    const writeCost = Math.max(1, Math.trunc(input.writeCost ?? 1));
+    const maxMemories = Math.max(0, Math.trunc(input.maxMemories));
+    const dailyWriteLimit = Math.max(0, Math.trunc(input.dailyWrites));
+    this.pruneOldUsageCounters(now);
+
+    const activeMemories = this.countActiveMemories();
+    const currentWrites = this.readDailyCounter(dayUtc, "writes");
+
+    if (memoryDelta > 0 && activeMemories + memoryDelta > maxMemories) {
+      return {
+        allowed: false,
+        reason: "memory_limit_exceeded",
+        activeMemories,
+        maxMemories,
+        dailyWrites: currentWrites,
+        dailyWriteLimit,
+        dayUtc,
+        resetsAt,
+      };
+    }
+
+    if (currentWrites + writeCost > dailyWriteLimit) {
+      return {
+        allowed: false,
+        reason: "daily_write_limit_exceeded",
+        activeMemories,
+        maxMemories,
+        dailyWrites: currentWrites,
+        dailyWriteLimit,
+        dayUtc,
+        resetsAt,
+      };
+    }
+
+    const updatedWrites = currentWrites + writeCost;
+    this.writeDailyCounter(dayUtc, "writes", updatedWrites, now);
+    return {
+      allowed: true,
+      activeMemories,
+      maxMemories,
+      dailyWrites: updatedWrites,
+      dailyWriteLimit,
+      dayUtc,
+      resetsAt,
+    };
+  }
+
+  async getUsageSnapshot(now = Date.now()): Promise<PlanUsageSnapshot> {
+    const dayUtc = utcDayKey(now);
+    const resetsAt = nextUtcMidnightIso(now);
+    this.pruneOldUsageCounters(now);
+    return {
+      activeMemories: this.countActiveMemories(),
+      dailyWrites: this.readDailyCounter(dayUtc, "writes"),
+      dailyRecalls: this.readDailyCounter(dayUtc, "recalls"),
+      dailyExports: this.readDailyCounter(dayUtc, "exports"),
+      dayUtc,
+      resetsAt,
+    };
+  }
+
+  private countActiveMemories() {
+    const row = this.sqlState.storage.sql
+      .exec<{ count: number }>(
+        `select count(*) as count from memories where status = 'active' and is_latest = 1`,
+      )
+      .toArray()[0];
+    return row?.count ?? 0;
+  }
+
+  private readDailyCounter(dayUtc: string, metric: DailyQuotaMetric) {
+    const row = this.sqlState.storage.sql
+      .exec<{ count: number }>(
+        `select count from daily_usage_counters where day_utc = ? and metric = ? limit 1`,
+        dayUtc,
+        metric,
+      )
+      .toArray()[0];
+    return row?.count ?? 0;
+  }
+
+  private writeDailyCounter(
+    dayUtc: string,
+    metric: DailyQuotaMetric,
+    count: number,
+    now: number,
+  ) {
+    this.sqlState.storage.sql.exec(
+      `insert into daily_usage_counters (day_utc, metric, count, updated_at)
+       values (?, ?, ?, ?)
+       on conflict(day_utc, metric) do update set count = excluded.count, updated_at = excluded.updated_at`,
+      dayUtc,
+      metric,
+      count,
+      new Date(now).toISOString(),
+    );
+  }
+
+  private pruneOldUsageCounters(now: number) {
+    const cutoff = utcDayKey(now - 7 * 86_400_000);
+    this.sqlState.storage.sql.exec(
+      `delete from daily_usage_counters where day_utc < ?`,
+      cutoff,
+    );
   }
 
   async getIngestionGeneration() {
@@ -1005,6 +1188,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     this.sqlState.storage.sql.exec(`delete from memory_entities`);
     this.sqlState.storage.sql.exec(`delete from ingestion_jobs`);
     this.sqlState.storage.sql.exec(`delete from memories`);
+    if (retire) {
+      this.sqlState.storage.sql.exec(`delete from daily_usage_counters`);
+    }
 
     return {
       purgedGeneration,
@@ -1525,6 +1711,14 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       );
 
       create index if not exists ingestion_jobs_status_updated_idx on ingestion_jobs(status, updated_at);
+
+      create table if not exists daily_usage_counters (
+        day_utc text not null,
+        metric text not null,
+        count integer not null default 0,
+        updated_at text not null,
+        primary key (day_utc, metric)
+      );
     `);
   }
 

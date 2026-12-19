@@ -6,6 +6,8 @@ import type {
 import { Badge, Button, Card, Input, Label } from "@openmemory/ui";
 import {
   Building2,
+  ExternalLink,
+  Gauge,
   KeyRound,
   ShieldCheck,
   Trash2,
@@ -14,6 +16,27 @@ import {
 } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 
+export function safeGitHubIssueUrl(
+  url: string | undefined,
+): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "github.com" &&
+      /^\/[a-zA-Z0-9-]+\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/issues\/new$/.test(
+        parsed.pathname,
+      )
+    ) {
+      return parsed.href;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export type AuthUser = {
   id: string;
   email: string;
@@ -21,12 +44,14 @@ export type AuthUser = {
 };
 
 export function AccountStatus({
+  account,
   apiUrl,
   sessionUser,
   tenantId,
   usesLocalTenant,
   onSignOut,
 }: Readonly<{
+  account?: Account | null;
   apiUrl: string;
   sessionUser: AuthUser | null;
   tenantId: string;
@@ -34,22 +59,45 @@ export function AccountStatus({
   onSignOut: () => Promise<void>;
 }>) {
   const loginHref = `${cleanBaseUrl(apiUrl)}/login`;
+  const plan = account?.plan;
+  const upgradeUrl = safeGitHubIssueUrl(account?.limitRequestUrl);
   return (
     <Card className="sidebar-section">
-      <div className="section-label">Account</div>
+      <div className="panel-title">
+        <div className="section-label">Account</div>
+        {plan ? (
+          <Badge variant={plan === "pro" ? "default" : "secondary"}>
+            {plan === "pro" ? "Pro" : "Free"}
+          </Badge>
+        ) : null}
+      </div>
       <div className="account-summary">
         <UserRound aria-hidden="true" />
         <span>
           <strong>{sessionUser ? sessionUser.email : "Not signed in"}</strong>
           <small>
             {sessionUser
-              ? "Session-backed tenant"
+              ? account?.limits
+                ? `${account.usage?.dailyWrites ?? 0}/${account.limits.dailyWrites} writes today · ${account.usage?.activeMemories ?? 0}/${account.limits.maxMemories} memories`
+                : "Session-backed tenant"
               : usesLocalTenant
                 ? tenantId
                 : "Hosted session required"}
           </small>
         </span>
       </div>
+      {sessionUser && upgradeUrl ? (
+        <a
+          className="text-xs underline underline-offset-4 hover:text-foreground"
+          href={upgradeUrl}
+          rel="noreferrer"
+          target="_blank"
+        >
+          {plan === "pro"
+            ? "Request higher limits on GitHub"
+            : "Request more usage / Pro tier on GitHub"}
+        </a>
+      ) : null}
       {sessionUser ? (
         <Button onClick={() => void onSignOut()} size="sm" type="button">
           Sign out
@@ -122,6 +170,10 @@ export function AdminWorkspace({
   teamPanel: ReactNode;
 }>) {
   const baseUrl = cleanBaseUrl(apiUrl);
+  const plan = account?.plan ?? "free";
+  const limits = account?.limits;
+  const usage = account?.usage;
+  const upgradeUrl = safeGitHubIssueUrl(account?.limitRequestUrl);
   const canDeleteAccount =
     Boolean(account && sessionUser) &&
     deleteConfirmEmail.trim().toLowerCase() ===
@@ -168,7 +220,7 @@ export function AdminWorkspace({
             </Button>
           ) : (
             <>
-              <p>Sign in with a code sent to your invited email address.</p>
+              <p>Sign in or create an account with a one-time email code.</p>
               <a
                 className="inline-flex h-9 w-fit items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
                 href={`${baseUrl}/login`}
@@ -178,6 +230,82 @@ export function AdminWorkspace({
             </>
           )}
         </div>
+      </section>
+
+      <section className="admin-card">
+        <div className="panel-title">
+          <div>
+            <p className="eyebrow">Plan & Quotas</p>
+            <h2>Usage & tier</h2>
+          </div>
+          <Badge variant={plan === "pro" ? "default" : "secondary"}>
+            {plan === "pro" ? "Pro" : "Free"}
+          </Badge>
+        </div>
+        {limits && usage ? (
+          <div className="stack">
+            <div className="runtime-list">
+              <RuntimeRow
+                label="Active memories"
+                value={`${usage.activeMemories} / ${limits.maxMemories}`}
+              />
+              <RuntimeRow
+                label="Daily writes (UTC)"
+                value={`${usage.dailyWrites} / ${limits.dailyWrites}`}
+              />
+              <RuntimeRow
+                label="Daily recalls (UTC)"
+                value={`${usage.dailyRecalls} / ${limits.dailyRecalls}`}
+              />
+              <RuntimeRow
+                label="Daily exports (UTC)"
+                value={`${usage.dailyExports} / ${limits.dailyExports}`}
+              />
+              <RuntimeRow
+                label="OAuth clients"
+                value={`${usage.oauthClients ?? 0} / ${limits.maxOAuthClients}`}
+              />
+              <RuntimeRow
+                label="Workspace members"
+                value={`${usage.workspaceMembers ?? account?.members.length ?? 0} / ${limits.maxWorkspaceMembers}`}
+              />
+              <RuntimeRow
+                label="Rate limit"
+                value={`${limits.requestsPerMinute} req/min`}
+              />
+              <RuntimeRow
+                label="AI reranking"
+                value={limits.allowAiRerank ? "Included" : "Pro tier"}
+              />
+              <RuntimeRow
+                label="Async ingestion"
+                value={limits.allowAsyncIngestion ? "Included" : "Pro tier"}
+              />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Daily counters reset at midnight UTC ({usage.resetsAt}
+              ).
+            </p>
+            {upgradeUrl ? (
+              <a
+                className="inline-flex h-9 w-fit items-center gap-2 rounded-md border border-input bg-background px-3 text-sm font-medium hover:bg-accent hover:text-accent-foreground"
+                href={upgradeUrl}
+                rel="noreferrer"
+                target="_blank"
+              >
+                <Gauge aria-hidden="true" className="h-4 w-4" />
+                {plan === "pro"
+                  ? "Request higher limits on GitHub"
+                  : "Request more usage / Pro tier on GitHub"}
+                <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+              </a>
+            ) : null}
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Sign in to view your workspace tier and daily usage quotas.
+          </p>
+        )}
       </section>
 
       <section className="admin-card">
