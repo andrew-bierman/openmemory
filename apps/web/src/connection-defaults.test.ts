@@ -21,10 +21,10 @@ describe("connection defaults", () => {
   test("uses same-origin API calls for hosted HTTPS dashboards", () => {
     expect(
       getProductionDefaultApiUrl({
-        hostname: "openmemory-api.abbierman101.workers.dev",
-        origin: "https://openmemory-api.abbierman101.workers.dev",
+        hostname: "openmemory.biermancollective.com",
+        origin: "https://openmemory.biermancollective.com",
         protocol: "https:",
       }),
-    ).toBe("https://openmemory-api.abbierman101.workers.dev");
+    ).toBe("https://openmemory.biermancollective.com");
   });
 });

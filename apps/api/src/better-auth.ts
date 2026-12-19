@@ -42,6 +42,7 @@ const memoryDb: MemoryDB = {};
 
 export function createOpenMemoryAuth(env: Env, request: Request) {
   const baseURL = resolveAuthBaseUrl(env, request);
+  const trustedOrigins = resolveTrustedOrigins(env, baseURL);
   const socialProviders = createSocialProviders(env);
   const resolveGrantClaims = createGrantClaimsResolver(env, request);
 
@@ -51,7 +52,7 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
     baseURL,
     secret: env.BETTER_AUTH_SECRET ?? "openmemory-local-dev-secret-change-me",
     database: createAuthDatabase(env),
-    trustedOrigins: [baseURL],
+    trustedOrigins,
     hooks: { before: passwordlessGuard(env) },
     session: { cookieCache: { enabled: false } },
     account: {
@@ -274,6 +275,23 @@ export function resolveAuthBaseUrl(env: Env, request: Request) {
 
   const url = new URL(request.url);
   return trimTrailingSlash(url.origin || DEFAULT_LOCAL_AUTH_URL);
+}
+
+export function resolveTrustedOrigins(env: Env, baseURL: string) {
+  const origins = new Set<string>([baseURL]);
+  for (const candidate of [
+    env.OPENMEMORY_BASE_URL,
+    ...(env.OPENMEMORY_CORS_ALLOWED_ORIGINS ?? "").split(","),
+  ]) {
+    const trimmed = candidate?.trim();
+    if (!trimmed) continue;
+    try {
+      origins.add(new URL(trimmed).origin);
+    } catch {
+      // Ignore malformed origin entries.
+    }
+  }
+  return [...origins];
 }
 
 export function isAuthRoute(pathname: string) {

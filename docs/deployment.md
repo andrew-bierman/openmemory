@@ -86,7 +86,9 @@ and are hydrated after vector candidate lookup.
 
 ## Required Secrets
 
-Set these before production deploy:
+Set these before production deploy (set `BETTER_AUTH_URL` to
+`https://openmemory.biermancollective.com` so OAuth metadata, redirects, and
+cookies use the custom domain):
 
 ```sh
 bun --cwd apps/api wrangler secret put BETTER_AUTH_SECRET
@@ -95,7 +97,9 @@ bun --cwd apps/api wrangler secret put BETTER_AUTH_URL
 
 Tenant headers are a localhost-only development mechanism. Deployed HTTP and MCP requests must use OAuth-backed identity.
 
-Optional OAuth login providers:
+Optional OAuth login providers (configure provider callback URLs to
+`https://openmemory.biermancollective.com/api/auth/callback/github` and
+`https://openmemory.biermancollective.com/api/auth/callback/google`):
 
 ```sh
 bun --cwd apps/api wrangler secret put GITHUB_CLIENT_ID

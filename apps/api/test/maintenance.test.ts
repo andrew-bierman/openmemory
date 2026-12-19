@@ -119,6 +119,10 @@ test("bridge reexports the same classes and config preserves existing bindings",
     );
   const base = read("wrangler.jsonc"),
     maintenanceConfig = read("wrangler.maintenance.jsonc");
+  expect(base.routes).toEqual([
+    { pattern: "openmemory.biermancollective.com", custom_domain: true },
+  ]);
+  expect(base.workers_dev).toBe(false);
   expect(maintenanceConfig).toEqual({
     ...base,
     main: "apps/api/src/maintenance.ts",
