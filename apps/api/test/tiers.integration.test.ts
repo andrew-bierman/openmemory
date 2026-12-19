@@ -231,6 +231,78 @@ test("open multi-tenant signup isolates tenants, enforces free-tier quotas with 
       "workspace_member_limit_exceeded",
     );
 
+    // Account usage reports accepted + pending invitations consistently with seat enforcement.
+    const accountAfterInvites = (await (
+      await authed(cookieA, "/v1/account")
+    ).json()) as AccountPayload;
+    expect(accountAfterInvites.usage.workspaceMembers).toBe(
+      PLAN_LIMITS.free.maxWorkspaceMembers,
+    );
+
+    // 7b. PATCH 404 must not burn daily writes; oversized conversation chunk is rejected;
+    // bulk non-active import cannot bypass Free daily write quotas.
+    const writesBefore404 = accountAfterInvites.usage.dailyWrites;
+    const missingPatch = await authed(cookieA, "/v1/memories/mem_missing", {
+      method: "PATCH",
+      body: JSON.stringify({ content: "Does not exist" }),
+    });
+    expect(missingPatch.status).toBe(404);
+    const accountAfter404 = (await (
+      await authed(cookieA, "/v1/account")
+    ).json()) as AccountPayload;
+    expect(accountAfter404.usage.dailyWrites).toBe(writesBefore404);
+
+    const oversizedConv = await authed(cookieA, "/v1/conversations", {
+      method: "POST",
+      body: JSON.stringify({
+        conversationId: "conv-oversized",
+        messages: [
+          {
+            role: "user",
+            content: "z".repeat(PLAN_LIMITS.free.maxMemoryChars + 200),
+          },
+        ],
+      }),
+    });
+    expect(oversizedConv.status).toBe(400);
+    expect(((await oversizedConv.json()) as PlanErrorBody).error).toBe(
+      "memory_content_too_large",
+    );
+
+    const nowIso = new Date().toISOString();
+    const nonActiveBulkImport = await authed(cookieA, "/v1/imports", {
+      method: "POST",
+      body: JSON.stringify({
+        confirmTenantId: accountA.workspace.tenantId,
+        mode: "merge",
+        conflictPolicy: "skip",
+        export: {
+          version: 1,
+          exportedAt: nowIso,
+          memories: Array.from({ length: 60 }, (_, idx) => ({
+            id: `mem_archived_${idx}`,
+            content: `Archived bulk ${idx}`,
+            source: "api",
+            tags: [],
+            metadata: {},
+            type: "fact",
+            status: "archived",
+            isLatest: false,
+            confidence: 0.5,
+            importance: 0.5,
+            entityIds: [],
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          })),
+          edges: [],
+        },
+      }),
+    });
+    expect(nonActiveBulkImport.status).toBe(429);
+    expect(((await nonActiveBulkImport.json()) as PlanErrorBody).error).toBe(
+      "daily_write_limit_exceeded",
+    );
+
     // 8. Free tier daily writes limit (50/day; we already wrote 1 memory above).
     // Use a fresh user B to exhaust dailyWrites cleanly without tripping 60 req/min RPM!
     const sourceText = Array.from(
@@ -254,6 +326,15 @@ test("open multi-tenant signup isolates tenants, enforces free-tier quotas with 
     const overWritesBody = (await overDailyWrites.json()) as PlanErrorBody;
     expect(overWritesBody.error).toBe("daily_write_limit_exceeded");
     expect(overWritesBody.limitRequestUrl).toBe(accountA.limitRequestUrl);
+
+    // Index repair must also respect daily write quotas so Free users cannot amplify Workers AI spend.
+    const blockedRepair = await authed(cookieB, "/v1/index/repair", {
+      method: "POST",
+    });
+    expect(blockedRepair.status).toBe(429);
+    expect(((await blockedRepair.json()) as PlanErrorBody).error).toBe(
+      "daily_write_limit_exceeded",
+    );
 
     // Purging tenant data must NOT reset daily usage counters to bypass AI quotas.
     const purgeB = await authed(cookieB, "/v1/tenant", {

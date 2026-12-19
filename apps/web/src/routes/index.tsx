@@ -1034,7 +1034,7 @@ function Home() {
                     <a
                       className="underline underline-offset-4 hover:text-foreground"
                       href={safeGitHubIssueUrl(account.limitRequestUrl)}
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       target="_blank"
                     >
                       Request a higher limit on GitHub
@@ -1106,26 +1106,7 @@ function Home() {
         </form>
 
         {error || queryError ? (
-          <div className="error">
-            <span>{error ?? queryError}</span>
-            {safeGitHubIssueUrl(
-              account?.limitRequestUrl ?? readiness?.limitRequestUrl,
-            ) ? (
-              <>
-                {" "}
-                <a
-                  className="underline underline-offset-4 font-medium"
-                  href={safeGitHubIssueUrl(
-                    account?.limitRequestUrl ?? readiness?.limitRequestUrl,
-                  )}
-                  rel="noreferrer"
-                  target="_blank"
-                >
-                  Request a higher limit on GitHub
-                </a>
-              </>
-            ) : null}
-          </div>
+          <ErrorBanner message={error ?? queryError ?? ""} />
         ) : null}
 
         <div
@@ -2720,6 +2701,36 @@ function useHasMounted() {
   }, []);
 
   return hasMounted;
+}
+
+function ErrorBanner({ message }: Readonly<{ message: string }>) {
+  const marker = " Request an increase via GitHub: ";
+  const markerIndex = message.indexOf(marker);
+  const inlineUrl =
+    markerIndex >= 0
+      ? safeGitHubIssueUrl(message.slice(markerIndex + marker.length).trim())
+      : undefined;
+  const displayMessage =
+    inlineUrl && markerIndex >= 0 ? message.slice(0, markerIndex) : message;
+
+  return (
+    <div className="error">
+      <span>{displayMessage}</span>
+      {inlineUrl ? (
+        <>
+          {" "}
+          <a
+            className="underline underline-offset-4 font-medium"
+            href={inlineUrl}
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            Request a higher limit on GitHub
+          </a>
+        </>
+      ) : null}
+    </div>
+  );
 }
 
 function formatError(error: unknown) {

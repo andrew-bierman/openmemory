@@ -10,6 +10,7 @@ import {
   limitRequestUrl,
   PlanQuotaError,
   planErrorPayload,
+  planRateLimitHeaders,
   resolveTenantPlan,
   userPlan,
 } from "../src/plans";
@@ -71,6 +72,48 @@ describe("plan tier resolution and GitHub upgrade CTA", () => {
         isLocalHeader: true,
       }),
     ).toBe("free");
+
+    const partialDb = {
+      prepare(sql: string) {
+        return {
+          bind() {
+            return {
+              async first() {
+                if (sql.includes("FROM workspace")) {
+                  throw new Error("no such column: plan");
+                }
+                return { email: "owner@example.com" };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as Env["AUTH_DB"];
+    expect(
+      await resolveTenantPlan(
+        baseEnv({
+          AUTH_DB: partialDb,
+          OPENMEMORY_PRO_EMAILS: "owner@example.com",
+        }),
+        { userId: "user-1", isLocalHeader: false },
+      ),
+    ).toBe("pro");
+
+    const rateError = new PlanQuotaError({
+      status: 429,
+      code: "plan_rate_limited",
+      message: "Rate limit reached.",
+      plan: "free",
+      limit: 60,
+      retryAfterSeconds: 12,
+    });
+    expect(planRateLimitHeaders(rateError)).toEqual({
+      "retry-after": "12",
+      "x-ratelimit-limit": "60",
+      "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": "12",
+      "x-ratelimit-scope": "tenant",
+    });
   });
 
   test("builds a validated GitHub issue URL matching Pigeon's pattern", () => {

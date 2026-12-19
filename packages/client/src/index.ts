@@ -531,6 +531,7 @@ export function createOpenMemoryClient(
   const client = treaty(baseUrl, {
     fetcher: credentialedFetch,
     headers: requestHeaders,
+    parseDate: false,
   }) as unknown as EdenClient;
 
   async function teamRequest<T>(

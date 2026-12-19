@@ -11,7 +11,9 @@ describe("signup gate polarity", () => {
     }
   });
 
-  test("explicit false locks the deployment to invite-only allowlist mode", () => {
-    expect(signUpAllowed(env("false"))).toBe(false);
+  test("explicit false or 0 locks the deployment to invite-only allowlist mode", () => {
+    for (const value of ["false", "FALSE", " false ", "0"]) {
+      expect(signUpAllowed(env(value))).toBe(false);
+    }
   });
 });

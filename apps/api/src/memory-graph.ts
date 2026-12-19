@@ -707,6 +707,35 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   async createMemory(input: unknown, generation?: number) {
     this.assertIngestionGeneration(generation);
     const data = CreateMemorySchema.parse(input);
+    return this.insertParsedMemory(data);
+  }
+
+  async createMemoryWithQuota(
+    input: unknown,
+    generation: number | undefined,
+    quota: { maxMemories: number; dailyWrites: number; now?: number },
+  ): Promise<
+    | { ok: true; memory: MemoryRecord }
+    | { ok: false; quota: WriteQuotaCheckResult }
+  > {
+    this.assertIngestionGeneration(generation);
+    const data = CreateMemorySchema.parse(input);
+    const check = await this.consumeWriteQuota({
+      maxMemories: quota.maxMemories,
+      dailyWrites: quota.dailyWrites,
+      memoryDelta: 1,
+      writeCost: 1,
+      now: quota.now,
+    });
+    if (!check.allowed) {
+      return { ok: false, quota: check };
+    }
+    return { ok: true, memory: this.insertParsedMemory(data) };
+  }
+
+  private insertParsedMemory(
+    data: ReturnType<typeof CreateMemorySchema.parse>,
+  ) {
     const now = new Date().toISOString();
     const memory: MemoryRecord = {
       id: createMemoryId(),
@@ -742,6 +771,49 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
 
     const data = UpdateMemorySchema.parse(input);
+    return this.applyParsedMemoryUpdate(current, data, generation);
+  }
+
+  async updateMemoryWithQuota(
+    id: string,
+    input: unknown,
+    generation: number | undefined,
+    quota: { maxMemories: number; dailyWrites: number; now?: number },
+  ): Promise<
+    | { ok: true; memory: MemoryRecord | undefined }
+    | { ok: false; quota: WriteQuotaCheckResult }
+  > {
+    this.assertIngestionGeneration(generation);
+    const data = UpdateMemorySchema.parse(input);
+    const current = this.getMemoryById(id);
+    if (!current || current.status === "forgotten") {
+      return { ok: true, memory: undefined };
+    }
+    const replacesActiveLatest =
+      current.status === "active" &&
+      current.isLatest &&
+      data.relationship === "updates";
+    const check = await this.consumeWriteQuota({
+      maxMemories: quota.maxMemories,
+      dailyWrites: quota.dailyWrites,
+      memoryDelta: replacesActiveLatest ? 0 : 1,
+      writeCost: 1,
+      now: quota.now,
+    });
+    if (!check.allowed) {
+      return { ok: false, quota: check };
+    }
+    return {
+      ok: true,
+      memory: await this.applyParsedMemoryUpdate(current, data, generation),
+    };
+  }
+
+  private async applyParsedMemoryUpdate(
+    current: MemoryRecord,
+    data: ReturnType<typeof UpdateMemorySchema.parse>,
+    generation?: number,
+  ) {
     const now = new Date().toISOString();
     const next: MemoryRecord = {
       ...current,
@@ -1348,6 +1420,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   async mergeGraph(
     input: unknown,
     conflictPolicy: GraphImportConflictPolicy = "skip",
+    maxMemoryChars = 200_000,
   ) {
     this.assertTenantActive();
     const graphExport = GraphExportPayloadSchema.parse(input);
@@ -1397,6 +1470,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
             existingMemory,
             memory,
             changedFields,
+            maxMemoryChars,
           );
           this.upsertMemory(mergedMemory);
           this.upsertTags(mergedMemory.id, mergedMemory.tags);
@@ -1996,9 +2070,14 @@ function mergeDuplicateMemory(
   existing: ImportMemory,
   incoming: ImportMemory,
   changedFields: string[],
+  maxMemoryChars = 200_000,
 ): ImportMemory {
   const mergedAt = new Date().toISOString();
-  const content = mergeMemoryContent(existing.content, incoming.content);
+  const content = mergeMemoryContent(
+    existing.content,
+    incoming.content,
+    maxMemoryChars,
+  );
   const tags = mergeUnique([...existing.tags, ...incoming.tags]).slice(0, 50);
   const entityIds = mergeUnique([
     ...existing.entityIds,
@@ -2042,13 +2121,21 @@ function mergeDuplicateMemory(
   };
 }
 
-function mergeMemoryContent(existingContent: string, incomingContent: string) {
+function mergeMemoryContent(
+  existingContent: string,
+  incomingContent: string,
+  maxMemoryChars = 200_000,
+) {
   if (existingContent.trim() === incomingContent.trim()) {
-    return existingContent;
+    return existingContent.length <= maxMemoryChars
+      ? existingContent
+      : existingContent.slice(0, maxMemoryChars);
   }
 
   const merged = `${existingContent.trim()}\n\nImported update:\n${incomingContent.trim()}`;
-  return merged.length <= 200_000 ? merged : merged.slice(0, 200_000);
+  return merged.length <= maxMemoryChars
+    ? merged
+    : merged.slice(0, maxMemoryChars);
 }
 
 function earliestDate(left?: string, right?: string) {

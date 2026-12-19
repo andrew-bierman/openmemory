@@ -16,6 +16,10 @@ import {
 } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 
+function formatIsoText(value: unknown): string {
+  return value instanceof Date ? value.toISOString() : String(value);
+}
+
 export function safeGitHubIssueUrl(
   url: string | undefined,
 ): string | undefined {
@@ -23,8 +27,10 @@ export function safeGitHubIssueUrl(
   try {
     const parsed = new URL(url);
     if (
-      parsed.protocol === "https:" &&
-      parsed.hostname === "github.com" &&
+      parsed.origin === "https://github.com" &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port &&
       /^\/[a-zA-Z0-9-]+\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/issues\/new$/.test(
         parsed.pathname,
       )
@@ -90,7 +96,7 @@ export function AccountStatus({
         <a
           className="text-xs underline underline-offset-4 hover:text-foreground"
           href={upgradeUrl}
-          rel="noreferrer"
+          rel="noopener noreferrer"
           target="_blank"
         >
           {plan === "pro"
@@ -283,14 +289,14 @@ export function AdminWorkspace({
               />
             </div>
             <p className="text-xs text-muted-foreground">
-              Daily counters reset at midnight UTC ({usage.resetsAt}
-              ).
+              Daily counters reset at midnight UTC (
+              {formatIsoText(usage.resetsAt)}).
             </p>
             {upgradeUrl ? (
               <a
                 className="inline-flex h-9 w-fit items-center gap-2 rounded-md border border-input bg-background px-3 text-sm font-medium hover:bg-accent hover:text-accent-foreground"
                 href={upgradeUrl}
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 target="_blank"
               >
                 <Gauge aria-hidden="true" className="h-4 w-4" />

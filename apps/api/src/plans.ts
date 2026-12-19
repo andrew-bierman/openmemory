@@ -84,24 +84,31 @@ export async function resolveTenantPlan(
   }
 
   if (env.AUTH_DB && context.userId) {
+    if (!context.email) {
+      try {
+        const userRow = await env.AUTH_DB.prepare(
+          'SELECT email FROM "user" WHERE id = ? LIMIT 1',
+        )
+          .bind(context.userId)
+          .first<{ email?: string | null }>();
+        if (userRow?.email && isProEmail(env, userRow.email)) {
+          return "pro";
+        }
+      } catch {
+        // Ignore user lookup failure in lightweight unit mocks.
+      }
+    }
     try {
-      const row = await env.AUTH_DB.prepare(
-        `SELECT u.email AS email, w.plan AS plan
-         FROM "user" u
-         LEFT JOIN workspace w ON w.owner_user_id = u.id
-         WHERE u.id = ?
-         LIMIT 1`,
+      const workspaceRow = await env.AUTH_DB.prepare(
+        "SELECT plan FROM workspace WHERE owner_user_id = ? LIMIT 1",
       )
         .bind(context.userId)
-        .first<{ email?: string | null; plan?: string | null }>();
-      if (row?.email && isProEmail(env, row.email)) {
-        return "pro";
-      }
-      if (row?.plan === "pro") {
+        .first<{ plan?: string | null }>();
+      if (workspaceRow?.plan === "pro") {
         return "pro";
       }
     } catch {
-      // Fall back to email-only check when a lightweight unit mock omits workspace.plan.
+      // Tolerate unmigrated D1 or minimal unit mocks without workspace.plan.
     }
   }
 
@@ -114,19 +121,28 @@ export async function resolveWorkspaceOwnerPlan(
 ): Promise<OpenMemoryPlan> {
   if (!env.AUTH_DB) return "free";
   try {
-    const row = await env.AUTH_DB.prepare(
-      `SELECT u.email AS email, w.plan AS plan
+    const ownerRow = await env.AUTH_DB.prepare(
+      `SELECT u.email AS email
        FROM workspace w
        INNER JOIN "user" u ON u.id = w.owner_user_id
        WHERE w.id = ?
        LIMIT 1`,
     )
       .bind(workspaceId)
-      .first<{ email?: string | null; plan?: string | null }>();
-    if (row?.email && isProEmail(env, row.email)) return "pro";
-    if (row?.plan === "pro") return "pro";
+      .first<{ email?: string | null }>();
+    if (ownerRow?.email && isProEmail(env, ownerRow.email)) return "pro";
   } catch {
-    // Default to free if workspace lookup cannot resolve plan.
+    // Continue to workspace plan check or default free.
+  }
+  try {
+    const planRow = await env.AUTH_DB.prepare(
+      "SELECT plan FROM workspace WHERE id = ? LIMIT 1",
+    )
+      .bind(workspaceId)
+      .first<{ plan?: string | null }>();
+    if (planRow?.plan === "pro") return "pro";
+  } catch {
+    // Default to free if workspace.plan is unavailable.
   }
   return "free";
 }
@@ -196,6 +212,22 @@ export function planErrorPayload(env: Env, error: PlanQuotaError) {
   };
 }
 
+export function planRateLimitHeaders(
+  error: PlanQuotaError,
+): Record<string, string> {
+  if (error.code !== "plan_rate_limited" || error.limit === undefined) {
+    return {};
+  }
+  const retryAfter = String(Math.max(1, error.retryAfterSeconds ?? 1));
+  return {
+    "retry-after": retryAfter,
+    "x-ratelimit-limit": String(error.limit),
+    "x-ratelimit-remaining": "0",
+    "x-ratelimit-reset": retryAfter,
+    "x-ratelimit-scope": "tenant",
+  };
+}
+
 export function formatLimitMessage(
   env: Env,
   message: string,
@@ -207,6 +239,38 @@ export function formatLimitMessage(
       : message,
     ...(url ? { limitRequestUrl: url } : {}),
   };
+}
+
+export function throwWriteQuotaFailure(
+  plan: OpenMemoryPlan,
+  check: {
+    reason?: "memory_limit_exceeded" | "daily_write_limit_exceeded";
+    activeMemories: number;
+    maxMemories: number;
+    dailyWrites: number;
+    dailyWriteLimit: number;
+    resetsAt: string;
+  },
+): never {
+  if (check.reason === "memory_limit_exceeded") {
+    throw new PlanQuotaError({
+      status: 429,
+      code: "memory_limit_exceeded",
+      message: `Active memory limit (${check.maxMemories}) reached for ${plan} plan.`,
+      plan,
+      limit: check.maxMemories,
+      used: check.activeMemories,
+    });
+  }
+  throw new PlanQuotaError({
+    status: 429,
+    code: "daily_write_limit_exceeded",
+    message: `Daily write limit (${check.dailyWriteLimit}) reached for ${plan} plan. Resets at ${check.resetsAt}.`,
+    plan,
+    limit: check.dailyWriteLimit,
+    used: check.dailyWrites,
+    resetAt: check.resetsAt,
+  });
 }
 
 export function assertMemoryContentLength(
