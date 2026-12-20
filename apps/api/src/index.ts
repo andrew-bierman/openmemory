@@ -2791,6 +2791,29 @@ const LOGIN_HTML = `<!doctype html>
     if (new URLSearchParams(location.search).has("sig") && !pendingOAuth().oauth_query) {
       showError("This connection request expired. Sign in, then start the connection again from your client.");
     }
+    // Failed sign-ins and authorizations arrive as ?error=. Only fixed messages
+    // are shown: the query string is not ours to repeat.
+    const authError = new URLSearchParams(location.search).get("error");
+    if (authError !== null) {
+      const invalidClient = "This connection request is not valid. Start it again from your client.";
+      const staleSignIn = "That sign-in attempt expired or could not be verified. Please try again.";
+      showError(new Map([
+        ["access_denied", "Sign-in was cancelled. Choose how to sign in to try again."],
+        ["account_not_linked", "This email already has an account. Sign in with an email code instead."],
+        ["signup_disabled", "New accounts are not open. Use an invited email address."],
+        ["state_not_found", staleSignIn],
+        ["state_mismatch", staleSignIn],
+        ["state_invalid", staleSignIn],
+        ["invalid_client", invalidClient],
+        ["invalid_redirect", invalidClient],
+        ["client_disabled", invalidClient],
+      ]).get(authError) || "Sign-in could not be completed. Please try again.");
+      // Drop the error so a retry, and any signed OAuth query, stay intact.
+      const rest = new URLSearchParams(location.search);
+      rest.delete("error");
+      rest.delete("error_description");
+      history.replaceState(null, "", location.pathname + (rest.size ? "?" + rest : ""));
+    }
     function setBusy(value) {
       busy = value;
       sendCode.disabled = value || !emailEnabled;
@@ -2899,7 +2922,7 @@ const LOGIN_HTML = `<!doctype html>
             try {
               const result = await auth(
                 "/api/auth/sign-in/social",
-                { provider, callbackURL: nextURL(), ...pendingOAuth() },
+                { provider, callbackURL: nextURL(), errorCallbackURL: location.origin + "/login" + location.search, ...pendingOAuth() },
                 "Provider sign-in is currently unavailable. Please try again later.",
               );
               const target = new URL(result.url);

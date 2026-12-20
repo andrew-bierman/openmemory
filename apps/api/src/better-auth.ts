@@ -160,6 +160,9 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
       enabled: false,
     },
     socialProviders,
+    // Instead of Better Auth's stock /error page. A sign-in that fails after
+    // its state is read returns to that flow's errorCallbackURL.
+    onAPIError: { errorURL: `${baseURL}/login` },
     advanced: {
       defaultCookieAttributes: {
         sameSite: "lax",
