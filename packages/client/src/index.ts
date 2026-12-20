@@ -282,6 +282,10 @@ export type GraphImportPreviewResult = {
 export type IndexRepairResult = {
   attempted: number;
   expectedVectors: number;
+  indexed?: number;
+  failed?: number;
+  skipped?: number;
+  errorSample?: Array<{ vectorId: string; error: string }>;
   purgeableMemories: number;
   semanticIndex: SemanticIndexDiagnostic;
   staleVectors: {
@@ -422,7 +426,16 @@ export type ReadinessSnapshot = {
     endpoint: string;
     authorizationServer: string;
     protectedResource: string;
-    tools: Array<"remember" | "recall" | "profile" | "forget">;
+    tools: Array<
+      | "remember"
+      | "recall"
+      | "profile"
+      | "forget"
+      | "shared_workspaces"
+      | "shared_list"
+      | "shared_read"
+      | "shared_search"
+    >;
   };
   rateLimit: {
     enabled: boolean;
@@ -539,25 +552,46 @@ export function createOpenMemoryClient(
     method = "GET",
     body?: unknown,
   ): Promise<T> {
+    const hasBody = body !== undefined;
     const response = await credentialedFetch(new URL(path, baseUrl), {
       method,
-      headers: { "content-type": "application/json" },
+      ...(hasBody ? { headers: { "content-type": "application/json" } } : {}),
       cache: "no-store",
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(hasBody ? { body: JSON.stringify(body) } : {}),
     });
-    const data = await response.json();
+    const rawText = await response.text();
+    let data: unknown;
+    let parsedJson = false;
+    if (rawText.trim().length > 0) {
+      try {
+        data = JSON.parse(rawText);
+        parsedJson = true;
+      } catch {
+        data = undefined;
+      }
+    }
     if (!response.ok) {
       const details = extractApiErrorDetails(data);
+      const fallbackMessage =
+        typeof data === "object" &&
+        data !== null &&
+        "error" in data &&
+        typeof data.error === "string"
+          ? data.error
+          : `Team request failed (${response.status})`;
       throw new OpenMemoryApiError(
-        details.message ??
-          (typeof data === "object" &&
-          data !== null &&
-          "error" in data &&
-          typeof data.error === "string"
-            ? data.error
-            : "Team request failed"),
+        details.message ?? fallbackMessage,
         response.status,
         details,
+      );
+    }
+    if (!parsedJson) {
+      if (rawText.trim().length === 0) {
+        return undefined as T;
+      }
+      throw new OpenMemoryApiError(
+        `Unexpected non-JSON response (${response.status})`,
+        response.status,
       );
     }
     return data as T;
@@ -730,9 +764,23 @@ export function createOpenMemoryClient(
       unwrap<SourceIngestResult>(client.v1.sources.post(input)),
     ingestConversation: (input: ConversationIngestInput) =>
       unwrap<SourceIngestResult>(client.v1.conversations.post(input)),
-    getContext: (q: string) =>
+    getContext: (
+      q: string,
+      contextOptions?: {
+        limit?: number;
+        includeProfile?: boolean;
+        includeHistorical?: boolean;
+      },
+    ) =>
       unwrap<ContextResult>(
-        client.v1.context.post({ q, limit: 8, includeProfile: true }),
+        client.v1.context.post({
+          q,
+          limit: contextOptions?.limit ?? 8,
+          includeProfile: contextOptions?.includeProfile ?? true,
+          ...(contextOptions?.includeHistorical !== undefined
+            ? { includeHistorical: contextOptions.includeHistorical }
+            : {}),
+        }),
       ),
     getProfile: () => unwrap<Profile>(client.v1.profile.get()),
     listMemories: () =>
@@ -774,6 +822,7 @@ type EdenClient = {
         q: string;
         limit?: number;
         includeProfile?: boolean;
+        includeHistorical?: boolean;
       }): EdenResult;
     };
     profile: {
