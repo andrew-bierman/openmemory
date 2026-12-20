@@ -13,37 +13,49 @@ const VIEW_CHECKS = [
     view: "recall",
     path: /:\d+\/(?:\?|$)/,
     navLabel: "Memories",
-    heading: "Memories",
+    title: "Memories",
+    heading: "Memory records",
   },
   {
     view: "graph",
     path: /\/brain$/,
     navLabel: "Brain",
+    title: "Brain",
     heading: "Knowledge Map",
   },
   {
     view: "ingest",
     path: /\/ingest$/,
     navLabel: "Ingest",
+    title: "Ingest",
     heading: "Ingest Source",
   },
   {
     view: "lab",
     path: /\/lab$/,
     navLabel: "Lab",
+    title: "Memory Lab",
     heading: "Memory Lab",
   },
-  { view: "mcp", path: /\/connect$/, navLabel: "Connect", heading: "MCP" },
+  {
+    view: "mcp",
+    path: /\/connect$/,
+    navLabel: "Connect",
+    title: "MCP Setup",
+    heading: "MCP",
+  },
   {
     view: "operations",
     path: /\/operations$/,
     navLabel: "Operations",
+    title: "Operations",
     heading: "Operations",
   },
   {
     view: "admin",
     path: /\/settings$/,
     navLabel: "Settings",
+    title: "Settings",
     heading: "Account",
   },
 ] as const;
@@ -252,7 +264,7 @@ test("desktop (1440x900) shell, scroll reset vs preserve, theme toggle, and zero
       page.getByRole("heading", {
         exact: true,
         level: 1,
-        name: check.navLabel,
+        name: check.title,
       }),
     ).toBeVisible();
     const heading = page.locator("main").getByRole("heading", {
@@ -366,7 +378,7 @@ for (const device of [
           page.getByRole("heading", {
             exact: true,
             level: 1,
-            name: check.navLabel,
+            name: check.title,
           }),
         ).toBeVisible();
         const heading = page.locator("main").getByRole("heading", {

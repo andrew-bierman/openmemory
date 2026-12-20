@@ -51,7 +51,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   await expect(page.getByTestId("active-view-title")).toHaveText("Memories");
   await expect(
-    page.locator("main").getByRole("heading", { name: "Memories" }),
+    page.locator("main").getByRole("heading", { name: "Memory records" }),
   ).toBeVisible();
   await page.getByRole("button", { name: /Analytics & graph health/i }).click();
   await expect(page.locator(".recharts-wrapper")).toHaveCount(3);
@@ -425,7 +425,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await expect(page.getByLabel("Source ingest summary")).toContainText(
     "No ingest yet",
   );
-  await expect(page.getByLabel("Mode")).toHaveValue("conversation");
+  await expect(page.getByLabel("Mode")).toHaveText("Conversation");
   await expect(page.getByLabel("Conversation id")).toHaveValue(/conversation-/);
   await page
     .getByRole("textbox", { name: "Source" })

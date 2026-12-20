@@ -255,11 +255,11 @@ export function WorkspaceShell({
       <AppSidebar />
       <SidebarInset>
         <WorkspaceHeader />
-        <div className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-col gap-4 px-3 pt-4 pb-8 sm:px-6 sm:pt-5">
+        <main className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-col gap-4 px-3 pt-4 pb-8 sm:px-6 sm:pt-5">
           <HostedSignInBanner />
           <WorkspaceErrorBanner />
           {children}
-        </div>
+        </main>
       </SidebarInset>
     </SidebarProvider>
   );

@@ -2,7 +2,6 @@ import { createFileRoute, Outlet, useLocation } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useState } from "react";
 import { LandingPage } from "../features/landing/landing-page";
 import {
-  readPageOrigin,
   readVisitorHint,
   type VisitorHint,
 } from "../features/landing/visitor-hint";
@@ -16,7 +15,6 @@ import { MemoryLabProvider } from "../memory-lab-store";
 
 export const Route = createFileRoute("/_workspace")({
   loader: () => ({
-    origin: readPageOrigin(),
     visitorHint: readVisitorHint(),
   }),
   component: WorkspaceLayout,
@@ -47,28 +45,22 @@ function useShowLanding(visitorHint: VisitorHint) {
 
 function HomeGate({
   children,
-  origin,
   visitorHint,
 }: Readonly<{
   children: ReactNode;
-  origin: string;
   visitorHint: VisitorHint;
 }>) {
-  return useShowLanding(visitorHint) ? (
-    <LandingPage origin={origin} />
-  ) : (
-    children
-  );
+  return useShowLanding(visitorHint) ? <LandingPage /> : children;
 }
 
 function WorkspaceLayout() {
-  const { origin, visitorHint } = Route.useLoaderData();
+  const { visitorHint } = Route.useLoaderData();
   const [captureOpen, setCaptureOpen] = useState(false);
   const openCapture = useCallback(() => setCaptureOpen(true), []);
   return (
     <MemoryLabProvider>
       <WorkspaceProvider openCapture={openCapture}>
-        <HomeGate origin={origin} visitorHint={visitorHint}>
+        <HomeGate visitorHint={visitorHint}>
           <WorkspaceShell>
             <Outlet />
           </WorkspaceShell>

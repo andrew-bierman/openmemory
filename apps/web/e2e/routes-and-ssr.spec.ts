@@ -37,20 +37,20 @@ test("direct path navigation and deep links render the right route", async ({
   );
   await useLocalTenant(page, tenant);
 
-  for (const [path, heading] of [
-    ["/brain", "Brain"],
-    ["/ingest", "Ingest"],
-    ["/lab", "Memory Lab"],
-    ["/connect", "MCP Setup"],
-    ["/operations", "Operations"],
-    ["/settings", "Settings"],
+  for (const [path, heading, navLabel] of [
+    ["/brain", "Brain", "Brain"],
+    ["/ingest", "Ingest", "Ingest"],
+    ["/lab", "Memory Lab", "Lab"],
+    ["/connect", "MCP Setup", "Connect"],
+    ["/operations", "Operations", "Operations"],
+    ["/settings", "Settings", "Settings"],
   ] as const) {
     await page.goto(path);
     await expect(title(page)).toHaveText(heading);
     await expect(
       page
         .getByRole("navigation", { name: "Main navigation" })
-        .getByRole("link", { exact: true, name: heading }),
+        .getByRole("link", { exact: true, name: navLabel }),
     ).toHaveAttribute("aria-current", "page");
   }
 
@@ -92,7 +92,7 @@ test("direct path navigation and deep links render the right route", async ({
   );
 
   // Claude Code shows a copyable CLI command.
-  await page.goto("/connect/claude-code");
+  await page.goto("/connect/claude-code", { waitUntil: "networkidle" });
   const snippet = page.getByTestId("mcp-client-snippet");
   await expect(snippet).toContainText(
     "claude mcp add --transport http openmemory",

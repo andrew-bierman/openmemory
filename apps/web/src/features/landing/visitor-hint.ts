@@ -25,8 +25,3 @@ export const readVisitorHint = createIsomorphicFn()
       : "landing";
   })
   .client((): VisitorHint => null);
-
-/** The page origin on both server (request URL) and client (location). */
-export const readPageOrigin = createIsomorphicFn()
-  .server(() => getRequestUrl().origin)
-  .client(() => window.location.origin);

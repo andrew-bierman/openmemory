@@ -25,6 +25,7 @@ import {
   Puzzle,
 } from "lucide-react";
 import type { ComponentType } from "react";
+import { cleanBaseUrl } from "../../lib/urls";
 import { useWorkspace } from "../workspace/workspace-context";
 import { LandingBrain } from "./landing-brain";
 
@@ -249,8 +250,8 @@ function Features() {
 
 function ConnectSteps({
   loginHref,
-  origin,
-}: Readonly<{ loginHref: string; origin: string }>) {
+  mcpUrl,
+}: Readonly<{ loginHref: string; mcpUrl: string }>) {
   const steps = [
     {
       body: "GitHub or a one-time email code.",
@@ -305,7 +306,7 @@ function ConnectSteps({
           </CardHeader>
           <CardContent>
             <CodeBlock
-              code={`claude mcp add --transport http openmemory ${origin}/mcp`}
+              code={`claude mcp add --transport http openmemory ${mcpUrl}`}
               language="bash"
             />
           </CardContent>
@@ -379,8 +380,10 @@ function Footer() {
 }
 
 /** Marketing page for signed-out visitors at `/`. */
-export function LandingPage({ origin }: Readonly<{ origin: string }>) {
-  const { loginHref } = useWorkspace();
+export function LandingPage() {
+  const { apiUrl, loginHref } = useWorkspace();
+  const baseUrl = cleanBaseUrl(apiUrl);
+  const mcpUrl = `${baseUrl || "https://your-openmemory-host"}/mcp`;
   return (
     <div
       className="min-h-svh bg-background text-foreground"
@@ -390,7 +393,7 @@ export function LandingPage({ origin }: Readonly<{ origin: string }>) {
       <main>
         <Hero loginHref={loginHref} />
         <Features />
-        <ConnectSteps loginHref={loginHref} origin={origin} />
+        <ConnectSteps loginHref={loginHref} mcpUrl={mcpUrl} />
         <Faq />
         <section className="border-t border-border">
           <div className="mx-auto flex max-w-6xl flex-col items-start gap-4 px-4 py-14 sm:flex-row sm:items-center sm:justify-between sm:px-6">
