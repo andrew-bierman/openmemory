@@ -229,6 +229,7 @@ export function BrainKnowledgeMap({
   graphRelationship,
   graphSearch,
   graphType,
+  maxNodes,
   memories,
   memoryLabConfig = DEFAULT_MEMORY_LAB_CONFIG,
   neighbors,
@@ -243,6 +244,8 @@ export function BrainKnowledgeMap({
   graphRelationship: string;
   graphSearch: string;
   graphType: string;
+  /** Render cap; the header reports how many matching nodes it hides. */
+  maxNodes?: number;
   memories: Memory[];
   memoryLabConfig?: MemoryLabConfig;
   neighbors: GraphEdge[];
@@ -393,11 +396,12 @@ export function BrainKnowledgeMap({
   const baseGraph = useMemo(
     () =>
       getKnowledgeMap(timeFilteredMemories, neighbors, null, {
+        maxNodes,
         relationship: "all",
         search: graphSearch,
         type: graphType,
       }),
-    [graphSearch, graphType, neighbors, timeFilteredMemories],
+    [graphSearch, graphType, maxNodes, neighbors, timeFilteredMemories],
   );
   const relationshipTypes = useMemo(
     () =>
@@ -433,6 +437,9 @@ export function BrainKnowledgeMap({
           },
     [baseGraph, graphRelationship],
   );
+
+  const matchingNodes = baseGraph.matchingNodes ?? baseGraph.nodes.length;
+  const hiddenByCap = Math.max(0, matchingNodes - baseGraph.nodes.length);
 
   // Compute degree map & orphan filter
   const degreeById = useMemo(() => {
@@ -957,8 +964,18 @@ export function BrainKnowledgeMap({
             label="Knowledge map help"
           />
         </span>
-        <strong className="text-xs font-semibold text-foreground tabular-nums">
+        <strong
+          className="text-xs font-semibold text-foreground tabular-nums"
+          data-testid="graph-node-count"
+        >
           {graph.nodes.length} nodes · {visibleRelationshipCount} relationships
+          {hiddenByCap > 0 ? (
+            <span className="font-normal text-muted-foreground">
+              {" "}
+              · cap hides {hiddenByCap.toLocaleString("en-US")} of{" "}
+              {matchingNodes.toLocaleString("en-US")}
+            </span>
+          ) : null}
         </strong>
       </div>
       <GraphExplorerControls

@@ -33,10 +33,10 @@ import {
 } from "../history/snapshot-restore";
 import {
   useAccountQuery,
-  useMemoriesQuery,
+  useForgottenMemoryIdsQuery,
   useWorkspaceInvalidation,
 } from "../workspace/queries";
-import { EMPTY_MEMORIES, workspaceKeys } from "../workspace/query-keys";
+import { workspaceKeys } from "../workspace/query-keys";
 import { useWorkspace } from "../workspace/workspace-context";
 import {
   getPromoteCounts,
@@ -46,6 +46,8 @@ import {
 import { useSandboxesQuery } from "./sandbox-queries";
 import { StatList } from "./stat-list";
 import { useSwitchSandbox } from "./use-switch-sandbox";
+
+const EMPTY_IDS: readonly string[] = [];
 
 type DialogProps = Readonly<{
   onOpenChange: (open: boolean) => void;
@@ -324,9 +326,10 @@ function PromotePreviewStep({
   const { invalidateMemoryGraph } = useWorkspaceInvalidation();
   const notify = useSafetySnapshotNotice();
   const [policy, setPolicy] = useState<GraphImportConflictPolicy>("skip");
-  // Forget counts need the sandbox's own rows; they are cached when active.
-  const memories = useMemoriesQuery().data ?? EMPTY_MEMORIES;
-  const sandboxMemories = sandboxId === sandbox.id ? memories : EMPTY_MEMORIES;
+  // Forget counts need the sandbox's forgotten ids, readable while active.
+  const isActiveSandbox = sandboxId === sandbox.id;
+  const forgottenIds =
+    useForgottenMemoryIdsQuery({ enabled: isActiveSandbox }).data ?? EMPTY_IDS;
   const preview = useQuery({
     gcTime: 0,
     queryKey: workspaceKeys.promotePreview(mainScope, sandbox.id, policy),
@@ -349,7 +352,7 @@ function PromotePreviewStep({
     },
   });
   const counts = preview.data
-    ? getPromoteCounts(preview.data, sandboxMemories)
+    ? getPromoteCounts(preview.data, isActiveSandbox ? forgottenIds : EMPTY_IDS)
     : null;
   const isEmpty =
     counts !== null && counts.new + counts.changed + counts.edges === 0;

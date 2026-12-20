@@ -4,6 +4,8 @@ import type {
   GraphEdge,
   GraphRelationshipDefinition,
   Memory,
+  MemoryListStatus,
+  MemoryPageQuery,
   OAuthClientRegistration,
   OAuthConnection,
 } from "@openmemory/client";
@@ -16,6 +18,24 @@ export type OpenMemoryApi = ReturnType<typeof createOpenMemoryClient>;
 export type QueryScope = readonly [
   { readonly dashboardScope: string; readonly sandbox: string | null },
 ];
+
+/**
+ * True when a query key ends with `scope`. Placeholder data may only carry
+ * over within one identity + sandbox, never across a sign-in or a switch.
+ */
+export function isKeyInScope(key: readonly unknown[], scope: QueryScope) {
+  const last = key.at(-1);
+  if (typeof last !== "object" || last === null) {
+    return false;
+  }
+  const [current] = scope;
+  return (
+    "dashboardScope" in last &&
+    "sandbox" in last &&
+    last.dashboardScope === current.dashboardScope &&
+    last.sandbox === current.sandbox
+  );
+}
 
 // Module-level fallbacks keep `query.data ?? EMPTY_*` referentially stable, so
 // memos that depend on them do not recompute on every render.
@@ -47,14 +67,28 @@ export const workspaceKeys = {
     ] as const,
   dreamRuns: (scope: QueryScope) =>
     ["openmemory", "dream-runs", ...scope] as const,
-  graphEdges: (scope: QueryScope) =>
-    ["openmemory", "graph-edges", ...scope] as const,
+  /** Cursor pages of every visible edge (`useInfiniteQuery`). */
+  graphEdgePages: (scope: QueryScope) =>
+    ["openmemory", "graph-edges", "pages", ...scope] as const,
   graphRelationships: (scope: QueryScope) =>
     ["openmemory", "graph-relationships", ...scope] as const,
   graphStats: (scope: QueryScope) =>
     ["openmemory", "graph-stats", ...scope] as const,
-  memories: (scope: QueryScope) =>
-    ["openmemory", "memories", ...scope] as const,
+  /**
+   * Cursor pages for one server query (filters + sort, no cursor). Sits under
+   * the `memories` prefix so memory mutations invalidate every list.
+   */
+  memoryPages: (scope: QueryScope, query: Omit<MemoryPageQuery, "cursor">) =>
+    ["openmemory", "memories", "pages", query, ...scope] as const,
+  /** `totalEstimate` per memory type, from `limit=1` pages. */
+  memoryTypeCounts: (scope: QueryScope, status: MemoryListStatus) =>
+    ["openmemory", "memories", "type-counts", status, ...scope] as const,
+  /** Every forgotten memory id in the active graph (sandbox promote). */
+  forgottenMemoryIds: (scope: QueryScope) =>
+    ["openmemory", "memories", "forgotten-ids", ...scope] as const,
+  /** Memories created since `sinceDay` (YYYY-MM-DD), newest first. */
+  recentMemories: (scope: QueryScope, sinceDay: string) =>
+    ["openmemory", "memories", "recent", sinceDay, ...scope] as const,
   memory: (scope: QueryScope, memoryId: string | undefined) =>
     ["openmemory", "memory", memoryId, ...scope] as const,
   neighbors: (scope: QueryScope, memoryId: string | undefined) =>

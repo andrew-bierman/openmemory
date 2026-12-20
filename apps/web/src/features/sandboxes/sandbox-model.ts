@@ -1,5 +1,4 @@
 import type {
-  Memory,
   SafetySnapshotOutcome,
   Snapshot,
   SandboxPromotePreview,
@@ -130,14 +129,10 @@ export type PromoteCounts = {
  */
 export function getPromoteCounts(
   preview: SandboxPromotePreview,
-  sandboxMemories: readonly Memory[],
+  sandboxForgottenIds: readonly string[],
 ): PromoteCounts {
   const changedIds = preview.conflicts.changedMemoryIds;
-  const forgottenIds = new Set(
-    sandboxMemories
-      .filter((memory) => memory.status === "forgotten")
-      .map((memory) => memory.id),
-  );
+  const forgottenIds = new Set(sandboxForgottenIds);
   return {
     changed: changedIds.length,
     edges: preview.impact.edgesImported,

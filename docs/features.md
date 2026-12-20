@@ -16,5 +16,5 @@
 - Confirmed account and tenant deletion paths for graph purge, Vectorize cleanup, R2 export cleanup, and user-owned auth/workspace/OAuth control-plane rows.
 - Streamable HTTP MCP endpoint with `remember`, `recall`, `profile`, and `forget` tools (plus shared team workspace tools when `memory:shared:read` is granted).
 - Authenticated OAuth/MCP client registration management, connection listing, and grant revocation.
-- Worker-hosted TanStack Start dashboard for capture, recall, forgetting, team sharing, and local inspection.
+- Worker-hosted TanStack Start dashboard for capture, recall, forgetting, team sharing, and local inspection. The Memories table pages, searches, filters (type, status) and sorts on the server with infinite scroll, keeping filters in the URL; the Brain streams memory and edge pages progressively behind an explicit, user-adjustable node cap.
 - Wrangler-backed integration tests and optional Docker reproduction.

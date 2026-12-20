@@ -8,28 +8,23 @@ import type {
   SourceIngestResult,
 } from "@openmemory/client";
 
+/**
+ * KPI counts from the server's graph stats; nothing here needs every memory
+ * loaded in the browser.
+ */
 export function getDashboardMetrics(
-  memories: Memory[],
   graphStats: GraphStats | null,
   oauthConnections: OAuthConnection[],
 ): DashboardMetrics {
-  const activeMemories =
-    graphStats?.activeMemories ??
-    memories.filter((memory) => memory.status === "active").length;
-
   return {
-    activeMemories,
-    totalMemories: graphStats?.totalMemories ?? memories.length,
+    activeMemories: graphStats?.activeMemories ?? 0,
+    totalMemories: graphStats?.totalMemories ?? 0,
+    historicalMemories: graphStats?.historicalMemories ?? 0,
     totalEdges: graphStats?.totalEdges ?? 0,
     relationshipCount: graphStats?.relationshipCount ?? 0,
-    entityCount:
-      graphStats?.entityCount ??
-      new Set(memories.flatMap((memory) => memory.entityIds)).size,
-    tagCount:
-      graphStats?.tagCount ??
-      new Set(memories.flatMap((memory) => memory.tags)).size,
+    entityCount: graphStats?.entityCount ?? 0,
+    tagCount: graphStats?.tagCount ?? 0,
     oauthConnections: oauthConnections.length,
-    recalledMemories: memories.filter((memory) => memory.isLatest).length,
   };
 }
 
@@ -88,27 +83,35 @@ export function getTypeDistribution(memories: Memory[]): DistributionPoint[] {
   );
 }
 
-export function getLifecycleDistribution(
-  memories: Memory[],
+/** {@link getTypeDistribution} for server-side per-type counts. */
+export function getTypeDistributionFromCounts(
+  counts: ReadonlyArray<{ count: number; type: string }>,
 ): DistributionPoint[] {
-  const counts = new Map([
-    ["active", 0],
-    ["historical", 0],
-    ["forgotten", 0],
-  ]);
+  const present = counts.filter((entry) => entry.count > 0);
+  const max = Math.max(1, ...present.map((entry) => entry.count));
+  return present
+    .map((entry) => ({
+      label: entry.type,
+      count: entry.count,
+      percent: Math.round((entry.count / max) * 100),
+    }))
+    .sort(
+      (left, right) =>
+        right.count - left.count || left.label.localeCompare(right.label),
+    );
+}
 
-  for (const memory of memories) {
-    if (memory.status === "forgotten") {
-      counts.set("forgotten", (counts.get("forgotten") ?? 0) + 1);
-    } else if (memory.status !== "active" || !memory.isLatest) {
-      counts.set("historical", (counts.get("historical") ?? 0) + 1);
-    } else {
-      counts.set("active", (counts.get("active") ?? 0) + 1);
-    }
-  }
-
-  const max = Math.max(1, ...counts.values());
-  return Array.from(counts, ([label, count]) => ({
+/** Active / historical / forgotten counts from graph stats. */
+export function getLifecycleDistributionFromStats(
+  graphStats: GraphStats | null,
+): DistributionPoint[] {
+  const counts: Array<[string, number]> = [
+    ["active", graphStats?.activeMemories ?? 0],
+    ["historical", graphStats?.historicalMemories ?? 0],
+    ["forgotten", graphStats?.forgottenMemories ?? 0],
+  ];
+  const max = Math.max(1, ...counts.map(([, count]) => count));
+  return counts.map(([label, count]) => ({
     label,
     count,
     percent: Math.round((count / max) * 100),
@@ -234,7 +237,7 @@ export function getGraphOperationsSummary(
 }
 
 export function getIndexReadinessSummary(
-  memories: Memory[],
+  graphStats: GraphStats | null,
   readiness?: ReadinessSnapshot | null,
 ): IndexReadinessSummary {
   if (readiness?.semanticIndex) {
@@ -261,26 +264,25 @@ export function getIndexReadinessSummary(
     };
   }
 
-  const indexedMemories = memories.filter(
-    (memory) => memory.status !== "forgotten",
-  );
-  const staleMemories = indexedMemories.filter((memory) => !memory.isLatest);
-  const currentMemories = indexedMemories.length - staleMemories.length;
+  // Without index diagnostics, superseded versions are the stale share.
+  const currentMemories = graphStats?.activeMemories ?? 0;
+  const staleMemories = graphStats?.historicalMemories ?? 0;
+  const indexedMemories = currentMemories + staleMemories;
   const currentShare =
-    indexedMemories.length > 0
-      ? Math.round((currentMemories / indexedMemories.length) * 100)
+    indexedMemories > 0
+      ? Math.round((currentMemories / indexedMemories) * 100)
       : 0;
   const status =
-    indexedMemories.length === 0
+    indexedMemories === 0
       ? "Empty"
-      : staleMemories.length > 0
+      : staleMemories > 0
         ? "Needs repair"
         : "Current";
 
   return {
     currentMemories,
     currentShare,
-    staleMemories: staleMemories.length,
+    staleMemories,
     status,
   };
 }
@@ -544,6 +546,8 @@ export function getKnowledgeMap(
     .sort(
       (left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
     );
+  // The render cap keeps the newest nodes; callers show `matchingNodes` so
+  // the cut is always visible to the user.
   const visibleMemories =
     filters.maxNodes !== undefined && Number.isFinite(filters.maxNodes)
       ? sortedMemories.slice(0, Math.max(0, Math.trunc(filters.maxNodes)))
@@ -671,6 +675,7 @@ export function getKnowledgeMap(
       relationship === "all"
         ? links
         : links.filter((link) => link.relationship === relationship),
+    matchingNodes: Math.max(sortedMemories.length, nodes.length),
   };
 }
 
@@ -701,7 +706,7 @@ export type DashboardMetrics = {
   entityCount: number;
   tagCount: number;
   oauthConnections: number;
-  recalledMemories: number;
+  historicalMemories: number;
 };
 
 export type ActivityPoint = {
@@ -816,6 +821,11 @@ export type KnowledgeLink = {
 export type KnowledgeGraph = {
   nodes: KnowledgeNode[];
   links: KnowledgeLink[];
+  /**
+   * Nodes that passed the filters before `maxNodes` applied. Larger than
+   * `nodes.length` only when the render cap cut the graph.
+   */
+  matchingNodes?: number;
 };
 
 export type SelectedNodeRelationship = {
@@ -832,6 +842,7 @@ export type MemoryNeighborDetail = {
 };
 
 export type GraphFilters = {
+  /** Render cap (newest first); omit for no cap. */
   maxNodes?: number;
   relationship?: string;
   search: string;

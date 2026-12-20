@@ -1,8 +1,4 @@
-import type {
-  Memory,
-  SandboxPromotePreview,
-  Snapshot,
-} from "@openmemory/client";
+import type { SandboxPromotePreview, Snapshot } from "@openmemory/client";
 import { describe, expect, test } from "vitest";
 import {
   formatBytes,
@@ -110,12 +106,7 @@ describe("getPromoteCounts", () => {
       },
       impact: { edgesImported: 4 },
     } as unknown as SandboxPromotePreview;
-    const memories = [
-      { id: "c", status: "forgotten" },
-      { id: "d", status: "active" },
-      { id: "e", status: "forgotten" },
-    ] as Memory[];
-    expect(getPromoteCounts(preview, memories)).toEqual({
+    expect(getPromoteCounts(preview, ["c", "e"])).toEqual({
       changed: 2,
       edges: 4,
       forgotten: 1,

@@ -29,10 +29,14 @@ export function TeamPanel({
   api,
   userId,
   memories,
+  onLoadMoreMemories,
 }: {
   api: Api;
   userId: string;
+  /** Loaded pages of active memories (newest first). */
   memories: Memory[];
+  /** Loads the next page of shareable memories; absent on the last page. */
+  onLoadMoreMemories?: () => void;
 }) {
   const [teams, setTeams] = useState<TeamWorkspace[]>([]);
   const [selected, setSelected] = useState("");
@@ -189,6 +193,7 @@ export function TeamPanel({
             api={api}
             key={`${team.id}:${team.memberId}:${team.role}`}
             memories={memories}
+            onLoadMoreMemories={onLoadMoreMemories}
             onMembershipChange={refresh}
             team={team}
             userId={userId}
@@ -204,12 +209,14 @@ function TeamDetails({
   team,
   userId,
   memories,
+  onLoadMoreMemories,
   onMembershipChange,
 }: {
   api: Api;
   team: TeamWorkspace;
   userId: string;
   memories: Memory[];
+  onLoadMoreMemories?: () => void;
   onMembershipChange: () => Promise<void>;
 }) {
   const [members, setMembers] = useState<TeamMember[]>([]);
@@ -486,6 +493,18 @@ function TeamDetails({
                 </option>
               ))}
             </NativeSelect>
+            {onLoadMoreMemories ? (
+              <Button
+                className="w-fit"
+                disabled={busy}
+                onClick={onLoadMoreMemories}
+                size="sm"
+                type="button"
+                variant="ghost"
+              >
+                Load more memories
+              </Button>
+            ) : null}
           </div>
           {selectedMemory ? (
             <div className="rounded-md border border-border bg-muted/50 p-2.5 text-xs">

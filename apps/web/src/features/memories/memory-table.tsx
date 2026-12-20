@@ -1,0 +1,596 @@
+import type { Memory } from "@openmemory/client";
+import { MEMORY_TYPES } from "@openmemory/core";
+import {
+  Badge,
+  Button,
+  Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Skeleton,
+  StatusDot,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@openmemory/ui";
+import {
+  type CellContext,
+  type ColumnDef,
+  flexRender,
+  getCoreRowModel,
+  type SortDirection,
+  type Updater,
+  useReactTable,
+} from "@tanstack/react-table";
+import { useWindowVirtualizer } from "@tanstack/react-virtual";
+import { ArrowDown, ArrowUp, Eye, Loader2, Trash2 } from "lucide-react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  MEMORY_STATUS_OPTIONS,
+  type MemoryTableSorting,
+} from "./memories-search";
+
+const ROW_ESTIMATE_PX = 56;
+/** Start the next page when the virtual window is this close to the end. */
+const LOAD_MORE_THRESHOLD_ROWS = 12;
+/** Debounce for the free-text filter before it hits the URL and server. */
+const MEMORY_FILTER_DEBOUNCE_MS = 250;
+
+/**
+ * Window-virtualized rows: the document stays the only scroller, and only the
+ * rows near the viewport mount, so large graphs render without a page cap.
+ */
+function useWindowRows(count: number) {
+  const bodyRef = useRef<HTMLTableSectionElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+  const hasRows = count > 0;
+  // Re-measure the table's page offset whenever anything above it resizes
+  // (analytics panel, banners), so the visible window stays aligned.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!hasRows || !body) {
+      return;
+    }
+    const measure = () => {
+      const next = Math.round(
+        body.getBoundingClientRect().top + window.scrollY,
+      );
+      setScrollMargin((previous) => (previous === next ? previous : next));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(document.body);
+    return () => observer.disconnect();
+  }, [hasRows]);
+  const virtualizer = useWindowVirtualizer({
+    count,
+    estimateSize: () => ROW_ESTIMATE_PX,
+    overscan: 8,
+    scrollMargin,
+  });
+  const items = virtualizer.getVirtualItems();
+  const first = items[0];
+  const last = items.at(-1);
+  const paddingTop = first ? first.start - scrollMargin : 0;
+  const paddingBottom = last ? virtualizer.getTotalSize() - last.end : 0;
+  return { bodyRef, items, paddingBottom, paddingTop, virtualizer };
+}
+
+function SortIcon({
+  direction,
+}: Readonly<{ direction: false | SortDirection }>) {
+  if (direction === "asc") {
+    return <ArrowUp aria-hidden="true" className="size-3" />;
+  }
+  if (direction === "desc") {
+    return <ArrowDown aria-hidden="true" className="size-3" />;
+  }
+  return null;
+}
+
+function RowAction({
+  icon,
+  label,
+  onClick,
+}: Readonly<{ icon: ReactNode; label: string; onClick: () => void }>) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          aria-label={label}
+          className="size-10 text-muted-foreground hover:text-foreground sm:size-8"
+          onClick={onClick}
+          size="icon"
+          type="button"
+          variant="ghost"
+        >
+          {icon}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+type MemoryTableMeta = {
+  onForget: (id: string) => Promise<void>;
+  onInspect: (id: string) => Promise<void>;
+};
+
+type MemoryCellProps = CellContext<Memory, unknown>;
+
+const tableMeta = (context: MemoryCellProps) =>
+  context.table.options.meta as MemoryTableMeta;
+
+function ContentCell(context: MemoryCellProps) {
+  const memory = context.row.original;
+  return (
+    <button
+      className="line-clamp-3 cursor-pointer break-words border-0 bg-transparent p-0 text-left text-[13px] font-medium leading-snug text-foreground transition-colors hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={() => void tableMeta(context).onInspect(memory.id)}
+      type="button"
+    >
+      {memory.content}
+    </button>
+  );
+}
+
+function StatusCell({ row }: MemoryCellProps) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      <StatusDot tone={row.original.status === "active" ? "ok" : "idle"} />
+      {row.original.status}
+    </span>
+  );
+}
+
+function SignalsCell({ getValue }: MemoryCellProps) {
+  return (
+    <span className="text-xs text-muted-foreground tabular-nums">
+      {Number(getValue())}
+    </span>
+  );
+}
+
+function UpdatedCell({ row }: MemoryCellProps) {
+  return (
+    <time
+      className="whitespace-nowrap text-xs text-muted-foreground tabular-nums"
+      dateTime={row.original.updatedAt}
+    >
+      {formatShortDate(row.original.updatedAt)}
+    </time>
+  );
+}
+
+function ActionsCell(context: MemoryCellProps) {
+  const { onForget, onInspect } = tableMeta(context);
+  const id = context.row.original.id;
+  return (
+    <div className="flex flex-nowrap items-center justify-end">
+      <RowAction
+        icon={<Eye aria-hidden="true" className="size-4" />}
+        label="Inspect"
+        onClick={() => void onInspect(id)}
+      />
+      <RowAction
+        icon={<Trash2 aria-hidden="true" className="size-4" />}
+        label="Forget"
+        onClick={() => void onForget(id)}
+      />
+    </div>
+  );
+}
+
+function TypeCell({ row }: MemoryCellProps) {
+  return <Badge>{row.original.type}</Badge>;
+}
+
+function ActionsHeader() {
+  return <span className="sr-only">Actions</span>;
+}
+
+// Sorting happens on the server: only columns it can order by are sortable
+// (see `SORTABLE_MEMORY_COLUMNS`).
+const MEMORY_COLUMNS: ColumnDef<Memory>[] = [
+  { accessorKey: "type", cell: TypeCell, header: "Type" },
+  {
+    accessorKey: "content",
+    cell: ContentCell,
+    enableSorting: false,
+    header: "Memory",
+  },
+  {
+    accessorKey: "status",
+    cell: StatusCell,
+    enableSorting: false,
+    header: "Status",
+  },
+  {
+    accessorFn: (memory) => memory.tags.length + memory.entityIds.length,
+    cell: SignalsCell,
+    header: "Signals",
+    id: "signals",
+    sortDescFirst: true,
+  },
+  {
+    accessorKey: "updatedAt",
+    cell: UpdatedCell,
+    header: "Updated",
+    sortDescFirst: true,
+  },
+  {
+    cell: ActionsCell,
+    enableSorting: false,
+    header: ActionsHeader,
+    id: "actions",
+  },
+];
+
+/**
+ * Free-text filter. The input is uncontrolled so typing never waits on the
+ * router; it commits to the URL after {@link MEMORY_FILTER_DEBOUNCE_MS}.
+ */
+function DebouncedFilterInput({
+  onCommit,
+  value,
+}: Readonly<{ onCommit: (value: string) => void; value: string }>) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const timerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timerRef.current), []);
+  // URL changes from elsewhere (back/forward, links) replace the text unless
+  // the user is typing in this field.
+  useEffect(() => {
+    const input = inputRef.current;
+    if (input && document.activeElement !== input && input.value !== value) {
+      input.value = value;
+    }
+  }, [value]);
+  return (
+    <Input
+      aria-label="Search memory records"
+      className="h-10 sm:h-9"
+      defaultValue={value}
+      onChange={(event) => {
+        const next = event.target.value;
+        window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(
+          () => onCommit(next),
+          MEMORY_FILTER_DEBOUNCE_MS,
+        );
+      }}
+      placeholder="Search memories"
+      ref={inputRef}
+      type="search"
+    />
+  );
+}
+
+function formatMemoryCount(total: number, isLowerBound: boolean) {
+  const count = total.toLocaleString("en-US");
+  return `${count}${isLowerBound ? "+" : ""} ${total === 1 && !isLowerBound ? "memory" : "memories"}`;
+}
+
+function LoadingRows({ columnCount }: Readonly<{ columnCount: number }>) {
+  return (
+    <>
+      {Array.from({ length: 6 }, (_, index) => (
+        <TableRow aria-hidden="true" key={index}>
+          <TableCell colSpan={columnCount}>
+            <Skeleton className="h-8 w-full" />
+          </TableCell>
+        </TableRow>
+      ))}
+    </>
+  );
+}
+
+export type MemoryTablePaging = {
+  error: string | null;
+  hasNextPage: boolean;
+  isFetchingNextPage: boolean;
+  /** First page of the current filters has not arrived yet. */
+  isLoading: boolean;
+  /** Rows on screen belong to the previous filters while new ones load. */
+  isStale: boolean;
+  onLoadMore: () => void;
+  onRetry: () => void;
+  total: number;
+  totalIsLowerBound: boolean;
+};
+
+export function MemoryDataTable({
+  filter,
+  memories,
+  onFilterChange,
+  onForget,
+  onInspect,
+  onSortingChange,
+  onStatusFilterChange,
+  onTypeFilterChange,
+  paging,
+  sorting,
+  statusFilter,
+  typeFilter,
+}: Readonly<{
+  filter: string;
+  memories: Memory[];
+  onFilterChange: (value: string) => void;
+  onForget: (id: string) => Promise<void>;
+  onInspect: (id: string) => Promise<void>;
+  onSortingChange: (updater: Updater<MemoryTableSorting>) => void;
+  onStatusFilterChange: (value: string) => void;
+  onTypeFilterChange: (value: string) => void;
+  paging: MemoryTablePaging;
+  sorting: MemoryTableSorting;
+  statusFilter: string;
+  typeFilter: string;
+}>) {
+  const meta = useMemo<MemoryTableMeta>(
+    () => ({ onForget, onInspect }),
+    [onForget, onInspect],
+  );
+  const table = useReactTable({
+    columns: MEMORY_COLUMNS,
+    data: memories,
+    enableSortingRemoval: false,
+    getCoreRowModel: getCoreRowModel(),
+    manualFiltering: true,
+    manualSorting: true,
+    meta,
+    onSortingChange,
+    state: { sorting },
+  });
+  const rows = table.getRowModel().rows;
+  const { bodyRef, items, paddingBottom, paddingTop, virtualizer } =
+    useWindowRows(rows.length);
+  const columnCount = table.getVisibleLeafColumns().length;
+  const { hasNextPage, isFetchingNextPage, onLoadMore } = paging;
+  const lastVisibleIndex = items.at(-1)?.index ?? -1;
+  // Infinite scroll: ask for the next page once the window nears the end.
+  useEffect(() => {
+    if (
+      hasNextPage &&
+      !isFetchingNextPage &&
+      lastVisibleIndex >= rows.length - LOAD_MORE_THRESHOLD_ROWS
+    ) {
+      onLoadMore();
+    }
+  }, [hasNextPage, isFetchingNextPage, lastVisibleIndex, onLoadMore, rows]);
+
+  return (
+    <div
+      aria-busy={paging.isLoading || paging.isStale || isFetchingNextPage}
+      className="min-w-0 max-w-full rounded-lg border border-border bg-card"
+    >
+      <div className="flex min-w-0 flex-col gap-2.5 border-b border-border px-3.5 py-3 lg:flex-row lg:items-center lg:justify-between">
+        <span
+          aria-live="polite"
+          className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
+          data-testid="memory-count"
+        >
+          {paging.isLoading ? (
+            "Loading memories…"
+          ) : (
+            <>
+              {formatMemoryCount(paging.total, paging.totalIsLowerBound)}
+              {rows.length < paging.total ? (
+                <span>· {rows.length.toLocaleString("en-US")} loaded</span>
+              ) : null}
+            </>
+          )}
+          {paging.isStale ? (
+            <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+          ) : null}
+        </span>
+        <div className="grid w-full min-w-0 grid-cols-2 gap-2 sm:grid-cols-[minmax(0,1fr)_128px_150px] lg:w-auto lg:min-w-[460px]">
+          <div className="col-span-2 min-w-0 sm:col-span-1">
+            <DebouncedFilterInput onCommit={onFilterChange} value={filter} />
+          </div>
+          <Select onValueChange={onTypeFilterChange} value={typeFilter}>
+            <SelectTrigger
+              aria-label="Filter memories by type"
+              className="h-10 sm:h-9"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value="all">All types</SelectItem>
+              {MEMORY_TYPES.map((memoryType) => (
+                <SelectItem key={memoryType} value={memoryType}>
+                  {memoryType}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select onValueChange={onStatusFilterChange} value={statusFilter}>
+            <SelectTrigger
+              aria-label="Filter memories by status"
+              className="h-10 sm:h-9"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              {MEMORY_STATUS_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      <Table className="table-fixed text-[13px]">
+        <TableHeader>
+          {table.getHeaderGroups().map((headerGroup) => (
+            <TableRow key={headerGroup.id}>
+              {headerGroup.headers.map((header) => (
+                <TableHead
+                  aria-sort={
+                    header.column.getIsSorted() === "asc"
+                      ? "ascending"
+                      : header.column.getIsSorted() === "desc"
+                        ? "descending"
+                        : undefined
+                  }
+                  className={getColumnWidthClass(header.column.id)}
+                  key={header.id}
+                >
+                  {header.isPlaceholder ? null : header.column.getCanSort() ? (
+                    <button
+                      className="inline-flex min-h-7 pointer-coarse:min-h-10 cursor-pointer items-center gap-1 whitespace-nowrap border-0 bg-transparent p-0 font-inherit uppercase text-inherit transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={header.column.getToggleSortingHandler()}
+                      type="button"
+                    >
+                      {flexRender(
+                        header.column.columnDef.header,
+                        header.getContext(),
+                      )}
+                      <SortIcon direction={header.column.getIsSorted()} />
+                    </button>
+                  ) : (
+                    flexRender(
+                      header.column.columnDef.header,
+                      header.getContext(),
+                    )
+                  )}
+                </TableHead>
+              ))}
+            </TableRow>
+          ))}
+        </TableHeader>
+        <TableBody ref={bodyRef}>
+          {paging.isLoading ? <LoadingRows columnCount={columnCount} /> : null}
+          {paddingTop > 0 ? (
+            <tr aria-hidden="true">
+              <td colSpan={columnCount} style={{ height: paddingTop }} />
+            </tr>
+          ) : null}
+          {items.map((item) => {
+            const row = rows[item.index];
+            if (!row) {
+              return null;
+            }
+            return (
+              <TableRow
+                data-index={item.index}
+                key={row.id}
+                ref={virtualizer.measureElement}
+              >
+                {row.getVisibleCells().map((cell) => (
+                  <TableCell
+                    className={getColumnWidthClass(cell.column.id)}
+                    key={cell.id}
+                  >
+                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  </TableCell>
+                ))}
+              </TableRow>
+            );
+          })}
+          {paddingBottom > 0 ? (
+            <tr aria-hidden="true">
+              <td colSpan={columnCount} style={{ height: paddingBottom }} />
+            </tr>
+          ) : null}
+        </TableBody>
+      </Table>
+      <MemoryTableFooter paging={paging} rowCount={rows.length} />
+    </div>
+  );
+}
+
+function MemoryTableFooter({
+  paging,
+  rowCount,
+}: Readonly<{ paging: MemoryTablePaging; rowCount: number }>) {
+  if (paging.error) {
+    return (
+      <div
+        className="flex flex-wrap items-center justify-center gap-2 px-4 py-5 text-center text-xs text-destructive"
+        role="alert"
+      >
+        <span>Couldn’t load memories: {paging.error}</span>
+        <Button onClick={paging.onRetry} size="sm" variant="outline">
+          Retry
+        </Button>
+      </div>
+    );
+  }
+  if (paging.isLoading) {
+    return null;
+  }
+  if (rowCount === 0) {
+    return (
+      <p className="px-4 py-6 text-center text-xs text-muted-foreground">
+        No memories match these filters.
+      </p>
+    );
+  }
+  if (paging.isFetchingNextPage) {
+    return (
+      <p className="flex items-center justify-center gap-1.5 px-4 py-3 text-xs text-muted-foreground">
+        <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+        Loading more memories…
+      </p>
+    );
+  }
+  if (paging.hasNextPage) {
+    return (
+      <div className="flex justify-center px-4 py-3">
+        <Button onClick={paging.onLoadMore} size="sm" variant="outline">
+          Load more
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <p className="px-4 py-3 text-center text-xs text-muted-foreground tabular-nums">
+      All {rowCount.toLocaleString("en-US")} loaded
+    </p>
+  );
+}
+
+function getColumnWidthClass(columnId: string) {
+  switch (columnId) {
+    case "type":
+      return "w-[92px]";
+    case "status":
+      return "hidden w-[96px] md:table-cell";
+    case "signals":
+      return "hidden w-[72px] lg:table-cell";
+    case "updatedAt":
+      return "hidden w-[84px] sm:table-cell";
+    case "actions":
+      return "w-[88px] sm:w-[76px]";
+    default:
+      return undefined;
+  }
+}
+
+function formatShortDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "Unknown";
+  }
+
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+}

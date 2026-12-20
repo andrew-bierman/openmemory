@@ -1,22 +1,53 @@
-import type { MemoryTableSorting } from "../../dashboard-components";
+import type {
+  MemoryListSort,
+  MemoryListStatus,
+  MemoryPageQuery,
+} from "@openmemory/client";
+import type { SortingState } from "@tanstack/react-table";
+
+export type MemoryTableSorting = SortingState;
 
 export type MemoriesSearch = {
   memorySearch?: string;
   memorySort?: string;
+  memoryStatus?: string;
   memoryType?: string;
   recallQuery?: string;
 };
 
+/** Rows per `GET /v1/memories` page in the Memories table. */
+export const MEMORY_TABLE_PAGE_SIZE = 50;
+
+/** Table column id -> server `sort` value. Other columns are not sortable. */
+const SERVER_SORT_BY_COLUMN: Record<string, MemoryListSort> = {
+  createdAt: "created",
+  signals: "signals",
+  type: "type",
+  updatedAt: "updated",
+};
+export const SORTABLE_MEMORY_COLUMNS = new Set(
+  Object.keys(SERVER_SORT_BY_COLUMN),
+);
+
+export const DEFAULT_MEMORY_STATUS: MemoryListStatus = "active";
+export const MEMORY_STATUS_OPTIONS: ReadonlyArray<{
+  label: string;
+  value: MemoryListStatus;
+}> = [
+  { label: "Active", value: "active" },
+  { label: "Superseded", value: "superseded" },
+  { label: "Archived", value: "archived" },
+  { label: "Forgotten", value: "forgotten" },
+  { label: "All but forgotten", value: "historical" },
+  { label: "Everything", value: "all" },
+];
+const MEMORY_STATUSES = new Set<string>(
+  MEMORY_STATUS_OPTIONS.map((option) => option.value),
+);
+
 const DEFAULT_MEMORY_SORT: MemoryTableSorting = [
   { id: "updatedAt", desc: true },
 ];
-const MEMORY_SORT_COLUMNS = new Set([
-  "content",
-  "signals",
-  "status",
-  "type",
-  "updatedAt",
-]);
 
 export function parseTextParam(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
@@ -35,12 +66,21 @@ export function parseMemorySortParam(value: unknown) {
   const [columnId, direction] = value.split(".");
   if (
     columnId &&
-    MEMORY_SORT_COLUMNS.has(columnId) &&
+    SORTABLE_MEMORY_COLUMNS.has(columnId) &&
     (direction === "asc" || direction === "desc")
   ) {
     return `${columnId}.${direction}`;
   }
   return undefined;
+}
+
+/** `active` is the default, so it never appears in the URL. */
+export function parseMemoryStatusParam(value: unknown) {
+  return typeof value === "string" &&
+    MEMORY_STATUSES.has(value) &&
+    value !== DEFAULT_MEMORY_STATUS
+    ? value
+    : undefined;
 }
 
 export function validateMemoriesSearch(
@@ -49,6 +89,7 @@ export function validateMemoriesSearch(
   return {
     memorySearch: parseTextParam(search.memorySearch),
     memorySort: parseMemorySortParam(search.memorySort),
+    memoryStatus: parseMemoryStatusParam(search.memoryStatus),
     memoryType: parseFilterParam(search.memoryType),
     recallQuery: parseTextParam(search.recallQuery),
   };
@@ -59,6 +100,7 @@ export function pickMemoriesSearch(search: MemoriesSearch): MemoriesSearch {
   return {
     memorySearch: search.memorySearch,
     memorySort: search.memorySort,
+    memoryStatus: search.memoryStatus,
     memoryType: search.memoryType,
     recallQuery: search.recallQuery,
   };
@@ -75,11 +117,29 @@ export function parseMemorySort(value: string | undefined): MemoryTableSorting {
 
 export function serializeMemorySort(sorting: MemoryTableSorting) {
   const [firstSort] = sorting;
-  if (!firstSort || !MEMORY_SORT_COLUMNS.has(firstSort.id)) {
+  if (!firstSort || !SORTABLE_MEMORY_COLUMNS.has(firstSort.id)) {
     return undefined;
   }
   if (firstSort.id === "updatedAt" && firstSort.desc) {
     return undefined;
   }
   return `${firstSort.id}.${firstSort.desc ? "desc" : "asc"}`;
+}
+
+/** The server query (minus `cursor`) for the table's URL filters and sort. */
+export function toMemoryPageQuery(
+  search: MemoriesSearch,
+): Omit<MemoryPageQuery, "cursor"> {
+  const [sort] = parseMemorySort(search.memorySort);
+  const q = search.memorySearch?.trim();
+  return {
+    limit: MEMORY_TABLE_PAGE_SIZE,
+    order: sort?.desc === false ? "asc" : "desc",
+    q: q || undefined,
+    sort: SERVER_SORT_BY_COLUMN[sort?.id ?? "updatedAt"] ?? "updated",
+    status:
+      (parseMemoryStatusParam(search.memoryStatus) as
+        MemoryListStatus | undefined) ?? DEFAULT_MEMORY_STATUS,
+    type: parseFilterParam(search.memoryType),
+  };
 }
