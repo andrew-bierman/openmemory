@@ -10,6 +10,24 @@ export function getProductionDefaultApiUrl(
   return location.origin;
 }
 
+export function resolveBrowserApiUrl(
+  storedApiUrl: string | null | undefined,
+  location: Pick<Location, "hostname" | "origin" | "protocol">,
+) {
+  const trimmed = storedApiUrl?.trim() ?? "";
+  const productionOrigin = getProductionDefaultApiUrl(location);
+
+  if (productionOrigin) {
+    if (!trimmed || isLocalApiUrl(trimmed)) {
+      return productionOrigin;
+    }
+
+    return trimmed;
+  }
+
+  return trimmed || DEFAULT_API_URL;
+}
+
 export function isLocalApiUrl(apiUrl: string) {
   try {
     return isLocalHostname(new URL(apiUrl).hostname);

@@ -42,11 +42,13 @@ test("sign-in preserves redirect, persists session across reload, runs core dash
   await page.reload({ waitUntil: "networkidle" });
   await expect(page.locator(".account-summary strong")).toHaveText(email);
 
-  // Core dashboard capture -> recall -> admin usage -> sign-out flow.
-  await page.locator("#content").fill(memoryText);
+  // Core dashboard capture (via + Remember dialog) -> recall -> settings usage -> sign-out flow.
   await page.getByRole("button", { name: "Remember", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.locator("#content").fill(memoryText);
+  await page.getByRole("button", { name: "Save memory", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator("tbody").getByText(memoryText)).toBeVisible();
-  await expect(page.locator("#content")).toHaveValue("");
 
   await page.getByLabel("Recall query").fill(memoryText);
   await page
@@ -55,7 +57,10 @@ test("sign-in preserves redirect, persists session across reload, runs core dash
     .click();
   await expect(page.locator("pre.context").first()).toContainText(memoryText);
 
-  await page.getByRole("button", { name: "Admin", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("button", { name: "Settings", exact: true })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Usage & tier" }),
   ).toBeVisible();
@@ -148,7 +153,7 @@ test("hosted dashboard shows prominent sign-in onboarding without firing unautho
     "href",
     `${hostedApi}/login?redirect=${encodeURIComponent("/?view=admin")}`,
   );
-  await expect(page.locator(".runtime-pill strong")).toHaveText(
+  await expect(page.locator(".sidebar .account-summary strong")).toHaveText(
     "Not signed in",
   );
   await expect(page.locator("#apiUrl")).toHaveCount(0);

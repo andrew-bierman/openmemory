@@ -28,15 +28,18 @@ if (!response.ok) {
 
 const html = await response.text();
 
-for (const expected of [
-  "Memory Dashboard",
-  "/assets/",
-  "OpenMemory",
-  "Operations",
-]) {
+for (const expected of ["Memories", "/assets/", "OpenMemory", "Operations"]) {
   if (!html.includes(expected)) {
     throw new Error(
       `Rendered TanStack web shell is missing expected content: ${expected}`,
+    );
+  }
+}
+
+for (const forbidden of ["127.0.0.1", "localhost:"]) {
+  if (html.includes(forbidden)) {
+    throw new Error(
+      `Rendered TanStack web shell must not contain local URL fragment: ${forbidden}`,
     );
   }
 }

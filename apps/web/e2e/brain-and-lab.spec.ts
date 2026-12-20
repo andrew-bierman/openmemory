@@ -36,18 +36,17 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
   );
   await page.reload({ waitUntil: "networkidle" });
 
-  // 1. Brand logo renders cleanly in the sidebar.
+  // 1. Brand logo renders cleanly in the sidebar and seeded tenant loads.
   const brandLogo = page.locator(".brand-mark svg");
   await expect(brandLogo).toBeVisible();
   const logoBox = await brandLogo.boundingBox();
-  expect(logoBox?.width ?? 0).toBeGreaterThanOrEqual(36);
-  expect(logoBox?.height ?? 0).toBeGreaterThanOrEqual(36);
+  expect(logoBox?.width ?? 0).toBeGreaterThanOrEqual(32);
+  expect(logoBox?.height ?? 0).toBeGreaterThanOrEqual(32);
+  await expect(page.locator("tbody tr")).toHaveCount(4);
 
   // 2. Open Memory Lab and test preset switching + persistence across reload.
-  await page
-    .locator(".tabs")
-    .getByRole("button", { name: "Memory Lab", exact: true })
-    .click();
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  await nav.getByRole("button", { name: "Memory Lab", exact: true }).click();
   await expect(page).toHaveURL(/view=lab/);
   await expect(page.getByRole("heading", { name: "Memory Lab" })).toBeVisible();
 
@@ -83,10 +82,7 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
   await expect(page.locator("#labDefaultRenderer")).toHaveValue("2d");
 
   // 3. Knowledge Map: 2D Canvas -> Brain Region coloring -> Time-Travel Scrubber -> 3D Brain toggle.
-  await page
-    .locator(".tabs")
-    .getByRole("button", { name: "Knowledge Map", exact: true })
-    .click();
+  await nav.getByRole("button", { name: "Brain", exact: true }).click();
   await expect(page).toHaveURL(/view=graph/);
   await expect(page.locator(".force-graph-frame canvas")).toHaveCount(1);
   await expect(page.locator(".graph-node-card")).toHaveCount(4);

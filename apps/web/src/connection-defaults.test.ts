@@ -3,6 +3,7 @@ import {
   DEFAULT_API_URL,
   getProductionDefaultApiUrl,
   isLocalApiUrl,
+  resolveBrowserApiUrl,
 } from "./connection-defaults";
 
 describe("connection defaults", () => {
@@ -16,15 +17,35 @@ describe("connection defaults", () => {
         protocol: "http:",
       }),
     ).toBeNull();
+    expect(
+      resolveBrowserApiUrl(null, {
+        hostname: "127.0.0.1",
+        origin: "http://127.0.0.1:54152",
+        protocol: "http:",
+      }),
+    ).toBe(DEFAULT_API_URL);
   });
 
-  test("uses same-origin API calls for hosted HTTPS dashboards", () => {
+  test("uses same-origin API calls and heals stored localhost URLs for hosted HTTPS dashboards", () => {
+    const hostedLocation = {
+      hostname: "openmemory.biermancollective.com",
+      origin: "https://openmemory.biermancollective.com",
+      protocol: "https:",
+    };
+    expect(getProductionDefaultApiUrl(hostedLocation)).toBe(
+      "https://openmemory.biermancollective.com",
+    );
+    expect(resolveBrowserApiUrl(null, hostedLocation)).toBe(
+      "https://openmemory.biermancollective.com",
+    );
+    expect(resolveBrowserApiUrl(DEFAULT_API_URL, hostedLocation)).toBe(
+      "https://openmemory.biermancollective.com",
+    );
+    expect(resolveBrowserApiUrl("http://localhost:54150", hostedLocation)).toBe(
+      "https://openmemory.biermancollective.com",
+    );
     expect(
-      getProductionDefaultApiUrl({
-        hostname: "openmemory.biermancollective.com",
-        origin: "https://openmemory.biermancollective.com",
-        protocol: "https:",
-      }),
-    ).toBe("https://openmemory.biermancollective.com");
+      resolveBrowserApiUrl("https://api.example.com", hostedLocation),
+    ).toBe("https://api.example.com");
   });
 });

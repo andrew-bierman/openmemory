@@ -10,6 +10,24 @@ export {
   SectionCard,
   type SectionCardProps,
 } from "./components/card";
+export {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "./components/collapsible";
+export {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  type DialogContentProps,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogOverlay,
+  DialogPortal,
+  DialogTitle,
+  DialogTrigger,
+} from "./components/dialog";
 export { Input, Label, Select, Textarea } from "./components/form";
 export { OpenMemoryLogo, type OpenMemoryLogoProps } from "./components/logo";
 export { Separator, type SeparatorProps } from "./components/separator";
@@ -23,5 +41,5 @@ export {
   TableHeader,
   TableRow,
 } from "./components/table";
-export { TabsList, TabsTrigger } from "./components/tabs";
+export { Tabs, TabsContent, TabsList, TabsTrigger } from "./components/tabs";
 export { cn } from "./lib/utils";

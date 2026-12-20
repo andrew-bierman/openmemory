@@ -44,7 +44,7 @@ export function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   return (
     <th
       className={cn(
-        "h-10 px-3 text-left align-middle font-medium text-xs text-zinc-500 uppercase",
+        "h-10 px-3 text-left align-middle font-medium text-xs text-zinc-600 uppercase",
         className,
       )}
       {...props}
