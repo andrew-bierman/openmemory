@@ -16,7 +16,7 @@
     },
     "apps/api": {
       "name": "@openmemory/api",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "dependencies": {
         "@better-auth/drizzle-adapter": "1.6.14",
         "@better-auth/memory-adapter": "1.6.14",
