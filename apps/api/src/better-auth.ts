@@ -38,6 +38,7 @@ import {
 import { isLocalHostname, resolveResourceBaseUrl } from "./utils";
 
 const AUTH_BASE_PATH = "/api/auth";
+export const DASHBOARD_CLIENT_SOURCE = "openmemory-dashboard";
 const DEFAULT_LOCAL_AUTH_URL = "http://127.0.0.1:8787";
 const memoryDb: MemoryDB = {};
 let localDevSecret: string | undefined;
@@ -81,23 +82,51 @@ function beforeAuthRequest(env: Env) {
   const guard = passwordlessGuard(env);
   return createAuthMiddleware(async (ctx) => {
     await guard(ctx);
-    // Clients registered before the protected resource advertised
-    // offline_access still request every advertised scope. Drop the one they
-    // never registered; otherwise the whole authorization is invalid_scope.
+    // MCP SDK clients request every advertised scope, whatever they registered,
+    // and one unregistered scope fails the whole authorization. Narrow to the
+    // registration for dashboard clients, which choose a subset. Others only
+    // lose offline_access, which they may predate.
     if (ctx.path !== "/oauth2/authorize") return;
     const requested: string[] = ctx.query?.scope?.split(" ") ?? [];
-    if (!requested.includes("offline_access")) return;
-    const client = await ctx.context.adapter.findOne<{ scopes?: string[] }>({
+    if (!requested.length) return;
+    const client = await ctx.context.adapter.findOne<{
+      scopes?: string[];
+      metadata?: unknown;
+    }>({
       model: "oauthClient",
       where: [{ field: "clientId", value: ctx.query?.client_id }],
     });
-    if (!client?.scopes || client.scopes.includes("offline_access")) return;
-    const scope = requested
-      .filter((value) => value !== "offline_access")
-      .join(" ");
-    return { context: { query: { ...ctx.query, scope } } };
+    const registered = client?.scopes;
+    if (!registered) return;
+    const dashboard = JSON.stringify(client.metadata ?? "").includes(
+      DASHBOARD_CLIENT_SOURCE,
+    );
+    const granted = requested.filter(
+      (value) =>
+        registered.includes(value) ||
+        (!dashboard && value !== "offline_access"),
+    );
+    if (!granted.length || granted.length === requested.length) return;
+    return {
+      context: { query: { ...ctx.query, scope: granted.join(" ") } },
+    };
   });
 }
+
+// A refresh token can carry more than its client registered, from before the
+// registration was enforced. invalid_grant makes SDK clients drop it and
+// authorize again; they do not recover from invalid_scope.
+const retireOverbroadGrant = createAuthMiddleware(async (ctx) => {
+  if (ctx.path !== "/oauth2/token" || ctx.body?.scope) return;
+  if (ctx.body?.grant_type !== "refresh_token") return;
+  // The provider throws better-call's APIError, not Better Auth's subclass.
+  const returned = ctx.context.returned as { body?: { error?: string } };
+  if (returned?.body?.error === "invalid_scope")
+    throw new APIError("BAD_REQUEST", {
+      error: "invalid_grant",
+      error_description: "OAuth grant exceeds the client registration",
+    });
+});
 
 export function createOpenMemoryAuth(env: Env, request: Request) {
   const baseURL = resolveAuthBaseUrl(env, request);
@@ -113,7 +142,7 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
     secret,
     database: createAuthDatabase(env),
     trustedOrigins,
-    hooks: { before: beforeAuthRequest(env) },
+    hooks: { before: beforeAuthRequest(env), after: retireOverbroadGrant },
     session: { cookieCache: { enabled: false } },
     account: {
       accountLinking: {

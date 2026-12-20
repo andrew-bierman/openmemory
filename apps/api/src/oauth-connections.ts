@@ -1,7 +1,10 @@
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { z } from "zod";
-import { resolveOpenMemorySession } from "./better-auth";
+import {
+  DASHBOARD_CLIENT_SOURCE,
+  resolveOpenMemorySession,
+} from "./better-auth";
 import {
   oauthAccessToken,
   oauthClient,
@@ -18,7 +21,11 @@ import {
 } from "./plans";
 
 const DEFAULT_MCP_SCOPES = ["openid", "profile", "memory:read", "memory:write"];
-const ALLOWED_MCP_SCOPES = [...DEFAULT_MCP_SCOPES, "memory:shared:read"];
+const ALLOWED_MCP_SCOPES = [
+  ...DEFAULT_MCP_SCOPES,
+  "memory:shared:read",
+  "offline_access",
+];
 const MAX_REDIRECT_URIS = 10;
 const MAX_CLIENT_NAME_LENGTH = 120;
 const CLIENT_ID_PREFIX = "om_mcp";
@@ -97,9 +104,12 @@ export async function createOAuthClient(env: Env, request: Request) {
     "refresh_token",
   ]);
   const responseTypesJson = JSON.stringify(["code"]);
-  const scopesText = parsed.scopes.join(" ");
+  // Every dashboard client has the refresh_token grant.
+  const scopesText = JSON.stringify([
+    ...new Set([...parsed.scopes, "offline_access"]),
+  ]);
   const metadataJson = JSON.stringify({
-    source: "openmemory-dashboard",
+    source: DASHBOARD_CLIENT_SOURCE,
     kind: "mcp",
   });
   const inserted = await env.AUTH_DB.prepare(
