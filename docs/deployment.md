@@ -208,6 +208,8 @@ D1 schema authority lives in `apps/api/src/db/schema.ts` (Drizzle ORM), and migr
 
 - **Schema-only migrations**: migrations contain DDL only (`CREATE TABLE`, `ALTER TABLE`, `CREATE INDEX`) with **zero data seeding in migrations**.
 - **CI-only production execution**: never run ad-hoc `wrangler d1 migrations apply --remote` from a laptop against production. Before applying production D1 migrations, CI verifies migration ordering (`scripts/check-d1-migration-order.sh`) and requires a Cloudflare D1 Time Travel recovery point for `openmemory-auth` (`scripts/check-d1-recovery-point.sh`). A missing or invalid receipt blocks migration.
+- **Required CI secrets**: the `D1 migrations (production)` job on `main` needs the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets (repository or `production` environment). Without them the job fails and new migrations never reach production while Workers Builds still ships the code that needs them; `/health/ready` then reports `authSchema: false` (issue #156).
+- **Deploy guard**: `bun run deploy` runs `scripts/require-d1-migrations-applied.sh` first and refuses to deploy while production D1 has unapplied migrations.
 
 ## GitHub Actions
 
