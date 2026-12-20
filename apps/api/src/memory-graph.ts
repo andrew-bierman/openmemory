@@ -10,6 +10,19 @@ import {
   type DreamRun,
   DreamRunSchema,
   ForgetMemorySchema,
+  createPluginId,
+  CreatePluginSchema,
+  generatePluginSigningSecret,
+  PLUGIN_LIMITS,
+  PLUGIN_SDK_VERSION,
+  PluginConfigSchema,
+  type PluginHook,
+  PluginHookSchema,
+  type PluginOutcomeStatus,
+  PluginOutcomeStatusSchema,
+  type PluginRecord,
+  pluginSecretHint,
+  UpdatePluginSchema,
   GraphEdgeSchema,
   type GraphExportPayload,
   GraphExportPayloadSchema,
@@ -1648,6 +1661,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     this.sqlState.storage.sql.exec(`delete from memory_share_audit`);
     this.sqlState.storage.sql.exec(`delete from dream_proposals`);
     this.sqlState.storage.sql.exec(`delete from dream_runs`);
+    if (retire) {
+      this.sqlState.storage.sql.exec(`delete from memory_plugins`);
+    }
     this.sqlState.storage.sql.exec(`delete from edges`);
     this.sqlState.storage.sql.exec(`delete from memory_tags`);
     this.sqlState.storage.sql.exec(`delete from memory_entities`);
@@ -2235,6 +2251,27 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       );
 
       create index if not exists dream_proposals_run_idx on dream_proposals(run_id, created_at asc);
+
+      create table if not exists memory_plugins (
+        id text primary key,
+        name text not null,
+        description text,
+        runtime text not null,
+        endpoint_url text,
+        worker_script text,
+        hooks_json text not null default '[]',
+        enabled integer not null default 1,
+        signing_secret text not null,
+        timeout_ms integer not null default 2000,
+        last_invoked_at text,
+        last_status text,
+        last_error text,
+        failure_count integer not null default 0,
+        created_at text not null,
+        updated_at text not null
+      );
+
+      create index if not exists memory_plugins_created_at_idx on memory_plugins(created_at asc);
     `);
 
     this.initFts5();
@@ -3084,6 +3121,218 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     };
   }
 
+  async listPlugins(): Promise<PluginRecord[]> {
+    return this.readPluginRows().map(rowToPluginRecord);
+  }
+
+  async getPlugin(pluginId: string): Promise<PluginRecord | undefined> {
+    const row = this.readPluginRow(pluginId);
+    return row ? rowToPluginRecord(row) : undefined;
+  }
+
+  /** Internal: includes the signing secret. Never return this to clients. */
+  async getPluginForInvocation(
+    pluginId: string,
+  ): Promise<StoredPlugin | undefined> {
+    const row = this.readPluginRow(pluginId);
+    return row ? rowToStoredPlugin(row) : undefined;
+  }
+
+  /** Internal: enabled plugins subscribed to `hook`, with signing secrets. */
+  async listActivePluginsForHook(hook: PluginHook): Promise<StoredPlugin[]> {
+    const parsedHook = PluginHookSchema.parse(hook);
+    return this.readPluginRows()
+      .map(rowToStoredPlugin)
+      .filter((plugin) => plugin.enabled && plugin.hooks.includes(parsedHook));
+  }
+
+  async createPlugin(
+    input: unknown,
+    maxPlugins: number,
+  ): Promise<
+    | { ok: true; plugin: PluginRecord; signingSecret?: string }
+    | { ok: false; error: "plugin_limit_exceeded"; limit: number; used: number }
+  > {
+    this.assertTenantActive();
+    const parsed = CreatePluginSchema.parse(input);
+    const generatedSecret = parsed.signingSecret
+      ? undefined
+      : generatePluginSigningSecret();
+    const signingSecret = parsed.signingSecret ?? generatedSecret ?? "";
+    const id = createPluginId();
+    const now = new Date().toISOString();
+
+    const result = this.runTransactionSync(() => {
+      const [{ count = 0 } = { count: 0 }] = this.sqlState.storage.sql
+        .exec<{ count: number }>(`select count(*) as count from memory_plugins`)
+        .toArray();
+      if (count >= maxPlugins) {
+        return { ok: false as const, used: count };
+      }
+      this.sqlState.storage.sql.exec(
+        `insert into memory_plugins (
+          id, name, description, runtime, endpoint_url, worker_script,
+          hooks_json, enabled, signing_secret, timeout_ms, failure_count,
+          created_at, updated_at
+        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        id,
+        parsed.name,
+        parsed.description ?? null,
+        parsed.runtime,
+        parsed.runtime === "webhook" ? (parsed.endpointUrl ?? null) : null,
+        parsed.runtime === "dynamic_worker"
+          ? (parsed.workerScript ?? null)
+          : null,
+        JSON.stringify(parsed.hooks),
+        parsed.enabled ? 1 : 0,
+        signingSecret,
+        parsed.timeoutMs,
+        now,
+        now,
+      );
+      return { ok: true as const };
+    });
+
+    if (!result.ok) {
+      return {
+        ok: false,
+        error: "plugin_limit_exceeded",
+        limit: maxPlugins,
+        used: result.used,
+      };
+    }
+    const row = this.readPluginRow(id);
+    if (!row) throw new Error("plugin_create_failed");
+    return {
+      ok: true,
+      plugin: rowToPluginRecord(row),
+      ...(generatedSecret ? { signingSecret: generatedSecret } : {}),
+    };
+  }
+
+  async updatePlugin(
+    pluginId: string,
+    patch: unknown,
+  ): Promise<
+    | { ok: true; plugin: PluginRecord; signingSecret?: string }
+    | { ok: false; error: "not_found" }
+    | { ok: false; error: "invalid_plugin"; message: string }
+  > {
+    this.assertTenantActive();
+    const parsed = UpdatePluginSchema.parse(patch);
+    const existing = this.readPluginRow(pluginId);
+    if (!existing) return { ok: false, error: "not_found" };
+    const current = rowToStoredPlugin(existing);
+
+    const pick = <T>(value: T | null | undefined, fallback: T | undefined) =>
+      value === null ? undefined : value === undefined ? fallback : value;
+    const mergedResult = PluginConfigSchema.safeParse({
+      name: parsed.name ?? current.name,
+      description: pick(parsed.description, current.description),
+      runtime: parsed.runtime ?? current.runtime,
+      endpointUrl: pick(parsed.endpointUrl, current.endpointUrl),
+      workerScript: pick(parsed.workerScript, current.workerScript),
+      hooks: parsed.hooks ?? current.hooks,
+      enabled: parsed.enabled ?? current.enabled,
+      timeoutMs: parsed.timeoutMs ?? current.timeoutMs,
+    });
+    if (!mergedResult.success) {
+      const issue = mergedResult.error.issues[0];
+      return {
+        ok: false,
+        error: "invalid_plugin",
+        message: `${issue?.path.join(".") || "plugin"}: ${issue?.message ?? "invalid"}`,
+      };
+    }
+    const merged = mergedResult.data;
+    const rotatedSecret =
+      parsed.rotateSigningSecret && !parsed.signingSecret
+        ? generatePluginSigningSecret()
+        : undefined;
+    const signingSecret =
+      parsed.signingSecret ?? rotatedSecret ?? current.signingSecret;
+    const reenabled = merged.enabled && !current.enabled;
+
+    this.sqlState.storage.sql.exec(
+      `update memory_plugins set
+         name = ?, description = ?, runtime = ?, endpoint_url = ?,
+         worker_script = ?, hooks_json = ?, enabled = ?, signing_secret = ?,
+         timeout_ms = ?, failure_count = ?, updated_at = ?
+       where id = ?`,
+      merged.name,
+      merged.description ?? null,
+      merged.runtime,
+      merged.runtime === "webhook" ? (merged.endpointUrl ?? null) : null,
+      merged.runtime === "dynamic_worker"
+        ? (merged.workerScript ?? null)
+        : null,
+      JSON.stringify(merged.hooks),
+      merged.enabled ? 1 : 0,
+      signingSecret,
+      merged.timeoutMs,
+      reenabled ? 0 : current.failureCount,
+      new Date().toISOString(),
+      pluginId,
+    );
+    const row = this.readPluginRow(pluginId);
+    if (!row) return { ok: false, error: "not_found" };
+    return {
+      ok: true,
+      plugin: rowToPluginRecord(row),
+      ...(rotatedSecret ? { signingSecret: rotatedSecret } : {}),
+    };
+  }
+
+  async deletePlugin(pluginId: string): Promise<boolean> {
+    const existing = this.readPluginRow(pluginId);
+    if (!existing) return false;
+    this.sqlState.storage.sql.exec(
+      `delete from memory_plugins where id = ?`,
+      pluginId,
+    );
+    return true;
+  }
+
+  async recordPluginOutcome(
+    pluginId: string,
+    outcome: { status: PluginOutcomeStatus; error?: string; at?: string },
+  ): Promise<void> {
+    const status = PluginOutcomeStatusSchema.parse(outcome.status);
+    const at = outcome.at ?? new Date().toISOString();
+    const error =
+      status === "ok"
+        ? null
+        : (outcome.error ?? status).slice(0, PLUGIN_LIMITS.maxErrorChars);
+    this.sqlState.storage.sql.exec(
+      `update memory_plugins set
+         last_invoked_at = ?, last_status = ?, last_error = ?,
+         failure_count = case when ? = 'ok' then failure_count else failure_count + 1 end
+       where id = ?`,
+      at,
+      status,
+      error,
+      status,
+      pluginId,
+    );
+  }
+
+  private readPluginRows(): MemoryPluginRow[] {
+    return this.sqlState.storage.sql
+      .exec<MemoryPluginRow>(
+        `select * from memory_plugins order by created_at asc, id asc`,
+      )
+      .toArray();
+  }
+
+  private readPluginRow(pluginId: string): MemoryPluginRow | undefined {
+    return this.sqlState.storage.sql
+      .exec<MemoryPluginRow>(
+        `select * from memory_plugins where id = ? limit 1`,
+        pluginId,
+      )
+      .toArray()[0];
+  }
+
   private readDreamRunRow(runId: string): DreamRunRow | undefined {
     return this.sqlState.storage.sql
       .exec<DreamRunRow>(`select * from dream_runs where id = ? limit 1`, runId)
@@ -3612,6 +3861,95 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       edgeKey.targetId,
     );
   }
+}
+
+type MemoryPluginRow = {
+  id: string;
+  name: string;
+  description: string | null;
+  runtime: string;
+  endpoint_url: string | null;
+  worker_script: string | null;
+  hooks_json: string;
+  enabled: number;
+  signing_secret: string;
+  timeout_ms: number;
+  last_invoked_at: string | null;
+  last_status: string | null;
+  last_error: string | null;
+  failure_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Internal plugin shape including the signing secret. */
+export type StoredPlugin = {
+  id: string;
+  name: string;
+  description?: string;
+  runtime: "webhook" | "dynamic_worker";
+  endpointUrl?: string;
+  workerScript?: string;
+  hooks: PluginHook[];
+  enabled: boolean;
+  signingSecret: string;
+  timeoutMs: number;
+  failureCount: number;
+};
+
+function parsePluginHooks(value: string): PluginHook[] {
+  const raw = parseJson<unknown[]>(value, []);
+  return Array.isArray(raw)
+    ? raw.flatMap((hook) => {
+        const parsed = PluginHookSchema.safeParse(hook);
+        return parsed.success ? [parsed.data] : [];
+      })
+    : [];
+}
+
+function rowToStoredPlugin(row: MemoryPluginRow): StoredPlugin {
+  return {
+    id: row.id,
+    name: row.name,
+    ...(row.description ? { description: row.description } : {}),
+    runtime: row.runtime === "dynamic_worker" ? "dynamic_worker" : "webhook",
+    ...(row.endpoint_url ? { endpointUrl: row.endpoint_url } : {}),
+    ...(row.worker_script ? { workerScript: row.worker_script } : {}),
+    hooks: parsePluginHooks(row.hooks_json),
+    enabled: Boolean(row.enabled),
+    signingSecret: row.signing_secret,
+    timeoutMs: Math.min(
+      PLUGIN_LIMITS.maxTimeoutMs,
+      Math.max(PLUGIN_LIMITS.minTimeoutMs, Number(row.timeout_ms)),
+    ),
+    failureCount: Number(row.failure_count ?? 0),
+  };
+}
+
+function rowToPluginRecord(row: MemoryPluginRow): PluginRecord {
+  const stored = rowToStoredPlugin(row);
+  const lastStatus = PluginOutcomeStatusSchema.safeParse(row.last_status);
+  const secretHint = pluginSecretHint(row.signing_secret);
+  return {
+    id: stored.id,
+    name: stored.name,
+    ...(stored.description ? { description: stored.description } : {}),
+    runtime: stored.runtime,
+    ...(stored.endpointUrl ? { endpointUrl: stored.endpointUrl } : {}),
+    ...(stored.workerScript ? { workerScript: stored.workerScript } : {}),
+    hooks: stored.hooks,
+    enabled: stored.enabled,
+    hasSigningSecret: Boolean(row.signing_secret),
+    ...(secretHint ? { secretHint } : {}),
+    timeoutMs: stored.timeoutMs,
+    ...(row.last_invoked_at ? { lastInvokedAt: row.last_invoked_at } : {}),
+    ...(lastStatus.success ? { lastStatus: lastStatus.data } : {}),
+    ...(row.last_error ? { lastError: row.last_error } : {}),
+    failureCount: stored.failureCount,
+    sdkVersion: PLUGIN_SDK_VERSION,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 type DreamRunRow = {

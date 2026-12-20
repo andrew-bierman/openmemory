@@ -41,6 +41,22 @@
 - `POST /v1/index/repair`
 - `DELETE /v1/tenant`
 
+### Custom Memory Plugins
+Per-tenant plugin registry stored in the tenant's `MemoryGraph` Durable Object
+SQLite (no D1). Free plans allow 2 plugins, Pro allows 20; create, update and
+test each consume one daily write. See [plugins](plugins.md) for the SDK
+contract, signing, and the Cloudflare Dynamic Workers runtime.
+- `GET /v1/plugins` — `{ sdkVersion, plan, limit, dynamicWorkerDispatcher, plugins }`; plugins carry `hasSigningSecret` + `secretHint` (last 4 chars), never the secret
+- `POST /v1/plugins` — body `{ name, runtime: "webhook" | "dynamic_worker", endpointUrl? (public https only), workerScript?, hooks: ("on_remember" | "on_recall" | "on_dream")[], enabled?, timeoutMs? (100-3000), signingSecret? (>= 32 chars) }`; returns `201` with `signingSecret` only when the server generated it; `400 invalid_plugin_endpoint` for blocked URLs; `403 plugin_limit_exceeded` at the plan cap
+- `PATCH /v1/plugins/:pluginId` — partial update; `null` clears `description` / `endpointUrl` / `workerScript`; `rotateSigningSecret: true` returns a new secret once
+- `DELETE /v1/plugins/:pluginId`
+- `POST /v1/plugins/:pluginId/test` — body `{ hook?, sample? }`; sends a dry-run sample payload and returns `{ ok, pluginId, hook, status, latencyMs, httpStatus?, output, truncated?, error }`; `501` with `error: "dynamic_worker_dispatcher_unconfigured"` when a `dynamic_worker` plugin has no `PLUGIN_DISPATCHER` binding
+
+Enabled `on_remember` plugins run on `POST /v1/memories`; enabled `on_recall`
+plugins run on `POST /v1/search` and `POST /v1/recall`. Both fail open: a
+plugin error, timeout, or invalid response is recorded on the plugin row
+(`lastStatus`, `lastError`, `failureCount`) and the request proceeds.
+
 ### Account, Workspaces, & Shared Memories
 - `GET /v1/account`
 - `DELETE /v1/account`

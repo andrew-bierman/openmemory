@@ -742,6 +742,7 @@ export const PLAN_LIMITS = {
     requestsPerMinute: 60,
     maxOAuthClients: 3,
     maxWorkspaceMembers: 3,
+    maxPlugins: 2,
     allowAiRerank: false,
     allowAsyncIngestion: false,
   },
@@ -755,6 +756,7 @@ export const PLAN_LIMITS = {
     requestsPerMinute: 600,
     maxOAuthClients: 50,
     maxWorkspaceMembers: 50,
+    maxPlugins: 20,
     allowAiRerank: true,
     allowAsyncIngestion: true,
   },
@@ -775,3 +777,4 @@ export type PlanUsageSnapshot = {
 };
 
 export * from "./memory-config";
+export * from "./plugins";

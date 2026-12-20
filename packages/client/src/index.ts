@@ -112,6 +112,7 @@ export type PlanLimits = {
   requestsPerMinute: number;
   maxOAuthClients: number;
   maxWorkspaceMembers: number;
+  maxPlugins?: number;
   allowAiRerank: boolean;
   allowAsyncIngestion: boolean;
 };
@@ -708,6 +709,95 @@ export type DreamRevertResult = {
   updatedMemoryIds: string[];
 };
 
+export type PluginHook = "on_remember" | "on_recall" | "on_dream";
+export type PluginRuntime = "webhook" | "dynamic_worker";
+export type PluginOutcomeStatus =
+  "ok" | "error" | "timeout" | "invalid_output" | "blocked" | "unconfigured";
+
+/** Plugin as returned by the API. The signing secret is never included. */
+export type Plugin = {
+  id: string;
+  name: string;
+  description?: string;
+  runtime: PluginRuntime;
+  endpointUrl?: string;
+  workerScript?: string;
+  hooks: PluginHook[];
+  enabled: boolean;
+  hasSigningSecret: boolean;
+  /** Last four characters of the signing secret. */
+  secretHint?: string;
+  timeoutMs: number;
+  lastInvokedAt?: string;
+  lastStatus?: PluginOutcomeStatus;
+  lastError?: string;
+  failureCount: number;
+  sdkVersion: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** Returned by create/update; `signingSecret` appears only when generated. */
+export type PluginWithSecret = Plugin & { signingSecret?: string };
+
+export type PluginList = {
+  sdkVersion: string;
+  plan: OpenMemoryPlan;
+  limit: number;
+  dynamicWorkerDispatcher: boolean;
+  plugins: Plugin[];
+};
+
+export type CreatePluginInput = {
+  name: string;
+  description?: string;
+  runtime: PluginRuntime;
+  /** Required for `webhook`; must be a public `https:` URL. */
+  endpointUrl?: string;
+  /** Required for `dynamic_worker`; Workers for Platforms script name. */
+  workerScript?: string;
+  hooks: PluginHook[];
+  enabled?: boolean;
+  /** 100-3000 ms; defaults to 2000. */
+  timeoutMs?: number;
+  /** Bring your own secret (>= 32 chars); otherwise one is generated once. */
+  signingSecret?: string;
+};
+
+export type UpdatePluginInput = {
+  name?: string;
+  description?: string | null;
+  runtime?: PluginRuntime;
+  endpointUrl?: string | null;
+  workerScript?: string | null;
+  hooks?: PluginHook[];
+  enabled?: boolean;
+  timeoutMs?: number;
+  signingSecret?: string;
+  /** Generate a new secret; it is returned once in the response. */
+  rotateSigningSecret?: boolean;
+};
+
+export type TestPluginInput = {
+  hook?: PluginHook;
+  /** Optional overrides, e.g. `{ content, tags }` or `{ query }`. */
+  sample?: Record<string, unknown>;
+};
+
+export type PluginTestResult = {
+  ok: boolean;
+  pluginId: string;
+  hook: PluginHook;
+  status: PluginOutcomeStatus;
+  latencyMs: number;
+  httpStatus?: number;
+  output: Record<string, unknown> | null;
+  truncated?: boolean;
+  error: string | null;
+};
+
+export type PluginDeleteResult = { deleted: true; id: string };
+
 export type OpenMemoryClientOptions = {
   tenantId?: string;
   token?: string;
@@ -848,6 +938,14 @@ export function createOpenMemoryClient(
     body?: unknown,
     requestOptions?: RequestOptions,
   ) => teamRequest<T>(path, method, body, operatorHeaders, requestOptions);
+  const pluginPath = (pluginId?: string) =>
+    pluginId ? `/v1/plugins/${encodeURIComponent(pluginId)}` : "/v1/plugins";
+  const pluginRequest = <T>(
+    path: string,
+    method = "GET",
+    body?: unknown,
+    requestOptions?: RequestOptions,
+  ) => teamRequest<T>(path, method, body, requestHeaders, requestOptions);
   const teamGet = <T>(path: string, requestOptions?: RequestOptions) =>
     teamRequest<T>(path, "GET", undefined, {}, requestOptions);
   const teamPath = (workspaceId: string) =>
@@ -1189,6 +1287,44 @@ export function createOpenMemoryClient(
       ),
     revertDreamRun: (runId: string) =>
       unwrap<DreamRevertResult>(client.v1.dream.runs({ runId }).revert.post()),
+    listPlugins: (requestOptions?: RequestOptions) =>
+      pluginRequest<PluginList>(pluginPath(), "GET", undefined, requestOptions),
+    createPlugin: (input: CreatePluginInput, requestOptions?: RequestOptions) =>
+      pluginRequest<PluginWithSecret>(
+        pluginPath(),
+        "POST",
+        input,
+        requestOptions,
+      ),
+    updatePlugin: (
+      pluginId: string,
+      patch: UpdatePluginInput,
+      requestOptions?: RequestOptions,
+    ) =>
+      pluginRequest<PluginWithSecret>(
+        pluginPath(pluginId),
+        "PATCH",
+        patch,
+        requestOptions,
+      ),
+    deletePlugin: (pluginId: string, requestOptions?: RequestOptions) =>
+      pluginRequest<PluginDeleteResult>(
+        pluginPath(pluginId),
+        "DELETE",
+        undefined,
+        requestOptions,
+      ),
+    testPlugin: (
+      pluginId: string,
+      input?: TestPluginInput,
+      requestOptions?: RequestOptions,
+    ) =>
+      pluginRequest<PluginTestResult>(
+        `${pluginPath(pluginId)}/test`,
+        "POST",
+        input ?? {},
+        requestOptions,
+      ),
     getAccount: (requestOptions?: RequestOptions) =>
       unwrap<Account>(client.v1.account.get(edenOptions(requestOptions))),
     deleteAccount: (input: { confirmEmail: string; confirmTenantId: string }) =>
