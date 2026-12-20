@@ -19,7 +19,7 @@ the credentialed publishing steps run by the maintainer.
 
 OpenMemory's root [`wrangler.jsonc`](../wrangler.jsonc) is bound to the hosted
 production environment (`openmemory.biermancollective.com`, `workers_dev: false`,
-production D1 `database_id`, and `login@biermancollective.com` Cloudflare Email
+production D1 `database_id`, and `login@openmemory.biermancollective.com` Cloudflare Email
 Service). For that reason — and because Cloudflare's one-click
 `deploy.workers.cloudflare.com` button does not create the required Vectorize
 metadata indexes (`tenantId`, `status`, `isLatest`), R2 lifecycle policy, or
