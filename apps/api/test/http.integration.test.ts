@@ -3906,6 +3906,226 @@ test("multi-tenant signup isolates users and enforces free/pro tier limits with 
   }
 }, 90_000);
 
+test("Frontier Memory Phase 1: procedures MCP resource, bi-temporal asOf, 2-hop PPR, and MemRL feedback", async () => {
+  const worker = await startWorker();
+  workers.push(worker);
+
+  const tenant = `tenant-frontier-${crypto.randomUUID()}`;
+  const jsonHeaders = {
+    ...tenantHeaders(tenant),
+    "content-type": "application/json",
+  };
+  const mcpHeaders = {
+    ...jsonHeaders,
+    accept: "application/json, text/event-stream",
+  };
+
+  // 1. Tri-Memory procedure + openmemory://procedures MCP resource
+  const procedure = await createMemory(worker, tenant, {
+    content:
+      "Always capture a D1 Time Travel checkpoint before remote SQL migrations.",
+    tags: ["d1", "ops"],
+    type: "procedure",
+    importance: 0.9,
+  });
+  expect(procedure.type).toBe("procedure");
+  expect(procedure.accessCount).toBe(0);
+  expect(procedure.utilityQ).toBe(0.9);
+
+  const resources = await getJson<JsonRpcResponse>(
+    await worker.fetch("/mcp", {
+      method: "POST",
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "res-list",
+        method: "resources/list",
+      }),
+    }),
+  );
+  expect(resources.error).toBeUndefined();
+  expect(JSON.stringify(resources.result)).toContain("openmemory://procedures");
+
+  const procResource = await getJson<JsonRpcResponse>(
+    await worker.fetch("/mcp", {
+      method: "POST",
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "res-read-proc",
+        method: "resources/read",
+        params: { uri: "openmemory://procedures" },
+      }),
+    }),
+  );
+  expect(procResource.error).toBeUndefined();
+  expect(JSON.stringify(procResource.result)).toContain(
+    "Time Travel checkpoint",
+  );
+
+  // 2. Bi-Temporal supersession + asOf point-in-time queries on /v1/recall, /v1/context, and MCP recall
+  const t1 = "2026-01-10T00:00:00.000Z";
+  const tMid = "2026-03-10T00:00:00.000Z";
+  const t2 = "2026-06-10T00:00:00.000Z";
+  const v1 = await createMemory(worker, tenant, {
+    content: "Samir works at Acme Search as a staff engineer.",
+    tags: ["people"],
+    type: "fact",
+    importance: 0.85,
+    validFrom: t1,
+  });
+  const v2 = await getJson<MemoryResponse>(
+    await worker.fetch(`/v1/memories/${v1.id}`, {
+      method: "PATCH",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        content: "Samir works at Cloudflare Edge as a principal engineer.",
+        relationship: "updates",
+        tags: ["people"],
+        importance: 0.9,
+        validFrom: t2,
+      }),
+    }),
+  );
+  expect(v2.supersedesId).toBe(v1.id);
+
+  const storedV1 = await getJson<MemoryResponse>(
+    await worker.fetch(`/v1/memories/${v1.id}`, {
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  expect(storedV1.status).toBe("superseded");
+  expect(storedV1.validUntil).toBe(t2);
+  expect(storedV1.supersededAt).toBeTruthy();
+
+  const liveRecall = await getJson<SearchResponse[]>(
+    await worker.fetch("/v1/recall", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ q: "where does Samir work", limit: 5 }),
+    }),
+  );
+  expect(liveRecall.map((m) => m.id)).toContain(v2.id);
+  expect(liveRecall.map((m) => m.id)).not.toContain(v1.id);
+
+  const historicalRecall = await getJson<SearchResponse[]>(
+    await worker.fetch("/v1/recall", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        q: "where does Samir work",
+        limit: 5,
+        asOf: tMid,
+      }),
+    }),
+  );
+  expect(historicalRecall[0]?.id).toBe(v1.id);
+  expect(historicalRecall.map((m) => m.id)).not.toContain(v2.id);
+
+  const historicalContext = await getJson<ContextResponse>(
+    await worker.fetch("/v1/context", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({
+        q: "where does Samir work",
+        limit: 5,
+        includeProfile: false,
+        asOf: tMid,
+      }),
+    }),
+  );
+  expect(historicalContext.context).toContain("Acme Search");
+  expect(historicalContext.context).not.toContain("Cloudflare Edge");
+
+  const mcpHistoricalRecall = await getJson<JsonRpcResponse>(
+    await worker.fetch("/mcp", {
+      method: "POST",
+      headers: mcpHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: "mcp-asof",
+        method: "tools/call",
+        params: {
+          name: "recall",
+          arguments: {
+            query: "where does Samir work",
+            limit: 5,
+            asOf: tMid,
+          },
+        },
+      }),
+    }),
+  );
+  expect(mcpHistoricalRecall.error).toBeUndefined();
+  expect(JSON.stringify(mcpHistoricalRecall.result)).toContain("Acme Search");
+
+  // 3. 2-Hop PPR associative recall over typed edges
+  const hopSeed = await createMemory(worker, tenant, {
+    content: "Kestrel billing daemon is maintained by Elena Vance.",
+    tags: ["chain"],
+    type: "fact",
+  });
+  const hopBridge = await createMemory(worker, tenant, {
+    content: "Elena Vance owns the Helios Ledger service.",
+    tags: ["chain"],
+    type: "fact",
+  });
+  const hopTarget = await createMemory(worker, tenant, {
+    content: "Helios Ledger settles invoices in Swiss Francs via ISO-20022.",
+    tags: ["chain"],
+    type: "decision",
+    importance: 0.85,
+  });
+  await addEdge(worker, tenant, {
+    sourceId: hopSeed.id,
+    targetId: hopBridge.id,
+    relationship: "depends_on",
+    weight: 0.9,
+  });
+  await addEdge(worker, tenant, {
+    sourceId: hopBridge.id,
+    targetId: hopTarget.id,
+    relationship: "supports",
+    weight: 0.9,
+  });
+
+  const pprRecall = await getJson<SearchResponse[]>(
+    await worker.fetch("/v1/recall", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ q: "Kestrel billing daemon", limit: 5 }),
+    }),
+  );
+  expect(pprRecall.map((m) => m.id)).toContain(hopTarget.id);
+
+  // 4. MemRL Q-utility reinforcement via POST /v1/memories/:id/feedback
+  const beforeFeedback = await getJson<MemoryResponse>(
+    await worker.fetch(`/v1/memories/${hopTarget.id}`, {
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  const afterNegative = await getJson<MemoryResponse>(
+    await worker.fetch(`/v1/memories/${hopTarget.id}/feedback`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ helpful: false, weight: 0.5 }),
+    }),
+  );
+  expect(afterNegative.utilityQ).toBeLessThan(beforeFeedback.utilityQ ?? 1);
+
+  const afterPositive = await getJson<MemoryResponse>(
+    await worker.fetch(`/v1/memories/${hopTarget.id}/feedback`, {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ helpful: true, weight: 0.5 }),
+    }),
+  );
+  expect(afterPositive.utilityQ).toBeGreaterThan(afterNegative.utilityQ ?? 0);
+  expect(afterPositive.accessCount).toBeGreaterThan(
+    afterNegative.accessCount ?? 0,
+  );
+}, 45_000);
+
 test("auth helpers keep tenant headers local-only", () => {
   const local = new Request("http://127.0.0.1:54150/v1/memories");
   const deployed = new Request("https://openmemory.example/v1/memories");
@@ -4383,6 +4603,10 @@ type MemoryResponse = {
   importance: number;
   validFrom?: string;
   validUntil?: string;
+  supersededAt?: string;
+  accessCount?: number;
+  lastAccessedAt?: string;
+  utilityQ?: number;
   entityIds: string[];
   supersedesId?: string;
   forgottenAt?: string;

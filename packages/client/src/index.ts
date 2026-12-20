@@ -8,6 +8,12 @@ export type Memory = {
   type: string;
   status: string;
   isLatest: boolean;
+  validFrom?: string;
+  validUntil?: string;
+  supersededAt?: string;
+  accessCount?: number;
+  lastAccessedAt?: string;
+  utilityQ?: number;
   createdAt: string;
   updatedAt: string;
 };

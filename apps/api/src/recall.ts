@@ -7,7 +7,7 @@ import {
 } from "@openmemory/core";
 import type { Env } from "./env";
 import type { MemoryGraph } from "./memory-graph";
-import { semanticSearch } from "./semantic-index";
+import { semanticSearchMatches } from "./semantic-index";
 import { isRecord, parsePositiveInteger } from "./utils";
 
 type RecallGraph = Pick<MemoryGraph, "getProfile" | "search">;
@@ -55,8 +55,24 @@ export async function searchMemories(
     tags: [],
     ...input,
   });
-  const semanticIds = await semanticSearch(env, tenantId, data.q, data.limit);
-  const results = await graph.search({ ...data, semanticIds });
+  const semanticMatches = await semanticSearchMatches(
+    env,
+    tenantId,
+    data.q,
+    data.limit,
+  );
+  const semanticIds = semanticMatches.map((match) => match.id);
+  const semanticScores: Record<string, number> = {};
+  for (const match of semanticMatches) {
+    if (typeof match.score === "number") {
+      semanticScores[match.id] = match.score;
+    }
+  }
+  const results = await graph.search({
+    ...data,
+    semanticIds,
+    ...(Object.keys(semanticScores).length > 0 ? { semanticScores } : {}),
+  });
 
   return rerankSearchResults(env, data.q, results, options);
 }
@@ -78,6 +94,7 @@ export async function buildRecallContext(
       limit: data.limit,
       tags: [],
       includeHistorical: data.includeHistorical,
+      asOf: data.asOf,
     },
     options,
   );

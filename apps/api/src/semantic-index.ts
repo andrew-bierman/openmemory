@@ -123,13 +123,13 @@ export async function indexMemory(
   }
 }
 
-export async function semanticSearch(
+export async function semanticSearchMatches(
   env: Env,
   tenantId: string,
   q: string,
   limit: number,
   expectedGeneration?: number,
-) {
+): Promise<Array<{ id: string; score?: number }>> {
   try {
     if (!env.AI || !env.MEMORY_VECTORS) {
       return [];
@@ -154,9 +154,17 @@ export async function semanticSearch(
     });
 
     if ((await graph.getIngestionGeneration()) !== generation) return [];
-    return matches.matches
-      .map((match) => match.metadata?.memoryId)
-      .filter((id): id is string => typeof id === "string");
+    const results: Array<{ id: string; score?: number }> = [];
+    for (const match of matches.matches) {
+      const memoryId = match.metadata?.memoryId;
+      if (typeof memoryId === "string") {
+        results.push({
+          id: memoryId,
+          score: typeof match.score === "number" ? match.score : undefined,
+        });
+      }
+    }
+    return results;
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -166,6 +174,23 @@ export async function semanticSearch(
     );
     return [];
   }
+}
+
+export async function semanticSearch(
+  env: Env,
+  tenantId: string,
+  q: string,
+  limit: number,
+  expectedGeneration?: number,
+) {
+  const matches = await semanticSearchMatches(
+    env,
+    tenantId,
+    q,
+    limit,
+    expectedGeneration,
+  );
+  return matches.map((match) => match.id);
 }
 
 export async function deleteTenantVectors(

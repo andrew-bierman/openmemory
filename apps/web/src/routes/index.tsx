@@ -1011,6 +1011,7 @@ function Home() {
                     <option value="episode">Episode</option>
                     <option value="insight">Insight</option>
                     <option value="profile">Profile</option>
+                    <option value="procedure">Procedure</option>
                   </Select>
                 </div>
                 <div className="field">

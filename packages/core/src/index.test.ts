@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  ContextSchema,
   CreateMemorySchema,
   createMemoryId,
   GraphEdgeSchema,
@@ -8,6 +9,10 @@ import {
   getGraphRelationshipDefinition,
   IngestConversationSchema,
   importBenchmarkFixture,
+  MEMORY_TYPES,
+  MemoryFeedbackSchema,
+  MemoryRecordSchema,
+  MemoryTypeSchema,
   normalizeGraphRelationship,
   normalizeTenantId,
   SearchSchema,
@@ -202,5 +207,48 @@ describe("core contracts", () => {
         ],
       }),
     ).toThrow(/duplicate ids/);
+  });
+
+  test("supports tri-memory procedure type, bi-temporal asOf, and reinforcement telemetry", () => {
+    expect(MEMORY_TYPES).toContain("procedure");
+    expect(MemoryTypeSchema.parse("procedure")).toBe("procedure");
+    expect(
+      CreateMemorySchema.parse({
+        content: "Verify D1 migration ordering before running remote apply.",
+        type: "procedure",
+      }).type,
+    ).toBe("procedure");
+
+    const asOf = "2026-06-15T12:00:00.000Z";
+    expect(SearchSchema.parse({ q: "Atlas", asOf }).asOf).toBe(asOf);
+    expect(ContextSchema.parse({ q: "Atlas", asOf }).asOf).toBe(asOf);
+    expect(MemoryFeedbackSchema.parse({ helpful: true, weight: 0.3 })).toEqual({
+      helpful: true,
+      weight: 0.3,
+    });
+
+    const parsedRecord = MemoryRecordSchema.parse({
+      id: "mem_1",
+      content: "Run checks before shipping.",
+      source: "api",
+      tags: ["ops"],
+      metadata: {},
+      type: "procedure",
+      status: "active",
+      isLatest: true,
+      confidence: 0.9,
+      importance: 0.85,
+      validFrom: "2026-01-01T00:00:00.000Z",
+      validUntil: "2026-12-31T00:00:00.000Z",
+      supersededAt: "2026-06-01T00:00:00.000Z",
+      accessCount: 4,
+      lastAccessedAt: "2026-06-10T00:00:00.000Z",
+      utilityQ: 0.91,
+      entityIds: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-06-10T00:00:00.000Z",
+    });
+    expect(parsedRecord.utilityQ).toBe(0.91);
+    expect(parsedRecord.accessCount).toBe(4);
   });
 });
