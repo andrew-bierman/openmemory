@@ -13,6 +13,7 @@ import {
 } from "./extraction-worker";
 import type { MemoryGraph } from "./memory-graph";
 import { enrichMemoryInput } from "./memory-signals";
+import { stripPluginEnrichment } from "./plugins";
 import { deleteTenantVectors, indexMemory } from "./semantic-index";
 
 export const SOURCE_INGESTION_QUEUE_NAME = "openmemory-source-ingestion";
@@ -75,7 +76,7 @@ export async function ingestSourceDocument(options: {
           conversationId: input.conversationId,
           tags: input.tags,
           metadata: {
-            ...input.metadata,
+            ...stripPluginEnrichment({ metadata: input.metadata }).metadata,
             sourceId: options.sourceId,
             title: input.title,
             chunkIndex: chunk.index,
@@ -183,7 +184,7 @@ export async function ingestConversationTranscript(options: {
           conversationId: input.conversationId,
           tags: [...new Set([...input.tags, "conversation"])],
           metadata: {
-            ...input.metadata,
+            ...stripPluginEnrichment({ metadata: input.metadata }).metadata,
             sourceId: options.sourceId,
             title: input.title,
             conversationId: input.conversationId,

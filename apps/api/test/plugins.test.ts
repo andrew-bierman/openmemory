@@ -1,20 +1,24 @@
 import {
   PLAN_LIMITS,
+  type PlanLimits,
   PLUGIN_HEADERS,
   PLUGIN_LIMITS,
   PLUGIN_SDK_VERSION,
+  pluginWorkerScriptPrefix,
   verifyPluginSignature,
 } from "@openmemory/core";
 import { describe, expect, test, vi } from "vitest";
 import type { Env, PluginDispatchNamespace } from "../src/env";
 import { createAndIndexMemory } from "../src/memory-lifecycle";
+import { searchMemories } from "../src/recall";
 import { PlanQuotaError } from "../src/plans";
 import {
-  applyPluginLinks,
   applyRecallOutputs,
   createPluginForTenant,
+  invalidatePluginCache,
   invokePluginHook,
   listPluginsForTenant,
+  loadActivePlugins,
   PLUGIN_METADATA_KEY,
   readBoundedText,
   runRememberPlugins,
@@ -359,13 +363,80 @@ describe("plugin registry in the MemoryGraph Durable Object", () => {
     expect(await graph.listPlugins()).toEqual([]);
   });
 
-  test("account retirement purges plugin registrations and secrets", async () => {
+  test("tenant purge and retirement remove plugin registrations and secrets", async () => {
     const { graph } = await createLocalMemoryGraph();
     await registerPlugin(graph);
-    await graph.purgeTenantData();
+    // Graph restore keeps registrations; it only replaces memory data.
+    await graph.purgeTenantData(false, { keepPlugins: true });
     expect(await graph.listPlugins()).toHaveLength(1);
+    await graph.purgeTenantData();
+    expect(await graph.listPlugins()).toHaveLength(0);
+    await registerPlugin(graph);
     await graph.purgeTenantData(true);
     expect(await graph.listPlugins()).toHaveLength(0);
+    // A retired tenant cannot mutate plugins.
+    await expect(graph.deletePlugin("plg_missing")).rejects.toThrow(
+      "tenant_deleted",
+    );
+  });
+
+  test("circuit breaker auto-disables after >10 consecutive failures and PATCH re-enables", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const { record } = await registerPlugin(graph);
+    for (let i = 0; i < 5; i += 1) {
+      await graph.recordPluginOutcome(record.id, { status: "error" });
+    }
+    await graph.recordPluginOutcome(record.id, { status: "ok" });
+    expect((await graph.getPlugin(record.id))?.failureCount).toBe(0);
+
+    for (let i = 0; i < PLUGIN_LIMITS.maxConsecutiveFailures; i += 1) {
+      await graph.recordPluginOutcome(record.id, {
+        status: "timeout",
+        error: "timeout_after_1000ms",
+      });
+    }
+    expect(await graph.getPlugin(record.id)).toMatchObject({
+      enabled: true,
+      failureCount: PLUGIN_LIMITS.maxConsecutiveFailures,
+    });
+    expect(await graph.listActivePluginsForHook("on_remember")).toHaveLength(1);
+
+    await graph.recordPluginOutcome(record.id, {
+      status: "timeout",
+      error: "timeout_after_1000ms",
+    });
+    const tripped = await graph.getPlugin(record.id);
+    expect(tripped).toMatchObject({
+      enabled: false,
+      failureCount: PLUGIN_LIMITS.maxConsecutiveFailures + 1,
+    });
+    expect(tripped?.lastError).toContain("circuit_open");
+    expect(await graph.listActivePluginsForHook("on_remember")).toHaveLength(0);
+
+    const reenabled = await graph.updatePlugin(record.id, { enabled: true });
+    expect(reenabled).toMatchObject({
+      ok: true,
+      plugin: { enabled: true, failureCount: 0 },
+    });
+    expect(await graph.listActivePluginsForHook("on_remember")).toHaveLength(1);
+  });
+
+  test("only the oldest maxPlugins enabled plugins run after a plan downgrade", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const first = await registerPlugin(graph, { name: "First" });
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const second = await registerPlugin(graph, { name: "Second" });
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    await registerPlugin(graph, { name: "Third" });
+    const active = await graph.listActivePluginsForHook(
+      "on_remember",
+      PLAN_LIMITS.free.maxPlugins,
+    );
+    expect(active.map((plugin) => plugin.id)).toEqual([
+      first.stored.id,
+      second.stored.id,
+    ]);
+    expect(await graph.listActivePluginsForHook("on_remember")).toHaveLength(3);
   });
 });
 
@@ -587,7 +658,13 @@ describe("dynamic_worker runtime", () => {
       hooks: ["on_recall"],
     });
     const result = await testPluginForTenant(
-      { env: pluginEnv, graph, plan: "pro", limits: PLAN_LIMITS.pro },
+      {
+        env: pluginEnv,
+        graph,
+        plan: "pro",
+        limits: PLAN_LIMITS.pro,
+        tenantId: "tenant-dw",
+      },
       record.id,
       {},
     );
@@ -635,6 +712,7 @@ describe("dynamic_worker runtime", () => {
         graph,
         plan: "pro",
         limits: PLAN_LIMITS.pro,
+        tenantId: "tenant-dw",
       },
       record.id,
       { hook: "on_recall", sample: { query: "tenant state" } },
@@ -648,7 +726,11 @@ describe("dynamic_worker runtime", () => {
       error: null,
     });
     expect(seen).toHaveLength(1);
-    expect(seen[0]?.name).toBe("tenant-tagger");
+    // Dispatch names are tenant-prefixed: tenants cannot name another
+    // tenant's script.
+    expect(seen[0]?.name).toBe(
+      `${await pluginWorkerScriptPrefix("tenant-dw")}tenant-tagger`,
+    );
     expect(seen[0]?.options).toEqual({
       limits: { cpuMs: 50, subRequests: 5 },
     });
@@ -696,6 +778,7 @@ describe("dynamic_worker runtime", () => {
       "on_remember",
       { memory: { content: "x", tags: [], entityIds: [], metadata: {} } },
       {
+        tenantId: "tenant-dw",
         env: {
           PLUGIN_DISPATCHER: {
             get() {
@@ -710,6 +793,43 @@ describe("dynamic_worker runtime", () => {
       status: "error",
       error: "dynamic_worker_not_found",
     });
+  });
+
+  test("never dispatches without a tenant or to an invalid stored script name", async () => {
+    const get = vi.fn(() => ({
+      fetch: async () => jsonResponse({}),
+    }));
+    const { stored } = await (async () => {
+      const { graph } = await createLocalMemoryGraph();
+      return registerPlugin(graph, {
+        runtime: "dynamic_worker",
+        endpointUrl: undefined,
+        workerScript: "tagger",
+      });
+    })();
+    const data = {
+      memory: { content: "x", tags: [], entityIds: [], metadata: {} },
+    };
+    const env = { PLUGIN_DISPATCHER: { get } };
+    expect(
+      await invokePluginHook(stored, "on_remember", data, { env }),
+    ).toMatchObject({
+      status: "blocked",
+      error: "dynamic_worker_tenant_missing",
+    });
+    expect(
+      await invokePluginHook(
+        // Legacy/forged rows are re-validated at invoke time.
+        { ...stored, workerScript: "omp-0000000000000000-victim/../x" },
+        "on_remember",
+        data,
+        { env, tenantId: "tenant-a" },
+      ),
+    ).toMatchObject({
+      status: "blocked",
+      error: "dynamic_worker_script_invalid",
+    });
+    expect(get).not.toHaveBeenCalled();
   });
 });
 
@@ -766,10 +886,11 @@ describe("on_remember enrichment", () => {
       });
     }) as unknown as typeof fetch;
 
-    const enriched = await runRememberPlugins({
-      env: pluginEnv,
+    const { memory } = await createAndIndexMemory({
+      env: { EMBEDDING_MODEL: "test" } as Env,
+      tenantId: "tenant-plugins-merge",
       graph,
-      fetchImpl,
+      pluginFetch: fetchImpl,
       input: {
         content: "Cloudflare Durable Objects keep per-tenant state.",
         tags: ["cloudflare"],
@@ -778,22 +899,10 @@ describe("on_remember enrichment", () => {
           [PLUGIN_METADATA_KEY]: { forged: { category: "spoof" } },
         },
       },
-    });
-    expect(calls).toHaveLength(3);
-    expect(enriched.results.map((r) => r.status).sort()).toEqual([
-      "error",
-      "ok",
-      "timeout",
-    ]);
-
-    const { memory } = await createAndIndexMemory({
-      env: { EMBEDDING_MODEL: "test" } as Env,
-      tenantId: "tenant-plugins",
-      graph,
-      input: enriched.input,
       plan: "pro",
       limits: PLAN_LIMITS.pro,
     });
+    expect(calls).toHaveLength(3);
     expect(memory.tags).toContain("cloudflare");
     expect(memory.tags).toContain("Auto-Tagged");
     expect(memory.tags.filter((tag) => tag === "cloudflare")).toHaveLength(1);
@@ -806,8 +915,7 @@ describe("on_remember enrichment", () => {
       [good.stored.id]: { classifier: "v1", category: "infrastructure" },
     });
 
-    const linked = await applyPluginLinks(graph, memory.id, enriched.links);
-    expect(linked).toBe(1);
+    // The valid link proposal was applied; the dangling one was skipped.
     const neighbors = await graph.getNeighbors(memory.id);
     expect(JSON.stringify(neighbors)).toContain(existing.id);
 
@@ -830,6 +938,149 @@ describe("on_remember enrichment", () => {
     );
   });
 
+  test("plugin tags can never push a write past the 50-tag schema cap", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    await registerPlugin(graph);
+    const fetchImpl = (async () =>
+      jsonResponse({
+        tags: Array.from({ length: 20 }, (_, i) => `plugin-${i}`),
+        entityIds: Array.from({ length: 20 }, (_, i) => `plugin:${i}`),
+      })) as unknown as typeof fetch;
+    const { memory } = await createAndIndexMemory({
+      env: { EMBEDDING_MODEL: "test" } as Env,
+      tenantId: "tenant-plugins-cap",
+      graph,
+      pluginFetch: fetchImpl,
+      input: {
+        // Content also yields deterministic extracted tags and entities.
+        content:
+          "Alice Smith ships #release #infra #deploy notes for Cloudflare API work.",
+        tags: Array.from({ length: 45 }, (_, i) => `caller-${i}`),
+        entityIds: Array.from({ length: 45 }, (_, i) => `caller:${i}`),
+      },
+      plan: "pro",
+      limits: PLAN_LIMITS.pro,
+    });
+    expect(memory.tags).toHaveLength(50);
+    expect(memory.tags.slice(0, 45)).toEqual(
+      Array.from({ length: 45 }, (_, i) => `caller-${i}`),
+    );
+    expect(memory.entityIds.length).toBeLessThanOrEqual(50);
+  });
+
+  test("strips caller-forged pluginEnrichment even with no plugins (ingest/MCP path)", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const { memory } = await createAndIndexMemory({
+      env: { EMBEDDING_MODEL: "test" } as Env,
+      tenantId: "tenant-plugins-strip",
+      graph,
+      input: {
+        content: "Forged enrichment attempt.",
+        source: "mcp",
+        metadata: {
+          keep: true,
+          [PLUGIN_METADATA_KEY]: { plg_fake: { category: "spoof" } },
+        },
+      },
+      plan: "pro",
+      limits: PLAN_LIMITS.pro,
+    });
+    expect(memory.metadata.keep).toBe(true);
+    expect(memory.metadata[PLUGIN_METADATA_KEY]).toBeUndefined();
+  });
+
+  test("rejected writes never reach plugins (content length and quota pre-checks)", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    await registerPlugin(graph);
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ tags: ["x"] }),
+    ) as unknown as typeof fetch;
+    const base = {
+      env: { EMBEDDING_MODEL: "test" } as Env,
+      tenantId: "tenant-plugins-precheck",
+      graph,
+      pluginFetch: fetchImpl,
+      plan: "free" as const,
+    };
+    await expect(
+      createAndIndexMemory({
+        ...base,
+        input: { content: "x".repeat(PLAN_LIMITS.free.maxMemoryChars + 1) },
+        limits: PLAN_LIMITS.free,
+      }),
+    ).rejects.toBeInstanceOf(PlanQuotaError);
+    await expect(
+      createAndIndexMemory({
+        ...base,
+        input: { content: "daily quota exhausted" },
+        limits: {
+          ...PLAN_LIMITS.free,
+          dailyWrites: 0,
+        } as unknown as PlanLimits,
+      }),
+    ).rejects.toMatchObject({ code: "daily_write_limit_exceeded" });
+    await expect(
+      createAndIndexMemory({
+        ...base,
+        input: { content: "memory cap reached" },
+        limits: {
+          ...PLAN_LIMITS.free,
+          maxMemories: 0,
+        } as unknown as PlanLimits,
+      }),
+    ).rejects.toMatchObject({ code: "memory_limit_exceeded" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test("caches tenants with no active plugins for 30s and invalidates on CRUD", async () => {
+    const listActivePluginsForHook = vi.fn(async () => []);
+    const graph = {
+      listActivePluginsForHook,
+      recordPluginOutcome: vi.fn(async () => undefined),
+    };
+    let now = 1_000;
+    const scope = { tenantId: "tenant-cache", now: () => now };
+    invalidatePluginCache("tenant-cache");
+    await loadActivePlugins(graph, "on_remember", scope);
+    await loadActivePlugins(graph, "on_remember", scope);
+    expect(listActivePluginsForHook).toHaveBeenCalledTimes(1);
+    // Hooks are cached independently.
+    await loadActivePlugins(graph, "on_recall", scope);
+    expect(listActivePluginsForHook).toHaveBeenCalledTimes(2);
+    now += 30_001;
+    await loadActivePlugins(graph, "on_remember", scope);
+    expect(listActivePluginsForHook).toHaveBeenCalledTimes(3);
+    invalidatePluginCache("tenant-cache");
+    await loadActivePlugins(graph, "on_remember", scope);
+    expect(listActivePluginsForHook).toHaveBeenCalledTimes(4);
+    await loadActivePlugins(graph, "on_remember", {
+      ...scope,
+      tenantId: "tenant-cache-other",
+      maxPlugins: 2,
+    });
+    expect(listActivePluginsForHook).toHaveBeenLastCalledWith("on_remember", 2);
+  });
+
+  test("plugin create invalidates the no-plugin cache for the tenant", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const tenantId = "tenant-cache-crud";
+    expect(await loadActivePlugins(graph, "on_remember", { tenantId })).toEqual(
+      [],
+    );
+    await createPluginForTenant(
+      { env: pluginEnv, graph, plan: "pro", limits: PLAN_LIMITS.pro, tenantId },
+      {
+        name: "Fresh",
+        runtime: "webhook",
+        endpointUrl: ENDPOINT,
+        hooks: ["on_remember"],
+      },
+    );
+    expect(
+      await loadActivePlugins(graph, "on_remember", { tenantId }),
+    ).toHaveLength(1);
+  });
+
   test("returns the input untouched when no plugins are registered", async () => {
     const { graph } = await createLocalMemoryGraph();
     const fetchImpl = vi.fn() as unknown as typeof fetch;
@@ -847,6 +1098,34 @@ describe("on_remember enrichment", () => {
 });
 
 describe("on_recall adjustments", () => {
+  test("searchMemories runs on_recall plugins for every search path", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const low = await graph.createMemory({
+      content: "Durable Objects store tenant state in SQLite.",
+    });
+    await graph.createMemory({
+      content: "Durable Objects coordinate tenant state globally.",
+    });
+    await registerPlugin(graph, { hooks: ["on_recall"] });
+    const fetchImpl = (async () =>
+      jsonResponse({
+        scoreAdjustments: [{ memoryId: low.id, delta: 0.25 }],
+        annotations: [{ memoryId: low.id, note: "boosted" }],
+      })) as unknown as typeof fetch;
+    const results = await searchMemories(
+      {} as Env,
+      "tenant-recall",
+      graph,
+      { q: "Durable Objects tenant state" },
+      { maxPlugins: PLAN_LIMITS.pro.maxPlugins, pluginFetch: fetchImpl },
+    );
+    const boosted = results.find((result) => result.id === low.id) as
+      { pluginAnnotations?: unknown } | undefined;
+    expect(boosted?.pluginAnnotations).toEqual([
+      expect.objectContaining({ note: "boosted" }),
+    ]);
+  });
+
   test("applies clamped combined deltas, annotations, and re-sorts", () => {
     const results = [
       { id: "a", content: "A", score: 0.9 },

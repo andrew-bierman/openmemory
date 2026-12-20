@@ -305,7 +305,10 @@ async function handleMcpRequest(
           includeHistorical,
           ...(asOf ? { asOf } : {}),
         }),
-        { allowAiRerank: limits.allowAiRerank },
+        {
+          allowAiRerank: limits.allowAiRerank,
+          maxPlugins: limits.maxPlugins,
+        },
       );
 
       return textTool(context.context || "No matching memories found.");
@@ -477,7 +480,10 @@ async function handleMcpRequest(
           includeHistorical: false,
           ...(asOf ? { asOf } : {}),
         }),
-        { allowAiRerank: limits.allowAiRerank },
+        {
+          allowAiRerank: limits.allowAiRerank,
+          maxPlugins: limits.maxPlugins,
+        },
       );
 
       return {

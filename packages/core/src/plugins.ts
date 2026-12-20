@@ -58,7 +58,17 @@ export const PLUGIN_LIMITS = {
   maxDreamMemories: 100,
   signatureToleranceSeconds: 300,
   maxErrorChars: 300,
+  /**
+   * Circuit breaker: a plugin is auto-disabled once its consecutive failure
+   * count exceeds this value. Re-enable with `PATCH {"enabled": true}`.
+   */
+  maxConsecutiveFailures: 10,
+  /** Max user-chosen `workerScript` length (dispatch name adds a prefix). */
+  maxWorkerScriptChars: 40,
 } as const;
+
+/** Ports a production webhook endpoint may use (default 443 or 8443). */
+export const PLUGIN_ALLOWED_PORTS = ["", "443", "8443"] as const;
 
 export const PLUGIN_HEADERS = {
   signature: "X-OpenMemory-Signature-256",
@@ -70,8 +80,10 @@ export const PLUGIN_HEADERS = {
 
 export const createPluginId = () => `plg_${crypto.randomUUID()}`;
 
-const PLUGIN_WORKER_SCRIPT_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/;
-const PLUGIN_TAG_PATTERN = /^[^\p{Cc}]{1,80}$/u;
+export const PLUGIN_WORKER_SCRIPT_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+/** Tag length is checked by zod `.max(80)` (UTF-16 units), like `CreateMemorySchema`. */
+const PLUGIN_TAG_CHARSET_PATTERN = /^[^\p{Cc}]+$/u;
+const PLUGIN_TAG_MAX_CHARS = 80;
 const PLUGIN_METADATA_KEY_PATTERN = /^[a-zA-Z0-9_.:-]{1,64}$/;
 function hasControlOrSpace(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -98,7 +110,7 @@ const PluginWorkerScriptSchema = z
   .string()
   .regex(
     PLUGIN_WORKER_SCRIPT_PATTERN,
-    "workerScript must be a Workers for Platforms script name",
+    "workerScript must be 1-40 lowercase letters, digits, '-' or '_'",
   );
 const PluginEndpointUrlSchema = z.string().min(1).max(2_048);
 
@@ -362,7 +374,12 @@ const RawDreamOutputSchema = z.object({
   operations: LooseArray.optional(),
 });
 
-const TagItemSchema = z.string().trim().regex(PLUGIN_TAG_PATTERN);
+const TagItemSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(PLUGIN_TAG_MAX_CHARS)
+  .regex(PLUGIN_TAG_CHARSET_PATTERN);
 const EntityItemSchema = z.string().trim().min(1).max(160);
 const MemoryIdItemSchema = z.string().trim().min(1).max(200);
 const LinkItemSchema = z.object({
@@ -800,6 +817,14 @@ function isBlockedIpv6(groups: number[]): boolean {
     ];
     return isBlockedIpv4(v4) || groups[5] === 0;
   }
+  // SIIT IPv4-translated ::ffff:0:a.b.c.d (RFC 2765) embeds IPv4
+  if (allZeroPrefix(4) && groups[4] === 0xffff && groups[5] === 0) {
+    return true;
+  }
+  // Local-use NAT64 64:ff9b:1::/48 (RFC 8215) can reach private networks
+  if (groups[0] === 0x64 && groups[1] === 0xff9b && groups[2] === 1) {
+    return true;
+  }
   // NAT64 64:ff9b::/96 embeds IPv4
   if (groups[0] === 0x64 && groups[1] === 0xff9b) {
     const v4 = [
@@ -880,6 +905,12 @@ export function validatePluginEndpointUrl(
     return { ok: false, reason: "url_https_required" };
   }
   if (
+    !options.allowLocalhost &&
+    !(PLUGIN_ALLOWED_PORTS as readonly string[]).includes(url.port)
+  ) {
+    return { ok: false, reason: "url_port_forbidden" };
+  }
+  if (
     BLOCKED_HOSTNAMES.has(hostname) ||
     BLOCKED_HOST_SUFFIXES.some((suffix) => hostname.endsWith(suffix))
   ) {
@@ -907,6 +938,35 @@ export function validatePluginEndpointUrl(
     return { ok: false, reason: "url_private_host" };
   }
   return { ok: true, url };
+}
+
+/**
+ * Tenant-scoped prefix for `dynamic_worker` dispatch names. Derived from the
+ * authenticated tenant, so a tenant can only reach scripts deployed under
+ * its own prefix in the dispatch namespace.
+ */
+export async function pluginWorkerScriptPrefix(
+  tenantId: string,
+): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`openmemory-plugin:${tenantId}`),
+  );
+  return `omp-${toHex(digest).slice(0, 16)}-`;
+}
+
+/**
+ * Resolve the Workers for Platforms script a tenant's `dynamic_worker`
+ * plugin dispatches to, or `undefined` if the stored name is invalid.
+ */
+export async function pluginWorkerDispatchName(
+  tenantId: string,
+  workerScript: string,
+): Promise<string | undefined> {
+  if (!tenantId || !PLUGIN_WORKER_SCRIPT_PATTERN.test(workerScript)) {
+    return undefined;
+  }
+  return `${await pluginWorkerScriptPrefix(tenantId)}${workerScript}`;
 }
 
 /** Last four characters of a secret, for display only. */

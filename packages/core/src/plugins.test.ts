@@ -8,6 +8,8 @@ import {
   PLUGIN_SDK_VERSION,
   PluginConfigSchema,
   pluginSecretHint,
+  pluginWorkerDispatchName,
+  pluginWorkerScriptPrefix,
   sanitizePluginMetadata,
   signPluginPayload,
   timingSafeEqualString,
@@ -76,6 +78,38 @@ describe("validatePluginEndpointUrl", () => {
       const result = validatePluginEndpointUrl(url);
       expect(result.ok).toBe(true);
     }
+  });
+
+  test.each([
+    ["https://[::ffff:0:a00:1]/hook", "url_private_address"],
+    ["https://[::ffff:0:8.8.8.8]/hook", "url_private_address"],
+    ["https://[64:ff9b:1::808:808]/hook", "url_private_address"],
+    ["https://[64:ff9b:1:abcd::1]/hook", "url_private_address"],
+    ["https://plugins.example.com:22/hook", "url_port_forbidden"],
+    ["https://plugins.example.com:8080/hook", "url_port_forbidden"],
+    ["https://8.8.8.8:6379/hook", "url_port_forbidden"],
+  ])(
+    "blocks SIIT, local-use NAT64 and non-default ports: %s",
+    (url, reason) => {
+      expect(validatePluginEndpointUrl(url)).toEqual({ ok: false, reason });
+    },
+  );
+
+  test("allows 443 and 8443, and any port only in localhost dev mode", () => {
+    expect(
+      validatePluginEndpointUrl("https://plugins.example.com:443/h").ok,
+    ).toBe(true);
+    expect(
+      validatePluginEndpointUrl("https://plugins.example.com:8443/h").ok,
+    ).toBe(true);
+    expect(
+      validatePluginEndpointUrl("https://plugins.example.com:9000/h", {
+        allowLocalhost: true,
+      }).ok,
+    ).toBe(true);
+    expect(validatePluginEndpointUrl("https://[64:ff9b::808:808]/h").ok).toBe(
+      true,
+    );
   });
 
   test("allowLocalhost only opens loopback hosts, never private ranges", () => {
@@ -245,6 +279,33 @@ describe("plugin config schemas", () => {
   });
 });
 
+describe("dynamic worker dispatch names", () => {
+  test("derives a stable tenant-scoped prefix and validates the charset", async () => {
+    const prefix = await pluginWorkerScriptPrefix("tenant-a");
+    expect(prefix).toMatch(/^omp-[0-9a-f]{16}-$/);
+    expect(await pluginWorkerScriptPrefix("tenant-a")).toBe(prefix);
+    expect(await pluginWorkerScriptPrefix("tenant-b")).not.toBe(prefix);
+    const name = await pluginWorkerDispatchName("tenant-a", "tagger");
+    expect(name).toBe(`${prefix}tagger`);
+    expect(name?.length).toBeLessThanOrEqual(63);
+    expect(
+      await pluginWorkerDispatchName("tenant-a", "a".repeat(40)),
+    ).toHaveLength(prefix.length + 40);
+    for (const bad of ["", "Upper", "../x", "a".repeat(41), "a.b", "-x"]) {
+      expect(await pluginWorkerDispatchName("tenant-a", bad)).toBeUndefined();
+    }
+    expect(await pluginWorkerDispatchName("", "tagger")).toBeUndefined();
+    expect(
+      CreatePluginSchema.safeParse({
+        name: "Upper",
+        runtime: "dynamic_worker",
+        workerScript: "TenantTagger",
+        hooks: ["on_recall"],
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe("normalizePluginOutput", () => {
   test("caps on_remember tags, entities, links and metadata", () => {
     const result = normalizePluginOutput("on_remember", {
@@ -287,6 +348,18 @@ describe("normalizePluginOutput", () => {
       long: "y".repeat(PLUGIN_LIMITS.maxMetadataStringChars),
     });
     expect("ignored" in result.output).toBe(false);
+  });
+
+  test("measures tag length in UTF-16 units like CreateMemorySchema", () => {
+    const astral = "\u{1F600}".repeat(41); // 41 code points, 82 UTF-16 units
+    const fits = "\u{1F600}".repeat(40); // 80 UTF-16 units
+    const result = normalizePluginOutput("on_remember", {
+      tags: [astral, fits, "ok\u0007bell"],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.output.tags).toEqual([fits]);
+    expect(result.truncated).toBe(true);
   });
 
   test("bounds metadata by key count and serialized size", () => {

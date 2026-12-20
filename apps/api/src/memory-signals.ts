@@ -13,11 +13,12 @@ export function enrichMemoryInput<
   const extracted = extractMemorySignals(input.content);
   return {
     ...input,
-    tags: mergeUnique([...(input.tags ?? []), ...extracted.tags]),
-    entityIds: mergeUnique([
-      ...(input.entityIds ?? []),
-      ...extracted.entityIds,
-    ]),
+    tags: mergeCapped(input.tags ?? [], extracted.tags, MEMORY_TAG_LIMIT),
+    entityIds: mergeCapped(
+      input.entityIds ?? [],
+      extracted.entityIds,
+      MEMORY_ENTITY_LIMIT,
+    ),
     metadata: {
       ...(input.metadata ?? {}),
       extraction: {
@@ -76,6 +77,26 @@ export function extractMemorySignals(content: string) {
     relationships: [...relationships.values()].slice(0, 20),
     tags: [...tags].slice(0, 20),
   };
+}
+
+/** Mirrors `CreateMemorySchema` `tags.max(50)` / `entityIds.max(50)`. */
+export const MEMORY_TAG_LIMIT = 50;
+export const MEMORY_ENTITY_LIMIT = 50;
+
+/**
+ * Union caller values with derived values without pushing the list past
+ * `cap`. Derived values only fill remaining headroom, so enrichment never
+ * turns a valid write into an invalid one; an already oversized caller list
+ * is left for schema validation to reject.
+ */
+export function mergeCapped(
+  provided: string[],
+  derived: string[],
+  cap: number,
+): string[] {
+  const base = mergeUnique(provided);
+  if (base.length >= cap) return base;
+  return mergeUnique([...base, ...derived]).slice(0, cap);
 }
 
 export function mergeUnique(values: string[]) {

@@ -15,6 +15,8 @@ import {
   type PluginRecallOutput,
   type PluginRememberOutput,
   PluginTestRequestSchema,
+  pluginWorkerDispatchName,
+  pluginWorkerScriptPrefix,
   signPluginPayload,
   toPluginMemorySnapshot,
   UpdatePluginSchema,
@@ -24,9 +26,11 @@ import type { Env } from "./env";
 import type { MemoryGraph, StoredPlugin } from "./memory-graph";
 import { enforceWriteQuota, PlanQuotaError } from "./plans";
 
+import { MEMORY_ENTITY_LIMIT, MEMORY_TAG_LIMIT } from "./memory-signals";
+
 /** Max tags / entity IDs a memory may carry after plugin enrichment. */
-const MEMORY_TAG_CAP = 50;
-const MEMORY_ENTITY_CAP = 50;
+const MEMORY_TAG_CAP = MEMORY_TAG_LIMIT;
+const MEMORY_ENTITY_CAP = MEMORY_ENTITY_LIMIT;
 /** Metadata namespace for plugin enrichments (never overwrites user keys). */
 export const PLUGIN_METADATA_KEY = "pluginEnrichment";
 /** Workers for Platforms per-invocation limits for dynamic worker plugins. */
@@ -52,6 +56,8 @@ export type PluginInvocationResult<H extends PluginHook = PluginHook> = {
 
 export type InvokePluginOptions = {
   env: PluginEnv;
+  /** Authenticated tenant; required to resolve `dynamic_worker` scripts. */
+  tenantId?: string;
   fetchImpl?: typeof fetch;
   dryRun?: boolean;
   now?: () => number;
@@ -237,10 +243,25 @@ export async function invokePluginHook<H extends PluginHook>(
           error: "dynamic_worker_script_missing",
         });
       }
+      // Dispatch names are tenant-prefixed so one tenant can never invoke a
+      // script that belongs to another tenant in the shared namespace.
+      const scriptName = await pluginWorkerDispatchName(
+        options.tenantId ?? "",
+        plugin.workerScript,
+      );
+      if (!scriptName) {
+        return finish({
+          ok: false,
+          status: "blocked",
+          error: options.tenantId
+            ? "dynamic_worker_script_invalid"
+            : "dynamic_worker_tenant_missing",
+        });
+      }
       let worker: { fetch(request: Request): Promise<Response> };
       try {
         worker = dispatcher.get(
-          plugin.workerScript,
+          scriptName,
           {},
           { limits: DYNAMIC_WORKER_LIMITS },
         );
@@ -349,28 +370,102 @@ type PluginHookGraph = Partial<
   Pick<MemoryGraph, "listActivePluginsForHook" | "recordPluginOutcome">
 >;
 
-async function runHookForAllPlugins<H extends PluginHook>(
+/** Per-isolate negative cache: tenants with no active plugins for a hook. */
+const NO_PLUGIN_CACHE_TTL_MS = 30_000;
+const NO_PLUGIN_CACHE_MAX_ENTRIES = 10_000;
+const noActivePluginsUntil = new Map<string, number>();
+
+function noPluginCacheKey(tenantId: string, hook: PluginHook) {
+  return `${tenantId}\u0000${hook}`;
+}
+
+/**
+ * Drop cached "no plugins" entries for a tenant. Called on plugin CRUD so a
+ * newly created or re-enabled plugin runs immediately in this isolate.
+ */
+export function invalidatePluginCache(tenantId?: string) {
+  if (!tenantId) {
+    noActivePluginsUntil.clear();
+    return;
+  }
+  for (const key of noActivePluginsUntil.keys()) {
+    if (key.startsWith(`${tenantId}\u0000`)) noActivePluginsUntil.delete(key);
+  }
+}
+
+export type PluginRunScope = {
+  /** Authenticated tenant; enables the no-plugin cache and dynamic workers. */
+  tenantId?: string;
+  /** Current plan's `maxPlugins`; older plugins win after a downgrade. */
+  maxPlugins?: number;
+  now?: () => number;
+};
+
+/**
+ * Load the plugins that should run for `hook`. Skips the Durable Object RPC
+ * for tenants recently seen with no active plugins (30s per-isolate TTL).
+ */
+export async function loadActivePlugins(
   graph: PluginHookGraph,
-  hook: H,
-  data: PluginHookPayloads[H],
-  options: Omit<InvokePluginOptions, "dryRun">,
-): Promise<PluginInvocationResult<H>[]> {
+  hook: PluginHook,
+  scope: PluginRunScope = {},
+): Promise<StoredPlugin[]> {
   if (
     typeof graph.listActivePluginsForHook !== "function" ||
     typeof graph.recordPluginOutcome !== "function"
   ) {
     return [];
   }
+  const now = (scope.now ?? Date.now)();
+  const key = scope.tenantId ? noPluginCacheKey(scope.tenantId, hook) : "";
+  if (key) {
+    const until = noActivePluginsUntil.get(key);
+    if (until !== undefined && until > now) return [];
+    if (until !== undefined) noActivePluginsUntil.delete(key);
+  }
   let plugins: StoredPlugin[];
   try {
-    plugins = await graph.listActivePluginsForHook(hook);
+    plugins = await graph.listActivePluginsForHook(hook, scope.maxPlugins);
   } catch {
     return [];
   }
-  if (plugins.length === 0) return [];
+  if (key && plugins.length === 0) {
+    if (noActivePluginsUntil.size >= NO_PLUGIN_CACHE_MAX_ENTRIES) {
+      const oldest = noActivePluginsUntil.keys().next().value;
+      if (oldest !== undefined) noActivePluginsUntil.delete(oldest);
+    }
+    noActivePluginsUntil.set(key, now + NO_PLUGIN_CACHE_TTL_MS);
+  }
+  return plugins;
+}
 
+async function runHookForAllPlugins<H extends PluginHook>(
+  graph: PluginHookGraph,
+  hook: H,
+  data: PluginHookPayloads[H],
+  options: Omit<InvokePluginOptions, "dryRun"> & {
+    scope?: PluginRunScope;
+    /** Runs only when at least one plugin will be invoked. */
+    beforeInvoke?: () => Promise<void>;
+  },
+): Promise<PluginInvocationResult<H>[]> {
+  const plugins = await loadActivePlugins(graph, hook, {
+    ...options.scope,
+    tenantId: options.scope?.tenantId ?? options.tenantId,
+  });
+  if (plugins.length === 0) return [];
+  await options.beforeInvoke?.();
+
+  const invokeOptions: InvokePluginOptions = {
+    env: options.env,
+    fetchImpl: options.fetchImpl,
+    tenantId: options.tenantId ?? options.scope?.tenantId,
+    ...(options.now ? { now: options.now } : {}),
+  };
   const results = await Promise.all(
-    plugins.map((plugin) => invokePluginHook(plugin, hook, data, options)),
+    plugins.map((plugin) =>
+      invokePluginHook(plugin, hook, data, invokeOptions),
+    ),
   );
   const at = new Date().toISOString();
   await Promise.allSettled(
@@ -395,6 +490,7 @@ export type RememberInput = Record<string, unknown> & {
 function withoutEnrichment(
   metadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
+  if (!metadata || typeof metadata !== "object") return {};
   return Object.fromEntries(
     Object.entries(metadata ?? {}).filter(
       ([key]) => key !== PLUGIN_METADATA_KEY,
@@ -466,12 +562,37 @@ export function mergeRememberOutputs<T extends RememberInput>(
   };
 }
 
+/**
+ * Remove caller-supplied `metadata.pluginEnrichment`. Every memory write path
+ * applies this so only validated plugin output can populate the namespace.
+ */
+export function stripPluginEnrichment<T extends object>(input: T): T {
+  const metadata = (input as { metadata?: unknown }).metadata;
+  if (
+    !metadata ||
+    typeof metadata !== "object" ||
+    !(PLUGIN_METADATA_KEY in metadata)
+  ) {
+    return input;
+  }
+  return {
+    ...input,
+    metadata: withoutEnrichment(metadata as Record<string, unknown>),
+  };
+}
+
 /** Run every enabled `on_remember` plugin. Fails open on any plugin error. */
 export async function runRememberPlugins<T extends RememberInput>(options: {
   env: PluginEnv;
   graph: PluginHookGraph;
   input: T;
   fetchImpl?: typeof fetch;
+  scope?: PluginRunScope;
+  /**
+   * Called once, only when plugins will run, before any third-party call
+   * (e.g. a quota pre-check). Errors propagate and block the write.
+   */
+  beforeInvoke?: () => Promise<void>;
 }): Promise<{
   input: T;
   links: Array<PluginLinkProposal & { pluginId: string }>;
@@ -494,7 +615,12 @@ export async function runRememberPlugins<T extends RememberInput>(options: {
         metadata: sanitizedMetadata,
       }),
     },
-    { env: options.env, fetchImpl: options.fetchImpl },
+    {
+      env: options.env,
+      fetchImpl: options.fetchImpl,
+      scope: options.scope,
+      beforeInvoke: options.beforeInvoke,
+    },
   );
   const merged = mergeRememberOutputs(input, results);
   return { input: merged.input, links: merged.links, results };
@@ -596,6 +722,7 @@ export async function runRecallPlugins<T extends RecallResultLike>(options: {
   query: string;
   results: T[];
   fetchImpl?: typeof fetch;
+  scope?: PluginRunScope;
 }) {
   if (options.results.length === 0) return options.results;
   const outputs = await runHookForAllPlugins(
@@ -610,7 +737,7 @@ export async function runRecallPlugins<T extends RecallResultLike>(options: {
           score: result.score,
         })),
     },
-    { env: options.env, fetchImpl: options.fetchImpl },
+    { env: options.env, fetchImpl: options.fetchImpl, scope: options.scope },
   );
   return applyRecallOutputs(options.results, outputs);
 }
@@ -684,6 +811,8 @@ type PluginAdminGraph = Pick<
 
 type PluginAdminContext = {
   env: PluginEnv;
+  /** Authenticated tenant; scopes dynamic workers and the plugin cache. */
+  tenantId?: string;
   graph: PluginAdminGraph;
   plan: OpenMemoryPlan;
   limits: PlanLimits;
@@ -722,7 +851,7 @@ function endpointError(
 }
 
 export async function listPluginsForTenant(
-  ctx: Pick<PluginAdminContext, "env" | "plan" | "limits"> & {
+  ctx: Pick<PluginAdminContext, "env" | "plan" | "limits" | "tenantId"> & {
     graph: Pick<MemoryGraph, "listPlugins">;
   },
 ) {
@@ -731,6 +860,9 @@ export async function listPluginsForTenant(
     plan: ctx.plan,
     limit: ctx.limits.maxPlugins,
     dynamicWorkerDispatcher: Boolean(ctx.env.PLUGIN_DISPATCHER),
+    ...(ctx.tenantId
+      ? { workerScriptPrefix: await pluginWorkerScriptPrefix(ctx.tenantId) }
+      : {}),
     plugins: await ctx.graph.listPlugins(),
   };
 }
@@ -755,6 +887,7 @@ export async function createPluginForTenant(
     writeCost: 1,
   });
   const created = await ctx.graph.createPlugin(parsed, ctx.limits.maxPlugins);
+  invalidatePluginCache(ctx.tenantId);
   if (!created.ok) {
     throw pluginLimitError(ctx.plan, created.limit, created.used);
   }
@@ -779,6 +912,7 @@ export async function updatePluginForTenant(
     writeCost: 1,
   });
   const updated = await ctx.graph.updatePlugin(pluginId, parsed);
+  invalidatePluginCache(ctx.tenantId);
   if (!updated.ok) {
     return updated.error === "not_found"
       ? { status: 404, body: { error: "not_found" } }
@@ -815,7 +949,12 @@ export async function testPluginForTenant(
     plugin,
     hook,
     buildSamplePayload(hook, parsed.sample),
-    { env: ctx.env, fetchImpl: ctx.fetchImpl, dryRun: true },
+    {
+      env: ctx.env,
+      fetchImpl: ctx.fetchImpl,
+      dryRun: true,
+      tenantId: ctx.tenantId,
+    },
   );
   await ctx.graph
     .recordPluginOutcome(plugin.id, {

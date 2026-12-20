@@ -731,6 +731,7 @@ export type Plugin = {
   lastInvokedAt?: string;
   lastStatus?: PluginOutcomeStatus;
   lastError?: string;
+  /** Consecutive failures; past 10 the plugin is auto-disabled. */
   failureCount: number;
   sdkVersion: string;
   createdAt: string;
@@ -745,6 +746,11 @@ export type PluginList = {
   plan: OpenMemoryPlan;
   limit: number;
   dynamicWorkerDispatcher: boolean;
+  /**
+   * Tenant-scoped prefix for `dynamic_worker` scripts. Upload the Worker as
+   * `${workerScriptPrefix}${workerScript}`.
+   */
+  workerScriptPrefix?: string;
   plugins: Plugin[];
 };
 
@@ -754,7 +760,10 @@ export type CreatePluginInput = {
   runtime: PluginRuntime;
   /** Required for `webhook`; must be a public `https:` URL. */
   endpointUrl?: string;
-  /** Required for `dynamic_worker`; Workers for Platforms script name. */
+  /**
+   * Required for `dynamic_worker`: 1-40 lowercase letters, digits, `-` or
+   * `_`. Dispatched as `${PluginList.workerScriptPrefix}${workerScript}`.
+   */
   workerScript?: string;
   hooks: PluginHook[];
   enabled?: boolean;
@@ -771,6 +780,7 @@ export type UpdatePluginInput = {
   endpointUrl?: string | null;
   workerScript?: string | null;
   hooks?: PluginHook[];
+  /** `true` re-enables a plugin (also after the circuit breaker opens) and resets `failureCount`. */
   enabled?: boolean;
   timeoutMs?: number;
   signingSecret?: string;

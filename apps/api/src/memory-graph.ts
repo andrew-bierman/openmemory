@@ -1627,7 +1627,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     };
   }
 
-  async purgeTenantData(retire = false) {
+  async purgeTenantData(
+    retire = false,
+    options: { keepPlugins?: boolean } = {},
+  ) {
     const purgedGeneration = this.currentIngestionGeneration();
     if (retire)
       this.sqlState.storage.sql.exec(
@@ -1661,7 +1664,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     this.sqlState.storage.sql.exec(`delete from memory_share_audit`);
     this.sqlState.storage.sql.exec(`delete from dream_proposals`);
     this.sqlState.storage.sql.exec(`delete from dream_runs`);
-    if (retire) {
+    // Plugin registrations hold signing secrets; a tenant purge removes them.
+    // Graph restore keeps them because it only replaces memory data.
+    if (retire || !options.keepPlugins) {
       this.sqlState.storage.sql.exec(`delete from memory_plugins`);
     }
     this.sqlState.storage.sql.exec(`delete from edges`);
@@ -1694,7 +1699,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       new Set(graphExport.memories.map((memory) => memory.id)),
     );
 
-    const purged = await this.purgeTenantData();
+    const purged = await this.purgeTenantData(false, { keepPlugins: true });
     this.assertIngestionGeneration(purged.purgedGeneration + 1);
     for (const memory of graphExport.memories) {
       this.insertMemory(memory);
@@ -3138,12 +3143,30 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return row ? rowToStoredPlugin(row) : undefined;
   }
 
-  /** Internal: enabled plugins subscribed to `hook`, with signing secrets. */
-  async listActivePluginsForHook(hook: PluginHook): Promise<StoredPlugin[]> {
+  /**
+   * Internal: enabled plugins subscribed to `hook`, with signing secrets.
+   * Only the oldest `maxPlugins` enabled plugins run, so a plan downgrade
+   * takes effect without deleting registrations. Plugins whose circuit
+   * breaker tripped are skipped.
+   */
+  async listActivePluginsForHook(
+    hook: PluginHook,
+    maxPlugins?: number,
+  ): Promise<StoredPlugin[]> {
     const parsedHook = PluginHookSchema.parse(hook);
+    const limit =
+      typeof maxPlugins === "number" && Number.isFinite(maxPlugins)
+        ? Math.max(0, Math.trunc(maxPlugins))
+        : Number.POSITIVE_INFINITY;
     return this.readPluginRows()
       .map(rowToStoredPlugin)
-      .filter((plugin) => plugin.enabled && plugin.hooks.includes(parsedHook));
+      .filter(
+        (plugin) =>
+          plugin.enabled &&
+          plugin.failureCount <= PLUGIN_LIMITS.maxConsecutiveFailures,
+      )
+      .slice(0, limit)
+      .filter((plugin) => plugin.hooks.includes(parsedHook));
   }
 
   async createPlugin(
@@ -3284,6 +3307,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   async deletePlugin(pluginId: string): Promise<boolean> {
+    this.assertTenantActive();
     const existing = this.readPluginRow(pluginId);
     if (!existing) return false;
     this.sqlState.storage.sql.exec(
@@ -3303,14 +3327,26 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       status === "ok"
         ? null
         : (outcome.error ?? status).slice(0, PLUGIN_LIMITS.maxErrorChars);
+    // Consecutive failures reset on success; past the threshold the plugin
+    // is auto-disabled (circuit open) until re-enabled via PATCH.
+    const threshold = PLUGIN_LIMITS.maxConsecutiveFailures;
     this.sqlState.storage.sql.exec(
       `update memory_plugins set
-         last_invoked_at = ?, last_status = ?, last_error = ?,
-         failure_count = case when ? = 'ok' then failure_count else failure_count + 1 end
+         last_invoked_at = ?, last_status = ?,
+         last_error = case when ? <> 'ok' and failure_count + 1 > ?
+           then 'circuit_open: ' || ? else ? end,
+         enabled = case when ? <> 'ok' and failure_count + 1 > ?
+           then 0 else enabled end,
+         failure_count = case when ? = 'ok' then 0 else failure_count + 1 end
        where id = ?`,
       at,
       status,
+      status,
+      threshold,
+      error ?? "",
       error,
+      status,
+      threshold,
       status,
       pluginId,
     );

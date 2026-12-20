@@ -85,11 +85,10 @@ import {
 } from "./operational-controls";
 import { parsePaginationParam } from "./pagination";
 import {
-  applyPluginLinks,
   createPluginForTenant,
+  invalidatePluginCache,
   listPluginsForTenant,
-  runRecallPlugins,
-  runRememberPlugins,
+  stripPluginEnrichment,
   testPluginForTenant,
   updatePluginForTenant,
 } from "./plugins";
@@ -373,7 +372,7 @@ const pluginCreateBody = t.Object({
   description: t.Optional(t.String({ maxLength: 500 })),
   runtime: pluginRuntimeSchema,
   endpointUrl: t.Optional(t.String({ minLength: 1, maxLength: 2_048 })),
-  workerScript: t.Optional(t.String({ minLength: 1, maxLength: 63 })),
+  workerScript: t.Optional(t.String({ minLength: 1, maxLength: 40 })),
   hooks: t.Array(pluginHookSchema, { minItems: 1, maxItems: 3 }),
   enabled: t.Optional(t.Boolean()),
   timeoutMs: t.Optional(t.Number({ minimum: 100, maximum: 3_000 })),
@@ -388,7 +387,7 @@ const pluginUpdateBody = t.Object({
     t.Union([t.String({ minLength: 1, maxLength: 2_048 }), t.Null()]),
   ),
   workerScript: t.Optional(
-    t.Union([t.String({ minLength: 1, maxLength: 63 }), t.Null()]),
+    t.Union([t.String({ minLength: 1, maxLength: 40 }), t.Null()]),
   ),
   hooks: t.Optional(t.Array(pluginHookSchema, { minItems: 1, maxItems: 3 })),
   enabled: t.Optional(t.Boolean()),
@@ -760,9 +759,10 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
-      // on_remember plugins fail open: errors never block the write.
-      const enriched = await runRememberPlugins({
+      // on_remember plugins run inside createAndIndexMemory and fail open.
+      const { memory } = await createAndIndexMemory({
         env: requestEnv,
+        tenantId,
         graph,
         input: {
           source: "api",
@@ -770,16 +770,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           metadata: {},
           ...body,
         },
-      });
-      const { memory } = await createAndIndexMemory({
-        env: requestEnv,
-        tenantId,
-        graph,
-        input: enriched.input,
         plan,
         limits,
       });
-      await applyPluginLinks(graph, memory.id, enriched.links);
       return status(201, memory);
     },
     { body: memoryBody },
@@ -1138,7 +1131,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const parsed = UpdateMemorySchema.parse(
-        enrichMemoryInput({ metadata: {}, ...body }),
+        enrichMemoryInput(stripPluginEnrichment({ metadata: {}, ...body })),
       );
       assertMemoryContentLength(plan, limits, parsed.content);
 
@@ -1259,19 +1252,17 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       });
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
-      const results = await searchMemories(
+      // on_recall plugins run inside searchMemories and fail open.
+      return searchMemories(
         requestEnv,
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         parsedSearch,
-        { allowAiRerank: limits.allowAiRerank },
+        {
+          allowAiRerank: limits.allowAiRerank,
+          maxPlugins: limits.maxPlugins,
+        },
       );
-      return runRecallPlugins({
-        env: requestEnv,
-        graph,
-        query: parsedSearch.q,
-        results,
-      });
     },
     { body: searchBody },
   )
@@ -1294,19 +1285,17 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       });
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
-      const results = await searchMemories(
+      // on_recall plugins run inside searchMemories and fail open.
+      return searchMemories(
         requestEnv,
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         parsedSearch,
-        { allowAiRerank: limits.allowAiRerank },
+        {
+          allowAiRerank: limits.allowAiRerank,
+          maxPlugins: limits.maxPlugins,
+        },
       );
-      return runRecallPlugins({
-        env: requestEnv,
-        graph,
-        query: parsedSearch.q,
-        results,
-      });
     },
     { body: searchBody },
   )
@@ -1330,7 +1319,10 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         parsedContext,
-        { allowAiRerank: limits.allowAiRerank },
+        {
+          allowAiRerank: limits.allowAiRerank,
+          maxPlugins: limits.maxPlugins,
+        },
       );
     },
     { body: contextBody },
@@ -1957,7 +1949,13 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return status(errorStatus(tenantError(tenant)), tenant);
     }
 
-    return listPluginsForTenant({ env: requestEnv, graph, plan, limits });
+    return listPluginsForTenant({
+      env: requestEnv,
+      graph,
+      plan,
+      limits,
+      tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+    });
   })
   .post(
     "/v1/plugins",
@@ -1972,7 +1970,13 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const result = await createPluginForTenant(
-        { env: requestEnv, graph, plan, limits },
+        {
+          env: requestEnv,
+          graph,
+          plan,
+          limits,
+          tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        },
         body,
       );
       return status(result.status, result.body);
@@ -1992,7 +1996,13 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const result = await updatePluginForTenant(
-        { env: requestEnv, graph, plan, limits },
+        {
+          env: requestEnv,
+          graph,
+          plan,
+          limits,
+          tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        },
         params.pluginId,
         body,
       );
@@ -2009,6 +2019,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const deleted = await graph.deletePlugin(params.pluginId);
+      invalidatePluginCache("tenantId" in tenant ? tenant.tenantId : "");
       if (!deleted) {
         return status(404, { error: "not_found" as const });
       }
@@ -2028,7 +2039,13 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const result = await testPluginForTenant(
-        { env: requestEnv, graph, plan, limits },
+        {
+          env: requestEnv,
+          graph,
+          plan,
+          limits,
+          tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        },
         params.pluginId,
         body,
       );
