@@ -211,7 +211,7 @@ Preferred production deploy path:
 
 ## D1 Migrations (Drizzle ORM & CI-Only Production Gate)
 
-D1 schema authority lives in `apps/api/src/db/schema.ts` (Drizzle ORM), and migrations in `apps/api/drizzle/` are generated with Drizzle Kit (`bun run db:generate`).
+D1 schema authority lives in `apps/api/src/db/schema.ts` (Drizzle ORM), and migrations in `apps/api/drizzle/` are generated with Drizzle Kit (`bun run db:generate`). Never hand-write a migration, and never write raw SQL against `AUTH_DB`: all queries go through Drizzle (enforced by `bun run db:sql-ratchet`).
 
 - **Schema-only migrations**: migrations contain DDL only (`CREATE TABLE`, `ALTER TABLE`, `CREATE INDEX`) with **zero data seeding in migrations**.
 - **CI-only production execution**: never run ad-hoc `wrangler d1 migrations apply --remote` from a laptop against production. Before applying production D1 migrations, CI verifies migration ordering (`scripts/check-d1-migration-order.sh`) and requires a Cloudflare D1 Time Travel recovery point for `openmemory-auth` (`scripts/check-d1-recovery-point.sh`). A missing or invalid receipt blocks migration.

@@ -65,7 +65,7 @@ MCP, or Cloudflare bindings.
 
 ## Architecture Guardrails
 
-- Use Drizzle for OpenMemory-owned database schema and queries.
+- Use Drizzle for OpenMemory-owned database schema and queries. No raw SQL for the D1 auth database; all queries go through drizzle; migrations are only created with `bun run db:generate`, never hand-written. `bun run db:sql-ratchet` enforces it; the only exceptions are named, justified entries in `config/d1-raw-sql-ratchet.json`.
 - Keep Better Auth internals isolated behind the existing auth modules.
 - Use Elysia and Eden Treaty for the public API/client contract.
 - Keep the Cloudflare-native stack as the default: Workers, Durable Objects,

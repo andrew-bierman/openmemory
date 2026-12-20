@@ -70,6 +70,15 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Changed
 
+- **No raw SQL for the D1 auth database**: the last 16 raw D1 SQL sites
+  (account, OAuth client creation, MCP grant and JWKS reads, workspace
+  invitations and membership, share directory, send budget, readiness probe)
+  now use the Drizzle query builder with the same atomic single-statement and
+  `db.batch` guarantees. `bun run db:sql-ratchet` now fails on any raw site
+  unless it is a named, justified exception (none today). The send budget test
+  moved from Python to `apps/api/test/send-budget.test.ts`.
+
+
 - Graph import / restore now runs on an XState v5 state machine.
 
 ## [0.3.0] - 2026-12-20
