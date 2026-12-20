@@ -5,7 +5,7 @@ import {
   oauthProviderAuthServerMetadata,
   oauthProviderOpenIdConfigMetadata,
 } from "@better-auth/oauth-provider";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { type BetterAuthOptions, betterAuth } from "better-auth/minimal";
 import { jwt } from "better-auth/plugins";
 import { github, google } from "better-auth/social-providers";
@@ -77,6 +77,28 @@ function resolveAuthSecret(env: Env, request: Request, baseURL: string) {
   throw new AuthConfigurationError();
 }
 
+function beforeAuthRequest(env: Env) {
+  const guard = passwordlessGuard(env);
+  return createAuthMiddleware(async (ctx) => {
+    await guard(ctx);
+    // Clients registered before the protected resource advertised
+    // offline_access still request every advertised scope. Drop the one they
+    // never registered; otherwise the whole authorization is invalid_scope.
+    if (ctx.path !== "/oauth2/authorize") return;
+    const requested: string[] = ctx.query?.scope?.split(" ") ?? [];
+    if (!requested.includes("offline_access")) return;
+    const client = await ctx.context.adapter.findOne<{ scopes?: string[] }>({
+      model: "oauthClient",
+      where: [{ field: "clientId", value: ctx.query?.client_id }],
+    });
+    if (!client?.scopes || client.scopes.includes("offline_access")) return;
+    const scope = requested
+      .filter((value) => value !== "offline_access")
+      .join(" ");
+    return { context: { query: { ...ctx.query, scope } } };
+  });
+}
+
 export function createOpenMemoryAuth(env: Env, request: Request) {
   const baseURL = resolveAuthBaseUrl(env, request);
   const secret = resolveAuthSecret(env, request, baseURL);
@@ -91,7 +113,7 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
     secret,
     database: createAuthDatabase(env),
     trustedOrigins,
-    hooks: { before: passwordlessGuard(env) },
+    hooks: { before: beforeAuthRequest(env) },
     session: { cookieCache: { enabled: false } },
     account: {
       accountLinking: {
@@ -272,12 +294,14 @@ export function handleOpenMemoryAuthRequest(env: Env, request: Request) {
     return json(
       {
         resource: `${resourceBaseUrl}/mcp`,
-        authorization_servers: [
-          `${authBaseUrl}/.well-known/oauth-authorization-server/api/auth`,
-        ],
+        // RFC 9728: issuer identifiers, not metadata document URLs.
+        authorization_servers: [`${authBaseUrl}${AUTH_BASE_PATH}`],
         scopes_supported: [
           "openid",
           "profile",
+          // MCP SDK clients request exactly these, and get no refresh token
+          // without it.
+          "offline_access",
           "memory:read",
           "memory:write",
           "memory:shared:read",
