@@ -219,3 +219,23 @@ stored there so OpenMemory can sign requests, and they are never returned
 after creation or rotation. Purging your data (`DELETE /v1/tenant`) or
 deleting your account removes your plugins and their secrets along with your
 memories. Restoring a graph export keeps existing plugin registrations.
+
+## Snapshots, restore, and sandboxes
+
+- Snapshots (`POST /v1/snapshots` and automatic safety snapshots) record each
+  plugin's registration: `id`, `name`, `description`, `runtime`,
+  `endpointUrl` or `workerScript`, `hooks`, `enabled`, `timeoutMs`,
+  `createdAt`, and `updatedAt`. Signing secrets are never stored.
+- A replace restore of a snapshot (`POST /v1/snapshots/:id/restore`) sets
+  plugins that still exist back to their snapshot config and enabled state and
+  keeps their current secret. Plugins registered after the snapshot are
+  disabled, not deleted, with `lastError: "disabled_by_restore:<snapshot-id>"`.
+  Plugins deleted since the snapshot are not recreated and are listed in
+  `pluginsNotRestored`. The safety snapshot taken before the restore makes it
+  undoable. See [Snapshots and Sandboxes](snapshots-and-sandboxes.md).
+- Plain graph export and import (`POST /v1/exports`, `POST /v1/imports`), merge
+  restores, and sandbox promote move memory data only and leave plugins
+  untouched.
+- Plugin routes are not available inside a sandbox. Requests with
+  `x-openmemory-sandbox` get `409 sandbox_not_supported`, and plugin hooks do
+  not run for sandbox writes.

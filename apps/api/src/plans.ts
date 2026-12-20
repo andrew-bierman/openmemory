@@ -160,6 +160,8 @@ export type PlanErrorCode =
   | "oauth_client_limit_exceeded"
   | "plugin_limit_exceeded"
   | "workspace_member_limit_exceeded"
+  | "snapshot_limit_exceeded"
+  | "sandbox_limit_exceeded"
   | "pro_plan_required";
 
 export type PlanErrorOptions = {
