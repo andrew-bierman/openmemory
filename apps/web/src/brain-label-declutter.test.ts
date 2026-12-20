@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shouldDrawBrainLabel } from "./brain-graph";
+import { shouldDrawBrainLabel } from "./brain-label";
 
 const base = { globalScale: 1, isEmphasized: false, nodeCount: 500 };
 
