@@ -40,17 +40,27 @@ test("local OAuth callback verifier exchanges MCP bearer token through browser r
     workspace: { tenantId: string };
   };
 
+  const memoryText = `OAuth callback verifier stores MCP context ${crypto.randomUUID()}`;
   try {
+    // Omit localTenantId so /mcp must verify the OAuth bearer JWT and derive
+    // the tenant from the signed token rather than a development header.
     const oauthClient = await verifyMcpOAuthCallbackFlow(page, {
       baseUrl: API_URL,
       clientName: "OpenMemory Local OAuth Callback E2E",
-      localTenantId: account.workspace.tenantId,
       statePrefix: "local-ui-e2e",
-      memoryText: `OAuth callback verifier stores MCP context ${crypto.randomUUID()}`,
+      memoryText,
     });
     expect(oauthClient.callbackUrl).toMatch(
       /^http:\/\/127\.0\.0\.1:\d+\/callback$/,
     );
+
+    const memories = (await expectOkJson(
+      await page.request.get(`${API_URL}/v1/memories`, {
+        headers: { accept: "application/json", origin: API_URL },
+      }),
+    )) as Array<{ content: string }>;
+    expect(memories.some((memory) => memory.content === memoryText)).toBe(true);
+
     await page.screenshot({
       fullPage: true,
       path: `${screenshotDir}/10-oauth-callback-captured.png`,

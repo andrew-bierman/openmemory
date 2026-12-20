@@ -14,7 +14,14 @@ jobs:
     runs-on: ubuntu-latest
     env:
       OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory.biermancollective.com' }}
+      HAS_LIVE_INSPECTOR_FIXTURE: ${{ secrets.OPENMEMORY_LIVE_INSPECTOR_EMAIL != '' && secrets.OPENMEMORY_LIVE_INSPECTOR_TENANT_ID != '' && secrets.OPENMEMORY_LIVE_INSPECTOR_SESSION_COOKIE != '' && secrets.OPENMEMORY_LIVE_INSPECTOR_DISPOSABLE_APPROVAL != '' }}
     steps:
+      - name: Require disposable Inspector fixture secrets
+        if: env.HAS_LIVE_INSPECTOR_FIXTURE != 'true'
+        run: |
+          echo "::error::Missing required OPENMEMORY_LIVE_INSPECTOR_* secrets (EMAIL, TENANT_ID, SESSION_COOKIE, DISPOSABLE_APPROVAL)."
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@v7
 
@@ -31,4 +38,9 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Run MCP Inspector dogfood
+        env:
+          OPENMEMORY_LIVE_INSPECTOR_EMAIL: ${{ secrets.OPENMEMORY_LIVE_INSPECTOR_EMAIL }}
+          OPENMEMORY_LIVE_INSPECTOR_TENANT_ID: ${{ secrets.OPENMEMORY_LIVE_INSPECTOR_TENANT_ID }}
+          OPENMEMORY_LIVE_INSPECTOR_SESSION_COOKIE: ${{ secrets.OPENMEMORY_LIVE_INSPECTOR_SESSION_COOKIE }}
+          OPENMEMORY_LIVE_INSPECTOR_DISPOSABLE_APPROVAL: ${{ secrets.OPENMEMORY_LIVE_INSPECTOR_DISPOSABLE_APPROVAL }}
         run: bun run mcp:inspector:live

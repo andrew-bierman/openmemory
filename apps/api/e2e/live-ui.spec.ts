@@ -135,18 +135,20 @@ test("hosted UI uses an approved session, stores memory, and recalls context", a
   await page.getByLabel("Workspace name").fill(workspaceName);
   await page.getByRole("button", { name: "Save workspace" }).click();
   await expect(
-    page.locator(".admin-card").filter({ hasText: "Team and tenant" }),
+    page.locator(".admin-card").filter({ hasText: "Personal workspace name" }),
   ).toContainText(workspaceName);
 
   await page.getByLabel("Member email").fill(inviteEmail);
-  await page.getByLabel("Role").selectOption("admin");
-  await page.getByRole("button", { name: "Invite member" }).click();
+  await page.getByLabel("Invitation role").selectOption("admin");
+  await page.getByRole("button", { name: "Create invitation" }).click();
   const invitedMember = page.locator(".member-row").filter({
     hasText: inviteEmail,
   });
   await expect(invitedMember).toContainText("admin");
   await expect(invitedMember).toContainText("invited");
-  await invitedMember.getByRole("button", { name: "Remove" }).click();
+  await invitedMember
+    .getByRole("button", { name: `Remove ${inviteEmail}` })
+    .click();
   await expect(invitedMember).toHaveCount(0);
 
   await page
