@@ -1,4 +1,7 @@
 import { APIError } from "better-auth/api";
+import { and, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
+import { oauthConsent } from "./db/schema";
 import type { Env } from "./env";
 
 type GrantClaims = { tenantId: string; grantId: string; grantVersion: string };
@@ -14,12 +17,20 @@ export function createGrantClaimsResolver(env: Env, request: Request) {
     if (!env.AUTH_DB || !userId) throw invalidGrant();
     const clientId = await readTokenClientId(identitySnapshot);
     if (!clientId) throw invalidGrant();
-    const grant = await env.AUTH_DB.prepare(
-      "select id, grant_version from oauth_consent where user_id = ? and client_id = ? limit 1",
-    )
-      .bind(userId, clientId)
-      .first<{ id: string; grant_version: string }>();
-    if (!grant?.grant_version) throw invalidGrant();
+    const [grant] = await drizzle(env.AUTH_DB)
+      .select({
+        id: oauthConsent.id,
+        grantVersion: oauthConsent.grantVersion,
+      })
+      .from(oauthConsent)
+      .where(
+        and(
+          eq(oauthConsent.userId, userId),
+          eq(oauthConsent.clientId, clientId),
+        ),
+      )
+      .limit(1);
+    if (!grant?.grantVersion) throw invalidGrant();
     const body = refreshSnapshot.headers
       .get("content-type")
       ?.includes("application/json")
@@ -30,14 +41,14 @@ export function createGrantClaimsResolver(env: Env, request: Request) {
       if (
         !prior ||
         prior.grantId !== grant.id ||
-        prior.grantVersion !== grant.grant_version
+        prior.grantVersion !== grant.grantVersion
       )
         throw invalidGrant();
     }
     return {
       tenantId: userId,
       grantId: grant.id,
-      grantVersion: grant.grant_version,
+      grantVersion: grant.grantVersion,
     };
   }
   function claims(userId: string | undefined) {
@@ -91,15 +102,23 @@ export async function bindAuthorizationCode(env: Env, value: string) {
     typeof clientId !== "string"
   )
     throw invalidGrant();
-  const grant = await env.AUTH_DB.prepare(
-    "select id, grant_version from oauth_consent where user_id = ? and client_id = ? limit 1",
-  )
-    .bind(parsed.userId, clientId)
-    .first<{ id: string; grant_version: string }>();
-  if (!grant?.grant_version) throw invalidGrant();
+  const [grant] = await drizzle(env.AUTH_DB)
+    .select({
+      id: oauthConsent.id,
+      grantVersion: oauthConsent.grantVersion,
+    })
+    .from(oauthConsent)
+    .where(
+      and(
+        eq(oauthConsent.userId, parsed.userId),
+        eq(oauthConsent.clientId, clientId),
+      ),
+    )
+    .limit(1);
+  if (!grant?.grantVersion) throw invalidGrant();
   return JSON.stringify({
     ...parsed,
-    openMemoryGrant: { grantId: grant.id, grantVersion: grant.grant_version },
+    openMemoryGrant: { grantId: grant.id, grantVersion: grant.grantVersion },
   });
 }
 

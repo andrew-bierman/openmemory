@@ -99,13 +99,15 @@ function fixture() {
     OPENMEMORY_AUTH_ALLOWED_EMAILS: "member@example.test",
     AUTH_DB: {
       prepare(sql: string) {
-        if (sql.includes("SELECT email, email_verified")) {
+        if (sql.toLowerCase().includes("email_verified")) {
           return {
             bind: () => ({
               first: async () =>
                 state.userExists
                   ? { email: "member@example.test", email_verified: 1 }
                   : null,
+              raw: async () =>
+                state.userExists ? [["member@example.test", 1]] : [],
             }),
           };
         }

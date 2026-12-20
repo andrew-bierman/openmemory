@@ -79,10 +79,16 @@ describe("plan tier resolution and GitHub upgrade CTA", () => {
           bind() {
             return {
               async first() {
-                if (sql.includes("FROM workspace")) {
+                if (sql.includes("workspace")) {
                   throw new Error("no such column: plan");
                 }
                 return { email: "owner@example.com" };
+              },
+              async raw() {
+                if (sql.includes("workspace")) {
+                  throw new Error("no such column: plan");
+                }
+                return [["owner@example.com"]];
               },
             };
           },

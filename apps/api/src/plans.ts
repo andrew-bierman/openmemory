@@ -3,6 +3,9 @@ import {
   PLAN_LIMITS,
   type PlanLimits,
 } from "@openmemory/core";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
+import { authUser, workspace } from "./db/schema";
 import type { Env } from "./env";
 import type { MemoryGraph } from "./memory-graph";
 import { getRateLimitSettings } from "./operational-controls";
@@ -84,13 +87,14 @@ export async function resolveTenantPlan(
   }
 
   if (env.AUTH_DB && context.userId) {
+    const db = drizzle(env.AUTH_DB);
     if (!context.email) {
       try {
-        const userRow = await env.AUTH_DB.prepare(
-          'SELECT email FROM "user" WHERE id = ? LIMIT 1',
-        )
-          .bind(context.userId)
-          .first<{ email?: string | null }>();
+        const [userRow] = await db
+          .select({ email: authUser.email })
+          .from(authUser)
+          .where(eq(authUser.id, context.userId))
+          .limit(1);
         if (userRow?.email && isProEmail(env, userRow.email)) {
           return "pro";
         }
@@ -99,11 +103,11 @@ export async function resolveTenantPlan(
       }
     }
     try {
-      const workspaceRow = await env.AUTH_DB.prepare(
-        "SELECT plan FROM workspace WHERE owner_user_id = ? LIMIT 1",
-      )
-        .bind(context.userId)
-        .first<{ plan?: string | null }>();
+      const [workspaceRow] = await db
+        .select({ plan: workspace.plan })
+        .from(workspace)
+        .where(eq(workspace.ownerUserId, context.userId))
+        .limit(1);
       if (workspaceRow?.plan === "pro") {
         return "pro";
       }
@@ -120,26 +124,24 @@ export async function resolveWorkspaceOwnerPlan(
   workspaceId: string,
 ): Promise<OpenMemoryPlan> {
   if (!env.AUTH_DB) return "free";
+  const db = drizzle(env.AUTH_DB);
   try {
-    const ownerRow = await env.AUTH_DB.prepare(
-      `SELECT u.email AS email
-       FROM workspace w
-       INNER JOIN "user" u ON u.id = w.owner_user_id
-       WHERE w.id = ?
-       LIMIT 1`,
-    )
-      .bind(workspaceId)
-      .first<{ email?: string | null }>();
+    const [ownerRow] = await db
+      .select({ email: authUser.email })
+      .from(workspace)
+      .innerJoin(authUser, eq(authUser.id, workspace.ownerUserId))
+      .where(eq(workspace.id, workspaceId))
+      .limit(1);
     if (ownerRow?.email && isProEmail(env, ownerRow.email)) return "pro";
   } catch {
     // Continue to workspace plan check or default free.
   }
   try {
-    const planRow = await env.AUTH_DB.prepare(
-      "SELECT plan FROM workspace WHERE id = ? LIMIT 1",
-    )
-      .bind(workspaceId)
-      .first<{ plan?: string | null }>();
+    const [planRow] = await db
+      .select({ plan: workspace.plan })
+      .from(workspace)
+      .where(eq(workspace.id, workspaceId))
+      .limit(1);
     if (planRow?.plan === "pro") return "pro";
   } catch {
     // Default to free if workspace.plan is unavailable.

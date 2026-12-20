@@ -7,7 +7,10 @@ import {
 import { setSessionCookie } from "better-auth/cookies";
 import { parseUserOutput } from "better-auth/db";
 import { emailOTP } from "better-auth/plugins";
+import { and, eq, gt, lte, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
 import { z } from "zod";
+import { authUser, passwordlessOtp, passwordlessThrottle } from "./db/schema";
 import { emailDeliveryReady, sendOtpEmail } from "./email-delivery";
 import type { Env } from "./env";
 import { nextUtcMidnightIso, utcDayKey } from "./plans";
@@ -22,12 +25,15 @@ export function isAllowedAuthEmail(env: Env, email: string) {
 
 export async function isAllowedAuthUser(env: Env, userId: string) {
   if (!env.AUTH_DB) return false;
-  const user = await env.AUTH_DB.prepare(
-    'SELECT email, email_verified FROM "user" WHERE id = ?',
-  )
-    .bind(userId)
-    .first<{ email: string; email_verified: number }>();
-  if (!user?.email_verified) return false;
+  const [user] = await drizzle(env.AUTH_DB)
+    .select({
+      email: authUser.email,
+      emailVerified: authUser.emailVerified,
+    })
+    .from(authUser)
+    .where(eq(authUser.id, userId))
+    .limit(1);
+  if (!user?.emailVerified) return false;
   return signUpAllowed(env) || isAllowedAuthEmail(env, user.email);
 }
 
@@ -88,14 +94,11 @@ async function throttle(
   const ip = headers?.get("cf-connecting-ip") ?? "unknown";
   const window = action === "send" ? 900_000 : 300_000;
   const now = Date.now();
-  await db
-    .prepare("DELETE FROM passwordless_throttle WHERE expires_at <= ?")
-    .bind(now)
-    .run();
-  await db
-    .prepare("DELETE FROM passwordless_otp WHERE expires_at <= ?")
-    .bind(now)
-    .run();
+  const orm = drizzle(db);
+  await orm
+    .delete(passwordlessThrottle)
+    .where(lte(passwordlessThrottle.expiresAt, now));
+  await orm.delete(passwordlessOtp).where(lte(passwordlessOtp.expiresAt, now));
   const buckets: Array<readonly [string, string, number, number]> = [
     ["ip", ip, action === "send" ? 10 : 30, now + window],
     ["email", email, action === "send" ? 3 : 5, now + window],
@@ -110,21 +113,23 @@ async function throttle(
   }
   for (const [kind, value, maximum, expiresAt] of buckets) {
     const key = await digest(env, `throttle:${action}:${kind}:${value}`);
-    const row = await db
-      .prepare(
-        `INSERT INTO passwordless_throttle (key, count, expires_at) VALUES (?, 1, ?)
-      ON CONFLICT(key) DO UPDATE SET count = CASE WHEN expires_at <= ? THEN 1 ELSE count + 1 END,
-      expires_at = CASE WHEN expires_at <= ? THEN excluded.expires_at ELSE expires_at END
-      RETURNING count`,
-      )
-      .bind(key, expiresAt, now, now)
-      .first<{ count: number }>();
+    const [row] = await orm
+      .insert(passwordlessThrottle)
+      .values({ key, count: 1, expiresAt })
+      .onConflictDoUpdate({
+        target: passwordlessThrottle.key,
+        set: {
+          count: sql`CASE WHEN ${passwordlessThrottle.expiresAt} <= ${now} THEN 1 ELSE ${passwordlessThrottle.count} + 1 END`,
+          expiresAt: sql`CASE WHEN ${passwordlessThrottle.expiresAt} <= ${now} THEN excluded.expires_at ELSE ${passwordlessThrottle.expiresAt} END`,
+        },
+      })
+      .returning({ count: passwordlessThrottle.count });
     if (!row || row.count > maximum)
       throw new APIError("TOO_MANY_REQUESTS", {
         message: "Please wait before trying again.",
       });
   }
-  return { db };
+  return { orm };
 }
 
 export function passwordlessGuard(env: Env) {
@@ -187,7 +192,7 @@ export function passwordlessPlugin(env: Env) {
         },
         async (ctx) => {
           const email = ctx.body.email.trim().toLowerCase();
-          const { db } = await throttle(env, ctx.headers, email, "send");
+          const { orm } = await throttle(env, ctx.headers, email, "send");
           if (!signUpAllowed(env)) {
             const user =
               await ctx.context.internalAdapter.findUserByEmail(email);
@@ -201,13 +206,22 @@ export function passwordlessPlugin(env: Env) {
           } while ((bytes[0] ?? 0) >= 4_294_000_000);
           const otp = String((bytes[0] ?? 0) % 1_000_000).padStart(6, "0");
           const hash = await digest(env, `otp:${email}:${otp}`);
-          await db
-            .prepare(
-              `INSERT INTO passwordless_otp(email, hash, expires_at, attempts) VALUES (?, ?, ?, 0)
-        ON CONFLICT(email) DO UPDATE SET hash=excluded.hash, expires_at=excluded.expires_at, attempts=0`,
-            )
-            .bind(email, hash, Date.now() + 300_000)
-            .run();
+          await orm
+            .insert(passwordlessOtp)
+            .values({
+              email,
+              hash,
+              expiresAt: Date.now() + 300_000,
+              attempts: 0,
+            })
+            .onConflictDoUpdate({
+              target: passwordlessOtp.email,
+              set: {
+                hash: sql`excluded.hash`,
+                expiresAt: sql`excluded.expires_at`,
+                attempts: 0,
+              },
+            });
           let delivery: Awaited<ReturnType<typeof sendOtpEmail>> | null = null;
           try {
             delivery = await sendOtpEmail(env, {
@@ -218,12 +232,14 @@ export function passwordlessPlugin(env: Env) {
             });
             if (!delivery.ok) throw unavailable();
           } catch {
-            await db
-              .prepare(
-                "DELETE FROM passwordless_otp WHERE email = ? AND hash = ?",
-              )
-              .bind(email, hash)
-              .run();
+            await orm
+              .delete(passwordlessOtp)
+              .where(
+                and(
+                  eq(passwordlessOtp.email, email),
+                  eq(passwordlessOtp.hash, hash),
+                ),
+              );
             const openSignUp = signUpAllowed(env);
             console.error(
               JSON.stringify({
@@ -263,25 +279,35 @@ export function passwordlessPlugin(env: Env) {
         },
         async (ctx) => {
           const email = ctx.body.email.trim().toLowerCase();
-          const { db } = await throttle(env, ctx.headers, email, "verify");
+          const { orm } = await throttle(env, ctx.headers, email, "verify");
           const hash = await digest(env, `otp:${email}:${ctx.body.otp}`);
           const now = Date.now();
           // Batch is transactional on D1. Wrong attempts cannot resurrect a used
           // code; exactly one DELETE can return the successfully consumed row.
-          const result = await db.batch([
-            db
-              .prepare(
-                "UPDATE passwordless_otp SET attempts = attempts + 1 WHERE email = ? AND expires_at > ?",
+          const [, consumed] = await orm.batch([
+            orm
+              .update(passwordlessOtp)
+              .set({ attempts: sql`${passwordlessOtp.attempts} + 1` })
+              .where(
+                and(
+                  eq(passwordlessOtp.email, email),
+                  gt(passwordlessOtp.expiresAt, now),
+                ),
+              ),
+            orm
+              .delete(passwordlessOtp)
+              .where(
+                and(
+                  eq(passwordlessOtp.email, email),
+                  eq(passwordlessOtp.hash, hash),
+                  gt(passwordlessOtp.expiresAt, now),
+                  lte(passwordlessOtp.attempts, 5),
+                ),
               )
-              .bind(email, now),
-            db
-              .prepare(
-                "DELETE FROM passwordless_otp WHERE email = ? AND hash = ? AND expires_at > ? AND attempts <= 5 RETURNING email",
-              )
-              .bind(email, hash, now),
+              .returning({ email: passwordlessOtp.email }),
           ]);
           if (
-            !result[1]?.results.length ||
+            !consumed.length ||
             (!signUpAllowed(env) && !isAllowedAuthEmail(env, email))
           )
             throw invalid();
