@@ -37,7 +37,9 @@ test("sign-in preserves redirect, persists session across reload, runs core dash
 
   // Authenticated state is visible immediately and survives a full page reload.
   await expect(page.locator(".account-summary strong")).toHaveText(email);
-  await expect(page.getByText(/Free tier · 0\/50 writes today/)).toBeVisible();
+  await expect(
+    page.locator(".sidebar").getByText("Free", { exact: true }),
+  ).toBeVisible();
 
   await page.reload({ waitUntil: "networkidle" });
   await expect(page.locator(".account-summary strong")).toHaveText(email);
@@ -148,7 +150,7 @@ test("hosted dashboard shows prominent sign-in onboarding without firing unautho
   const banner = page.getByTestId("hosted-signin-banner");
   await expect(banner).toBeVisible();
   await expect(
-    banner.getByRole("link", { name: "Sign in with email" }),
+    banner.getByRole("link", { name: "Sign in with GitHub or email" }),
   ).toHaveAttribute(
     "href",
     `${hostedApi}/login?redirect=${encodeURIComponent("/?view=admin")}`,

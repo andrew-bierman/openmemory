@@ -105,7 +105,7 @@ export function MemoryPresetPill({
     >
       <Select
         aria-label="Quick memory preset switcher"
-        className="h-8 w-auto min-w-[112px] max-w-[148px] border-zinc-200 bg-white px-2.5 text-xs font-medium"
+        className="h-8 w-auto min-w-[112px] max-w-[148px] border-border bg-background px-2.5 text-xs font-medium text-foreground"
         onChange={(event) => {
           const value = event.target.value;
           if (value in MEMORY_LAB_PRESETS) {
@@ -127,7 +127,7 @@ export function MemoryPresetPill({
       </Select>
       <button
         aria-label="Configure memory preset in Memory Lab"
-        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         onClick={onOpenLab}
         title="Configure in Memory Lab"
         type="button"

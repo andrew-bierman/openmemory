@@ -2204,27 +2204,39 @@ async function withCors(
 }
 
 const PAGE_STYLE = `
-  :root { color-scheme: light; --bg:#f6f7f9; --panel:#ffffff; --ink:#18212f; --muted:#627085; --line:#dfe5ee; --accent:#0f766e; --danger:#991b1b; }
+  :root { color-scheme: light dark; --bg:#ffffff; --panel:#ffffff; --ink:#09090b; --muted:#52525b; --line:#e4e4e7; --input:#d4d4d8; --primary:#18181b; --primary-fg:#fafafa; --secondary:#f4f4f5; --secondary-fg:#18181b; --danger-bg:#fef2f2; --danger-line:#fecaca; --danger:#991b1b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#09090b; --panel:#111113; --ink:#fafafa; --muted:#a1a1aa; --line:#27272a; --input:#27272a; --primary:#fafafa; --primary-fg:#18181b; --secondary:#27272a; --secondary-fg:#fafafa; --danger-bg:#2a1215; --danger-line:#7f1d1d; --danger:#fecaca; }
+  }
   * { box-sizing: border-box; }
-  body { margin:0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
-  button, input { font: inherit; }
-  header { min-height:64px; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:0 24px; border-bottom:1px solid var(--line); background:var(--panel); }
-  h1 { font-size:20px; line-height:1.2; margin:0; }
-  h2 { font-size:16px; margin:0 0 12px; }
-  main { min-height:calc(100vh - 64px); }
-  label { display:block; font-size:12px; font-weight:700; color:#445166; margin-bottom:6px; }
-  input { width:100%; border:1px solid #d8e0ea; border-radius:6px; padding:9px 10px; background:#fff; color:var(--ink); }
-  button { border:0; border-radius:6px; background:var(--accent); color:white; font-weight:700; padding:10px 12px; cursor:pointer; }
-  button.secondary { background:#283443; }
-  button:disabled { cursor:not-allowed; opacity:.55; }
-  .stack { display:flex; flex-direction:column; gap:12px; }
+  html, body { width:100%; max-width:100%; margin:0; overflow-x:clip; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); -webkit-font-smoothing: antialiased; }
+  button, input { font: inherit; min-width:0; }
+  header { min-height:56px; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:0 20px; border-bottom:1px solid var(--line); background:var(--bg); }
+  header a { color:var(--muted); font-size:13px; font-weight:500; text-decoration:none; padding:6px 10px; border-radius:6px; transition:color .15s, background .15s; }
+  header a:hover { color:var(--ink); background:var(--secondary); }
+  h1 { font-size:15px; font-weight:700; letter-spacing:-0.015em; line-height:1.2; margin:0; }
+  h2 { font-size:20px; font-weight:650; letter-spacing:-0.02em; line-height:1.25; margin:0; }
+  p { margin:0; font-size:13.5px; line-height:1.5; color:var(--muted); text-wrap:pretty; }
+  main { min-height:calc(100dvh - 56px); display:flex; align-items:flex-start; justify-content:center; padding:clamp(24px, 9vh, 80px) 16px 40px; }
+  label { display:block; font-size:13px; font-weight:500; color:var(--ink); margin-bottom:6px; }
+  input { width:100%; height:38px; border:1px solid var(--input); border-radius:6px; padding:0 12px; background:var(--bg); color:var(--ink); font-size:14px; transition:border-color .15s, box-shadow .15s; }
+  input:focus-visible { outline:none; border-color:var(--ink); box-shadow:0 0 0 2px color-mix(in srgb, var(--ink) 18%, transparent); }
+  button { display:inline-flex; align-items:center; justify-content:center; gap:8px; width:100%; min-height:40px; border:1px solid transparent; border-radius:6px; background:var(--primary); color:var(--primary-fg); font-size:14px; font-weight:500; padding:0 14px; cursor:pointer; transition:opacity .15s, background .15s; }
+  button:hover:not(:disabled) { opacity:.9; }
+  button:focus-visible { outline:none; box-shadow:0 0 0 2px var(--bg), 0 0 0 4px var(--ink); }
+  button.secondary { background:var(--bg); color:var(--ink); border-color:var(--line); }
+  button.secondary:hover:not(:disabled) { opacity:1; background:var(--secondary); }
+  button:disabled { cursor:not-allowed; opacity:.5; }
+  .stack { display:flex; flex-direction:column; gap:14px; }
   .row { display:flex; gap:8px; align-items:center; }
-  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; }
-  .meta { color:var(--muted); font-size:12px; display:flex; flex-wrap:wrap; gap:8px; }
-  .auth-card { width:min(420px, calc(100vw - 32px)); margin:8vh auto; }
-  .error { border:1px solid #fecaca; border-radius:6px; background:#fff1f2; color:var(--danger); padding:10px; font-size:13px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:24px; box-shadow:0 1px 2px rgba(0, 0, 0, 0.04); }
+  .meta { color:var(--muted); font-size:12.5px; display:flex; flex-wrap:wrap; gap:8px; }
+  .auth-card { width:min(384px, 100%); }
+  .divider { display:flex; align-items:center; gap:12px; color:var(--muted); font-size:12px; }
+  .divider::before, .divider::after { content:""; flex:1; height:1px; background:var(--line); }
+  .status-note { font-size:12.5px; color:var(--muted); }
+  .error { border:1px solid var(--danger-line); border-radius:8px; background:var(--danger-bg); color:var(--danger); padding:10px 12px; font-size:13px; line-height:1.45; }
   .hidden, [hidden] { display:none !important; }
-  @media (max-width: 900px) { header { align-items:flex-start; flex-direction:column; padding:16px; } }
 `;
 
 const LOGIN_HTML = `<!doctype html>
@@ -2239,19 +2251,22 @@ const LOGIN_HTML = `<!doctype html>
   <header><h1>OpenMemory</h1><a href="/">Dashboard</a></header>
   <main>
     <div class="panel auth-card stack">
-      <h2>Sign in</h2>
-      <p>Sign in or create your OpenMemory workspace with a one-time email code. No password needed.</p>
+      <div class="stack" style="gap:4px">
+        <h2>Sign in to OpenMemory</h2>
+        <p>Sign in with GitHub or a one-time email&nbsp;code.</p>
+      </div>
       <div id="error" role="alert" class="error hidden"></div>
-      <p id="status" role="status">Checking sign-in availability…</p>
+      <div id="providers" class="stack" hidden></div>
+      <div id="emailDivider" class="divider" hidden>Or continue with email</div>
+      <p id="status" role="status" class="status-note">Checking sign-in availability…</p>
       <form id="authForm" class="stack">
-        <div><label for="email">Email</label><input id="email" autocomplete="email" required type="email" /></div>
+        <div><label for="email">Email</label><input id="email" autocomplete="email" placeholder="you@example.com" required type="email" /></div>
         <button id="sendCode" disabled type="submit">Send sign-in code</button>
       </form>
       <form id="verifyForm" class="stack" hidden>
-        <div><label for="otp">Email code</label><input id="otp" autocomplete="one-time-code" inputmode="numeric" pattern="\\s*(?:[0-9]\\s*){6}" maxlength="16" minlength="6" required /></div>
+        <div><label for="otp">Email code</label><input id="otp" autocomplete="one-time-code" inputmode="numeric" pattern="\\s*(?:[0-9]\\s*){6}" placeholder="123456" maxlength="16" minlength="6" required /></div>
         <button id="verifyCode" disabled type="submit">Verify and sign in</button>
       </form>
-      <div id="providers" class="stack"></div>
     </div>
   </main>
   <script>
@@ -2264,6 +2279,7 @@ const LOGIN_HTML = `<!doctype html>
     const error = document.querySelector("#error");
     const status = document.querySelector("#status");
     const providers = document.querySelector("#providers");
+    const emailDivider = document.querySelector("#emailDivider");
     let sentEmail = "";
     let emailEnabled = false;
     let busy = false;
@@ -2307,7 +2323,7 @@ const LOGIN_HTML = `<!doctype html>
           "Unable to send a sign-in code. Please try again later.",
         );
         sentEmail = requestedEmail;
-        status.textContent = "If this address is eligible, a sign-in code has been sent. Check your inbox. Codes expire shortly.";
+        status.textContent = "If this address is eligible, a sign-in code has been sent. Check your inbox.";
         verifyForm.hidden = false;
         sendCode.textContent = "Send another code";
         if (typeof otp.focus === "function") otp.focus();
@@ -2352,18 +2368,26 @@ const LOGIN_HTML = `<!doctype html>
         const capabilities = await response.json();
         emailEnabled = capabilities.emailOTP === true;
         const availableSocial = Array.isArray(capabilities.socialProviders)
-          ? ["google", "github"].filter((provider) => capabilities.socialProviders.includes(provider))
+          ? ["github", "google"].filter((provider) => capabilities.socialProviders.includes(provider))
           : [];
-        form.hidden = !emailEnabled && availableSocial.length > 0;
+        const hasSocial = availableSocial.length > 0;
+        providers.hidden = !hasSocial;
+        form.hidden = !emailEnabled && hasSocial;
+        if (emailDivider) emailDivider.hidden = !(hasSocial && emailEnabled);
+        if (hasSocial && emailEnabled) sendCode.className = "secondary";
         setBusy(false);
         status.textContent = emailEnabled
-          ? "Enter your email to receive a one-time sign-in code."
-          : availableSocial.length > 0
-            ? "Sign in with your connected account below."
+          ? hasSocial
+            ? ""
+            : "Enter your email to receive a one-time sign-in code."
+          : hasSocial
+            ? "Sign in with your connected account above."
             : "Email sign-in is currently unavailable. Contact your administrator.";
+        status.hidden = status.textContent === "";
         for (const provider of availableSocial) {
           const button = document.createElement("button");
           button.type = "button";
+          button.className = provider === "github" ? "provider-github" : "secondary";
           button.textContent = provider === "google" ? "Continue with Google" : "Continue with GitHub";
           button.onclick = async () => {
             if (busy) return;

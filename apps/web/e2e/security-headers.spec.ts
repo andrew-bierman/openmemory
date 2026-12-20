@@ -31,6 +31,16 @@ test("dashboard, /login, and /consent enforce framing security headers and top-l
       headers["content-security-policy"],
       `${path} content-security-policy`,
     ).toContain("frame-ancestors 'none'");
+    expect(
+      headers["content-security-policy"],
+      `${path} content-security-policy base-uri`,
+    ).toContain("base-uri 'self'");
+    if (path === "/") {
+      expect(
+        headers["content-security-policy"],
+        `${path} content-security-policy object-src`,
+      ).toContain("object-src 'none'");
+    }
   }
 
   // Confirm /consent renders top-level with its authorization controls.

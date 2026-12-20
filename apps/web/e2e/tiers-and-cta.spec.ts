@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 
 const API_URL = "http://127.0.0.1:54150";
 
-test("self-serve user sees Free tier quotas and GitHub upgrade CTA, then Pro tier after promotion", async ({
+test("self-serve user sees Free tier badge, tucked Usage & tier quotas + GitHub CTA, then Pro tier after promotion", async ({
   page,
 }) => {
   const email = `ui-tier-${crypto.randomUUID()}@example.com`;
@@ -30,17 +30,19 @@ test("self-serve user sees Free tier quotas and GitHub upgrade CTA, then Pro tie
   );
   await page.goto("/");
 
-  // Header shows Free tier usage summary and GitHub upgrade CTA.
-  await expect(page.getByText(/Free tier · 0\/50 writes today/)).toBeVisible();
-  const headerCta = page.getByRole("link", {
-    name: "Request a higher limit on GitHub",
-  });
-  await expect(headerCta).toBeVisible();
-  await expect(headerCta).toHaveAttribute(
+  // Top header stays calm (no permanent quota strip when usage is well below 80%).
+  await expect(page.getByText(/writes today/)).toHaveCount(0);
+
+  // Sidebar footer shows compact Free badge + subtle upgrade link.
+  const sidebar = page.locator(".sidebar");
+  await expect(sidebar.getByText("Free", { exact: true })).toBeVisible();
+  const sidebarCta = sidebar.getByRole("link", { name: "Upgrade on GitHub" });
+  await expect(sidebarCta).toBeVisible();
+  await expect(sidebarCta).toHaveAttribute(
     "href",
     /^https:\/\/github\.com\/andrew-bierman\/openmemory\/issues\/new\?/,
   );
-  await expect(headerCta).toHaveAttribute("target", "_blank");
+  await expect(sidebarCta).toHaveAttribute("target", "_blank");
 
   // Settings tab shows the Usage & tier card with Free limits and upgrade CTA.
   await page
@@ -68,7 +70,7 @@ test("self-serve user sees Free tier quotas and GitHub upgrade CTA, then Pro tie
   expect(promoted.ok()).toBe(true);
 
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await expect(page.getByText(/Pro tier · 0\/5000 writes today/)).toBeVisible();
+  await expect(sidebar.getByText("Pro", { exact: true })).toBeVisible();
   await expect(page.getByText("0 / 25000")).toBeVisible();
   await expect(page.getByText("600 req/min")).toBeVisible();
 });

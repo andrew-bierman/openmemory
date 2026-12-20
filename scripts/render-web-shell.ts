@@ -46,7 +46,7 @@ for (const forbidden of ["127.0.0.1", "localhost:"]) {
 
 const webHeadersPath = join(repoRoot, "apps/web/dist/client/_headers");
 const ASSET_SECURITY_HEADERS = `/*
-  Content-Security-Policy: frame-ancestors 'none'
+  Content-Security-Policy: frame-ancestors 'none'; object-src 'none'; base-uri 'self'
   X-Frame-Options: DENY
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
