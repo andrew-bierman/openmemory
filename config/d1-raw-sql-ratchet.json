@@ -1,0 +1,12 @@
+{
+  "description": "Per-file ceilings for remaining raw Cloudflare D1 SQL sites in apps/api/src. New files must be 0; lowering a file's count requires tightening this baseline.",
+  "files": {
+    "apps/api/src/account.ts": 1,
+    "apps/api/src/deep-readiness.ts": 2,
+    "apps/api/src/email-delivery.ts": 1,
+    "apps/api/src/mcp.ts": 2,
+    "apps/api/src/oauth-connections.ts": 1,
+    "apps/api/src/workspace-access.ts": 7,
+    "apps/api/src/workspace-sharing.ts": 1
+  }
+}

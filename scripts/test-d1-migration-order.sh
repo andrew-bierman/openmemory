@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-set -eu
+set -euo pipefail
 cd "$(dirname "$0")"
+
 check() {
   local name=$1 want=$2 output rc=0
   shift 2
@@ -11,8 +12,68 @@ check() {
   fi
   printf 'PASS %s\n' "$name"
 }
-check both-pending 0 '│ 0004_oauth_consent_lookup.sql │' '│ 0006_team_accounts.sql │'
-check diverged-0004-only 1 '│ 0004_oauth_consent_lookup.sql │'
-check normal-0006-only 0 '│ 0006_team_accounts.sql │'
-check neither-pending 0 '│ 0007_oauth_grant_generation.sql │'
+
+# Build a deterministic local migration fixture (0000..0009) outside /tmp.
+tmp_root="${TMPDIR:-${HOME}/.cache/openmemory/tmp}"
+fixture_dir="${tmp_root}/d1-migration-order-test-$$"
+mkdir -p "$fixture_dir"
+trap 'rm -rf "$fixture_dir"' EXIT
+
+for name in \
+  0000_overconfident_sue_storm.sql \
+  0001_oauth_provider_columns.sql \
+  0002_jwks.sql \
+  0003_workspaces.sql \
+  0004_oauth_consent_lookup.sql \
+  0005_oauth_grant_version.sql \
+  0006_team_accounts.sql \
+  0007_passwordless.sql \
+  0008_send_budget.sql \
+  0009_workspace_plan.sql; do
+  : > "${fixture_dir}/${name}"
+done
+
+export DRIZZLE_DIR="$fixture_dir"
+
 check none-pending 0 'No migrations to apply!'
+check fresh-db-all-pending 0 \
+  '│ 0000_overconfident_sue_storm.sql │' \
+  '│ 0001_oauth_provider_columns.sql │' \
+  '│ 0002_jwks.sql │' \
+  '│ 0003_workspaces.sql │' \
+  '│ 0004_oauth_consent_lookup.sql │' \
+  '│ 0005_oauth_grant_version.sql │' \
+  '│ 0006_team_accounts.sql │' \
+  '│ 0007_passwordless.sql │' \
+  '│ 0008_send_budget.sql │' \
+  '│ 0009_workspace_plan.sql │'
+check contiguous-tail-pending 0 \
+  '│ 0007_passwordless.sql │' \
+  '│ 0008_send_budget.sql │' \
+  '│ 0009_workspace_plan.sql │'
+check latest-only-pending 0 '│ 0009_workspace_plan.sql │'
+check future-migration-pending 0 '│ 0010_future_feature.sql │'
+check diverged-0004-only 1 '│ 0004_oauth_consent_lookup.sql │'
+check diverged-gap-0005-applied 1 \
+  '│ 0004_oauth_consent_lookup.sql │' \
+  '│ 0006_team_accounts.sql │' \
+  '│ 0007_passwordless.sql │' \
+  '│ 0008_send_budget.sql │' \
+  '│ 0009_workspace_plan.sql │'
+check diverged-0008-behind-0009 1 '│ 0008_send_budget.sql │'
+check diverged-0000-behind-0001 1 \
+  '│ 0000_overconfident_sue_storm.sql │' \
+  '│ 0002_jwks.sql │' \
+  '│ 0003_workspaces.sql │' \
+  '│ 0004_oauth_consent_lookup.sql │' \
+  '│ 0005_oauth_grant_version.sql │' \
+  '│ 0006_team_accounts.sql │' \
+  '│ 0007_passwordless.sql │' \
+  '│ 0008_send_budget.sql │' \
+  '│ 0009_workspace_plan.sql │'
+
+# Also verify against the live repo apps/api/drizzle directory.
+unset DRIZZLE_DIR
+check repo-none-pending 0 'No migrations to apply!'
+check repo-diverged-0004 1 '│ 0004_oauth_consent_lookup.sql │'
+check repo-future-0099 0 '│ 0099_future_check.sql │'
