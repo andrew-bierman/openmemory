@@ -1,0 +1,157 @@
+import { expect, test } from "@playwright/test";
+
+const API_URL = "http://127.0.0.1:54150";
+
+test("sign-in preserves redirect, persists session across reload, runs core dashboard flows, and signs out", async ({
+  page,
+}) => {
+  const email = `e2e-signin-${crypto.randomUUID()}@example.com`;
+  const memoryText = `Sign-in E2E memory ${crypto.randomUUID()}`;
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto(
+    `${API_URL}/login?redirect=${encodeURIComponent("/?view=admin")}`,
+  );
+  await expect(page.locator("#email")).toBeVisible();
+  await page.locator("#email").fill(email);
+  await page.getByRole("button", { name: "Send sign-in code" }).click();
+  await expect(page.locator("#verifyForm")).toBeVisible();
+
+  const captured = (await (
+    await page.request.get(
+      `${API_URL}/api/__test/otp?email=${encodeURIComponent(email)}`,
+    )
+  ).json()) as { otp: string };
+  expect(captured.otp).toMatch(/^\d{6}$/);
+
+  await page.locator("#otp").fill(captured.otp);
+  await page.getByRole("button", { name: "Verify and sign in" }).click();
+  await expect(page).toHaveURL(/\/\?view=admin$/);
+
+  await page.addInitScript(
+    (api) => window.localStorage.setItem("openmemory:apiUrl", api),
+    API_URL,
+  );
+  await page.goto("/");
+
+  // Authenticated state is visible immediately and survives a full page reload.
+  await expect(page.locator(".account-summary strong")).toHaveText(email);
+  await expect(page.getByText(/Free tier · 0\/50 writes today/)).toBeVisible();
+
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(page.locator(".account-summary strong")).toHaveText(email);
+
+  // Core dashboard capture -> recall -> admin usage -> sign-out flow.
+  await page.locator("#content").fill(memoryText);
+  await page.getByRole("button", { name: "Remember", exact: true }).click();
+  await expect(page.locator("tbody").getByText(memoryText)).toBeVisible();
+  await expect(page.locator("#content")).toHaveValue("");
+
+  await page.getByLabel("Recall query").fill(memoryText);
+  await page
+    .locator(".toolbar")
+    .getByRole("button", { name: "Recall", exact: true })
+    .click();
+  await expect(page.locator("pre.context").first()).toContainText(memoryText);
+
+  await page.getByRole("button", { name: "Admin", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Usage & tier" }),
+  ).toBeVisible();
+  await expect(page.getByText("1 / 250")).toBeVisible();
+  await expect(page.getByText("1 / 50")).toBeVisible();
+
+  await page
+    .locator(".sidebar")
+    .getByRole("button", { name: "Sign out", exact: true })
+    .click();
+  await expect(page.locator(".account-summary strong")).toHaveText(
+    "Not signed in",
+  );
+
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(page.locator(".account-summary strong")).toHaveText(
+    "Not signed in",
+  );
+  expect(pageErrors).toEqual([]);
+});
+
+test("login page surfaces real delivery error and keeps OTP form hidden when email sending fails", async ({
+  page,
+}) => {
+  const email = `e2e-fail-${crypto.randomUUID()}@example.com`;
+  const toggled = await page.request.post(
+    `${API_URL}/api/__test/email-delivery-mode`,
+    { data: { fail: true } },
+  );
+  expect(toggled.ok()).toBe(true);
+
+  try {
+    await page.goto(`${API_URL}/login`);
+    await expect(page.locator("#email")).toBeVisible();
+    await page.locator("#email").fill(email);
+    await page.getByRole("button", { name: "Send sign-in code" }).click();
+
+    await expect(page.locator("#error")).toBeVisible();
+    await expect(page.locator("#error")).toContainText(
+      "Unable to send sign-in email right now",
+    );
+    await expect(page.locator("#verifyForm")).toBeHidden();
+    await expect(
+      page.getByRole("button", { name: "Send sign-in code" }),
+    ).toBeEnabled();
+  } finally {
+    await page.request.post(`${API_URL}/api/__test/email-delivery-mode`, {
+      data: { fail: false },
+    });
+  }
+});
+
+test("hosted dashboard shows prominent sign-in onboarding without firing unauthorized tenant requests", async ({
+  page,
+}) => {
+  const hostedApi = "https://openmemory.example";
+  const unauthorizedV1Calls: string[] = [];
+
+  await page.route(`${hostedApi}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/auth/get-session") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: "null",
+      });
+      return;
+    }
+    if (url.pathname.startsWith("/v1/")) {
+      unauthorizedV1Calls.push(url.pathname);
+    }
+    await route.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "header_tenant_disabled" }),
+    });
+  });
+
+  await page.addInitScript(
+    (api) => window.localStorage.setItem("openmemory:apiUrl", api),
+    hostedApi,
+  );
+  await page.goto("/?view=admin", { waitUntil: "networkidle" });
+
+  const banner = page.getByTestId("hosted-signin-banner");
+  await expect(banner).toBeVisible();
+  await expect(
+    banner.getByRole("link", { name: "Sign in with email" }),
+  ).toHaveAttribute(
+    "href",
+    `${hostedApi}/login?redirect=${encodeURIComponent("/?view=admin")}`,
+  );
+  await expect(page.locator(".runtime-pill strong")).toHaveText(
+    "Not signed in",
+  );
+  await expect(page.locator("#apiUrl")).toHaveCount(0);
+  await expect(page.locator("#content")).toHaveCount(0);
+  expect(unauthorizedV1Calls).toEqual([]);
+});

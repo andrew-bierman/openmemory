@@ -750,4 +750,25 @@ describe("open signup gate over the auth API", () => {
       expect((await send("newuser@example.test", { env })).status).toBe(200);
     expect((await send("newuser@example.test", { env })).status).toBe(429);
   });
+  test("open gate surfaces 503 and invalidates OTP when email delivery fails", async () => {
+    deliveryStatus = 502;
+    const env = {
+      OPENMEMORY_ALLOW_SIGN_UP: "true",
+      OPENMEMORY_AUTH_ALLOWED_EMAILS: "",
+    };
+    const response = await send("newuser@example.test", { env });
+    expect(response.status).toBe(503);
+    const body = (await response.json()) as { message?: string };
+    expect(body.message).toContain("Unable to send sign-in email");
+    expect(await scalar("SELECT count(*) AS n FROM passwordless_otp")).toEqual({
+      n: 0,
+    });
+    expect(
+      (
+        await verify(required(deliveries[0]).otp, "newuser@example.test", {
+          env,
+        })
+      ).status,
+    ).toBe(400);
+  });
 });
