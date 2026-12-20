@@ -195,6 +195,13 @@ export type SharedMemoryPage = {
   ranking: "page-local";
 };
 
+export type SessionUser = {
+  id: string;
+  email: string;
+  name?: string;
+  image?: string | null;
+};
+
 export type OperatorAuthMethod =
   "cloudflare_access" | "operator_secret" | "local_dev";
 export type OperatorSession = {
@@ -710,6 +717,30 @@ export type OpenMemoryClientOptions = {
   operatorSecret?: string;
 };
 
+/** Per-call options for read requests; `signal` cancels the underlying fetch. */
+export type RequestOptions = {
+  signal?: AbortSignal;
+};
+
+type EdenRequestOptions = {
+  query?: Record<string, string>;
+  fetch?: RequestInit;
+};
+
+function edenOptions(
+  requestOptions?: RequestOptions,
+  query?: Record<string, string>,
+): EdenRequestOptions | undefined {
+  const signal = requestOptions?.signal;
+  if (!signal && !query) {
+    return undefined;
+  }
+  return {
+    ...(query ? { query } : {}),
+    ...(signal ? { fetch: { signal } } : {}),
+  };
+}
+
 export class OpenMemoryApiError extends Error {
   public readonly code?: string;
   public readonly limitRequestUrl?: string;
@@ -757,6 +788,7 @@ export function createOpenMemoryClient(
     method = "GET",
     body?: unknown,
     extraHeaders: Record<string, string> = {},
+    requestOptions?: RequestOptions,
   ): Promise<T> {
     const hasBody = body !== undefined;
     const headers = {
@@ -768,6 +800,7 @@ export function createOpenMemoryClient(
       ...(Object.keys(headers).length ? { headers } : {}),
       cache: "no-store",
       ...(hasBody ? { body: JSON.stringify(body) } : {}),
+      ...(requestOptions?.signal ? { signal: requestOptions.signal } : {}),
     });
     const rawText = await response.text();
     let data: unknown;
@@ -809,8 +842,14 @@ export function createOpenMemoryClient(
   const operatorHeaders: Record<string, string> = options.operatorSecret
     ? { "x-openmemory-operator-secret": options.operatorSecret }
     : {};
-  const operatorRequest = <T>(path: string, method = "GET", body?: unknown) =>
-    teamRequest<T>(path, method, body, operatorHeaders);
+  const operatorRequest = <T>(
+    path: string,
+    method = "GET",
+    body?: unknown,
+    requestOptions?: RequestOptions,
+  ) => teamRequest<T>(path, method, body, operatorHeaders, requestOptions);
+  const teamGet = <T>(path: string, requestOptions?: RequestOptions) =>
+    teamRequest<T>(path, "GET", undefined, {}, requestOptions);
   const teamPath = (workspaceId: string) =>
     `/v1/workspaces/${encodeURIComponent(workspaceId)}`;
   const pageQuery = (input: { limit?: number; cursor?: string } = {}) => {
@@ -821,7 +860,9 @@ export function createOpenMemoryClient(
   };
   const listMemories = (
     limit?: number,
-    options?: boolean | { includeHistorical?: boolean; offset?: number },
+    options?:
+      | boolean
+      | ({ includeHistorical?: boolean; offset?: number } & RequestOptions),
   ) => {
     const normalizedOptions =
       typeof options === "boolean" ? { includeHistorical: options } : options;
@@ -835,12 +876,16 @@ export function createOpenMemoryClient(
     if (normalizedOptions?.offset !== undefined) {
       query.offset = String(normalizedOptions.offset);
     }
-    return unwrap<Memory[]>(client.v1.memories.get({ query }));
+    return unwrap<Memory[]>(
+      client.v1.memories.get(edenOptions(normalizedOptions, query)),
+    );
   };
-  const listAllMemories = async (options?: {
-    includeHistorical?: boolean;
-    pageSize?: number;
-  }): Promise<Memory[]> => {
+  const listAllMemories = async (
+    options?: {
+      includeHistorical?: boolean;
+      pageSize?: number;
+    } & RequestOptions,
+  ): Promise<Memory[]> => {
     const rawPageSize = options?.pageSize;
     const pageSize =
       typeof rawPageSize === "number" && Number.isFinite(rawPageSize)
@@ -856,6 +901,7 @@ export function createOpenMemoryClient(
       const page = await listMemories(pageSize, {
         includeHistorical,
         offset,
+        signal: options?.signal,
       });
       let added = 0;
       for (const memory of page) {
@@ -873,11 +919,13 @@ export function createOpenMemoryClient(
 
     return all;
   };
-  const listGraphEdges = (options?: {
-    limit?: number;
-    offset?: number;
-    includeHistorical?: boolean;
-  }) => {
+  const listGraphEdges = (
+    options?: {
+      limit?: number;
+      offset?: number;
+      includeHistorical?: boolean;
+    } & RequestOptions,
+  ) => {
     const query: Record<string, string> = {};
     if (options?.limit !== undefined) {
       query.limit = String(options.limit);
@@ -890,14 +938,16 @@ export function createOpenMemoryClient(
     }
     return unwrap<GraphEdge[]>(
       client.v1.graph.edges.get(
-        Object.keys(query).length > 0 ? { query } : undefined,
+        edenOptions(options, Object.keys(query).length > 0 ? query : undefined),
       ),
     );
   };
-  const listAllGraphEdges = async (options?: {
-    includeHistorical?: boolean;
-    pageSize?: number;
-  }): Promise<GraphEdge[]> => {
+  const listAllGraphEdges = async (
+    options?: {
+      includeHistorical?: boolean;
+      pageSize?: number;
+    } & RequestOptions,
+  ): Promise<GraphEdge[]> => {
     const rawPageSize = options?.pageSize;
     const pageSize =
       typeof rawPageSize === "number" && Number.isFinite(rawPageSize)
@@ -914,6 +964,7 @@ export function createOpenMemoryClient(
         limit: pageSize,
         offset,
         includeHistorical,
+        signal: options?.signal,
       });
       let added = 0;
       for (const edge of page) {
@@ -932,11 +983,38 @@ export function createOpenMemoryClient(
 
     return all;
   };
+  const getSession = async (
+    requestOptions?: RequestOptions,
+  ): Promise<SessionUser | null> => {
+    const response = await credentialedFetch(
+      new URL("/api/auth/get-session", baseUrl),
+      {
+        cache: "no-store",
+        ...(requestOptions?.signal ? { signal: requestOptions.signal } : {}),
+      },
+    );
+    if (!response.ok) {
+      return null;
+    }
+    const data = (await response.json().catch(() => null)) as {
+      user?: SessionUser;
+    } | null;
+    return data?.user ?? null;
+  };
   return {
     eden: client,
-    getOperatorSession: () =>
-      operatorRequest<OperatorSession>("/v1/operator/me"),
-    listOperatorTenants: (input: OperatorTenantQuery = {}) => {
+    getSession,
+    getOperatorSession: (requestOptions?: RequestOptions) =>
+      operatorRequest<OperatorSession>(
+        "/v1/operator/me",
+        "GET",
+        undefined,
+        requestOptions,
+      ),
+    listOperatorTenants: (
+      input: OperatorTenantQuery = {},
+      requestOptions?: RequestOptions,
+    ) => {
       const params = new URLSearchParams();
       if (input.q) params.set("q", input.q);
       if (input.plan) params.set("plan", input.plan);
@@ -945,6 +1023,9 @@ export function createOpenMemoryClient(
         params.set("offset", String(input.offset));
       return operatorRequest<OperatorTenantPage>(
         `/v1/operator/tenants${params.size ? `?${params}` : ""}`,
+        "GET",
+        undefined,
+        requestOptions,
       );
     },
     updateOperatorTenantPlan: (
@@ -956,13 +1037,23 @@ export function createOpenMemoryClient(
         "PATCH",
         input,
       ),
-    listOperatorAudit: (input: { limit?: number } = {}) =>
+    listOperatorAudit: (
+      input: { limit?: number } = {},
+      requestOptions?: RequestOptions,
+    ) =>
       operatorRequest<OperatorAuditPage>(
         `/v1/operator/audit${input.limit !== undefined ? `?limit=${input.limit}` : ""}`,
+        "GET",
+        undefined,
+        requestOptions,
       ),
-    listWorkspaces: () => teamRequest<TeamWorkspace[]>("/v1/workspaces"),
-    listTeamMembers: (workspaceId: string) =>
-      teamRequest<TeamMember[]>(`${teamPath(workspaceId)}/members`),
+    listWorkspaces: (requestOptions?: RequestOptions) =>
+      teamGet<TeamWorkspace[]>("/v1/workspaces", requestOptions),
+    /** Alias of {@link listWorkspaces}: teams the signed-in user belongs to. */
+    listTeams: (requestOptions?: RequestOptions) =>
+      teamGet<TeamWorkspace[]>("/v1/workspaces", requestOptions),
+    listTeamMembers: (workspaceId: string, requestOptions?: RequestOptions) =>
+      teamGet<TeamMember[]>(`${teamPath(workspaceId)}/members`, requestOptions),
     inviteTeamMember: (
       workspaceId: string,
       input: { email: string; role: "admin" | "member" },
@@ -1020,22 +1111,32 @@ export function createOpenMemoryClient(
     listSharedMemories: (
       workspaceId: string,
       input: { limit?: number; cursor?: string } = {},
+      requestOptions?: RequestOptions,
     ) =>
-      teamRequest<SharedMemoryPage>(
+      teamGet<SharedMemoryPage>(
         `${teamPath(workspaceId)}/shares${pageQuery(input)}`,
+        requestOptions,
       ),
-    readSharedMemory: (workspaceId: string, shareId: string) =>
-      teamRequest<SharedMemory>(
+    readSharedMemory: (
+      workspaceId: string,
+      shareId: string,
+      requestOptions?: RequestOptions,
+    ) =>
+      teamGet<SharedMemory>(
         `${teamPath(workspaceId)}/shares/${encodeURIComponent(shareId)}`,
+        requestOptions,
       ),
     searchSharedMemories: (
       workspaceId: string,
       input: { q: string; limit?: number; cursor?: string },
+      requestOptions?: RequestOptions,
     ) =>
       teamRequest<SharedMemoryPage>(
         `${teamPath(workspaceId)}/search`,
         "POST",
         input,
+        {},
+        requestOptions,
       ),
     createMemory: (input: CreateMemoryInput) =>
       unwrap<Memory>(client.v1.memories.post(input)),
@@ -1043,22 +1144,43 @@ export function createOpenMemoryClient(
       unwrap<Memory>(client.v1.memories({ id }).delete({ reason: "web" })),
     feedbackMemory: (id: string, input: MemoryFeedbackInput) =>
       unwrap<Memory>(client.v1.memories({ id }).feedback.post(input)),
-    getMemory: (id: string) => unwrap<Memory>(client.v1.memories({ id }).get()),
-    getNeighbors: (id: string) =>
-      unwrap<GraphEdge[]>(client.v1.graph({ id }).neighbors.get()),
+    getMemory: (id: string, requestOptions?: RequestOptions) =>
+      unwrap<Memory>(
+        client.v1.memories({ id }).get(edenOptions(requestOptions)),
+      ),
+    getNeighbors: (id: string, requestOptions?: RequestOptions) =>
+      unwrap<GraphEdge[]>(
+        client.v1.graph({ id }).neighbors.get(edenOptions(requestOptions)),
+      ),
+    /** Alias of {@link getNeighbors}. */
+    getGraphNeighbors: (id: string, requestOptions?: RequestOptions) =>
+      unwrap<GraphEdge[]>(
+        client.v1.graph({ id }).neighbors.get(edenOptions(requestOptions)),
+      ),
     listGraphEdges,
     listAllGraphEdges,
-    getGraphStats: () => unwrap<GraphStats>(client.v1.graph.stats.get()),
-    getGraphRelationships: () =>
+    getGraphStats: (requestOptions?: RequestOptions) =>
+      unwrap<GraphStats>(
+        client.v1.graph.stats.get(edenOptions(requestOptions)),
+      ),
+    /** Alias of {@link getGraphStats}. */
+    getStats: (requestOptions?: RequestOptions) =>
+      unwrap<GraphStats>(
+        client.v1.graph.stats.get(edenOptions(requestOptions)),
+      ),
+    getGraphRelationships: (requestOptions?: RequestOptions) =>
       unwrap<GraphRelationshipDefinition[]>(
-        client.v1.graph.relationships.get(),
+        client.v1.graph.relationships.get(edenOptions(requestOptions)),
       ),
     analyzeDream: (input?: DreamAnalyzeInput) =>
       unwrap<DreamRun>(client.v1.dream.analyze.post(input ?? {})),
-    listDreamRuns: (limit?: number) =>
+    listDreamRuns: (limit?: number, requestOptions?: RequestOptions) =>
       unwrap<DreamRun[]>(
         client.v1.dream.runs.get(
-          limit !== undefined ? { query: { limit: String(limit) } } : undefined,
+          edenOptions(
+            requestOptions,
+            limit !== undefined ? { limit: String(limit) } : undefined,
+          ),
         ),
       ),
     applyDreamRun: (runId: string, input?: DreamApplyInput) =>
@@ -1067,10 +1189,14 @@ export function createOpenMemoryClient(
       ),
     revertDreamRun: (runId: string) =>
       unwrap<DreamRevertResult>(client.v1.dream.runs({ runId }).revert.post()),
-    getAccount: () => unwrap<Account>(client.v1.account.get()),
+    getAccount: (requestOptions?: RequestOptions) =>
+      unwrap<Account>(client.v1.account.get(edenOptions(requestOptions))),
     deleteAccount: (input: { confirmEmail: string; confirmTenantId: string }) =>
       unwrap<AccountDeletionResult>(client.v1.account.delete(input)),
-    getReadiness: () => unwrap<ReadinessSnapshot>(client.v1.readiness.get()),
+    getReadiness: (requestOptions?: RequestOptions) =>
+      unwrap<ReadinessSnapshot>(
+        client.v1.readiness.get(edenOptions(requestOptions)),
+      ),
     updateAccountProfile: (name: string) =>
       unwrap<Account>(client.v1.account.profile.patch({ name })),
     renameWorkspace: (name: string) =>
@@ -1086,14 +1212,18 @@ export function createOpenMemoryClient(
       ),
     removeWorkspaceMember: (memberId: string) =>
       unwrap<Account>(client.v1.account.members({ memberId }).delete()),
-    listOAuthConnections: () =>
-      unwrap<OAuthConnection[]>(client.v1.oauth.connections.get()),
+    listOAuthConnections: (requestOptions?: RequestOptions) =>
+      unwrap<OAuthConnection[]>(
+        client.v1.oauth.connections.get(edenOptions(requestOptions)),
+      ),
     revokeOAuthConnection: (clientId: string) =>
       unwrap<{ clientId: string; revoked: boolean }>(
         client.v1.oauth.connections({ clientId }).delete(),
       ),
-    listOAuthClients: () =>
-      unwrap<OAuthClientRegistration[]>(client.v1.oauth.clients.get()),
+    listOAuthClients: (requestOptions?: RequestOptions) =>
+      unwrap<OAuthClientRegistration[]>(
+        client.v1.oauth.clients.get(edenOptions(requestOptions)),
+      ),
     createOAuthClient: (input: CreateOAuthClientInput) =>
       unwrap<OAuthClientRegistration>(client.v1.oauth.clients.post(input)),
     deleteOAuthClient: (clientId: string) =>
@@ -1143,61 +1273,71 @@ export function createOpenMemoryClient(
         includeProfile?: boolean;
         includeHistorical?: boolean;
         asOf?: string;
-      },
+      } & RequestOptions,
     ) =>
       unwrap<ContextResult>(
-        client.v1.context.post({
-          q,
-          limit: contextOptions?.limit ?? 8,
-          includeProfile: contextOptions?.includeProfile ?? true,
-          ...(contextOptions?.includeHistorical !== undefined
-            ? { includeHistorical: contextOptions.includeHistorical }
-            : {}),
-          ...(contextOptions?.asOf !== undefined
-            ? { asOf: contextOptions.asOf }
-            : {}),
-        }),
+        client.v1.context.post(
+          {
+            q,
+            limit: contextOptions?.limit ?? 8,
+            includeProfile: contextOptions?.includeProfile ?? true,
+            ...(contextOptions?.includeHistorical !== undefined
+              ? { includeHistorical: contextOptions.includeHistorical }
+              : {}),
+            ...(contextOptions?.asOf !== undefined
+              ? { asOf: contextOptions.asOf }
+              : {}),
+          },
+          edenOptions(contextOptions),
+        ),
       ),
-    getProfile: () => unwrap<Profile>(client.v1.profile.get()),
+    getProfile: (requestOptions?: RequestOptions) =>
+      unwrap<Profile>(client.v1.profile.get(edenOptions(requestOptions))),
     listMemories,
     listAllMemories,
-    search: (q: string, searchOptions?: SearchOptions) =>
+    search: (q: string, searchOptions?: SearchOptions & RequestOptions) =>
       unwrap<SearchResult[]>(
-        client.v1.search.post({
-          q,
-          limit: searchOptions?.limit ?? 8,
-          ...(searchOptions?.tags !== undefined
-            ? { tags: searchOptions.tags }
-            : {}),
-          ...(searchOptions?.includeHistorical !== undefined
-            ? { includeHistorical: searchOptions.includeHistorical }
-            : {}),
-          ...(searchOptions?.includeForgotten !== undefined
-            ? { includeForgotten: searchOptions.includeForgotten }
-            : {}),
-          ...(searchOptions?.asOf !== undefined
-            ? { asOf: searchOptions.asOf }
-            : {}),
-        }),
+        client.v1.search.post(
+          {
+            q,
+            limit: searchOptions?.limit ?? 8,
+            ...(searchOptions?.tags !== undefined
+              ? { tags: searchOptions.tags }
+              : {}),
+            ...(searchOptions?.includeHistorical !== undefined
+              ? { includeHistorical: searchOptions.includeHistorical }
+              : {}),
+            ...(searchOptions?.includeForgotten !== undefined
+              ? { includeForgotten: searchOptions.includeForgotten }
+              : {}),
+            ...(searchOptions?.asOf !== undefined
+              ? { asOf: searchOptions.asOf }
+              : {}),
+          },
+          edenOptions(searchOptions),
+        ),
       ),
-    recall: (q: string, searchOptions?: SearchOptions) =>
+    recall: (q: string, searchOptions?: SearchOptions & RequestOptions) =>
       unwrap<SearchResult[]>(
-        client.v1.recall.post({
-          q,
-          limit: searchOptions?.limit ?? 8,
-          ...(searchOptions?.tags !== undefined
-            ? { tags: searchOptions.tags }
-            : {}),
-          ...(searchOptions?.includeHistorical !== undefined
-            ? { includeHistorical: searchOptions.includeHistorical }
-            : {}),
-          ...(searchOptions?.includeForgotten !== undefined
-            ? { includeForgotten: searchOptions.includeForgotten }
-            : {}),
-          ...(searchOptions?.asOf !== undefined
-            ? { asOf: searchOptions.asOf }
-            : {}),
-        }),
+        client.v1.recall.post(
+          {
+            q,
+            limit: searchOptions?.limit ?? 8,
+            ...(searchOptions?.tags !== undefined
+              ? { tags: searchOptions.tags }
+              : {}),
+            ...(searchOptions?.includeHistorical !== undefined
+              ? { includeHistorical: searchOptions.includeHistorical }
+              : {}),
+            ...(searchOptions?.includeForgotten !== undefined
+              ? { includeForgotten: searchOptions.includeForgotten }
+              : {}),
+            ...(searchOptions?.asOf !== undefined
+              ? { asOf: searchOptions.asOf }
+              : {}),
+          },
+          edenOptions(searchOptions),
+        ),
       ),
   };
 }
@@ -1212,10 +1352,10 @@ type EdenResult = Promise<{
 type EdenClient = {
   v1: {
     memories: {
-      get(input?: { query?: Record<string, string> }): EdenResult;
+      get(input?: EdenRequestOptions): EdenResult;
       post(input: CreateMemoryInput): EdenResult;
     } & ((params: { id: string }) => {
-      get(): EdenResult;
+      get(options?: EdenRequestOptions): EdenResult;
       delete(input?: { reason?: string }): EdenResult;
       feedback: {
         post(input: MemoryFeedbackInput): EdenResult;
@@ -1231,19 +1371,22 @@ type EdenClient = {
       post(input: ConversationIngestInput): EdenResult;
     };
     context: {
-      post(input: {
-        q: string;
-        limit?: number;
-        includeProfile?: boolean;
-        includeHistorical?: boolean;
-        asOf?: string;
-      }): EdenResult;
+      post(
+        input: {
+          q: string;
+          limit?: number;
+          includeProfile?: boolean;
+          includeHistorical?: boolean;
+          asOf?: string;
+        },
+        options?: EdenRequestOptions,
+      ): EdenResult;
     };
     profile: {
-      get(): EdenResult;
+      get(options?: EdenRequestOptions): EdenResult;
     };
     account: {
-      get(): EdenResult;
+      get(options?: EdenRequestOptions): EdenResult;
       delete(input: {
         confirmEmail: string;
         confirmTenantId: string;
@@ -1261,20 +1404,20 @@ type EdenClient = {
       });
     };
     readiness: {
-      get(): EdenResult;
+      get(options?: EdenRequestOptions): EdenResult;
     };
     tenant: {
       delete(input: { confirmTenantId: string }): EdenResult;
     };
     oauth: {
       clients: {
-        get(): EdenResult;
+        get(options?: EdenRequestOptions): EdenResult;
         post(input: CreateOAuthClientInput): EdenResult;
       } & ((params: { clientId: string }) => {
         delete(): EdenResult;
       });
       connections: {
-        get(): EdenResult;
+        get(options?: EdenRequestOptions): EdenResult;
       } & ((params: { clientId: string }) => {
         delete(): EdenResult;
       });
@@ -1304,38 +1447,44 @@ type EdenClient = {
       };
     };
     search: {
-      post(input: {
-        q: string;
-        limit?: number;
-        tags?: string[];
-        includeHistorical?: boolean;
-        includeForgotten?: boolean;
-        asOf?: string;
-      }): EdenResult;
+      post(
+        input: {
+          q: string;
+          limit?: number;
+          tags?: string[];
+          includeHistorical?: boolean;
+          includeForgotten?: boolean;
+          asOf?: string;
+        },
+        options?: EdenRequestOptions,
+      ): EdenResult;
     };
     recall: {
-      post(input: {
-        q: string;
-        limit?: number;
-        tags?: string[];
-        includeHistorical?: boolean;
-        includeForgotten?: boolean;
-        asOf?: string;
-      }): EdenResult;
+      post(
+        input: {
+          q: string;
+          limit?: number;
+          tags?: string[];
+          includeHistorical?: boolean;
+          includeForgotten?: boolean;
+          asOf?: string;
+        },
+        options?: EdenRequestOptions,
+      ): EdenResult;
     };
     graph: ((params: { id: string }) => {
       neighbors: {
-        get(): EdenResult;
+        get(options?: EdenRequestOptions): EdenResult;
       };
     }) & {
       stats: {
-        get(): EdenResult;
+        get(options?: EdenRequestOptions): EdenResult;
       };
       relationships: {
-        get(): EdenResult;
+        get(options?: EdenRequestOptions): EdenResult;
       };
       edges: {
-        get(input?: { query?: Record<string, string> }): EdenResult;
+        get(input?: EdenRequestOptions): EdenResult;
         post(input: GraphEdge): EdenResult;
       };
     };

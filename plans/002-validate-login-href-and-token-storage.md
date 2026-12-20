@@ -1,6 +1,6 @@
 # 002 — Validate login href URLs and remove raw bearer tokens from localStorage and Query keys
 
-- **Status**: TODO
+- **Status**: DONE (feat/tanstack-start-ssr-routes)
 - **Commit**: fb0f060
 - **Severity**: HIGH
 - **Category**: Security

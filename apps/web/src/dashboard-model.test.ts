@@ -94,6 +94,21 @@ describe("dashboard model", () => {
     expect(activity.at(-1)?.percent).toBe(33);
   });
 
+  test("skips memories with malformed createdAt instead of throwing", () => {
+    const activity = getRecentActivity(
+      [
+        ...memories,
+        memory({ id: "bad-date", content: "Broken", createdAt: "not-a-date" }),
+        memory({ id: "empty-date", content: "Empty", createdAt: "" }),
+      ],
+      new Date("2026-07-01T12:00:00.000Z"),
+    );
+    expect(activity.map((point) => point.count)).toEqual([0, 0, 0, 0, 0, 3, 1]);
+    expect(() =>
+      getRecentActivity(memories, new Date(Number.NaN)),
+    ).not.toThrow();
+  });
+
   test("summarizes capture cadence for chart sidebars", () => {
     const activity = getRecentActivity(
       memories,

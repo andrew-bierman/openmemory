@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import application from "./index";
 import { jsonResponse } from "./operational-controls";
+import { isWebPageRequest } from "./web-ssr";
 
 export {
   MemoryExtractionWorkflow,
@@ -30,7 +31,9 @@ export default {
         },
       );
     }
-    return applicationPath.test(new URL(request.url).pathname)
+    const { pathname } = new URL(request.url);
+    // HTML page routes go through the application for per-request SSR.
+    return applicationPath.test(pathname) || isWebPageRequest(request, pathname)
       ? application.fetch(request, env, ctx)
       : env.ASSETS.fetch(request);
   },

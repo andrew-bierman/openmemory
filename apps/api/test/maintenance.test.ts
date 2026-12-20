@@ -79,14 +79,26 @@ test("exact open preserves application routes, asset routes and event handlers",
       ).text(),
     ).toBe("application");
   }
+  // HTML page routes go through the application for per-request SSR.
   for (const path of [
     "/",
-    "/assets/app.js",
     "/dashboard",
+    "/brain/mem_1",
     "/login/nested",
     "/health/nested",
     "/v10",
   ])
+    expect(
+      await (
+        await maintenance.fetch(
+          new Request(`https://example.test${path}`),
+          env,
+          context,
+        )
+      ).text(),
+      path,
+    ).toBe("application");
+  for (const path of ["/assets/app.js", "/theme-init.js", "/favicon.svg"])
     expect(
       await (
         await maintenance.fetch(

@@ -124,6 +124,7 @@ import {
 } from "./workspace-access";
 import { handleWorkspaceRequest, isWorkspaceRoute } from "./workspace-routes";
 import { isRecord } from "./utils";
+import { isWebPageRequest, renderWebPage } from "./web-ssr";
 
 export { MemoryGraph };
 
@@ -2106,6 +2107,8 @@ async function handleWorkerFetch(
       response = await handleWorkspaceRequest(requestEnv, request);
     } else if (pathname === "/mcp") {
       response = await mcpHandler(request, requestEnv, ctx);
+    } else if (isWebPageRequest(request, pathname)) {
+      response = await renderWebPage(request, requestEnv);
     } else {
       if (pathname === "/v1/account" || pathname.startsWith("/v1/account/"))
         assertWorkspaceRequestOrigin(requestEnv, request);

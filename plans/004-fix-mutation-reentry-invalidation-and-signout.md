@@ -1,6 +1,6 @@
 # 004 — Fix mutation re-entry guards, cache invalidations, sign-out race, storage guards, and invalid Date crash
 
-- **Status**: TODO
+- **Status**: DONE (feat/tanstack-start-ssr-routes)
 - **Commit**: fb0f060
 - **Severity**: HIGH
 - **Category**: Bugs & correctness

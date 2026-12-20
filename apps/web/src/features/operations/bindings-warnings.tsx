@@ -1,0 +1,77 @@
+import type { ReadinessSnapshot } from "@openmemory/client";
+import {
+  formatBindingLabel,
+  formatWarningLabel,
+  PANEL_SECTION_CLASS,
+  SECTION_LABEL_CLASS,
+  statusDotClass,
+} from "./readiness-format";
+
+export function BindingsSection({
+  configuredBindings,
+  readiness,
+}: Readonly<{
+  configuredBindings: number;
+  readiness: ReadinessSnapshot | null;
+}>) {
+  const bindings = readiness ? Object.entries(readiness.bindings) : [];
+  return (
+    <section className={PANEL_SECTION_CLASS}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className={SECTION_LABEL_CLASS}>Cloudflare bindings</span>
+        <strong className="text-xs font-semibold text-foreground tabular-nums">
+          {configuredBindings} configured
+        </strong>
+      </div>
+      <div className="binding-grid grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+        {bindings.map(([key, configured]) => (
+          <div
+            className="flex min-w-0 items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs font-medium text-foreground"
+            key={key}
+          >
+            <span aria-hidden="true" className={statusDotClass(configured)} />
+            <span className="min-w-0 truncate">{formatBindingLabel(key)}</span>
+          </div>
+        ))}
+        {bindings.length === 0 ? (
+          <p className="text-xs text-muted-foreground">Readiness loading…</p>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+export function WarningsSection({
+  warnings,
+}: Readonly<{ warnings: readonly string[] }>) {
+  return (
+    <section className={PANEL_SECTION_CLASS}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className={SECTION_LABEL_CLASS}>Warnings</span>
+        <strong className="text-xs font-semibold text-foreground tabular-nums">
+          {warnings.length}
+        </strong>
+      </div>
+      {warnings.length === 0 ? (
+        <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-xs">
+          <span aria-hidden="true" className={statusDotClass(true)} />
+          <span className="font-medium text-foreground">
+            No readiness warnings
+          </span>
+        </div>
+      ) : (
+        <ul className="m-0 grid list-none gap-2 p-0">
+          {warnings.map((warning) => (
+            <li
+              className="flex min-w-0 items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+              key={warning}
+            >
+              <span aria-hidden="true" className={statusDotClass(false)} />
+              <span className="break-words">{formatWarningLabel(warning)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}

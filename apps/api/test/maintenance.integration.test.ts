@@ -28,7 +28,7 @@ test("actual workerd maintenance gates assets and API, then serves normal applic
       const response = await normal.fetch(path);
       baseline.set(path, {
         status: response.status,
-        body: await response.text(),
+        body: normalizeBody(await response.text()),
       });
     }
   } finally {
@@ -61,13 +61,19 @@ test("actual workerd maintenance gates assets and API, then serves normal applic
     for (const path of paths) {
       const response = await open.fetch(path);
       expect(response.status, path).toBe(baseline.get(path)?.status);
-      const body = await response.text();
+      const body = normalizeBody(await response.text());
       expect(body, path).toBe(baseline.get(path)?.body);
     }
   } finally {
     await open.stop();
   }
 }, 90_000);
+
+// SSR pages embed per-render match timestamps in TanStack's dehydrated
+// router state (`u:<epoch ms>`); everything else must match byte-for-byte.
+function normalizeBody(body: string) {
+  return body.replace(/\bu:\d{13}\b/g, "u:0");
+}
 
 async function start(config: string, mode?: string) {
   const state = await mkdtemp(`${tmpdir()}/openmemory-maintenance-`);

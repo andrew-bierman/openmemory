@@ -2,44 +2,7 @@ import type { Account } from "@openmemory/client";
 import { Badge, Button } from "@openmemory/ui";
 import { LogIn, LogOut, UserRound } from "lucide-react";
 import { useState } from "react";
-
-export function safeGitHubIssueUrl(
-  url: string | undefined,
-): string | undefined {
-  if (!url) return undefined;
-  try {
-    const parsed = new URL(url);
-    if (
-      parsed.origin === "https://github.com" &&
-      !parsed.username &&
-      !parsed.password &&
-      !parsed.port &&
-      /^\/[a-zA-Z0-9-]+\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*\/issues\/new$/.test(
-        parsed.pathname,
-      )
-    ) {
-      return parsed.href;
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
-export function safeAvatarUrl(
-  url: string | null | undefined,
-): string | undefined {
-  if (!url) return undefined;
-  try {
-    const parsed = new URL(url.trim());
-    if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
-      return parsed.href;
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
+import { buildLoginHref, safeAvatarUrl, safeGitHubIssueUrl } from "./lib/urls";
 
 function getInitials(name?: string, email?: string): string {
   const source = (name || "").trim();
@@ -113,16 +76,7 @@ export function UserAvatar({
   );
 }
 
-export function AccountStatus({
-  account,
-  apiUrl,
-  collapsed = false,
-  loginRedirect,
-  sessionUser,
-  tenantId,
-  usesLocalTenant,
-  onSignOut,
-}: Readonly<{
+type AccountStatusProps = Readonly<{
   account?: Account | null;
   apiUrl: string;
   collapsed?: boolean;
@@ -131,57 +85,81 @@ export function AccountStatus({
   tenantId: string;
   usesLocalTenant: boolean;
   onSignOut: () => Promise<void>;
-}>) {
-  const loginHref = buildLoginHref(apiUrl, loginRedirect);
-  const plan = account?.plan;
-  const upgradeUrl = safeGitHubIssueUrl(account?.limitRequestUrl);
+}>;
+
+export function AccountStatus(props: AccountStatusProps) {
+  return props.collapsed ? (
+    <CollapsedAccountStatus {...props} />
+  ) : (
+    <ExpandedAccountStatus {...props} />
+  );
+}
+
+function getAccountLabels({
+  account,
+  sessionUser,
+  tenantId,
+  usesLocalTenant,
+}: AccountStatusProps) {
   const identityLabel = sessionUser ? sessionUser.email : "Not signed in";
-  const secondaryLabel = sessionUser
-    ? account?.limits
-      ? `${account.usage?.activeMemories ?? 0}/${account.limits.maxMemories} memories`
-      : "Signed in"
-    : usesLocalTenant
-      ? tenantId
-      : "GitHub or email";
-
-  if (collapsed) {
-    return (
-      <div
-        className="flex flex-col items-center gap-1.5 rounded-lg border border-border bg-card p-1.5"
-        title={identityLabel}
-      >
-        <UserAvatar
-          email={sessionUser?.email}
-          image={sessionUser?.image}
-          name={account?.user.name ?? sessionUser?.name}
-          size="sm"
-        />
-        {sessionUser ? (
-          <Button
-            aria-label="Sign out"
-            className="h-7 w-7"
-            onClick={() => void onSignOut()}
-            size="icon"
-            title="Sign out"
-            type="button"
-            variant="ghost"
-          >
-            <LogOut aria-hidden="true" className="h-4 w-4" />
-          </Button>
-        ) : (
-          <a
-            aria-label="Sign in"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-            href={loginHref}
-            title="Sign in"
-          >
-            <LogIn aria-hidden="true" className="h-4 w-4" />
-          </a>
-        )}
-      </div>
-    );
+  if (!sessionUser) {
+    return {
+      identityLabel,
+      secondaryLabel: usesLocalTenant ? tenantId : "GitHub or email",
+    };
   }
+  return {
+    identityLabel,
+    secondaryLabel: account?.limits
+      ? `${account.usage?.activeMemories ?? 0}/${account.limits.maxMemories} memories`
+      : "Signed in",
+  };
+}
 
+function CollapsedAccountStatus(props: AccountStatusProps) {
+  const { account, apiUrl, loginRedirect, onSignOut, sessionUser } = props;
+  const { identityLabel } = getAccountLabels(props);
+  return (
+    <div
+      className="flex flex-col items-center gap-1.5 rounded-lg border border-border bg-card p-1.5"
+      title={identityLabel}
+    >
+      <UserAvatar
+        email={sessionUser?.email}
+        image={sessionUser?.image}
+        name={account?.user.name ?? sessionUser?.name}
+        size="sm"
+      />
+      {sessionUser ? (
+        <Button
+          aria-label="Sign out"
+          className="h-7 w-7"
+          onClick={() => void onSignOut()}
+          size="icon"
+          title="Sign out"
+          type="button"
+          variant="ghost"
+        >
+          <LogOut aria-hidden="true" className="h-4 w-4" />
+        </Button>
+      ) : (
+        <a
+          aria-label="Sign in"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+          href={buildLoginHref(apiUrl, loginRedirect)}
+          title="Sign in"
+        >
+          <LogIn aria-hidden="true" className="h-4 w-4" />
+        </a>
+      )}
+    </div>
+  );
+}
+
+function ExpandedAccountStatus(props: AccountStatusProps) {
+  const { account, sessionUser } = props;
+  const plan = account?.plan;
+  const { identityLabel, secondaryLabel } = getAccountLabels(props);
   return (
     <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-2.5 shadow-xs">
       <div className="account-summary flex min-w-0 items-center gap-2">
@@ -216,8 +194,24 @@ export function AccountStatus({
           </small>
         </span>
       </div>
+      <AccountStatusActions {...props} />
+    </div>
+  );
+}
+
+function AccountStatusActions({
+  account,
+  apiUrl,
+  loginRedirect,
+  onSignOut,
+  sessionUser,
+  usesLocalTenant,
+}: AccountStatusProps) {
+  const upgradeUrl = safeGitHubIssueUrl(account?.limitRequestUrl);
+  if (sessionUser) {
+    return (
       <div className="flex min-w-0 flex-col gap-1.5">
-        {sessionUser && upgradeUrl && plan !== "pro" ? (
+        {upgradeUrl && account?.plan !== "pro" ? (
           <a
             className="truncate text-[11px] font-medium text-muted-foreground underline underline-offset-4 transition-colors hover:text-foreground"
             href={upgradeUrl}
@@ -227,70 +221,32 @@ export function AccountStatus({
             Upgrade on GitHub
           </a>
         ) : null}
-        {sessionUser ? (
-          <Button
-            className="h-7 w-full justify-center text-xs"
-            onClick={() => void onSignOut()}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            <LogOut aria-hidden="true" className="h-3.5 w-3.5" />
-            Sign out
-          </Button>
-        ) : (
-          <a
-            className={
-              usesLocalTenant
-                ? "inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-                : "inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-            }
-            href={loginHref}
-          >
-            <LogIn aria-hidden="true" className="h-3.5 w-3.5" />
-            Sign in
-          </a>
-        )}
+        <Button
+          className="h-7 w-full justify-center text-xs"
+          onClick={() => void onSignOut()}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <LogOut aria-hidden="true" className="h-3.5 w-3.5" />
+          Sign out
+        </Button>
       </div>
+    );
+  }
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <a
+        className={
+          usesLocalTenant
+            ? "inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            : "inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+        }
+        href={buildLoginHref(apiUrl, loginRedirect)}
+      >
+        <LogIn aria-hidden="true" className="h-3.5 w-3.5" />
+        Sign in
+      </a>
     </div>
   );
-}
-
-export function buildLoginHref(apiUrl: string, redirectPath?: string) {
-  const trimmed = cleanBaseUrl(apiUrl.trim());
-  const currentOrigin =
-    typeof window !== "undefined" ? cleanBaseUrl(window.location.origin) : "";
-
-  let base = "/login";
-  if (trimmed) {
-    try {
-      const parsed = new URL(trimmed);
-      const isHttp =
-        parsed.protocol === "http:" || parsed.protocol === "https:";
-      if (isHttp && !parsed.username && !parsed.password) {
-        const normalized = `${parsed.origin}${cleanBaseUrl(parsed.pathname)}`;
-        base =
-          currentOrigin && normalized === currentOrigin
-            ? "/login"
-            : `${normalized}/login`;
-      }
-    } catch {
-      base = "/login";
-    }
-  }
-
-  if (
-    !redirectPath ||
-    !redirectPath.startsWith("/") ||
-    /^\/[\\/]/.test(redirectPath) ||
-    /[\r\n\t]/.test(redirectPath) ||
-    redirectPath === "/"
-  ) {
-    return base;
-  }
-  return `${base}?redirect=${encodeURIComponent(redirectPath)}`;
-}
-
-export function cleanBaseUrl(apiUrl: string) {
-  return apiUrl.replace(/\/+$/, "");
 }

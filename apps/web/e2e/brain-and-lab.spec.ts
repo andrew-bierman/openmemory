@@ -46,8 +46,8 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
 
   // 2. Open Memory Lab and test preset switching + persistence across reload.
   const nav = page.getByRole("navigation", { name: "Main navigation" });
-  await nav.getByRole("button", { name: "Memory Lab", exact: true }).click();
-  await expect(page).toHaveURL(/view=lab/);
+  await nav.getByRole("link", { name: "Memory Lab", exact: true }).click();
+  await expect(page).toHaveURL(/\/lab$/);
   await expect(
     page.locator("main").getByRole("heading", { name: "Memory Lab" }),
   ).toBeVisible();
@@ -62,12 +62,14 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
 
   // Switch to Deep Research & Multi-Hop.
   await page.getByRole("button", { name: /Deep Research & Multi-Hop/ }).click();
+  await expect(page).toHaveURL(/\/lab\/research$/);
   await expect(hopSlider).toHaveValue("3");
   await expect(limitSlider).toHaveValue("18");
   await expect(repulsionSlider).toHaveValue("210");
 
   // Switch to Coding & Decisions.
   await page.getByRole("button", { name: /Coding & Decisions/ }).click();
+  await expect(page).toHaveURL(/\/lab\/coding$/);
   await expect(hopSlider).toHaveValue("1");
   await expect(limitSlider).toHaveValue("10");
   await expect(repulsionSlider).toHaveValue("180");
@@ -84,8 +86,8 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
   await expect(page.locator("#labDefaultRenderer")).toHaveValue("2d");
 
   // 3. Knowledge Map: 2D Canvas -> Brain Region coloring -> Time-Travel Scrubber -> 3D Brain toggle.
-  await nav.getByRole("button", { name: "Brain", exact: true }).click();
-  await expect(page).toHaveURL(/view=graph/);
+  await nav.getByRole("link", { name: "Brain", exact: true }).click();
+  await expect(page).toHaveURL(/\/brain(?:\?|$)/);
   await expect(page.locator(".force-graph-frame canvas")).toHaveCount(1);
   await expect(page.locator(".graph-node-card")).toHaveCount(4);
 

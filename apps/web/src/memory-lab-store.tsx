@@ -3,7 +3,6 @@ import {
   getMemoryLabPreset,
   importMemoryLabConfigJson,
   MEMORY_LAB_PRESET_LIST,
-  MEMORY_LAB_PRESETS,
   MEMORY_LAB_STORAGE_KEY,
   type MemoryLabConfig,
   type NamedMemoryLabPresetId,
@@ -11,82 +10,115 @@ import {
 } from "@openmemory/core";
 import { Select } from "@openmemory/ui";
 import { SlidersHorizontal } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
+import { subscribeToStoredKey, writeStoredString } from "./lib/stored-value";
+import { isMemoryLabPresetId } from "./lib/memory-lab-preset";
+import { safeStringStorage } from "./lib/storage";
 
-export function useMemoryLabConfig() {
-  const [config, setConfig] = useState<MemoryLabConfig>(
-    DEFAULT_MEMORY_LAB_CONFIG,
+type MemoryLabStore = {
+  config: MemoryLabConfig;
+  hasLoaded: boolean;
+  importJson: (rawJson: string) => MemoryLabConfig;
+  resetConfig: () => void;
+  selectPreset: (presetId: NamedMemoryLabPresetId) => void;
+  updateConfig: (
+    updater: (previous: MemoryLabConfig) => MemoryLabConfig,
+  ) => void;
+};
+
+let cachedRaw: string | null | undefined;
+let cachedConfig: MemoryLabConfig = DEFAULT_MEMORY_LAB_CONFIG;
+
+function readStoredConfig(): MemoryLabConfig {
+  const raw = safeStringStorage.getItem(MEMORY_LAB_STORAGE_KEY);
+  if (raw === cachedRaw) {
+    return cachedConfig;
+  }
+  cachedRaw = raw;
+  try {
+    cachedConfig = raw
+      ? parseMemoryLabConfig(JSON.parse(raw))
+      : DEFAULT_MEMORY_LAB_CONFIG;
+  } catch {
+    cachedConfig = DEFAULT_MEMORY_LAB_CONFIG;
+  }
+  return cachedConfig;
+}
+
+function writeStoredConfig(config: MemoryLabConfig) {
+  writeStoredString(MEMORY_LAB_STORAGE_KEY, JSON.stringify(config));
+}
+
+const subscribeToConfig = (onChange: () => void) =>
+  subscribeToStoredKey(MEMORY_LAB_STORAGE_KEY, onChange);
+const getServerConfig = () => null;
+
+const MemoryLabContext = createContext<MemoryLabStore | null>(null);
+
+/** One Memory Lab config shared by the header preset pill and `/lab`. */
+export function MemoryLabProvider({
+  children,
+}: Readonly<{ children: ReactNode }>) {
+  const snapshot = useSyncExternalStore(
+    subscribeToConfig,
+    readStoredConfig,
+    getServerConfig,
   );
-  const [hasLoaded, setHasLoaded] = useState(false);
-
-  useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(MEMORY_LAB_STORAGE_KEY);
-      if (stored) {
-        const parsed = parseMemoryLabConfig(JSON.parse(stored));
-        setConfig(parsed);
-      }
-    } catch {
-      setConfig(DEFAULT_MEMORY_LAB_CONFIG);
-    } finally {
-      setHasLoaded(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!hasLoaded) {
-      return;
-    }
-
-    try {
-      window.localStorage.setItem(
-        MEMORY_LAB_STORAGE_KEY,
-        JSON.stringify(config),
-      );
-    } catch {
-      // Ignore storage quota / private mode failures.
-    }
-  }, [config, hasLoaded]);
-
   const selectPreset = useCallback((presetId: NamedMemoryLabPresetId) => {
-    setConfig(getMemoryLabPreset(presetId));
+    writeStoredConfig(getMemoryLabPreset(presetId));
   }, []);
-
   const updateConfig = useCallback(
     (updater: (previous: MemoryLabConfig) => MemoryLabConfig) => {
-      setConfig((previous) => {
-        try {
-          const next = updater(previous);
-          return parseMemoryLabConfig({
-            ...next,
-            preset: "custom",
-          });
-        } catch {
-          return previous;
-        }
-      });
+      try {
+        const next = updater(readStoredConfig());
+        writeStoredConfig(parseMemoryLabConfig({ ...next, preset: "custom" }));
+      } catch {
+        // Keep the previous config when the update does not validate.
+      }
     },
     [],
   );
-
   const resetConfig = useCallback(() => {
-    setConfig(getMemoryLabPreset("balanced"));
+    writeStoredConfig(getMemoryLabPreset("balanced"));
   }, []);
-
   const importJson = useCallback((rawJson: string) => {
     const parsed = importMemoryLabConfigJson(rawJson);
-    setConfig(parsed);
+    writeStoredConfig(parsed);
     return parsed;
   }, []);
+  const value = useMemo(
+    () => ({
+      config: snapshot ?? DEFAULT_MEMORY_LAB_CONFIG,
+      hasLoaded: snapshot !== null,
+      importJson,
+      resetConfig,
+      selectPreset,
+      updateConfig,
+    }),
+    [importJson, resetConfig, selectPreset, snapshot, updateConfig],
+  );
+  return (
+    <MemoryLabContext.Provider value={value}>
+      {children}
+    </MemoryLabContext.Provider>
+  );
+}
 
-  return {
-    config,
-    hasLoaded,
-    importJson,
-    resetConfig,
-    selectPreset,
-    updateConfig,
-  };
+export function useMemoryLabConfig(): MemoryLabStore {
+  const store = useContext(MemoryLabContext);
+  if (!store) {
+    throw new Error(
+      "useMemoryLabConfig must be used inside MemoryLabProvider.",
+    );
+  }
+  return store;
 }
 
 export function MemoryPresetPill({
@@ -108,8 +140,8 @@ export function MemoryPresetPill({
         className="h-8 w-auto min-w-[112px] max-w-[148px] border-border bg-background px-2.5 text-xs font-medium text-foreground"
         onChange={(event) => {
           const value = event.target.value;
-          if (value in MEMORY_LAB_PRESETS) {
-            onSelectPreset(value as NamedMemoryLabPresetId);
+          if (isMemoryLabPresetId(value)) {
+            onSelectPreset(value);
           }
         }}
         value={config.preset}

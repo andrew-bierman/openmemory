@@ -1,6 +1,7 @@
 import { TooltipProvider } from "@openmemory/ui";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
-  createRootRoute,
+  createRootRouteWithContext,
   HeadContent,
   Outlet,
   Scripts,
@@ -8,10 +9,10 @@ import {
 import type { ReactNode } from "react";
 import { Toaster } from "sonner";
 import { useThemeSync } from "../lib/theme";
-import { QueryProvider } from "../query-provider";
+import type { RouterContext } from "../router";
 import "../styles/app.css";
 
-export const Route = createRootRoute({
+export const Route = createRootRouteWithContext<RouterContext>()({
   head: () => ({
     links: [
       { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
@@ -36,6 +37,7 @@ function RootComponent() {
 
 function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
   const resolvedTheme = useThemeSync();
+  const { queryClient } = Route.useRouteContext();
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
@@ -45,7 +47,9 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
       </head>
       <body>
         <TooltipProvider delayDuration={200}>
-          <QueryProvider>{children}</QueryProvider>
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
         </TooltipProvider>
         <Toaster
           closeButton
