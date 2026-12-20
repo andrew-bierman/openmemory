@@ -465,6 +465,7 @@ export function getSessionToken(headers: Headers) {
     return undefined;
   }
 
+  let fallbackToken: string | undefined;
   for (const part of cookie.split(";")) {
     const [rawName, ...rawValue] = part.trim().split("=");
     if (
@@ -473,14 +474,19 @@ export function getSessionToken(headers: Headers) {
     ) {
       try {
         const value = decodeURIComponent(rawValue.join("="));
-        return value.split(".")[0];
+        const token = value.split(".")[0];
+        if (!token) continue;
+        if (rawName === "__Secure-better-auth.session_token") {
+          return token;
+        }
+        fallbackToken ??= token;
       } catch {
-        return undefined;
+        continue;
       }
     }
   }
 
-  return undefined;
+  return fallbackToken;
 }
 
 function toTime(value: Date | number | string) {

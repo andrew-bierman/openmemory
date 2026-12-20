@@ -419,18 +419,19 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .onTransform(async ({ headers, request }) => {
     const requestEnv = getRequestEnv(request);
     const pathname = new URL(request.url).pathname;
-    if (!pathname.startsWith("/v1/")) return;
+    const normalizedPath = pathname.replace(/\/+$/, "") || "/";
+    if (!normalizedPath.startsWith("/v1/")) return;
     if (
-      pathname === "/v1/account" ||
-      pathname.startsWith("/v1/account/") ||
-      pathname.startsWith("/v1/oauth/")
+      normalizedPath === "/v1/account" ||
+      normalizedPath.startsWith("/v1/account/") ||
+      normalizedPath.startsWith("/v1/oauth/")
     ) {
       const session = await resolveOpenMemorySession(requestEnv, request);
       if (!session) {
         throw new AuthGateError(401, { error: "unauthorized" as const });
       }
       if (
-        pathname.startsWith("/v1/oauth/") &&
+        normalizedPath.startsWith("/v1/oauth/") &&
         request.method !== "GET" &&
         request.method !== "HEAD"
       ) {
@@ -438,7 +439,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           assertWorkspaceRequestOrigin(requestEnv, request);
         } catch (error) {
           if (
-            pathname === "/v1/oauth/clients" &&
+            normalizedPath === "/v1/oauth/clients" &&
             error instanceof WorkspaceAccessError &&
             error.error === "json_required"
           ) {
@@ -476,10 +477,14 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     }
     if (
       sessionTenant &&
-      ((pathname === "/v1/tenant" && request.method === "DELETE") ||
-        (pathname === "/v1/imports" && request.method === "POST"))
+      request.method !== "GET" &&
+      request.method !== "HEAD"
     ) {
-      assertWorkspaceRequestOrigin(requestEnv, request);
+      assertWorkspaceRequestOrigin(requestEnv, request, {
+        requireJson:
+          normalizedPath !== "/v1/exports" &&
+          normalizedPath !== "/v1/index/repair",
+      });
     }
     await enforceTenantRateLimit(requestEnv, request, graph, plan, limits);
   })

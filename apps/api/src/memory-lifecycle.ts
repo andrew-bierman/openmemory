@@ -101,12 +101,28 @@ export async function createAndIndexMemory(options: {
       ? await options.graph.linkRelatedMemories(memory.id, generation)
       : [];
 
-  await enqueueMemoryExtraction(options.env, {
-    memoryId: memory.id,
-    generation,
-    reason: "create",
-    tenantId: options.tenantId,
-  });
+  try {
+    await enqueueMemoryExtraction(options.env, {
+      memoryId: memory.id,
+      generation,
+      reason: "create",
+      tenantId: options.tenantId,
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message === "ingestion_cancelled_by_purge"
+    ) {
+      throw error;
+    }
+    console.error(
+      JSON.stringify({
+        event: "openmemory.memory_extraction_enqueue_error",
+        memoryId: memory.id,
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
 
   return { memory, edges, generation };
 }
