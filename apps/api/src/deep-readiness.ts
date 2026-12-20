@@ -1,4 +1,4 @@
-import { and, count, eq, inArray } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { workspace } from "./db/schema";
@@ -69,7 +69,12 @@ async function checkAuthDatabase(
       return { authDb: true, authSchema: false };
     }
     // Selecting the column fails when the plan migration has not been applied.
-    await orm.select({ plan: workspace.plan }).from(workspace).limit(1);
+    // It must be table-qualified: SQLite reads an unknown double-quoted
+    // identifier as a string literal, which would make the probe always pass.
+    await orm
+      .select({ plan: sql`${workspace}.${sql.identifier("plan")}` })
+      .from(workspace)
+      .limit(1);
     return { authDb: true, authSchema: true };
   } catch {
     return { authDb: true, authSchema: false };
