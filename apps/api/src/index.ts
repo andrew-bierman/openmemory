@@ -85,6 +85,14 @@ import {
 } from "./operational-controls";
 import { parsePaginationParam } from "./pagination";
 import {
+  createPluginForTenant,
+  invalidatePluginCache,
+  listPluginsForTenant,
+  stripPluginEnrichment,
+  testPluginForTenant,
+  updatePluginForTenant,
+} from "./plugins";
+import {
   assertAsyncIngestionAllowed,
   assertDreamAiAllowed,
   assertMemoryContentLength,
@@ -346,6 +354,51 @@ const dreamApplyBody = t.Object({
   proposalIds: t.Optional(
     t.Array(t.String({ minLength: 1, maxLength: 200 }), { maxItems: 50 }),
   ),
+});
+
+const pluginHookSchema = t.Union([
+  t.Literal("on_remember"),
+  t.Literal("on_recall"),
+  t.Literal("on_dream"),
+]);
+
+const pluginRuntimeSchema = t.Union([
+  t.Literal("webhook"),
+  t.Literal("dynamic_worker"),
+]);
+
+const pluginCreateBody = t.Object({
+  name: t.String({ minLength: 1, maxLength: 80 }),
+  description: t.Optional(t.String({ maxLength: 500 })),
+  runtime: pluginRuntimeSchema,
+  endpointUrl: t.Optional(t.String({ minLength: 1, maxLength: 2_048 })),
+  workerScript: t.Optional(t.String({ minLength: 1, maxLength: 40 })),
+  hooks: t.Array(pluginHookSchema, { minItems: 1, maxItems: 3 }),
+  enabled: t.Optional(t.Boolean()),
+  timeoutMs: t.Optional(t.Number({ minimum: 100, maximum: 3_000 })),
+  signingSecret: t.Optional(t.String({ minLength: 32, maxLength: 256 })),
+});
+
+const pluginUpdateBody = t.Object({
+  name: t.Optional(t.String({ minLength: 1, maxLength: 80 })),
+  description: t.Optional(t.Union([t.String({ maxLength: 500 }), t.Null()])),
+  runtime: t.Optional(pluginRuntimeSchema),
+  endpointUrl: t.Optional(
+    t.Union([t.String({ minLength: 1, maxLength: 2_048 }), t.Null()]),
+  ),
+  workerScript: t.Optional(
+    t.Union([t.String({ minLength: 1, maxLength: 40 }), t.Null()]),
+  ),
+  hooks: t.Optional(t.Array(pluginHookSchema, { minItems: 1, maxItems: 3 })),
+  enabled: t.Optional(t.Boolean()),
+  timeoutMs: t.Optional(t.Number({ minimum: 100, maximum: 3_000 })),
+  signingSecret: t.Optional(t.String({ minLength: 32, maxLength: 256 })),
+  rotateSigningSecret: t.Optional(t.Boolean()),
+});
+
+const pluginTestBody = t.Object({
+  hook: t.Optional(pluginHookSchema),
+  sample: t.Optional(t.Record(t.String(), t.Unknown())),
 });
 
 async function withTenant(
@@ -706,6 +759,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
+      // on_remember plugins run inside createAndIndexMemory and fail open.
       const { memory } = await createAndIndexMemory({
         env: requestEnv,
         tenantId,
@@ -1077,7 +1131,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const parsed = UpdateMemorySchema.parse(
-        enrichMemoryInput({ metadata: {}, ...body }),
+        enrichMemoryInput(stripPluginEnrichment({ metadata: {}, ...body })),
       );
       assertMemoryContentLength(plan, limits, parsed.content);
 
@@ -1198,12 +1252,16 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       });
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
+      // on_recall plugins run inside searchMemories and fail open.
       return searchMemories(
         requestEnv,
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         parsedSearch,
-        { allowAiRerank: limits.allowAiRerank },
+        {
+          allowAiRerank: limits.allowAiRerank,
+          maxPlugins: limits.maxPlugins,
+        },
       );
     },
     { body: searchBody },
@@ -1227,12 +1285,16 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       });
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
+      // on_recall plugins run inside searchMemories and fail open.
       return searchMemories(
         requestEnv,
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         parsedSearch,
-        { allowAiRerank: limits.allowAiRerank },
+        {
+          allowAiRerank: limits.allowAiRerank,
+          maxPlugins: limits.maxPlugins,
+        },
       );
     },
     { body: searchBody },
@@ -1257,7 +1319,10 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         parsedContext,
-        { allowAiRerank: limits.allowAiRerank },
+        {
+          allowAiRerank: limits.allowAiRerank,
+          maxPlugins: limits.maxPlugins,
+        },
       );
     },
     { body: contextBody },
@@ -1873,6 +1938,120 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
 
       return reverted;
     },
+  )
+  .get("/v1/plugins", async ({ headers, request, requestEnv, status }) => {
+    const { tenant, graph, plan, limits } = await withTenant(
+      requestEnv,
+      request,
+      headers,
+    );
+    if (!graph) {
+      return status(errorStatus(tenantError(tenant)), tenant);
+    }
+
+    return listPluginsForTenant({
+      env: requestEnv,
+      graph,
+      plan,
+      limits,
+      tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+    });
+  })
+  .post(
+    "/v1/plugins",
+    async ({ body, headers, request, requestEnv, status }) => {
+      const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
+        request,
+        headers,
+      );
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const result = await createPluginForTenant(
+        {
+          env: requestEnv,
+          graph,
+          plan,
+          limits,
+          tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        },
+        body,
+      );
+      return status(result.status, result.body);
+    },
+    { body: pluginCreateBody },
+  )
+  .patch(
+    "/v1/plugins/:pluginId",
+    async ({ body, headers, params, request, requestEnv, status }) => {
+      const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
+        request,
+        headers,
+      );
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const result = await updatePluginForTenant(
+        {
+          env: requestEnv,
+          graph,
+          plan,
+          limits,
+          tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        },
+        params.pluginId,
+        body,
+      );
+      return status(result.status, result.body);
+    },
+    { body: pluginUpdateBody },
+  )
+  .delete(
+    "/v1/plugins/:pluginId",
+    async ({ headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const deleted = await graph.deletePlugin(params.pluginId);
+      invalidatePluginCache("tenantId" in tenant ? tenant.tenantId : "");
+      if (!deleted) {
+        return status(404, { error: "not_found" as const });
+      }
+      return { deleted: true as const, id: params.pluginId };
+    },
+  )
+  .post(
+    "/v1/plugins/:pluginId/test",
+    async ({ body, headers, params, request, requestEnv, status }) => {
+      const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
+        request,
+        headers,
+      );
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const result = await testPluginForTenant(
+        {
+          env: requestEnv,
+          graph,
+          plan,
+          limits,
+          tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        },
+        params.pluginId,
+        body,
+      );
+      return status(result.status, result.body);
+    },
+    { body: t.Optional(pluginTestBody) },
   );
 
 export type App = typeof app;

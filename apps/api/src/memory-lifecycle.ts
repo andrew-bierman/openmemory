@@ -15,6 +15,12 @@ import {
   throwWriteQuotaFailure,
 } from "./plans";
 import {
+  applyPluginLinks,
+  type RememberInput,
+  runRememberPlugins,
+  stripPluginEnrichment,
+} from "./plugins";
+import {
   autoLinkSemanticNeighbors,
   deleteTenantVectors,
   indexMemory,
@@ -31,7 +37,10 @@ export type CreateMemoryLifecycleGraph = Pick<MemoryGraph, "createMemory"> &
       | "getIngestionGeneration"
       | "getMemory"
       | "getNeighbors"
+      | "getUsageSnapshot"
       | "linkRelatedMemories"
+      | "listActivePluginsForHook"
+      | "recordPluginOutcome"
     >
   >;
 
@@ -45,9 +54,35 @@ export async function createAndIndexMemory(options: {
   input: Record<string, unknown> & { content: string };
   plan: OpenMemoryPlan;
   limits: PlanLimits;
+  /** Test seam for `on_remember` webhook plugins. */
+  pluginFetch?: typeof fetch;
 }) {
-  const parsed = CreateMemorySchema.parse(enrichMemoryInput(options.input));
+  // Only validated plugin output may populate `metadata.pluginEnrichment`.
+  // CreateMemorySchema validates the caller fields just below.
+  const input = stripPluginEnrichment(options.input) as RememberInput;
+  let parsed = CreateMemorySchema.parse(enrichMemoryInput(input));
   assertMemoryContentLength(options.plan, options.limits, parsed.content);
+
+  // on_remember plugins run after the cheap content-length check and a quota
+  // pre-check, so rejected writes never reach third parties. They fail open:
+  // plugin output that would not validate is dropped, never the write.
+  const enriched = await runRememberPlugins({
+    env: options.env,
+    graph: options.graph,
+    input,
+    fetchImpl: options.pluginFetch,
+    scope: {
+      tenantId: options.tenantId,
+      maxPlugins: options.limits.maxPlugins,
+    },
+    beforeInvoke: () => precheckWriteQuota(options),
+  });
+  if (enriched.results.length > 0) {
+    const withPlugins = CreateMemorySchema.safeParse(
+      enrichMemoryInput(enriched.input),
+    );
+    if (withPlugins.success) parsed = withPlugins.data;
+  }
 
   const hasGeneration =
     typeof options.graph.getIngestionGeneration === "function";
@@ -117,6 +152,7 @@ export async function createAndIndexMemory(options: {
         )
       : [];
   const edges = [...relatedEdges, ...autoLinkedEdges];
+  await applyPluginLinks(options.graph, memory.id, enriched.links);
 
   try {
     await enqueueMemoryExtraction(options.env, {
@@ -142,6 +178,35 @@ export async function createAndIndexMemory(options: {
   }
 
   return { memory, edges, generation };
+}
+
+/** Read-only quota check used before invoking third-party plugins. */
+async function precheckWriteQuota(options: {
+  graph: CreateMemoryLifecycleGraph;
+  plan: OpenMemoryPlan;
+  limits: PlanLimits;
+}) {
+  if (typeof options.graph.getUsageSnapshot !== "function") return;
+  const usage = await options.graph.getUsageSnapshot();
+  const check = {
+    activeMemories: usage.activeMemories,
+    maxMemories: options.limits.maxMemories,
+    dailyWrites: usage.dailyWrites,
+    dailyWriteLimit: options.limits.dailyWrites,
+    resetsAt: usage.resetsAt,
+  };
+  if (usage.activeMemories + 1 > options.limits.maxMemories) {
+    throwWriteQuotaFailure(options.plan, {
+      ...check,
+      reason: "memory_limit_exceeded",
+    });
+  }
+  if (usage.dailyWrites + 1 > options.limits.dailyWrites) {
+    throwWriteQuotaFailure(options.plan, {
+      ...check,
+      reason: "daily_write_limit_exceeded",
+    });
+  }
 }
 
 export async function forgetAndDeindexMemory(options: {
