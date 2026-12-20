@@ -15,7 +15,7 @@
 
 ### Personal Memory Graph & Recall
 - `POST /v1/memories`
-- `GET /v1/memories`
+- `GET /v1/memories` (cursor pagination, search, filters and sort; see [Listing memories](#listing-memories))
 - `GET /v1/memories/:id`
 - `PATCH /v1/memories/:id`
 - `DELETE /v1/memories/:id`
@@ -33,13 +33,83 @@
 ### Graph, Export, Import, & Maintenance
 - `GET /v1/graph/stats`
 - `GET /v1/graph/relationships`
-- `GET /v1/graph/:id/neighbors`
+- `GET /v1/graph/edges` (cursor pagination; see [Listing graph edges](#listing-graph-edges))
+- `GET /v1/graph/:id/neighbors` (`limit` default 100, max 500; `x-openmemory-truncated` header)
 - `POST /v1/graph/edges`
 - `POST /v1/exports`
 - `POST /v1/imports/preview` (`mode: "replace" | "merge"`, optional `conflictPolicy: "skip" | "overwrite" | "semantic_merge"`)
 - `POST /v1/imports` (`mode: "replace" | "merge"`, optional `conflictPolicy: "skip" | "overwrite" | "semantic_merge"`)
 - `POST /v1/index/repair`
 - `DELETE /v1/tenant` (takes an automatic safety snapshot first; see below)
+
+### Listing memories
+
+`GET /v1/memories` returns one page of memories using keyset pagination. It
+never uses `OFFSET`, so page 500 costs the same as page 1, and memories written
+while you page do not shift or repeat later pages.
+
+| Param | Values | Default |
+| --- | --- | --- |
+| `cursor` | `nextCursor` from the previous page | first page |
+| `limit` | 1–200; larger values are clamped to 200 | 50 |
+| `q` | Case-insensitive substring of content, tags or `metadata.title` (max 500 chars). `%`, `_` and `\` match literally. | none |
+| `type` | `fact`, `preference`, `decision`, `episode`, `insight`, `profile`, `procedure` (or `all`) | all types |
+| `status` | `active`, `superseded`, `archived`, `forgotten`, `historical` (everything except forgotten), `all` | `active` |
+| `sort` | `updated`, `created`, `signals` (tag count + entity count), `type` | `updated` |
+| `order` | `asc`, `desc` | `desc` |
+| `tag` | Exact tag | none |
+| `format` | `page` forces the page shape with no other params | none |
+
+Response:
+
+```json
+{ "items": [Memory], "nextCursor": "eyJ2Ijox….1k3x9a", "totalEstimate": 1342 }
+```
+
+- `nextCursor` is `null` on the last page. Pass it back unchanged with the
+  same filters; `limit` may change between pages.
+- `totalEstimate` counts every memory matching the filters. It is returned on
+  the first page only (no `cursor`).
+- Rows are ordered by `(sortKey, id)`, so ties are stable.
+- Cursors are opaque and bound to the tenant (a sandbox counts as its own
+  tenant), the filters and the sort. An edited, foreign or mismatched cursor
+  returns `400 { "error": "invalid_cursor" }`; start again from the first
+  page. Invalid params return `400 { "error": "invalid_memory_query" }`.
+  `offset` cannot be combined with the page shape.
+- `q` uses a trigram FTS5 index in the Durable Object for queries of three or
+  more characters. Shorter queries, and `status=forgotten`/`all` (forgotten
+  memories are not indexed), use an escaped `LIKE` scan with the same
+  matching rules.
+- `x-openmemory-sandbox` is honored like on every other memory route.
+
+**Backward compatibility.** A request that sends none of `cursor`, `q`,
+`type`, `status`, `sort`, `order`, `tag` or `format=page` gets the legacy
+response: a bare `Memory[]` ordered by `created_at desc`, with `limit`
+(default 200, max 1000), `offset`, `includeHistorical` and the
+`x-total-count`/`x-has-more` headers. In page mode,
+`includeHistorical=true` changes the default `status` to `historical`.
+
+### Listing graph edges
+
+`GET /v1/graph/edges?format=page` (or any request with `cursor`) returns
+`{ items, nextCursor, totalEstimate? }`. Edges are ordered by their key
+`(sourceId, relationship, targetId)`, which never changes, so weight updates
+during iteration cannot skip or repeat an edge. `limit` defaults to 1000 and is
+clamped to 5000; `includeHistorical=true` includes edges between historical
+memories. Cursor rules match the memory listing. Without `format=page` or
+`cursor`, the legacy bare array ordered by weight with `offset` paging is
+returned.
+
+### Remaining hard caps
+
+These caps are deliberate and reported, not silent:
+
+| Endpoint | Cap | How it is reported |
+| --- | --- | --- |
+| `GET /v1/memories` (page mode) | 200 per page | `nextCursor` continues |
+| `GET /v1/graph/edges` (page mode) | 5000 per page | `nextCursor` continues |
+| `GET /v1/graph/:id/neighbors` | `limit` default 100, max 500 | `x-openmemory-truncated: true` header; `format=page` returns `{ items, truncated }` |
+| `POST /v1/exports` / imports | 10,000 memories, 50,000 edges per payload | `422` validation error |
 
 ### Snapshots & Sandboxes
 Full details: [snapshots and sandboxes](snapshots-and-sandboxes.md).
