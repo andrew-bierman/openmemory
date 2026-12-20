@@ -1140,6 +1140,12 @@ test("worker API supports memory lifecycle, profile context, MCP, and dashboard"
     }),
   );
   expect(JSON.stringify(mcpRecall.result)).toContain("OpenMemory UI");
+  const rememberedId = JSON.stringify(mcpRemember.result).match(
+    /Stored (mem_[\w-]+)/,
+  )?.[1];
+  expect(rememberedId).toBeTruthy();
+  // Recall shows ids so MCP clients can forget what they just recalled.
+  expect(JSON.stringify(mcpRecall.result)).toContain(`[${rememberedId}]`);
 
   const dashboard = await worker.fetch("/");
   expect(dashboard.status).toBe(200);
