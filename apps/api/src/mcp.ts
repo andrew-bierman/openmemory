@@ -278,7 +278,7 @@ async function handleMcpRequest(
 
   server.tool(
     "recall",
-    "Recall memories and assembled profile context.",
+    "Recall memories and assembled profile context. Each recalled memory shows its id in brackets, for use with forget.",
     {
       query: z.string().min(1),
       limit: z.number().int().min(1).max(30).optional(),
@@ -317,7 +317,7 @@ async function handleMcpRequest(
 
   server.tool(
     "forget",
-    "Soft-forget a memory by ID.",
+    "Soft-forget a memory by ID (the bracketed id shown by recall, or returned by remember).",
     {
       id: z.string().min(1),
       reason: z.string().optional(),

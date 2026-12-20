@@ -518,6 +518,7 @@ function Home() {
   const selectView = useCallback(
     (nextView: View) => {
       void navigate({
+        resetScroll: false,
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -531,6 +532,7 @@ function Home() {
   const selectMemory = useCallback(
     (nextMemoryId: string | null) => {
       void navigate({
+        resetScroll: false,
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -545,6 +547,7 @@ function Home() {
     (nextSearch: string) => {
       void navigate({
         replace: true,
+        resetScroll: false,
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -560,6 +563,7 @@ function Home() {
     (nextType: string) => {
       void navigate({
         replace: true,
+        resetScroll: false,
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -578,6 +582,7 @@ function Home() {
 
       void navigate({
         replace: true,
+        resetScroll: false,
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -593,6 +598,7 @@ function Home() {
     (nextSearch: string) => {
       void navigate({
         replace: true,
+        resetScroll: false,
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -607,6 +613,7 @@ function Home() {
     (nextType: string) => {
       void navigate({
         replace: true,
+        resetScroll: false,
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -621,6 +628,7 @@ function Home() {
     (nextRelationship: string) => {
       void navigate({
         replace: true,
+        resetScroll: false,
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -636,6 +644,7 @@ function Home() {
     (nextQuery: string) => {
       const trimmedQuery = nextQuery.trim();
       void navigate({
+        resetScroll: false,
         to: "/",
         search: (previous) => ({
           ...previous,
