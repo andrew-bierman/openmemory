@@ -59,26 +59,25 @@ test("hosted UI shell, navigation, security headers, /login, and /consent load c
       ),
   ).toBe(true);
 
+  // Signed-out `/` is the landing page (the dashboard needs a session).
+  await expect(page.getByTestId("landing-page")).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "OpenMemory", exact: true }),
+    page.getByRole("heading", { level: 1, name: /One memory for every/ }),
   ).toBeVisible();
-  await expect(page.getByTestId("active-view-title")).toHaveText("Memories");
 
-  const nav = page.getByRole("navigation", { name: "Main navigation" });
-  for (const label of [
-    "Ingest",
-    "Brain",
-    "Operations",
-    "Settings",
-    "MCP Setup",
-  ]) {
-    await nav.getByRole("button", { name: new RegExp(label, "i") }).click();
-  }
-  await expect(page).toHaveURL(/view=mcp/);
+  // Workspace routes still server-render for signed-out visitors; MCP setup
+  // must show the endpoint and its OAuth discovery URL.
+  const connectResponse = await page.goto("/connect", {
+    waitUntil: "networkidle",
+  });
+  expect(connectResponse!.status()).toBe(200);
+  await expect(page.getByTestId("active-view-title")).toHaveText("MCP Setup");
   await expect(page.locator("body")).toContainText("/mcp");
   await expect(page.locator("body")).toContainText(
     "oauth-protected-resource/mcp",
   );
+  await page.getByRole("link", { name: "Cursor", exact: true }).click();
+  await expect(page).toHaveURL(/\/connect\/cursor$/);
 
   const capResponse = await page.request.get("/api/auth/capabilities");
   expect(capResponse.status()).toBe(200);
