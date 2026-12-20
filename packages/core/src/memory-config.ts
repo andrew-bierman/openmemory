@@ -1,0 +1,406 @@
+import * as z from "zod/v3";
+
+export const MEMORY_LAB_STORAGE_KEY = "openmemory:memoryLabConfig";
+
+export const MemoryLabPresetIdSchema = z.enum([
+  "balanced",
+  "coding",
+  "research",
+  "minimal",
+  "custom",
+]);
+export type MemoryLabPresetId = z.infer<typeof MemoryLabPresetIdSchema>;
+export type NamedMemoryLabPresetId = Exclude<MemoryLabPresetId, "custom">;
+
+export const CapturableMemoryTypeSchema = z.enum([
+  "fact",
+  "preference",
+  "decision",
+  "episode",
+  "insight",
+  "profile",
+]);
+export type CapturableMemoryType = z.infer<typeof CapturableMemoryTypeSchema>;
+
+export const LabMemoryTypeSchema = z.enum([
+  "fact",
+  "preference",
+  "decision",
+  "episode",
+  "insight",
+  "profile",
+  "procedure",
+]);
+export type LabMemoryType = z.infer<typeof LabMemoryTypeSchema>;
+
+export const BrainRegionSchema = z.enum(["episodic", "semantic", "procedural"]);
+export type BrainRegion = z.infer<typeof BrainRegionSchema>;
+
+export const DecayModelSchema = z.enum(["fademem", "act_r", "none"]);
+export type DecayModel = z.infer<typeof DecayModelSchema>;
+
+export const BrainRendererSchema = z.enum(["2d", "3d"]);
+export type BrainRenderer = z.infer<typeof BrainRendererSchema>;
+
+export const BrainColorBySchema = z.enum(["type", "region", "lifecycle"]);
+export type BrainColorBy = z.infer<typeof BrainColorBySchema>;
+
+export const BrainNodeSizingSchema = z.enum(["degree", "recency"]);
+export type BrainNodeSizing = z.infer<typeof BrainNodeSizingSchema>;
+
+export const ConsolidationCadenceSchema = z.enum(["off", "daily", "weekly"]);
+export type ConsolidationCadence = z.infer<typeof ConsolidationCadenceSchema>;
+
+export const ContradictionPolicySchema = z.enum([
+  "supersede",
+  "flag",
+  "keep_both",
+]);
+export type ContradictionPolicy = z.infer<typeof ContradictionPolicySchema>;
+
+export const MemoryLabConfigSchema = z.object({
+  version: z.literal(1).default(1),
+  preset: MemoryLabPresetIdSchema.default("balanced"),
+  capture: z.object({
+    enabledTypes: z
+      .array(LabMemoryTypeSchema)
+      .min(1)
+      .default([
+        "fact",
+        "preference",
+        "decision",
+        "episode",
+        "insight",
+        "profile",
+      ]),
+    defaultType: CapturableMemoryTypeSchema.default("fact"),
+    defaultTags: z.array(z.string().min(1).max(60)).max(20).default([]),
+  }),
+  evolution: z.object({
+    timeTravelEnabled: z.boolean().default(true),
+    showSuperseded: z.boolean().default(true),
+    decayModel: DecayModelSchema.default("fademem"),
+    decayHalfLifeDays: z.number().int().min(7).max(365).default(45),
+  }),
+  retrieval: z.object({
+    semanticWeight: z.number().min(0).max(1).default(0.45),
+    keywordWeight: z.number().min(0).max(1).default(0.25),
+    graphWeight: z.number().min(0).max(1).default(0.3),
+    hopDepth: z.number().int().min(1).max(3).default(2),
+    resultLimit: z.number().int().min(5).max(30).default(8),
+    aiRerank: z.boolean().default(true),
+  }),
+  visualization: z.object({
+    defaultRenderer: BrainRendererSchema.default("2d"),
+    colorBy: BrainColorBySchema.default("type"),
+    nodeSizing: BrainNodeSizingSchema.default("degree"),
+    showEdgeLabels: z.boolean().default(false),
+    showOrphans: z.boolean().default(true),
+    linkParticles: z.boolean().default(true),
+    repulsionStrength: z.number().int().min(30).max(400).default(140),
+    linkDistance: z.number().int().min(30).max(200).default(75),
+  }),
+  consolidation: z.object({
+    cadence: ConsolidationCadenceSchema.default("daily"),
+    contradictionPolicy: ContradictionPolicySchema.default("supersede"),
+    minClusterSize: z.number().int().min(2).max(10).default(3),
+  }),
+});
+
+export type MemoryLabConfig = z.infer<typeof MemoryLabConfigSchema>;
+
+export type MemoryLabPresetMeta = {
+  id: NamedMemoryLabPresetId;
+  label: string;
+  shortLabel: string;
+  description: string;
+  config: MemoryLabConfig;
+};
+
+export const MEMORY_LAB_PRESETS: Record<
+  NamedMemoryLabPresetId,
+  MemoryLabPresetMeta
+> = {
+  balanced: {
+    id: "balanced",
+    label: "Balanced Personal",
+    shortLabel: "Balanced",
+    description:
+      "Even hybrid recall across vector, keyword, and 2-hop graph links with live time-travel.",
+    config: MemoryLabConfigSchema.parse({
+      version: 1,
+      preset: "balanced",
+      capture: {
+        enabledTypes: [
+          "fact",
+          "preference",
+          "decision",
+          "episode",
+          "insight",
+          "profile",
+        ],
+        defaultType: "fact",
+        defaultTags: [],
+      },
+      evolution: {
+        timeTravelEnabled: true,
+        showSuperseded: true,
+        decayModel: "fademem",
+        decayHalfLifeDays: 45,
+      },
+      retrieval: {
+        semanticWeight: 0.45,
+        keywordWeight: 0.25,
+        graphWeight: 0.3,
+        hopDepth: 2,
+        resultLimit: 8,
+        aiRerank: true,
+      },
+      visualization: {
+        defaultRenderer: "2d",
+        colorBy: "type",
+        nodeSizing: "degree",
+        showEdgeLabels: false,
+        showOrphans: true,
+        linkParticles: true,
+        repulsionStrength: 140,
+        linkDistance: 75,
+      },
+      consolidation: {
+        cadence: "daily",
+        contradictionPolicy: "supersede",
+        minClusterSize: 3,
+      },
+    }),
+  },
+  coding: {
+    id: "coding",
+    label: "Coding & Decisions",
+    shortLabel: "Coding",
+    description:
+      "Prioritizes architecture decisions, facts, and procedural playbooks with tighter 1-hop graph focus.",
+    config: MemoryLabConfigSchema.parse({
+      version: 1,
+      preset: "coding",
+      capture: {
+        enabledTypes: [
+          "decision",
+          "fact",
+          "procedure",
+          "insight",
+          "preference",
+        ],
+        defaultType: "decision",
+        defaultTags: ["architecture", "code"],
+      },
+      evolution: {
+        timeTravelEnabled: true,
+        showSuperseded: false,
+        decayModel: "act_r",
+        decayHalfLifeDays: 90,
+      },
+      retrieval: {
+        semanticWeight: 0.35,
+        keywordWeight: 0.4,
+        graphWeight: 0.25,
+        hopDepth: 1,
+        resultLimit: 10,
+        aiRerank: true,
+      },
+      visualization: {
+        defaultRenderer: "2d",
+        colorBy: "region",
+        nodeSizing: "degree",
+        showEdgeLabels: true,
+        showOrphans: false,
+        linkParticles: true,
+        repulsionStrength: 180,
+        linkDistance: 90,
+      },
+      consolidation: {
+        cadence: "daily",
+        contradictionPolicy: "supersede",
+        minClusterSize: 2,
+      },
+    }),
+  },
+  research: {
+    id: "research",
+    label: "Deep Research & Multi-Hop",
+    shortLabel: "Deep Research",
+    description:
+      "Expands to 3-hop associative graph walks with semantic + graph bias and full temporal history.",
+    config: MemoryLabConfigSchema.parse({
+      version: 1,
+      preset: "research",
+      capture: {
+        enabledTypes: [
+          "fact",
+          "preference",
+          "decision",
+          "episode",
+          "insight",
+          "profile",
+          "procedure",
+        ],
+        defaultType: "insight",
+        defaultTags: ["research"],
+      },
+      evolution: {
+        timeTravelEnabled: true,
+        showSuperseded: true,
+        decayModel: "act_r",
+        decayHalfLifeDays: 180,
+      },
+      retrieval: {
+        semanticWeight: 0.45,
+        keywordWeight: 0.1,
+        graphWeight: 0.45,
+        hopDepth: 3,
+        resultLimit: 18,
+        aiRerank: true,
+      },
+      visualization: {
+        defaultRenderer: "3d",
+        colorBy: "region",
+        nodeSizing: "degree",
+        showEdgeLabels: true,
+        showOrphans: true,
+        linkParticles: true,
+        repulsionStrength: 210,
+        linkDistance: 105,
+      },
+      consolidation: {
+        cadence: "weekly",
+        contradictionPolicy: "flag",
+        minClusterSize: 4,
+      },
+    }),
+  },
+  minimal: {
+    id: "minimal",
+    label: "Minimal / Deterministic",
+    shortLabel: "Minimal",
+    description:
+      "Zero AI reranking, strict keyword + vector retrieval, and lean deterministic archiving.",
+    config: MemoryLabConfigSchema.parse({
+      version: 1,
+      preset: "minimal",
+      capture: {
+        enabledTypes: ["fact", "decision", "profile"],
+        defaultType: "fact",
+        defaultTags: [],
+      },
+      evolution: {
+        timeTravelEnabled: false,
+        showSuperseded: false,
+        decayModel: "none",
+        decayHalfLifeDays: 365,
+      },
+      retrieval: {
+        semanticWeight: 0.5,
+        keywordWeight: 0.4,
+        graphWeight: 0.1,
+        hopDepth: 1,
+        resultLimit: 6,
+        aiRerank: false,
+      },
+      visualization: {
+        defaultRenderer: "2d",
+        colorBy: "lifecycle",
+        nodeSizing: "recency",
+        showEdgeLabels: false,
+        showOrphans: true,
+        linkParticles: false,
+        repulsionStrength: 100,
+        linkDistance: 60,
+      },
+      consolidation: {
+        cadence: "off",
+        contradictionPolicy: "keep_both",
+        minClusterSize: 3,
+      },
+    }),
+  },
+};
+
+export const MEMORY_LAB_PRESET_LIST: MemoryLabPresetMeta[] = [
+  MEMORY_LAB_PRESETS.balanced,
+  MEMORY_LAB_PRESETS.coding,
+  MEMORY_LAB_PRESETS.research,
+  MEMORY_LAB_PRESETS.minimal,
+];
+
+export const DEFAULT_MEMORY_LAB_CONFIG: MemoryLabConfig =
+  MEMORY_LAB_PRESETS.balanced.config;
+
+export function getMemoryLabPreset(
+  presetId: NamedMemoryLabPresetId,
+): MemoryLabConfig {
+  const preset = MEMORY_LAB_PRESETS[presetId];
+  return MemoryLabConfigSchema.parse(structuredClone(preset.config));
+}
+
+export function parseMemoryLabConfig(input: unknown): MemoryLabConfig {
+  return MemoryLabConfigSchema.parse(input);
+}
+
+export function serializeMemoryLabConfig(config: MemoryLabConfig): string {
+  return JSON.stringify(MemoryLabConfigSchema.parse(config), null, 2);
+}
+
+export function importMemoryLabConfigJson(rawJson: string): MemoryLabConfig {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error("Memory Lab config must be valid JSON.");
+  }
+
+  return MemoryLabConfigSchema.parse(parsed);
+}
+
+export function classifyBrainRegion(memoryType: string): BrainRegion {
+  switch (memoryType.trim().toLowerCase()) {
+    case "episode":
+    case "insight":
+      return "episodic";
+    case "decision":
+    case "preference":
+    case "procedure":
+      return "procedural";
+    default:
+      return "semantic";
+  }
+}
+
+export function normalizeRetrievalWeights(
+  retrieval: Pick<
+    MemoryLabConfig["retrieval"],
+    "semanticWeight" | "keywordWeight" | "graphWeight"
+  >,
+): {
+  semanticPercent: number;
+  keywordPercent: number;
+  graphPercent: number;
+} {
+  const total =
+    retrieval.semanticWeight + retrieval.keywordWeight + retrieval.graphWeight;
+  if (total <= 0) {
+    return {
+      semanticPercent: 34,
+      keywordPercent: 33,
+      graphPercent: 33,
+    };
+  }
+
+  const semanticPercent = Math.round((retrieval.semanticWeight / total) * 100);
+  const keywordPercent = Math.round((retrieval.keywordWeight / total) * 100);
+  const graphPercent = Math.max(0, 100 - semanticPercent - keywordPercent);
+
+  return {
+    semanticPercent,
+    keywordPercent,
+    graphPercent,
+  };
+}
