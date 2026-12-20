@@ -16,7 +16,8 @@ data:
 ## Snapshots
 
 A snapshot is the same JSON document that `POST /v1/exports` produces
-(`version`, `exportedAt`, `stats`, `memories`, `edges`). It is written to the
+(`version`, `exportedAt`, `stats`, `memories`, `edges`) plus a `plugins` array
+holding the tenant's plugin registrations. It is written to the
 `MEMORY_EXPORTS` R2 bucket at `<tenant-id>/snapshots/<snapshot-id>.json`. The
 tenant's `MemoryGraph` Durable Object keeps the metadata in a
 `graph_snapshots` table, so snapshots need no D1 migrations.
@@ -27,6 +28,33 @@ tenant's `MemoryGraph` Durable Object keeps the metadata in a
 | `POST /v1/snapshots` | Body `{ label? }`. Takes a manual snapshot. Uses one daily export. Returns `429 snapshot_limit_exceeded` at the plan cap and `503 snapshot_storage_unavailable` when R2 is not bound. |
 | `POST /v1/snapshots/:id/restore` | Body `{ confirmTenantId, preview?, mode?: "replace" \| "merge", conflictPolicy? }`. Uses the same validation, plan checks, and import code as `POST /v1/imports`. `preview: true` returns the import preview and changes nothing. The default mode is `replace`. |
 | `DELETE /v1/snapshots/:id` | Deletes the metadata row and the R2 object. |
+
+### Snapshots include plugin configuration
+
+Snapshots are meant to be true history, so they record each plugin's `id`,
+`name`, `description`, `runtime`, `endpointUrl` or `workerScript`, `hooks`,
+`enabled`, `timeoutMs`, `createdAt`, and `updatedAt`. Signing secrets are
+never stored in a snapshot.
+
+A **replace** restore makes the plugin set match the snapshot, reversibly:
+
+| Plugin state now | What the restore does |
+| --- | --- |
+| In the snapshot and still registered | Config and `enabled` go back to the snapshot. The current signing secret is kept. |
+| Registered after the snapshot | Disabled, not deleted. `lastError` reads `disabled_by_restore:<snapshot-id>`. Re-enable it with `PATCH /v1/plugins/:id`. |
+| In the snapshot but deleted since | Not recreated, because its secret is gone. Listed in `pluginsNotRestored`. |
+
+The restore response, and the preview, carry
+`plugins: { restored, disabled, unchanged, pluginsNotRestored }` and a
+top-level `pluginsNotRestored`. A preview reports the planned changes and
+applies none. Because a replace restore first takes a `snapshot_restore`
+safety snapshot, which also records plugin config, restoring that safety
+snapshot undoes the restore, plugins included.
+
+A **merge** restore never touches plugins (`plugins: null`). Neither do plain
+graph export (`POST /v1/exports`), import (`POST /v1/imports`, either mode),
+or sandbox promote: those move memory data only. Snapshots taken before this
+change have no `plugins` section, and restoring them leaves plugins alone.
 
 ### Plan limits
 
@@ -65,7 +93,7 @@ The response reports what happened in two places:
 - Body: `safetySnapshot` set to one of
   `{ status: "created" | "reused", snapshotId, createdAt }`,
   `{ status: "skipped", reason: "empty_graph" | "sandbox" }`, or
-  `{ status: "failed", warning: "snapshot_storage_unavailable" | "snapshot_write_failed" }`.
+  `{ status: "failed", warning: "snapshot_storage_unavailable" | "snapshot_write_failed" | "snapshot_timeout" }`.
 
 **Fail open, not closed.** When R2 is not bound or the write fails, the
 destructive operation still runs and the response carries the warning. Blocking
@@ -73,11 +101,17 @@ a purge or restore because the backup store is down would leave a user unable
 to manage their own data. The warning lets clients tell the user that this
 change has no safety snapshot.
 
-**Debounce.** If an automatic snapshot was taken in the last 60 seconds, it is
-reused (`status: "reused"`) rather than taken again. That keeps a burst of
-destructive calls cheap. The trade-off: if one destructive call follows another
-within 60 seconds, the state between them is not captured on its own. The state
-before the first call is.
+**Time budget.** A safety snapshot gets 10 seconds. If the export and R2 write
+take longer, the operation proceeds and reports
+`{ status: "failed", warning: "snapshot_timeout" }` with the warning header.
+
+**Debounce.** `dream_apply` and `sandbox_promote` reuse an automatic snapshot
+from the last 60 seconds (`status: "reused"`), but only when the graph has not
+changed since. Each snapshot records a graph version: a fingerprint of the
+ingestion generation plus row counts and latest `updated_at` of memories,
+edges, and plugins. Any write in between changes it and forces a fresh
+snapshot. `tenant_purge`, `import_replace`, and `snapshot_restore` are never
+debounced; they always take a fresh snapshot.
 
 Tenant purge (`DELETE /v1/tenant`) still deletes R2 objects under
 `<tenant-id>/exports/`. Snapshots live under `snapshots/`, so the safety
@@ -91,8 +125,8 @@ A sandbox is a separate tenant with its own `MemoryGraph` Durable Object.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/sandboxes` | `{ sandboxes, limits }`. Each sandbox has `id`, `name`, `tenantId`, `seededMemoryCount`, `seededEdgeCount`, and `createdAt`. |
-| `POST /v1/sandboxes` | Body `{ name }`. Copies the graph into a new sandbox. Uses one daily export. Returns `429 sandbox_limit_exceeded` at the plan cap. The response includes `semanticIndex: { indexed, pending }`. |
+| `GET /v1/sandboxes` | `{ sandboxes, limits }`. Each sandbox has `id`, `name`, `tenantId`, `seededMemoryCount`, `seededEdgeCount`, `forkedAt`, and `createdAt`. |
+| `POST /v1/sandboxes` | Body `{ name }`. Copies the graph into a new sandbox. Uses one daily export. Returns `429 sandbox_limit_exceeded` at the plan cap. The response includes `semanticIndex: { indexed, pending, repair? }`. |
 | `DELETE /v1/sandboxes/:id` | Hard-deletes the sandbox graph (the sandbox Durable Object is retired), its vectors, and its exports. |
 | `POST /v1/sandboxes/:id/promote` | Body `{ preview?, conflictPolicy? }`. Merges the sandbox into the main graph with the existing merge import. `preview: true` returns the merge preview and changes nothing. |
 
@@ -118,7 +152,9 @@ its Vectorize partition, and its R2 prefix.
   (`/v1/memories`, `/v1/search`, `/v1/context`, `/v1/dream/*`, `/v1/imports`,
   `/v1/index/repair`, and so on). Snapshot and sandbox management routes return
   `409 sandbox_context_not_allowed` when this header is present, because they
-  always operate on the main graph.
+  always operate on the main graph. Plugin routes (`/v1/plugins*`) return
+  `409 sandbox_not_supported`: plugins are registered on the main graph only,
+  so sandboxes cannot multiply `maxPlugins` or outbound webhooks.
 - Typed client: `createOpenMemoryClient(baseUrl, { ..., sandbox: id })` adds
   the header to every memory request. The snapshot and sandbox management
   methods always target the main graph.
@@ -143,37 +179,68 @@ its Vectorize partition, and its R2 prefix.
 ### Quotas inside a sandbox
 
 - The sandbox count is capped by `maxSandboxes`.
-- Each sandbox keeps its own memory count and daily write and recall counters,
-  with the same plan limits as the main graph: one `maxMemories` per sandbox,
-  not a share of the main graph's cap. Creating a sandbox needs a full copy of
-  the graph, and that copy would not fit if it had to share the main graph's
-  cap. The total stored is bounded by `(1 + maxSandboxes) × maxMemories`
-  (2 × 250 on Free).
-- Requests per minute are charged to the owner's tenant, so sandboxes do not
-  multiply the rate limit.
+- Every daily counter (writes, recalls, exports) and the per-minute rate limit
+  are charged to the owner's tenant, through REST, MCP, imports, and the
+  memory lifecycle alike. Sandboxes do not get their own daily quotas, and
+  deleting and recreating a sandbox does not reset anything. `GET
+  /v1/readiness` with the sandbox header reports the owner's daily counters.
+- Only `maxMemories` is checked against the sandbox itself: one `maxMemories`
+  per sandbox, not a share of the main graph's cap. Creating a sandbox needs a
+  full copy of the graph, and that copy would not fit if it had to share the
+  main graph's cap. The total stored is bounded by
+  `(1 + maxSandboxes) × maxMemories` (2 × 250 on Free).
 - Creating a sandbox uses one daily export, which limits how often the graph
   can be copied and re-embedded.
-- Seeding embeds up to 500 active memories synchronously. Larger graphs stay
-  searchable lexically. To finish semantic indexing, run
-  `POST /v1/index/repair` with the sandbox header.
-- Webhook plugins are not copied into sandboxes.
+- Seeding embeds at most 50 active memories inline, to keep sandbox creation
+  well inside the Worker subrequest budget. The rest stay searchable lexically
+  and are reported as `semanticIndex.pending`, with a `repair` hint. Run
+  `POST /v1/index/repair` with the sandbox header to finish semantic indexing;
+  it runs in bounded batches.
+- Webhook plugins are not copied into sandboxes, and plugin hooks do not run
+  for sandbox writes.
 
 ### Promote
 
-Promote exports the sandbox and passes it to the main graph's merge import:
+Each sandbox records `forkedAt`, the `exportedAt` of the parent graph it was
+seeded from. Promote exports the sandbox, keeps only memories and edges whose
+`createdAt` or `updatedAt` is after `forkedAt`, and passes that to the main
+graph's merge import:
 
 - Memories created in the sandbox are imported with their ids.
-- Memories that are identical in both graphs are skipped.
+- Seeded memories the sandbox never touched are not sent at all, so a promote
+  never replays the sandbox's stale copy over changes made to the main graph
+  since the fork.
 - Memories the sandbox changed (updated, superseded, forgotten) show up as
   conflicts in the preview. `conflictPolicy: "skip"` (the default) keeps the
-  main graph's version. `overwrite` takes the sandbox's version, and
-  `semantic_merge` combines the two.
+  main graph's version. `overwrite` takes the sandbox's version, which is how
+  a forget in the sandbox propagates, and `semantic_merge` combines the two.
 
 Run `preview: true` first to see `impact` and `duplicates`. Applying a promote
 takes a `sandbox_promote` safety snapshot of the main graph. The sandbox is
 not deleted after a promote.
 
+## Account deletion
+
+`DELETE /v1/account` purges every sandbox first. If any sandbox cannot be
+purged, it stops before touching the owner's graph, control-plane rows, or
+snapshots, and returns `500 sandbox_cleanup_failed` with `sandboxErrors` and
+`sandboxesDeleted`. The registry rows for the failed sandboxes stay so a retry
+finishes the job. After purging, it re-lists the registry (up to three rounds)
+to catch a sandbox created mid-deletion. A sandbox whose seed finishes after
+its registry row is gone purges its own graph and fails with
+`409 sandbox_seed_aborted`. The success response includes `sandboxesDeleted`
+and `sandboxErrors: 0`.
+
 ## Known limits
+
+- **Replace restore is not atomic with concurrent writes.** A replace restore
+  runs safety snapshot → purge → re-import → re-index as separate steps. A
+  write that lands between the safety snapshot and the purge is in neither
+  the restored graph nor the safety snapshot; a write that lands during
+  re-import or re-index survives alongside the restored data, but may be
+  indexed under the previous ingestion generation and need
+  `POST /v1/index/repair`. Pause agents (or MCP clients) writing to the tenant
+  while restoring, and check the graph afterward.
 
 - Import, restore, sandbox seeding, and promote all accept at most 10,000
   memories and 50,000 edges, the bounds of `GraphExportPayloadSchema`. Pro

@@ -461,6 +461,12 @@ type TenantContext = {
   graph: MemoryGraph | undefined;
   /** Parent tenant graph when the request targets a sandbox. */
   parentGraph?: MemoryGraph;
+  /**
+   * Graph that owns daily counters and the rate limit: the parent for sandbox
+   * requests. The sandbox `graph` is already wrapped so its own quota calls
+   * are charged here; only `maxMemories` is checked on the sandbox.
+   */
+  quotaGraph?: MemoryGraph;
   sandboxId?: string;
   sessionTenant: Awaited<ReturnType<typeof resolveSessionTenant>>;
   plan: Awaited<ReturnType<typeof resolveTenantPlan>>;
@@ -472,7 +478,8 @@ async function withTenant(
   request: Request,
   headers: HeaderSource,
 ): Promise<TenantContext> {
-  const base = await resolveBaseTenant(requestEnv, request, headers);
+  const resolved = await resolveBaseTenant(requestEnv, request, headers);
+  const base = { ...resolved, quotaGraph: resolved.graph };
   const rawSandbox = readHeader(headers, SANDBOX_HEADER);
   if (rawSandbox === undefined || !base.graph || !("tenantId" in base.tenant)) {
     return base;
@@ -503,6 +510,7 @@ async function withTenant(
     },
     graph: target.graph,
     parentGraph: base.graph,
+    quotaGraph: base.graph,
     sandboxId: target.sandbox.id,
   };
 }
@@ -697,14 +705,29 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
       return;
     }
-    const { tenant, graph, parentGraph, sessionTenant, plan, limits } =
-      await withTenant(
-        requestEnv,
-        request,
-        headers as Record<string, string | undefined>,
-      );
+    const {
+      tenant,
+      graph,
+      quotaGraph,
+      sandboxId,
+      sessionTenant,
+      plan,
+      limits,
+    } = await withTenant(
+      requestEnv,
+      request,
+      headers as Record<string, string | undefined>,
+    );
     if (!graph) {
       throw new AuthGateError(errorStatus(tenantError(tenant)), tenant);
+    }
+    if (sandboxId && normalizedPath.startsWith("/v1/plugins")) {
+      // Plugins would multiply maxPlugins and outbound webhooks per sandbox.
+      throw new RouteError(
+        409,
+        "sandbox_not_supported",
+        "Plugins are managed on the parent memory graph. Drop the x-openmemory-sandbox header.",
+      );
     }
     if (
       sessionTenant &&
@@ -722,7 +745,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     await enforceTenantRateLimit(
       requestEnv,
       request,
-      parentGraph ?? graph,
+      quotaGraph ?? graph,
       plan,
       limits,
     );
@@ -786,6 +809,17 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         graph,
         tenantId,
       );
+      if (recovery.sandboxErrors > 0) {
+        // Abort before touching the owner so no sandbox is orphaned; the
+        // registry rows stay so a retry can finish the cleanup.
+        return status(500, {
+          error: "sandbox_cleanup_failed" as const,
+          message:
+            "Some sandboxes could not be deleted. Nothing else was deleted; retry account deletion.",
+          sandboxErrors: recovery.sandboxErrors,
+          sandboxesDeleted: recovery.sandboxesDeleted,
+        });
+      }
       const purged = await graph.purgeTenantData(true);
       const vectorIndex = await deleteTenantVectors(
         requestEnv,
@@ -815,6 +849,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           exports,
           snapshots: recovery.snapshots,
           sandboxesDeleted: recovery.sandboxesDeleted,
+          sandboxErrors: recovery.sandboxErrors,
           purgedAt: purged.purgedAt,
         },
       });

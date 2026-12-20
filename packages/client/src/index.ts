@@ -838,8 +838,24 @@ export type SafetySnapshotOutcome =
   | { status: "skipped"; reason: "sandbox" | "empty_graph" }
   | {
       status: "failed";
-      warning: "snapshot_storage_unavailable" | "snapshot_write_failed";
+      warning:
+        | "snapshot_storage_unavailable"
+        | "snapshot_write_failed"
+        | "snapshot_timeout";
     };
+
+/**
+ * Plugin changes made (or planned) by a replace restore. `null` for merge
+ * restores and for snapshots taken before plugin config was recorded.
+ */
+export type SnapshotPluginRestorePlan = {
+  restored: string[];
+  /** Plugins registered after the snapshot; disabled, not deleted. */
+  disabled: string[];
+  unchanged: string[];
+  /** Deleted since the snapshot; not recreated because secrets are gone. */
+  pluginsNotRestored: Array<{ id: string; name: string }>;
+} | null;
 
 export type GraphImportConflictPolicy = "skip" | "overwrite" | "semantic_merge";
 
@@ -854,11 +870,15 @@ export type RestoreSnapshotInput = {
 export type SnapshotRestorePreview = GraphImportPreviewResult & {
   snapshot: Snapshot;
   preview: true;
+  plugins: SnapshotPluginRestorePlan;
+  pluginsNotRestored: Array<{ id: string; name: string }>;
 };
 
 export type SnapshotRestoreResult = GraphImportResult & {
   snapshot: Snapshot;
   safetySnapshot?: SafetySnapshotOutcome;
+  plugins: SnapshotPluginRestorePlan;
+  pluginsNotRestored: Array<{ id: string; name: string }>;
 };
 
 export type Sandbox = {
@@ -868,6 +888,8 @@ export type Sandbox = {
   tenantId: string;
   seededMemoryCount: number;
   seededEdgeCount: number;
+  /** Parent graph `exportedAt` the sandbox was seeded from; promote sends only later changes. */
+  forkedAt: string | null;
   createdAt: string;
 };
 
@@ -877,7 +899,16 @@ export type SandboxList = {
 };
 
 export type CreatedSandbox = Sandbox & {
-  semanticIndex: { indexed: number; pending: number };
+  semanticIndex: {
+    indexed: number;
+    pending: number;
+    /** Present when `pending > 0`: run index repair with the sandbox header. */
+    repair?: {
+      method: "POST";
+      path: "/v1/index/repair";
+      headers: Record<string, string>;
+    };
+  };
 };
 
 export type SandboxDeleteResult = {

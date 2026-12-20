@@ -1,5 +1,6 @@
 import {
   type GraphExportPayload,
+  GraphExportPayloadSchema,
   PLAN_LIMITS,
   type PlanLimits,
   sandboxTenantId,
@@ -34,7 +35,12 @@ const {
   safetySnapshotHeaders,
   shouldSnapshotDreamApply,
   takeSafetySnapshot,
+  changedSinceFork,
+  SANDBOX_SEED_INDEX_LIMIT,
 } = await import("../src/snapshots");
+const { enforceDailyQuota, enforceWriteQuota } = await import("../src/plans");
+const { prepareGraphImport, executeGraphImport } =
+  await import("../src/graph-import");
 const { RouteError } = await import("../src/graph-import");
 const { corsHeaders } = await import("../src/cors");
 
@@ -654,4 +660,510 @@ test("browser clients may send the sandbox header and read safety snapshot heade
       "x-openmemory-safety-snapshot-warning",
     ]),
   );
+});
+
+const PLUGIN_SECRET = "omps_unit_test_secret_value_0123456789abcdef";
+
+async function registerPlugin(graph: Graph, name: string) {
+  const created = await graph.createPlugin(
+    {
+      name,
+      runtime: "webhook",
+      endpointUrl: `https://plugins.example.com/${name}`,
+      hooks: ["on_remember"],
+      signingSecret: PLUGIN_SECRET,
+      timeoutMs: 1_000,
+    },
+    PRO.maxPlugins,
+  );
+  if (!created.ok) throw new Error("plugin setup failed");
+  return created.plugin;
+}
+
+describe("review hardening", () => {
+  test("debounce reuses only when the graph is unchanged and never for purge or replace", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    await seed(graph, ["first"]);
+    const start = Date.now();
+    const take = (
+      trigger: Parameters<typeof takeSafetySnapshot>[0]["trigger"],
+      offset: number,
+    ) =>
+      takeSafetySnapshot({
+        env: h.env,
+        tenantId: "user-a",
+        graph,
+        limits: PRO,
+        trigger,
+        now: start + offset,
+      });
+    const first = await take("dream_apply", 0);
+    expect(first.status).toBe("created");
+    expect((await take("sandbox_promote", 1)).status).toBe("reused");
+    await seed(graph, ["a change after the snapshot"]);
+    const afterChange = await take("dream_apply", 2);
+    expect(afterChange.status).toBe("created");
+    // Unchanged graph, inside the window, but these triggers never reuse.
+    expect((await take("tenant_purge", 3)).status).toBe("created");
+    expect((await take("import_replace", 4)).status).toBe("created");
+    expect((await take("snapshot_restore", 5)).status).toBe("created");
+  });
+
+  test("a slow snapshot times out and the operation proceeds with a warning", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    await seed(graph, ["slow"]);
+    graph.exportGraph = () => new Promise(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const outcome = await takeSafetySnapshot({
+      env: h.env,
+      tenantId: "user-a",
+      graph,
+      limits: PRO,
+      trigger: "tenant_purge",
+      timeoutMs: 20,
+    });
+    errorSpy.mockRestore();
+    expect(outcome).toEqual({ status: "failed", warning: "snapshot_timeout" });
+    expect(safetySnapshotHeaders(outcome)).toEqual({
+      "x-openmemory-safety-snapshot-warning": "snapshot_timeout",
+    });
+  });
+
+  test("sandbox daily counters are charged to the owner and survive delete + recreate", async () => {
+    const h = await createHarness();
+    const owner = await h.getGraph("user-a");
+    await seed(owner, ["owner memory"]);
+    const prepare = owner.createSandboxRecord.bind(owner);
+    owner.createSandboxRecord = async (input, max) => {
+      await h.getGraph(sandboxTenantId("user-a", input.id));
+      return prepare(input, max);
+    };
+    const limits = { ...FREE, dailyWrites: 3 } as unknown as PlanLimits;
+    const fork = async () => {
+      const created = await createSandbox({
+        env: h.env,
+        tenantId: "user-a",
+        graph: owner,
+        plan: "free",
+        limits,
+        name: "x",
+      });
+      const target = await resolveSandboxTarget(
+        h.env,
+        owner,
+        "user-a",
+        created.id,
+      );
+      if (!target.ok) throw new Error("sandbox missing");
+      return { created, target };
+    };
+    const { created, target } = await fork();
+    const sandboxRaw = h.graphs.get(target.tenantId) as Graph;
+
+    const write = await target.graph.createMemoryWithQuota(
+      { content: "sandbox write" },
+      undefined,
+      { maxMemories: limits.maxMemories, dailyWrites: limits.dailyWrites },
+    );
+    expect(write.ok).toBe(true);
+    await enforceWriteQuota(target.graph, "free", limits, { writeCost: 1 });
+    await enforceDailyQuota(target.graph, "free", limits, "recalls", 1);
+    expect((await owner.getUsageSnapshot()).dailyWrites).toBe(2);
+    expect((await owner.getUsageSnapshot()).dailyRecalls).toBe(1);
+    expect((await sandboxRaw.getUsageSnapshot()).dailyRecalls).toBe(0);
+    // The sandbox reports the owner's counters but its own memory count.
+    expect(await target.graph.getUsageSnapshot()).toMatchObject({
+      dailyWrites: 2,
+      activeMemories: 2,
+    });
+
+    await deleteSandbox({
+      env: h.env,
+      tenantId: "user-a",
+      graph: owner,
+      sandboxId: created.id,
+    });
+    const second = await fork();
+    await enforceWriteQuota(second.target.graph, "free", limits, {
+      writeCost: 1,
+    });
+    // 3 writes used across two sandboxes: the next one is refused.
+    await expect(
+      enforceWriteQuota(second.target.graph, "free", limits, { writeCost: 1 }),
+    ).rejects.toMatchObject({ code: "daily_write_limit_exceeded" });
+  });
+
+  test("the active-memory cap is still checked on the sandbox itself", async () => {
+    const h = await createHarness();
+    const owner = await h.getGraph("user-a");
+    const prepare = owner.createSandboxRecord.bind(owner);
+    owner.createSandboxRecord = async (input, max) => {
+      await h.getGraph(sandboxTenantId("user-a", input.id));
+      return prepare(input, max);
+    };
+    await seed(owner, ["one", "two"]);
+    const created = await createSandbox({
+      env: h.env,
+      tenantId: "user-a",
+      graph: owner,
+      plan: "pro",
+      limits: PRO,
+      name: "cap",
+    });
+    const target = await resolveSandboxTarget(
+      h.env,
+      owner,
+      "user-a",
+      created.id,
+    );
+    if (!target.ok) throw new Error("sandbox missing");
+    const capped = { ...PRO, maxMemories: 2 } as unknown as PlanLimits;
+    await expect(
+      enforceWriteQuota(target.graph, "pro", capped, { memoryDelta: 1 }),
+    ).rejects.toMatchObject({ code: "memory_limit_exceeded" });
+  });
+
+  test("seeding embeds a bounded number of memories inline and points at repair", async () => {
+    const h = await createHarness({ vectors: true });
+    const owner = await h.getGraph("user-a");
+    const prepare = owner.createSandboxRecord.bind(owner);
+    owner.createSandboxRecord = async (input, max) => {
+      await h.getGraph(sandboxTenantId("user-a", input.id));
+      return prepare(input, max);
+    };
+    await seed(
+      owner,
+      Array.from({ length: SANDBOX_SEED_INDEX_LIMIT + 5 }, (_, i) => `m${i}`),
+    );
+    h.upserts.length = 0;
+    const created = await createSandbox({
+      env: h.env,
+      tenantId: "user-a",
+      graph: owner,
+      plan: "pro",
+      limits: PRO,
+      name: "big",
+    });
+    expect(SANDBOX_SEED_INDEX_LIMIT).toBe(50);
+    expect(h.upserts).toHaveLength(SANDBOX_SEED_INDEX_LIMIT);
+    expect(created.semanticIndex).toEqual({
+      indexed: SANDBOX_SEED_INDEX_LIMIT,
+      pending: 5,
+      repair: {
+        method: "POST",
+        path: "/v1/index/repair",
+        headers: { "x-openmemory-sandbox": created.id },
+      },
+    });
+  });
+
+  test("promote only carries changes made in the sandbox since the fork", async () => {
+    const h = await createHarness();
+    const owner = await h.getGraph("user-a");
+    const prepare = owner.createSandboxRecord.bind(owner);
+    owner.createSandboxRecord = async (input, max) => {
+      await h.getGraph(sandboxTenantId("user-a", input.id));
+      return prepare(input, max);
+    };
+    const [shared, toForget] = await seed(owner, [
+      "shared memory",
+      "memory the sandbox forgets",
+    ]);
+    const created = await createSandbox({
+      env: h.env,
+      tenantId: "user-a",
+      graph: owner,
+      plan: "pro",
+      limits: PRO,
+      name: "fork",
+    });
+    expect(created.forkedAt).toBeTruthy();
+    const child = h.graphs.get(created.tenantId) as Graph;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    // The owner keeps evolving; the sandbox's stale copy must not overwrite it.
+    await owner.forgetMemory(shared.id, { reason: "owner cleanup" });
+    await child.forgetMemory(toForget.id, { reason: "sandbox cleanup" });
+    await seed(child, ["new sandbox idea"]);
+
+    const preview = await promoteSandbox({
+      env: h.env,
+      tenantId: "user-a",
+      graph: owner,
+      plan: "pro",
+      limits: PRO,
+      sandboxId: created.id,
+      preview: true,
+      conflictPolicy: "overwrite",
+    });
+    expect(preview.body).toMatchObject({
+      incoming: { memories: 2 },
+      impact: { memoriesImported: 1 },
+    });
+
+    await promoteSandbox({
+      env: h.env,
+      tenantId: "user-a",
+      graph: owner,
+      plan: "pro",
+      limits: PRO,
+      sandboxId: created.id,
+      preview: false,
+      conflictPolicy: "overwrite",
+    });
+    expect((await owner.getMemory(shared.id))?.status).toBe("forgotten");
+    expect((await owner.getMemory(toForget.id))?.status).toBe("forgotten");
+    expect(await activeContents(owner)).toEqual(["new sandbox idea"]);
+  });
+
+  test("changedSinceFork keeps everything for legacy sandboxes without a fork time", () => {
+    const row = {
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const payload = { memories: [row], edges: [row] };
+    expect(changedSinceFork(payload, null)).toBe(payload);
+    expect(
+      changedSinceFork(payload, "2026-06-01T00:00:00.000Z").memories,
+    ).toHaveLength(0);
+  });
+
+  test("account deletion aborts before the owner when a sandbox cannot be purged", async () => {
+    const h = await createHarness();
+    const owner = await h.getGraph("user-a");
+    const prepare = owner.createSandboxRecord.bind(owner);
+    owner.createSandboxRecord = async (input, max) => {
+      await h.getGraph(sandboxTenantId("user-a", input.id));
+      return prepare(input, max);
+    };
+    await seed(owner, ["keep until cleanup works"]);
+    const created = await createSandbox({
+      env: h.env,
+      tenantId: "user-a",
+      graph: owner,
+      plan: "pro",
+      limits: PRO,
+      name: "stuck",
+    });
+    await createManualSnapshot({
+      env: h.env,
+      tenantId: "user-a",
+      graph: owner,
+      plan: "pro",
+      limits: PRO,
+    });
+    const child = h.graphs.get(created.tenantId) as Graph;
+    const realPurge = child.purgeTenantData.bind(child);
+    child.purgeTenantData = async () => {
+      throw new Error("do unavailable");
+    };
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failed = await deleteTenantSnapshotsAndSandboxes(
+      h.env,
+      owner,
+      "user-a",
+    );
+    errorSpy.mockRestore();
+    expect(failed).toEqual({ sandboxesDeleted: 0, sandboxErrors: 1 });
+    expect(await owner.listSandboxes()).toHaveLength(1);
+    expect(
+      [...h.r2.objects.keys()].some((key) =>
+        key.startsWith("user-a/snapshots/"),
+      ),
+    ).toBe(true);
+
+    child.purgeTenantData = realPurge;
+    const retried = await deleteTenantSnapshotsAndSandboxes(
+      h.env,
+      owner,
+      "user-a",
+    );
+    expect(retried).toMatchObject({ sandboxesDeleted: 1, sandboxErrors: 0 });
+    expect(await owner.listSandboxes()).toHaveLength(0);
+  });
+
+  test("a sandbox seeded while its owner is deleted is purged, not orphaned", async () => {
+    const h = await createHarness();
+    const owner = await h.getGraph("user-a");
+    await seed(owner, ["owner"]);
+    let childGraph: Graph | undefined;
+    const prepare = owner.createSandboxRecord.bind(owner);
+    owner.createSandboxRecord = async (input, max) => {
+      childGraph = await h.getGraph(sandboxTenantId("user-a", input.id));
+      const realRestore = childGraph.restoreGraph.bind(childGraph);
+      childGraph.restoreGraph = async (payload) => {
+        const result = await realRestore(payload);
+        // Account deletion retires the owner mid-seed.
+        await owner.purgeTenantData(true);
+        return result;
+      };
+      return prepare(input, max);
+    };
+    await expect(
+      createSandbox({
+        env: h.env,
+        tenantId: "user-a",
+        graph: owner,
+        plan: "pro",
+        limits: PRO,
+        name: "race",
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "sandbox_seed_aborted" });
+    expect(await childGraph?.listMemories(10, false)).toEqual([]);
+  });
+});
+
+describe("snapshot plugin history", () => {
+  test("snapshots store plugin config without secrets", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    await registerPlugin(graph, "tagger");
+    const snapshot = await createManualSnapshot({
+      env: h.env,
+      tenantId: "user-a",
+      graph,
+      plan: "pro",
+      limits: PRO,
+    });
+    const raw = h.r2.objects.get(`user-a/snapshots/${snapshot.id}.json`) ?? "";
+    expect(raw).not.toContain(PLUGIN_SECRET);
+    expect(JSON.parse(raw).plugins).toEqual([
+      expect.objectContaining({
+        name: "tagger",
+        runtime: "webhook",
+        endpointUrl: "https://plugins.example.com/tagger",
+        hooks: ["on_remember"],
+        enabled: true,
+        timeoutMs: 1_000,
+      }),
+    ]);
+    expect(JSON.parse(raw).plugins[0]).not.toHaveProperty("signingSecret");
+  });
+
+  test("replace restore restores, disables and reports plugins; preview plans it; the safety snapshot undoes it", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    await seed(graph, ["memory"]);
+    const kept = await registerPlugin(graph, "kept");
+    const removed = await registerPlugin(graph, "removed");
+    const snapshot = await createManualSnapshot({
+      env: h.env,
+      tenantId: "user-a",
+      graph,
+      plan: "pro",
+      limits: PRO,
+    });
+    // Drift after the snapshot.
+    await graph.updatePlugin(kept.id, {
+      enabled: false,
+      endpointUrl: "https://plugins.example.com/changed",
+    });
+    await graph.deletePlugin(removed.id);
+    const added = await registerPlugin(graph, "added");
+
+    const restoreArgs = {
+      env: h.env,
+      tenantId: "user-a",
+      graph,
+      plan: "pro" as const,
+      limits: PRO,
+      snapshotId: snapshot.id,
+      mode: "replace" as const,
+      conflictPolicy: "skip" as const,
+    };
+    const preview = await restoreSnapshot({ ...restoreArgs, preview: true });
+    expect(preview.body).toMatchObject({
+      plugins: {
+        restored: [kept.id],
+        disabled: [added.id],
+        pluginsNotRestored: [{ id: removed.id, name: "removed" }],
+      },
+      pluginsNotRestored: [{ id: removed.id, name: "removed" }],
+    });
+    expect((await graph.getPlugin(added.id))?.enabled).toBe(true);
+
+    const applied = await restoreSnapshot({ ...restoreArgs, preview: false });
+    expect(applied.body).toMatchObject({
+      pluginsNotRestored: [{ id: removed.id, name: "removed" }],
+      safetySnapshot: { status: "created" },
+    });
+    const keptAfter = await graph.getPlugin(kept.id);
+    expect(keptAfter).toMatchObject({
+      enabled: true,
+      endpointUrl: "https://plugins.example.com/kept",
+    });
+    // The current secret is kept.
+    expect((await graph.getPluginForInvocation(kept.id))?.signingSecret).toBe(
+      PLUGIN_SECRET,
+    );
+    expect(await graph.getPlugin(added.id)).toMatchObject({
+      enabled: false,
+      lastError: `disabled_by_restore:${snapshot.id}`,
+    });
+    expect(await graph.getPlugin(removed.id)).toBeUndefined();
+
+    // Undo: restoring the automatic safety snapshot brings the drifted state back.
+    const safetyId =
+      applied.kind === "applied" && applied.safetySnapshot?.status === "created"
+        ? applied.safetySnapshot.snapshotId
+        : "";
+    await restoreSnapshot({
+      ...restoreArgs,
+      snapshotId: safetyId,
+      preview: false,
+    });
+    expect((await graph.getPlugin(added.id))?.enabled).toBe(true);
+    expect(await graph.getPlugin(kept.id)).toMatchObject({
+      enabled: false,
+      endpointUrl: "https://plugins.example.com/changed",
+    });
+  });
+
+  test("merge restores and plain imports leave plugins untouched", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    await seed(graph, ["memory"]);
+    const snapshot = await createManualSnapshot({
+      env: h.env,
+      tenantId: "user-a",
+      graph,
+      plan: "pro",
+      limits: PRO,
+    });
+    const added = await registerPlugin(graph, "added");
+    const merged = await restoreSnapshot({
+      env: h.env,
+      tenantId: "user-a",
+      graph,
+      plan: "pro",
+      limits: PRO,
+      snapshotId: snapshot.id,
+      preview: false,
+      mode: "merge",
+      conflictPolicy: "skip",
+    });
+    expect(merged.body).toMatchObject({
+      plugins: null,
+      pluginsNotRestored: [],
+    });
+    expect((await graph.getPlugin(added.id))?.enabled).toBe(true);
+
+    const graphExport = GraphExportPayloadSchema.parse(
+      await graph.exportGraph(),
+    );
+    const context = {
+      env: h.env,
+      tenantId: "user-a",
+      graph,
+      plan: "pro" as const,
+      limits: PRO,
+      graphExport: { ...graphExport, memories: [] },
+      mode: "replace" as const,
+      conflictPolicy: "skip" as const,
+    };
+    await prepareGraphImport(context);
+    await executeGraphImport(context);
+    expect((await graph.getPlugin(added.id))?.enabled).toBe(true);
+  });
 });

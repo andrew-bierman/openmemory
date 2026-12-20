@@ -206,6 +206,25 @@ export const PluginRecordSchema = z.object({
 });
 export type PluginRecord = z.infer<typeof PluginRecordSchema>;
 
+/**
+ * Plugin registration as stored in a snapshot. Signing secrets are never
+ * included, so a plugin deleted after the snapshot cannot be recreated.
+ */
+export const PluginSnapshotEntrySchema = z.object({
+  id: z.string().min(1).max(200),
+  name: z.string().min(1).max(200),
+  description: z.string().nullable(),
+  runtime: PluginRuntimeSchema,
+  endpointUrl: z.string().nullable(),
+  workerScript: z.string().nullable(),
+  hooks: z.array(PluginHookSchema),
+  enabled: z.boolean(),
+  timeoutMs: z.number().int().positive(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type PluginSnapshotEntry = z.infer<typeof PluginSnapshotEntrySchema>;
+
 export const PluginTestRequestSchema = z
   .object({
     hook: PluginHookSchema.optional(),

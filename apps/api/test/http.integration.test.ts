@@ -4672,6 +4672,36 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
     headers: { ...tenantHeaders(tenant), ...sandboxed },
   });
   expect(nested.status).toBe(409);
+  // Plugins live on the parent graph only.
+  const sandboxPlugins = await worker.fetch("/v1/plugins", {
+    headers: { ...tenantHeaders(tenant), ...sandboxed },
+  });
+  expect(sandboxPlugins.status).toBe(409);
+  expect(await sandboxPlugins.json()).toMatchObject({
+    error: "sandbox_not_supported",
+  });
+  // Sandbox writes and recalls are charged to the owner's daily counters.
+  const readUsage = async (extra: Record<string, string> = {}) =>
+    (
+      await getJson<{
+        usage: { dailyWrites: number; activeMemories: number };
+      }>(
+        await worker.fetch("/v1/readiness", {
+          headers: { ...tenantHeaders(tenant), ...extra },
+        }),
+      )
+    ).usage;
+  const ownerBefore = await readUsage();
+  const chargedWrite = await worker.fetch("/v1/memories", {
+    method: "POST",
+    headers: json(tenant, sandboxed),
+    body: JSON.stringify({ content: "Another sandbox-only note." }),
+  });
+  expect(chargedWrite.status).toBe(201);
+  const ownerAfter = await readUsage();
+  expect(ownerAfter.dailyWrites).toBe(ownerBefore.dailyWrites + 1);
+  expect(ownerAfter.activeMemories).toBe(ownerBefore.activeMemories);
+  expect((await readUsage(sandboxed)).dailyWrites).toBe(ownerAfter.dailyWrites);
 
   // Promote: preview leaves the parent alone; apply merges and snapshots.
   const promotePreview = await getJson<{
@@ -4684,9 +4714,10 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
       body: JSON.stringify({ preview: true }),
     }),
   );
+  // Only what changed since the fork is promoted: two sandbox notes.
   expect(promotePreview).toMatchObject({
     preview: true,
-    impact: { memoriesImported: 1 },
+    impact: { memoriesImported: 2 },
   });
   expect(
     (await search(worker, tenant, { q: "rocket fuel" }))
@@ -4704,7 +4735,7 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
   );
   expect(await promoted.json()).toMatchObject({
     mode: "merge",
-    memoriesImported: 1,
+    memoriesImported: 2,
     safetySnapshot: { status: "created" },
   });
   expect(
@@ -4713,7 +4744,7 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
       .join(" "),
   ).toContain("rocket");
 
-  // Tenant purge takes a debounced safety snapshot and keeps snapshots.
+  // Tenant purge always takes a fresh safety snapshot and keeps snapshots.
   const purge = await worker.fetch("/v1/tenant", {
     method: "DELETE",
     headers: json(tenant),
@@ -4721,7 +4752,7 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
   });
   expect(purge.status).toBe(200);
   expect(await purge.json()).toMatchObject({
-    safetySnapshot: { status: "reused" },
+    safetySnapshot: { status: "created" },
   });
 
   // Restore the named snapshot: preview first, then apply.
@@ -4756,6 +4787,7 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
   expect(await restored.json()).toMatchObject({
     mode: "replace",
     memoriesImported: 1,
+    pluginsNotRestored: [],
   });
   const afterRestore = await search(worker, tenant, { q: "kayak Tahoe" });
   expect(afterRestore.map((hit) => hit.content).join(" ")).toContain("kayak");

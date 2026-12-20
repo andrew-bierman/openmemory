@@ -5,6 +5,8 @@ import {
   GraphExportPayloadSchema,
   isValidSandboxId,
   isValidSnapshotId,
+  type PluginSnapshotEntry,
+  PluginSnapshotEntrySchema,
   type OpenMemoryPlan,
   type PlanLimits,
   sandboxTenantId,
@@ -30,10 +32,25 @@ import type {
   MemoryGraph,
 } from "./memory-graph";
 import { PlanQuotaError } from "./plans";
+import { invalidatePluginCache } from "./plugins";
+import { isRecord } from "./utils";
 import { deleteTenantVectors, indexMemory } from "./semantic-index";
 
-/** Automatic snapshots within this window are reused instead of retaken. */
+/**
+ * Automatic snapshots within this window are reused instead of retaken, but
+ * only when the graph has not changed since and the trigger is debounceable.
+ */
 export const AUTO_SNAPSHOT_DEBOUNCE_MS = 60_000;
+/** Time budget for a safety snapshot before the operation proceeds without one. */
+export const SAFETY_SNAPSHOT_TIMEOUT_MS = 10_000;
+/**
+ * Triggers that may reuse a recent snapshot. Purges and replace-style
+ * imports/restores always take a fresh one.
+ */
+const DEBOUNCED_TRIGGERS: ReadonlySet<SafetySnapshotTrigger> = new Set([
+  "dream_apply",
+  "sandbox_promote",
+]);
 /** Dream applies with at least this many proposals take a safety snapshot. */
 export const DREAM_SNAPSHOT_PROPOSAL_THRESHOLD = 10;
 /**
@@ -41,7 +58,7 @@ export const DREAM_SNAPSHOT_PROPOSAL_THRESHOLD = 10;
  * stay lexically searchable; `POST /v1/index/repair` with the sandbox header
  * finishes semantic indexing.
  */
-export const SANDBOX_SEED_INDEX_LIMIT = 500;
+export const SANDBOX_SEED_INDEX_LIMIT = 50;
 /** Import/restore payload bounds enforced by `GraphExportPayloadSchema`. */
 const MAX_RESTORABLE_MEMORIES = 10_000;
 const MAX_RESTORABLE_EDGES = 50_000;
@@ -66,7 +83,10 @@ export type SafetySnapshotOutcome =
   | { status: "skipped"; reason: "sandbox" | "empty_graph" }
   | {
       status: "failed";
-      warning: "snapshot_storage_unavailable" | "snapshot_write_failed";
+      warning:
+        | "snapshot_storage_unavailable"
+        | "snapshot_write_failed"
+        | "snapshot_timeout";
     };
 
 type SnapshotGraph = Pick<
@@ -77,34 +97,45 @@ type SnapshotGraph = Pick<
   | "getSnapshot"
   | "deleteSnapshotRecord"
   | "findRecentAutoSnapshot"
+  | "getGraphVersion"
+  | "exportPluginConfigs"
 >;
 
-export type PublicSnapshot = Omit<GraphSnapshotRecord, "r2Key">;
+export type PublicSnapshot = Omit<
+  GraphSnapshotRecord,
+  "r2Key" | "graphVersion"
+>;
 
 export function toPublicSnapshot(record: GraphSnapshotRecord): PublicSnapshot {
-  const { r2Key: _r2Key, ...rest } = record;
+  const { r2Key: _r2Key, graphVersion: _graphVersion, ...rest } = record;
   return rest;
 }
 
 async function writeSnapshotObject(
   env: Env,
   tenantId: string,
-  graph: Pick<MemoryGraph, "exportGraph">,
+  graph: Pick<MemoryGraph, "exportGraph" | "exportPluginConfigs">,
   options: { allowEmpty: boolean },
 ) {
   const bucket = env.MEMORY_EXPORTS;
   if (!bucket) return { status: "no_storage" as const };
-  const graphExport = await graph.exportGraph();
+  const [graphExport, plugins] = await Promise.all([
+    graph.exportGraph(),
+    graph.exportPluginConfigs(),
+  ]);
   if (
     !options.allowEmpty &&
     graphExport.memories.length === 0 &&
-    graphExport.edges.length === 0
+    graphExport.edges.length === 0 &&
+    plugins.length === 0
   ) {
     return { status: "empty" as const };
   }
   const id = createSnapshotId();
   const key = snapshotObjectKey(tenantId, id);
-  const body = JSON.stringify(graphExport);
+  // Snapshots carry plugin config (never secrets) so a restore is true history;
+  // plain exports do not.
+  const body = JSON.stringify({ ...graphExport, plugins });
   await bucket.put(key, body, {
     httpMetadata: { contentType: "application/json" },
     customMetadata: {
@@ -200,9 +231,10 @@ function snapshotLimitError(plan: OpenMemoryPlan, limit: number, used: number) {
 /**
  * Takes an automatic safety snapshot before a destructive operation.
  *
- * Fails open: when R2 is missing or the write fails the caller proceeds and
- * surfaces the returned warning. Snapshots taken within
- * {@link AUTO_SNAPSHOT_DEBOUNCE_MS} are reused.
+ * Fails open: when R2 is missing, the write fails, or it exceeds
+ * {@link SAFETY_SNAPSHOT_TIMEOUT_MS}, the caller proceeds and surfaces the
+ * returned warning. Debounceable triggers reuse a snapshot from the last
+ * {@link AUTO_SNAPSHOT_DEBOUNCE_MS} only if the graph version is unchanged.
  */
 export async function takeSafetySnapshot(input: {
   env: Env;
@@ -212,20 +244,53 @@ export async function takeSafetySnapshot(input: {
   trigger: SafetySnapshotTrigger;
   isSandbox?: boolean;
   now?: number;
+  timeoutMs?: number;
+}): Promise<SafetySnapshotOutcome> {
+  if (input.isSandbox) return { status: "skipped", reason: "sandbox" };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<SafetySnapshotOutcome>((resolve) => {
+    timer = setTimeout(() => {
+      logSnapshotError(
+        "openmemory.safety_snapshot_timeout",
+        new Error("snapshot_timeout"),
+        { trigger: input.trigger },
+      );
+      resolve({ status: "failed", warning: "snapshot_timeout" });
+    }, input.timeoutMs ?? SAFETY_SNAPSHOT_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([runSafetySnapshot(input), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runSafetySnapshot(input: {
+  env: Env;
+  tenantId: string;
+  graph: SnapshotGraph;
+  limits: PlanLimits;
+  trigger: SafetySnapshotTrigger;
+  now?: number;
 }): Promise<SafetySnapshotOutcome> {
   const { env, tenantId, graph, limits, trigger } = input;
-  if (input.isSandbox) return { status: "skipped", reason: "sandbox" };
   const now = input.now ?? Date.now();
   try {
-    const recent = await graph.findRecentAutoSnapshot(
-      new Date(now - AUTO_SNAPSHOT_DEBOUNCE_MS).toISOString(),
-    );
-    if (recent) {
-      return {
-        status: "reused",
-        snapshotId: recent.id,
-        createdAt: recent.createdAt,
-      };
+    // Read the version before exporting: a concurrent write makes the stored
+    // version stale, which only ever forces a fresh snapshot next time.
+    const graphVersion = await graph.getGraphVersion();
+    if (DEBOUNCED_TRIGGERS.has(trigger)) {
+      const recent = await graph.findRecentAutoSnapshot(
+        new Date(now - AUTO_SNAPSHOT_DEBOUNCE_MS).toISOString(),
+        graphVersion,
+      );
+      if (recent) {
+        return {
+          status: "reused",
+          snapshotId: recent.id,
+          createdAt: recent.createdAt,
+        };
+      }
     }
     const written = await writeSnapshotObject(env, tenantId, graph, {
       allowEmpty: false,
@@ -247,6 +312,7 @@ export async function takeSafetySnapshot(input: {
         memoryCount: written.memoryCount,
         edgeCount: written.edgeCount,
         bytes: written.bytes,
+        graphVersion,
         createdAt,
       },
       { autoRetention: limits.autoSnapshotRetention },
@@ -305,7 +371,11 @@ export async function getSnapshotRecord(
 export async function loadSnapshotExport(
   env: Env,
   record: GraphSnapshotRecord,
-): Promise<GraphExportPayload> {
+): Promise<{
+  graphExport: GraphExportPayload;
+  /** Plugin registrations, or `null` for snapshots taken without them. */
+  plugins: PluginSnapshotEntry[] | null;
+}> {
   if (!env.MEMORY_EXPORTS) {
     throw new RouteError(503, "snapshot_storage_unavailable");
   }
@@ -331,7 +401,19 @@ export async function loadSnapshotExport(
       "The stored snapshot is not a restorable OpenMemory graph export.",
     );
   }
-  return parsed.data;
+  const rawPlugins = isRecord(raw) ? raw.plugins : undefined;
+  const plugins =
+    rawPlugins === undefined
+      ? null
+      : PluginSnapshotEntrySchema.array().safeParse(rawPlugins);
+  if (plugins && !plugins.success) {
+    throw new RouteError(
+      400,
+      "invalid_graph_export",
+      "The stored snapshot has an invalid plugin section.",
+    );
+  }
+  return { graphExport: parsed.data, plugins: plugins ? plugins.data : null };
 }
 
 export async function deleteSnapshot(
@@ -354,7 +436,9 @@ export async function deleteSnapshot(
 export async function restoreSnapshot(input: {
   env: Env;
   tenantId: string;
-  graph: SnapshotGraph & Parameters<typeof prepareGraphImport>[0]["graph"];
+  graph: SnapshotGraph &
+    Pick<MemoryGraph, "restorePluginConfigs"> &
+    Parameters<typeof prepareGraphImport>[0]["graph"];
   plan: OpenMemoryPlan;
   limits: PlanLimits;
   snapshotId: string;
@@ -363,7 +447,9 @@ export async function restoreSnapshot(input: {
   conflictPolicy: GraphImportConflictPolicy;
 }) {
   const record = await getSnapshotRecord(input.graph, input.snapshotId);
-  const graphExport = await loadSnapshotExport(input.env, record);
+  const { graphExport, plugins } = await loadSnapshotExport(input.env, record);
+  // Only a replace restore is time travel; merges never touch plugins.
+  const restoresPlugins = input.mode === "replace" && plugins !== null;
   const context = {
     env: input.env,
     tenantId: input.tenantId,
@@ -376,6 +462,11 @@ export async function restoreSnapshot(input: {
   };
   if (input.preview) {
     const preview = await previewGraphImport(context);
+    const pluginPlan = restoresPlugins
+      ? await input.graph.restorePluginConfigs(plugins, record.id, {
+          dryRun: true,
+        })
+      : null;
     return {
       kind: "preview" as const,
       body: {
@@ -383,6 +474,8 @@ export async function restoreSnapshot(input: {
         snapshot: toPublicSnapshot(record),
         preview: true as const,
         ...preview,
+        plugins: pluginPlan,
+        pluginsNotRestored: pluginPlan?.pluginsNotRestored ?? [],
       },
     };
   }
@@ -398,12 +491,18 @@ export async function restoreSnapshot(input: {
         })
       : undefined;
   const result = await executeGraphImport(context);
+  const pluginPlan = restoresPlugins
+    ? await input.graph.restorePluginConfigs(plugins, record.id)
+    : null;
+  if (pluginPlan) invalidatePluginCache(input.tenantId);
   return {
     kind: "applied" as const,
     safetySnapshot,
     body: {
       ...result,
       snapshot: toPublicSnapshot(record),
+      plugins: pluginPlan,
+      pluginsNotRestored: pluginPlan?.pluginsNotRestored ?? [],
       ...(safetySnapshot ? { safetySnapshot } : {}),
     },
   };
@@ -429,6 +528,121 @@ export type SandboxTarget = {
   graph: MemoryGraph;
 };
 
+/** Quota methods charged to the owner when a request targets a sandbox. */
+type OwnerQuotaGraph = Pick<
+  MemoryGraph,
+  | "checkRateLimit"
+  | "consumeDailyQuota"
+  | "consumeWriteQuota"
+  | "getUsageSnapshot"
+>;
+
+const UNLIMITED = Number.MAX_SAFE_INTEGER;
+
+/**
+ * Wraps a sandbox graph so every daily counter (writes, recalls, exports) and
+ * the per-minute rate limit are charged to the owner's Durable Object. Only
+ * the active-memory cap is checked against the sandbox itself. Wrapping the
+ * graph, rather than each call site, also covers quota checks made inside
+ * shared helpers (memory lifecycle, imports, plugins).
+ */
+export function ownerChargedSandboxGraph(
+  sandbox: MemoryGraph,
+  owner: OwnerQuotaGraph,
+): MemoryGraph {
+  const chargeOwnerWrite = (writeCost: number, dailyWrites: number) =>
+    owner.consumeWriteQuota({
+      maxMemories: UNLIMITED,
+      dailyWrites,
+      memoryDelta: 0,
+      writeCost,
+    });
+  const overrides: Partial<Record<keyof MemoryGraph, unknown>> = {
+    checkRateLimit: (input: Parameters<MemoryGraph["checkRateLimit"]>[0]) =>
+      owner.checkRateLimit(input),
+    consumeDailyQuota: (
+      input: Parameters<MemoryGraph["consumeDailyQuota"]>[0],
+    ) => owner.consumeDailyQuota(input),
+    consumeWriteQuota: async (
+      input: Parameters<MemoryGraph["consumeWriteQuota"]>[0],
+    ) => {
+      if ((input.memoryDelta ?? 1) > 0) {
+        const cap = await sandbox.consumeWriteQuota({
+          ...input,
+          dailyWrites: UNLIMITED,
+        });
+        if (!cap.allowed) return cap;
+      }
+      return owner.consumeWriteQuota({
+        ...input,
+        maxMemories: UNLIMITED,
+        memoryDelta: 0,
+      });
+    },
+    createMemoryWithQuota: async (
+      memoryInput: unknown,
+      generation: number | undefined,
+      quota: { maxMemories: number; dailyWrites: number; now?: number },
+    ) => {
+      const charged = await chargeOwnerWrite(1, quota.dailyWrites);
+      if (!charged.allowed) return { ok: false, quota: charged };
+      return sandbox.createMemoryWithQuota(memoryInput, generation, {
+        ...quota,
+        dailyWrites: UNLIMITED,
+      });
+    },
+    updateMemoryWithQuota: async (
+      id: string,
+      memoryInput: unknown,
+      generation: number | undefined,
+      quota: { maxMemories: number; dailyWrites: number; now?: number },
+    ) => {
+      const charged = await chargeOwnerWrite(1, quota.dailyWrites);
+      if (!charged.allowed) return { ok: false, quota: charged };
+      return sandbox.updateMemoryWithQuota(id, memoryInput, generation, {
+        ...quota,
+        dailyWrites: UNLIMITED,
+      });
+    },
+    reinforceMemoryWithQuota: async (
+      id: string,
+      feedback: unknown,
+      quota: { maxMemories: number; dailyWrites: number; now?: number },
+    ) => {
+      const charged = await chargeOwnerWrite(1, quota.dailyWrites);
+      if (!charged.allowed) return { ok: false, quota: charged };
+      return sandbox.reinforceMemoryWithQuota(id, feedback, {
+        ...quota,
+        dailyWrites: UNLIMITED,
+      });
+    },
+    getUsageSnapshot: async (now?: number) => {
+      const [ownerUsage, sandboxUsage] = await Promise.all([
+        owner.getUsageSnapshot(now),
+        sandbox.getUsageSnapshot(now),
+      ]);
+      return { ...ownerUsage, activeMemories: sandboxUsage.activeMemories };
+    },
+  };
+  return new Proxy(sandbox, {
+    get(target, property) {
+      // Never look like a thenable when returned from an async function.
+      if (property === "then") return undefined;
+      if (typeof property === "string" && Object.hasOwn(overrides, property)) {
+        return overrides[property as keyof MemoryGraph];
+      }
+      const value = (target as unknown as Record<PropertyKey, unknown>)[
+        property
+      ];
+      // Reflect.apply, not value.apply: on an RPC stub, `.apply` would be
+      // pipelined as a remote property and serialize the stub itself.
+      return typeof value === "function"
+        ? (...args: unknown[]) => Reflect.apply(value, target, args)
+        : value;
+    },
+  });
+}
+
 /**
  * Resolves `x-openmemory-sandbox` against the caller's own registry. The
  * registry lives in the parent tenant's Durable Object, so a sandbox id is
@@ -436,7 +650,7 @@ export type SandboxTarget = {
  */
 export async function resolveSandboxTarget(
   env: Env,
-  parentGraph: Pick<MemoryGraph, "getSandbox">,
+  parentGraph: Pick<MemoryGraph, "getSandbox"> & OwnerQuotaGraph,
   parentTenantId: string,
   rawSandboxId: string,
 ): Promise<
@@ -454,7 +668,7 @@ export async function resolveSandboxTarget(
     ok: true,
     sandbox,
     tenantId,
-    graph: getTenantGraph(env, tenantId),
+    graph: ownerChargedSandboxGraph(getTenantGraph(env, tenantId), parentGraph),
   };
 }
 
@@ -532,10 +746,17 @@ export async function createSandbox(input: {
     await child.purgeTenantData(true).catch(() => undefined);
     throw new RouteError(400, "sandbox_seed_failed");
   }
-  await graph.updateSandboxSeed(id, {
+  const seededRecord = await graph.updateSandboxSeed(id, {
     memories: graphExport.memories.length,
     edges: graphExport.edges.length,
+    forkedAt: graphExport.exportedAt,
   });
+  if (!seededRecord) {
+    // The owner was deleted (or the sandbox removed) while seeding: never
+    // leave an orphaned sandbox graph behind.
+    await child.purgeTenantData(true).catch(() => undefined);
+    throw new RouteError(409, "sandbox_seed_aborted");
+  }
 
   const indexable = graphExport.memories.filter(
     (memory) => memory.status === "active" && memory.isLatest,
@@ -550,10 +771,20 @@ export async function createSandbox(input: {
       ...recorded.sandbox,
       seededMemoryCount: graphExport.memories.length,
       seededEdgeCount: graphExport.edges.length,
+      forkedAt: graphExport.exportedAt,
     }),
     semanticIndex: {
       indexed: seeded.length,
       pending: indexable.length - seeded.length,
+      ...(indexable.length > seeded.length
+        ? {
+            repair: {
+              method: "POST",
+              path: "/v1/index/repair",
+              headers: { "x-openmemory-sandbox": id },
+            },
+          }
+        : {}),
     },
   };
 }
@@ -615,6 +846,7 @@ export async function promoteSandbox(input: {
   tenantId: string;
   graph: SnapshotGraph &
     Pick<MemoryGraph, "getSandbox"> &
+    OwnerQuotaGraph &
     Parameters<typeof prepareGraphImport>[0]["graph"];
   plan: OpenMemoryPlan;
   limits: PlanLimits;
@@ -629,7 +861,10 @@ export async function promoteSandbox(input: {
     input.sandboxId,
   );
   if (!target.ok) throw new RouteError(404, "not_found");
-  const rawExport = await target.graph.exportGraph();
+  const rawExport = changedSinceFork(
+    await target.graph.exportGraph(),
+    target.sandbox.forkedAt,
+  );
   const parsed = GraphExportPayloadSchema.safeParse(rawExport);
   if (!parsed.success) {
     throw new RouteError(409, "graph_too_large");
@@ -672,31 +907,69 @@ export async function promoteSandbox(input: {
 }
 
 /**
+ * Keeps only memories and edges created or changed in the sandbox after it
+ * was forked, so promote never replays the parent's own (possibly older)
+ * copies back into it. Seeded rows keep their parent timestamps, which are
+ * at or before `forkedAt`. Forgets and supersessions bump `updatedAt`, so
+ * they are included and surface as conflicts.
+ */
+export function changedSinceFork<
+  T extends {
+    memories: Array<{ createdAt: string; updatedAt: string }>;
+    edges: Array<{ createdAt: string; updatedAt: string }>;
+  },
+>(graphExport: T, forkedAt: string | null): T {
+  if (!forkedAt) return graphExport;
+  const since = Date.parse(forkedAt);
+  if (!Number.isFinite(since)) return graphExport;
+  const changed = (row: { createdAt: string; updatedAt: string }) =>
+    Date.parse(row.createdAt) > since || Date.parse(row.updatedAt) > since;
+  return {
+    ...graphExport,
+    memories: graphExport.memories.filter(changed),
+    edges: graphExport.edges.filter(changed),
+  };
+}
+
+/** Rounds of re-listing so a sandbox created mid-deletion is still caught. */
+const ACCOUNT_SANDBOX_CLEANUP_ROUNDS = 3;
+
+/**
  * Account deletion: removes every sandbox tenant and every snapshot object.
- * Tenant purge deliberately does not call this.
+ * Returns `sandboxErrors > 0` (and leaves the registry rows in place) when a
+ * sandbox could not be purged; the caller must then abort before purging the
+ * owner, so nothing is orphaned. Tenant purge deliberately does not call this.
  */
 export async function deleteTenantSnapshotsAndSandboxes(
   env: Env,
-  graph: Pick<MemoryGraph, "listSandboxes">,
+  graph: Pick<MemoryGraph, "listSandboxes" | "deleteSandboxRecord">,
   tenantId: string,
 ): Promise<{
   sandboxesDeleted: number;
   sandboxErrors: number;
-  snapshots: TenantExportCleanupResult;
+  snapshots?: TenantExportCleanupResult;
 }> {
   let sandboxesDeleted = 0;
-  let sandboxErrors = 0;
-  for (const sandbox of await graph.listSandboxes()) {
-    try {
-      await purgeSandboxTenant(env, sandboxTenantId(tenantId, sandbox.id));
-      sandboxesDeleted += 1;
-    } catch (error) {
-      sandboxErrors += 1;
-      logSnapshotError("openmemory.sandbox_account_delete_error", error);
+  for (let round = 0; round < ACCOUNT_SANDBOX_CLEANUP_ROUNDS; round += 1) {
+    const remaining = await graph.listSandboxes();
+    if (remaining.length === 0) break;
+    let sandboxErrors = 0;
+    for (const sandbox of remaining) {
+      try {
+        await purgeSandboxTenant(env, sandboxTenantId(tenantId, sandbox.id));
+        await graph.deleteSandboxRecord(sandbox.id);
+        sandboxesDeleted += 1;
+      } catch (error) {
+        sandboxErrors += 1;
+        logSnapshotError("openmemory.sandbox_account_delete_error", error);
+      }
     }
+    if (sandboxErrors > 0) return { sandboxesDeleted, sandboxErrors };
   }
+  const leftover = (await graph.listSandboxes()).length;
+  if (leftover > 0) return { sandboxesDeleted, sandboxErrors: leftover };
   const snapshots = await deleteTenantSnapshots(env, tenantId);
-  return { sandboxesDeleted, sandboxErrors, snapshots };
+  return { sandboxesDeleted, sandboxErrors: 0, snapshots };
 }
 
 function logSnapshotError(

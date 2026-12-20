@@ -14,6 +14,8 @@ import {
   CreatePluginSchema,
   generatePluginSigningSecret,
   PLUGIN_LIMITS,
+  type PluginSnapshotEntry,
+  PluginSnapshotEntrySchema,
   PLUGIN_SDK_VERSION,
   PluginConfigSchema,
   type PluginHook,
@@ -2292,6 +2294,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         memory_count integer not null,
         edge_count integer not null,
         bytes integer not null,
+        graph_version text,
         created_at text not null
       );
 
@@ -2302,6 +2305,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         name text not null,
         seeded_memory_count integer not null default 0,
         seeded_edge_count integer not null default 0,
+        forked_at text,
         created_at text not null
       );
     `);
@@ -3169,8 +3173,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
     this.sqlState.storage.sql.exec(
       `insert into graph_snapshots
-        (id, label, reason, trigger, r2_key, memory_count, edge_count, bytes, created_at)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (id, label, reason, trigger, r2_key, memory_count, edge_count, bytes, graph_version, created_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       input.id,
       input.label ?? null,
       input.reason,
@@ -3179,6 +3183,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       input.memoryCount,
       input.edgeCount,
       input.bytes,
+      input.graphVersion ?? null,
       input.createdAt,
     );
     let pruned: GraphSnapshotRecord[] = [];
@@ -3230,18 +3235,69 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return existing;
   }
 
-  /** Latest automatic snapshot created at or after `sinceIso`, if any. */
+  /**
+   * Latest automatic snapshot created at or after `sinceIso` whose recorded
+   * graph version still matches the live graph, if any.
+   */
   async findRecentAutoSnapshot(
     sinceIso: string,
+    graphVersion: string,
   ): Promise<GraphSnapshotRecord | undefined> {
     const row = this.sqlState.storage.sql
       .exec<GraphSnapshotRow>(
-        `select * from graph_snapshots where reason = 'auto' and created_at >= ?
+        `select * from graph_snapshots
+         where reason = 'auto' and created_at >= ? and graph_version = ?
          order by created_at desc, id desc limit 1`,
         sinceIso,
+        graphVersion,
       )
       .toArray()[0];
     return row ? rowToGraphSnapshot(row) : undefined;
+  }
+
+  /**
+   * Cheap fingerprint of snapshot content. Any insert, delete, or update that
+   * touches `updated_at` (every memory, edge, and plugin mutation does), plus
+   * purges and restores (generation bump), changes it.
+   */
+  async getGraphVersion(): Promise<string> {
+    const sql = this.sqlState.storage.sql;
+    const memories = sql
+      .exec<{ count: number; latest: string | null }>(
+        `select count(*) as count, max(updated_at) as latest from memories`,
+      )
+      .toArray()[0];
+    const edges = sql
+      .exec<{ count: number; latest: string | null }>(
+        `select count(*) as count, max(updated_at) as latest from edges`,
+      )
+      .toArray()[0];
+    const tags =
+      sql
+        .exec<{ count: number }>(`select count(*) as count from memory_tags`)
+        .toArray()[0]?.count ?? 0;
+    const entities =
+      sql
+        .exec<{ count: number }>(
+          `select count(*) as count from memory_entities`,
+        )
+        .toArray()[0]?.count ?? 0;
+    const plugins = sql
+      .exec<{ count: number; latest: string | null }>(
+        `select count(*) as count, max(updated_at) as latest from memory_plugins`,
+      )
+      .toArray()[0];
+    return JSON.stringify([
+      this.currentIngestionGeneration(),
+      plugins?.count ?? 0,
+      plugins?.latest ?? null,
+      memories?.count ?? 0,
+      memories?.latest ?? null,
+      edges?.count ?? 0,
+      edges?.latest ?? null,
+      tags,
+      entities,
+    ]);
   }
 
   private countSnapshotsByReason(reason: GraphSnapshotRecord["reason"]) {
@@ -3285,6 +3341,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         name: input.name,
         seededMemoryCount: 0,
         seededEdgeCount: 0,
+        forkedAt: null,
         createdAt: input.createdAt,
       },
     };
@@ -3292,14 +3349,18 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
   async updateSandboxSeed(
     id: string,
-    seeded: { memories: number; edges: number },
-  ): Promise<void> {
+    seeded: { memories: number; edges: number; forkedAt: string },
+  ): Promise<boolean> {
+    const existing = await this.getSandbox(id);
+    if (!existing) return false;
     this.sqlState.storage.sql.exec(
-      `update graph_sandboxes set seeded_memory_count = ?, seeded_edge_count = ? where id = ?`,
+      `update graph_sandboxes set seeded_memory_count = ?, seeded_edge_count = ?, forked_at = ? where id = ?`,
       seeded.memories,
       seeded.edges,
+      seeded.forkedAt,
       id,
     );
+    return true;
   }
 
   async listSandboxes(): Promise<GraphSandboxRecord[]> {
@@ -3552,6 +3613,110 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       status,
       pluginId,
     );
+  }
+
+  /** Plugin registrations for snapshots. Never includes signing secrets. */
+  async exportPluginConfigs(): Promise<PluginSnapshotEntry[]> {
+    return this.readPluginRows().map((row) => {
+      const stored = rowToStoredPlugin(row);
+      return {
+        id: stored.id,
+        name: stored.name,
+        description: stored.description ?? null,
+        runtime: stored.runtime,
+        endpointUrl: stored.endpointUrl ?? null,
+        workerScript: stored.workerScript ?? null,
+        hooks: stored.hooks,
+        enabled: stored.enabled,
+        timeoutMs: stored.timeoutMs,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      };
+    });
+  }
+
+  /**
+   * Makes the plugin set match a snapshot, reversibly: plugins in both get
+   * their snapshot config and enabled state back (current secret kept);
+   * plugins created since are disabled, never deleted; plugins deleted since
+   * cannot be recreated (their secrets are gone) and are reported.
+   * `dryRun` computes the same plan without writing.
+   */
+  async restorePluginConfigs(
+    input: unknown,
+    snapshotId: string,
+    options: { dryRun?: boolean } = {},
+  ): Promise<PluginRestorePlan> {
+    if (!options.dryRun) this.assertTenantActive();
+    const entries = PluginSnapshotEntrySchema.array().parse(input);
+    const snapshotById = new Map(entries.map((entry) => [entry.id, entry]));
+    const current = this.readPluginRows();
+    const currentIds = new Set(current.map((row) => row.id));
+    const now = new Date().toISOString();
+    const plan: PluginRestorePlan = {
+      restored: [],
+      disabled: [],
+      unchanged: [],
+      pluginsNotRestored: entries
+        .filter((entry) => !currentIds.has(entry.id))
+        .map((entry) => ({ id: entry.id, name: entry.name })),
+    };
+    for (const row of current) {
+      const stored = rowToStoredPlugin(row);
+      const target = snapshotById.get(row.id);
+      if (!target) {
+        if (!stored.enabled) {
+          plan.unchanged.push(row.id);
+          continue;
+        }
+        plan.disabled.push(row.id);
+        if (!options.dryRun) {
+          this.sqlState.storage.sql.exec(
+            `update memory_plugins set enabled = 0, last_error = ?, updated_at = ? where id = ?`,
+            `disabled_by_restore:${snapshotId}`.slice(
+              0,
+              PLUGIN_LIMITS.maxErrorChars,
+            ),
+            now,
+            row.id,
+          );
+        }
+        continue;
+      }
+      const same =
+        stored.name === target.name &&
+        (stored.description ?? null) === target.description &&
+        stored.runtime === target.runtime &&
+        (stored.endpointUrl ?? null) === target.endpointUrl &&
+        (stored.workerScript ?? null) === target.workerScript &&
+        JSON.stringify(stored.hooks) === JSON.stringify(target.hooks) &&
+        stored.enabled === target.enabled &&
+        stored.timeoutMs === target.timeoutMs;
+      if (same) {
+        plan.unchanged.push(row.id);
+        continue;
+      }
+      plan.restored.push(row.id);
+      if (!options.dryRun) {
+        this.sqlState.storage.sql.exec(
+          `update memory_plugins
+           set name = ?, description = ?, runtime = ?, endpoint_url = ?, worker_script = ?,
+               hooks_json = ?, enabled = ?, timeout_ms = ?, failure_count = 0, updated_at = ?
+           where id = ?`,
+          target.name,
+          target.description,
+          target.runtime,
+          target.endpointUrl,
+          target.workerScript,
+          JSON.stringify(target.hooks),
+          target.enabled ? 1 : 0,
+          target.timeoutMs,
+          now,
+          row.id,
+        );
+      }
+    }
+    return plan;
   }
 
   private readPluginRows(): MemoryPluginRow[] {
@@ -4120,7 +4285,16 @@ type MemoryPluginRow = {
   updated_at: string;
 };
 
-/** Internal plugin shape including the signing secret. */
+export type PluginRestorePlan = {
+  /** Plugins whose config/enabled state was set back to the snapshot. */
+  restored: string[];
+  /** Plugins created after the snapshot, now disabled (not deleted). */
+  disabled: string[];
+  unchanged: string[];
+  /** Snapshot plugins deleted since; not recreated because secrets are gone. */
+  pluginsNotRestored: Array<{ id: string; name: string }>;
+};
+
 export type GraphSnapshotRecord = {
   id: string;
   label: string | null;
@@ -4131,6 +4305,8 @@ export type GraphSnapshotRecord = {
   memoryCount: number;
   edgeCount: number;
   bytes: number;
+  /** Graph fingerprint when the snapshot was taken (debounce guard). */
+  graphVersion?: string | null;
   createdAt: string;
 };
 
@@ -4143,6 +4319,7 @@ type GraphSnapshotRow = {
   memory_count: number;
   edge_count: number;
   bytes: number;
+  graph_version: string | null;
   created_at: string;
 };
 
@@ -4156,6 +4333,7 @@ function rowToGraphSnapshot(row: GraphSnapshotRow): GraphSnapshotRecord {
     memoryCount: Number(row.memory_count),
     edgeCount: Number(row.edge_count),
     bytes: Number(row.bytes),
+    graphVersion: row.graph_version,
     createdAt: row.created_at,
   };
 }
@@ -4165,6 +4343,8 @@ export type GraphSandboxRecord = {
   name: string;
   seededMemoryCount: number;
   seededEdgeCount: number;
+  /** `exportedAt` of the parent graph the sandbox was seeded from. */
+  forkedAt: string | null;
   createdAt: string;
 };
 
@@ -4173,6 +4353,7 @@ type GraphSandboxRow = {
   name: string;
   seeded_memory_count: number;
   seeded_edge_count: number;
+  forked_at: string | null;
   created_at: string;
 };
 
@@ -4182,10 +4363,12 @@ function rowToGraphSandbox(row: GraphSandboxRow): GraphSandboxRecord {
     name: row.name,
     seededMemoryCount: Number(row.seeded_memory_count),
     seededEdgeCount: Number(row.seeded_edge_count),
+    forkedAt: row.forked_at,
     createdAt: row.created_at,
   };
 }
 
+/** Internal plugin shape including the signing secret. */
 export type StoredPlugin = {
   id: string;
   name: string;
