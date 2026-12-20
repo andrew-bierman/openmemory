@@ -536,11 +536,8 @@ function Home() {
   }, [recallQuery]);
   const selectView = useCallback(
     (nextView: View) => {
-      if (nextView !== view && typeof window !== "undefined") {
-        window.scrollTo(0, 0);
-      }
       void navigate({
-        resetScroll: false,
+        resetScroll: nextView !== view,
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -680,7 +677,11 @@ function Home() {
 
   const createMemoryMutation = useMutation({
     mutationFn: api.createMemory,
-    onError: (caught) => setError(formatError(caught)),
+    onError: (caught) => {
+      const message = formatError(caught);
+      setError(message);
+      toast.error(message);
+    },
     onMutate: () => setError(null),
     onSuccess: () => {
       void invalidateDashboard();
@@ -1118,9 +1119,9 @@ function Home() {
               <OpenMemoryLogo size={32} />
             </div>
             {sidebarCollapsed ? null : (
-              <h1 className="m-0 truncate text-[15px] font-bold tracking-tight text-zinc-950">
+              <span className="truncate text-[15px] font-bold tracking-tight text-zinc-950">
                 OpenMemory
-              </h1>
+              </span>
             )}
           </div>
           <Button
@@ -1234,6 +1235,12 @@ function Home() {
             </DialogDescription>
           </DialogHeader>
           <form className="flex flex-col gap-3.5" onSubmit={remember}>
+            {error ? (
+              <ErrorBanner
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+                message={error}
+              />
+            ) : null}
             <div className="grid gap-1.5">
               <Label htmlFor="content">Memory</Label>
               <Textarea
@@ -1299,12 +1306,12 @@ function Home() {
               >
                 <Menu aria-hidden="true" className="h-5 w-5" />
               </Button>
-              <span
-                className="truncate text-[15px] font-semibold tracking-tight text-zinc-950"
+              <h1
+                className="m-0 truncate text-[15px] font-semibold tracking-tight text-zinc-950"
                 data-testid="active-view-title"
               >
                 {VIEW_LABELS[view]}
-              </span>
+              </h1>
               {account?.plan ? (
                 <Badge
                   className="hidden sm:inline-flex"
@@ -1333,13 +1340,14 @@ function Home() {
               ) : null}
               {requiresHostedSignIn ? (
                 <a
-                  className="inline-flex h-10 items-center justify-center rounded-md bg-zinc-950 px-3 text-xs font-medium text-white transition-colors hover:bg-zinc-800 sm:h-8"
+                  className="inline-flex h-10 items-center justify-center rounded-md bg-zinc-950 px-3 text-xs font-medium text-white transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 sm:h-8"
                   href={loginHref}
                 >
                   Sign in
                 </a>
               ) : null}
               <Button
+                aria-label="Refresh"
                 className="h-10 w-10 px-0 sm:h-8 sm:w-auto sm:px-2.5"
                 disabled={isLoading}
                 onClick={() => void refresh()}
@@ -1348,7 +1356,7 @@ function Home() {
                 variant="outline"
               >
                 <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Refresh</span>
+                <span className="sr-only sm:not-sr-only">Refresh</span>
               </Button>
             </div>
           </div>
@@ -1399,7 +1407,7 @@ function Home() {
                 </p>
               </div>
               <a
-                className="inline-flex h-9 shrink-0 items-center justify-center rounded-md bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800"
+                className="inline-flex h-9 shrink-0 items-center justify-center rounded-md bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
                 href={loginHref}
               >
                 Sign in with email
@@ -1993,7 +2001,7 @@ function OnboardingEmptyState({
       <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
         {loginHref ? (
           <a
-            className="inline-flex h-9 items-center justify-center rounded-md bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800"
+            className="inline-flex h-9 items-center justify-center rounded-md bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
             href={loginHref}
           >
             Sign in with email
@@ -3320,7 +3328,10 @@ function useHasMounted() {
   return hasMounted;
 }
 
-function ErrorBanner({ message }: Readonly<{ message: string }>) {
+function ErrorBanner({
+  className = "error",
+  message,
+}: Readonly<{ className?: string; message: string }>) {
   const marker = " Request an increase via GitHub: ";
   const markerIndex = message.indexOf(marker);
   const inlineUrl =
@@ -3331,7 +3342,7 @@ function ErrorBanner({ message }: Readonly<{ message: string }>) {
     inlineUrl && markerIndex >= 0 ? message.slice(0, markerIndex) : message;
 
   return (
-    <div className="error">
+    <div className={className} role="alert">
       <span>{displayMessage}</span>
       {inlineUrl ? (
         <>

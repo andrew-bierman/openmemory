@@ -124,7 +124,14 @@ test("shadcn sidebar-07 shell has zero horizontal overflow, zero sidebar double-
       .click();
     await expect(page).toHaveURL(new RegExp(`view=${check.view}`));
 
-    const heading = page.getByRole("heading", {
+    await expect(
+      page.getByRole("heading", {
+        exact: true,
+        level: 1,
+        name: check.navLabel,
+      }),
+    ).toBeVisible();
+    const heading = page.locator("main").getByRole("heading", {
       exact: true,
       name: check.heading,
     });
@@ -169,6 +176,9 @@ test("shadcn sidebar-07 shell has zero horizontal overflow, zero sidebar double-
   const menuBox = await mobileMenuBtn.boundingBox();
   expect(menuBox?.width ?? 0).toBeGreaterThanOrEqual(40);
   expect(menuBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+  await expect(
+    page.getByRole("button", { name: "Refresh", exact: true }),
+  ).toBeVisible();
 
   for (const check of VIEW_CHECKS) {
     await page.evaluate(() => window.scrollTo(0, 0));
@@ -181,7 +191,14 @@ test("shadcn sidebar-07 shell has zero horizontal overflow, zero sidebar double-
     await expect(drawer).toHaveCount(0);
     await expect(page).toHaveURL(new RegExp(`view=${check.view}`));
 
-    const heading = page.getByRole("heading", {
+    await expect(
+      page.getByRole("heading", {
+        exact: true,
+        level: 1,
+        name: check.navLabel,
+      }),
+    ).toBeVisible();
+    const heading = page.locator("main").getByRole("heading", {
       exact: true,
       name: check.heading,
     });

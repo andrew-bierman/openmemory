@@ -122,7 +122,7 @@ export function AccountStatus({
         ) : (
           <a
             aria-label="Sign in"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
             href={loginHref}
             title="Sign in"
           >
@@ -193,8 +193,8 @@ export function AccountStatus({
           <a
             className={
               usesLocalTenant
-                ? "inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-950 transition-colors hover:bg-zinc-50"
-                : "inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-zinc-950 px-3 text-xs font-medium text-white transition-colors hover:bg-zinc-800"
+                ? "inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-950 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
+                : "inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-md bg-zinc-950 px-3 text-xs font-medium text-white transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
             }
             href={loginHref}
           >
@@ -323,7 +323,7 @@ export function AdminWorkspace({
             </Button>
           ) : (
             <a
-              className="inline-flex h-9 w-fit items-center justify-center rounded-md bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800"
+              className="inline-flex h-9 w-fit items-center justify-center rounded-md bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
               href={loginHref}
             >
               Sign in to OpenMemory
@@ -394,7 +394,7 @@ export function AdminWorkspace({
               </div>
               {upgradeUrl ? (
                 <a
-                  className="inline-flex h-9 w-fit max-w-full items-center gap-2 rounded-md border border-zinc-200 bg-white px-3 text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-50"
+                  className="inline-flex h-9 w-fit max-w-full items-center gap-2 rounded-md border border-zinc-200 bg-white px-3 text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
                   href={upgradeUrl}
                   rel="noopener noreferrer"
                   target="_blank"

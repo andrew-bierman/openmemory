@@ -44,7 +44,7 @@ export function DialogContent({
         className={cn(
           side === "left"
             ? "fixed inset-y-0 left-0 z-50 flex h-dvh w-[min(280px,86vw)] flex-col border-r border-zinc-200 bg-[#fafafa] text-zinc-950 shadow-xl outline-none"
-            : "fixed top-1/2 left-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-zinc-200 bg-white p-6 text-zinc-950 shadow-xl outline-none",
+            : "fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-6 text-zinc-950 shadow-xl outline-none",
           className,
         )}
         {...props}

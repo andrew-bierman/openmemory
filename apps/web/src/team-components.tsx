@@ -6,7 +6,7 @@ import type {
   TeamMember,
   TeamWorkspace,
 } from "@openmemory/client";
-import { Button, Input, Label, Select } from "@openmemory/ui";
+import { Button, Card, Input, Label, Select } from "@openmemory/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type Api = ReturnType<typeof createOpenMemoryClient>;
@@ -62,7 +62,11 @@ export function TeamPanel({
   }, [refresh]);
   const team = teams.find((item) => item.id === selected);
   return (
-    <section className="admin-card admin-card-wide" aria-label="Team sharing">
+    <Card
+      aria-label="Team sharing"
+      className="admin-card flex min-w-0 flex-col gap-4 overflow-hidden p-5 lg:col-span-2"
+      role="region"
+    >
       <h2>Teams and shared memories</h2>
       <p>
         Your personal memories stay private. Selecting a team changes only this
@@ -144,7 +148,7 @@ export function TeamPanel({
           onMembershipChange={refresh}
         />
       )}
-    </section>
+    </Card>
   );
 }
 
@@ -525,7 +529,7 @@ function TeamDetails({
         </Button>
       ) : (
         <form
-          className="stack danger-zone"
+          className="flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50/50 p-4"
           onSubmit={(event) => {
             event.preventDefault();
             void run(async () => {

@@ -40,55 +40,57 @@
   text-rendering: optimizeLegibility;
 }
 
-* {
-  box-sizing: border-box;
-}
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
 
-html,
-body {
-  width: 100%;
-  max-width: 100%;
-  margin: 0;
-  background: var(--background);
-  color: var(--foreground);
-  overflow-x: clip;
-}
+  html,
+  body {
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    overflow-x: clip;
+  }
 
-::selection {
-  background: rgba(37, 99, 235, 0.16);
-  color: var(--foreground);
-}
+  ::selection {
+    background: rgba(37, 99, 235, 0.16);
+    color: var(--foreground);
+  }
 
-button,
-input,
-select,
-textarea {
-  min-width: 0;
-  font: inherit;
-}
+  button,
+  input,
+  select,
+  textarea {
+    min-width: 0;
+    font: inherit;
+  }
 
-input,
-select {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+  input,
+  select {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 
-textarea {
-  resize: vertical;
-}
+  textarea {
+    resize: vertical;
+  }
 
-button svg {
-  width: 15px;
-  height: 15px;
-  flex: 0 0 auto;
-}
+  button svg {
+    width: 15px;
+    height: 15px;
+    flex: 0 0 auto;
+  }
 
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-.table-sort-button:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 3px var(--ring);
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  .table-sort-button:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--ring);
+  }
 }
 
 .muted {
@@ -402,14 +404,6 @@ textarea:focus-visible,
   font-size: 12px;
 }
 
-.member-badges {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  min-width: 0;
-}
-
 .memory-list {
   display: flex;
   flex-direction: column;
@@ -604,33 +598,6 @@ textarea:focus-visible,
   color: var(--muted-foreground);
   font-size: 13px;
   line-height: 1.45;
-}
-
-.onboarding-empty {
-  display: flex;
-  min-height: 320px;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-}
-
-.onboarding-steps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  inline-size: min(100%, 720px);
-}
-
-.onboarding-steps span {
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--background);
-  padding: 10px;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  line-height: 1.35;
-  text-align: start;
 }
 
 .memory {
@@ -1929,10 +1896,6 @@ textarea:focus-visible,
   .member-row {
     grid-template-columns: minmax(0, 1fr);
     align-items: stretch;
-  }
-
-  .member-badges {
-    justify-content: flex-start;
   }
 
   .force-graph-frame {

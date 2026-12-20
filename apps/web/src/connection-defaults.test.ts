@@ -11,11 +11,19 @@ describe("connection defaults", () => {
   test("keeps the local API URL for development origins", () => {
     expect(DEFAULT_API_URL).toBe("http://127.0.0.1:54150");
     expect(isLocalApiUrl(DEFAULT_API_URL)).toBe(true);
+    expect(isLocalApiUrl("http://[::1]:54150")).toBe(true);
     expect(
       getProductionDefaultApiUrl({
         hostname: "127.0.0.1",
         origin: "http://127.0.0.1:54152",
         protocol: "http:",
+      }),
+    ).toBeNull();
+    expect(
+      getProductionDefaultApiUrl({
+        hostname: "[::1]",
+        origin: "https://[::1]:54152",
+        protocol: "https:",
       }),
     ).toBeNull();
     expect(
@@ -46,6 +54,9 @@ describe("connection defaults", () => {
       "https://openmemory.biermancollective.com",
     );
     expect(resolveBrowserApiUrl("http://localhost:8787", hostedLocation)).toBe(
+      "https://openmemory.biermancollective.com",
+    );
+    expect(resolveBrowserApiUrl("http://[::1]:54150", hostedLocation)).toBe(
       "https://openmemory.biermancollective.com",
     );
     expect(

@@ -48,7 +48,9 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   await nav.getByRole("button", { name: "Memory Lab", exact: true }).click();
   await expect(page).toHaveURL(/view=lab/);
-  await expect(page.getByRole("heading", { name: "Memory Lab" })).toBeVisible();
+  await expect(
+    page.locator("main").getByRole("heading", { name: "Memory Lab" }),
+  ).toBeVisible();
 
   const hopSlider = page.locator("#labHopDepth");
   const limitSlider = page.locator("#labResultLimit");

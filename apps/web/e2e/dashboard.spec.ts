@@ -50,7 +50,9 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
 
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   await expect(page.getByTestId("active-view-title")).toHaveText("Memories");
-  await expect(page.getByRole("heading", { name: "Memories" })).toBeVisible();
+  await expect(
+    page.locator("main").getByRole("heading", { name: "Memories" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: /Analytics & graph health/i }).click();
   await expect(page.locator(".recharts-wrapper")).toHaveCount(3);
   await expect(page.getByText("Total captures")).toBeVisible();
@@ -278,7 +280,9 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await nav.getByRole("button", { name: "Operations", exact: true }).click();
   await expect(page).toHaveURL(/view=operations/);
   await expect(
-    page.getByRole("heading", { exact: true, name: "Operations" }),
+    page
+      .locator("main")
+      .getByRole("heading", { exact: true, name: "Operations" }),
   ).toBeVisible();
   await expect(page.getByText("Cloudflare bindings")).toBeVisible();
   await expect(page.getByText("MCP discovery")).toBeVisible();
