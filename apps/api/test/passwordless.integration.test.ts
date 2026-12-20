@@ -81,7 +81,7 @@ async function post(
 ) {
   const req = request(path, body, options.ip);
   // A new auth instance per request exercises durable state, not process-local counters.
-  return createOpenMemoryAuth(environment(options.env), req).handler(req);
+  return handleOpenMemoryAuthRequest(environment(options.env), req);
 }
 const send = (
   email = "alice@example.test",
