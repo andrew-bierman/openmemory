@@ -2937,6 +2937,8 @@ const CONSENT_HTML = `<!doctype html>
     <div class="panel auth-card">
       <div class="stack">
         <h2>Authorize client</h2>
+        <p class="meta" style="overflow-wrap:anywhere">App name (chosen by the app, not verified): <strong><bdi id="clientName">Loading...</bdi></strong></p>
+        <p class="meta" style="overflow-wrap:anywhere">Sends you back to: <strong><bdi id="redirectHost"></bdi></strong></p>
         <p class="meta" id="details"></p>
         <div id="error" class="error hidden"></div>
         <div class="row"><button id="approve">Allow</button><button id="deny" class="secondary">Deny</button></div>
@@ -2946,7 +2948,22 @@ const CONSENT_HTML = `<!doctype html>
   <script>
     const params = new URLSearchParams(location.search);
     const scope = params.get("scope") || "";
-    details.textContent = (params.get("client_id") || "This client") + " is requesting: " + (scope || "default OpenMemory access");
+    details.textContent = "Requested access: " + (scope || "default OpenMemory access");
+    // Anyone can register a client, so both values are rendered as text only.
+    try {
+      const target = new URL(params.get("redirect_uri"));
+      redirectHost.textContent = target.host || target.protocol;
+    } catch { redirectHost.textContent = "Unknown"; }
+    async function loadClientName() {
+      const clientId = params.get("client_id");
+      if (!clientId) { clientName.textContent = "Unknown client"; return; }
+      try {
+        const response = await fetch("/api/auth/oauth2/public-client?client_id=" + encodeURIComponent(clientId), { credentials: "include" });
+        const client = response.ok ? await response.json() : null;
+        clientName.textContent = (client && client.client_name) || "Unnamed client " + clientId;
+      } catch { clientName.textContent = "Unnamed client " + clientId; }
+    }
+    loadClientName();
     function showError(message) { error.textContent = message; error.classList.remove("hidden"); }
     async function consent(accept) {
       const response = await fetch("/api/auth/oauth2/consent", { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ accept, scope, oauth_query: location.search.slice(1) }) });

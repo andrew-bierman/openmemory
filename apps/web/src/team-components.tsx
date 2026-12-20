@@ -237,6 +237,13 @@ function TeamDetails({
     (memory) => memory.status === "active" && memory.isLatest,
   );
   const selectedMemory = eligible.find((memory) => memory.id === memoryId);
+  // Uses only the member list this viewer already received; members without
+  // the admin role get no email addresses from the API.
+  const ownerLabel = (ownerUserId: string) => {
+    if (ownerUserId === userId) return "you";
+    const owner = members.find((member) => member.userId === ownerUserId);
+    return owner?.name || owner?.email || "unnamed teammate";
+  };
   const refresh = useCallback(
     async (q = "", cursor?: string) => {
       const request = ++epoch.current;
@@ -471,7 +478,7 @@ function TeamDetails({
               Share one of your memories
             </h3>
             <InfoTooltip
-              content={`Owner: ${userId}. Shares only the selected snapshot read-only with ${team.name}. New edits stay private.`}
+              content={`Owner: you. Shares only the selected snapshot read-only with ${team.name}. New edits stay private.`}
               label="Memory sharing scope"
             />
           </div>
@@ -637,7 +644,7 @@ function TeamDetails({
                   </Badge>
                 ))}
                 <span className="break-all">
-                  Owner {memory.ownerUserId} · Read-only
+                  Owner {ownerLabel(memory.ownerUserId)} · Read-only
                 </span>
               </div>
               {memory.ownerUserId === userId ? (
