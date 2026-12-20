@@ -131,12 +131,68 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
     return true;
   });
 
+  // 3D opens in the anatomical Brain Atlas layout by default.
+  const layoutGroup = page.getByRole("group", { name: "Brain layout mode" });
+  const atlasButton = layoutGroup.getByRole("button", {
+    name: "Brain Atlas",
+    exact: true,
+  });
+  const forceButton = layoutGroup.getByRole("button", {
+    name: "Force",
+    exact: true,
+  });
+  await expect(atlasButton).toHaveAttribute("aria-pressed", "true");
+
   if (hasWebGL) {
     await expect(page.locator(".brain-frame-3d canvas")).toHaveCount(1);
     await expect(page.locator(".brain-webgl-fallback")).toHaveCount(0);
+
+    // Lobe pills: the seeded fact/decision/episode/insight memories map to
+    // parietal, frontal and temporal regions.
+    const regions = page.getByRole("group", { name: "Brain atlas regions" });
+    await expect(regions).toBeVisible();
+    const temporal = regions.getByRole("button", { name: /Temporal/ });
+    await expect(temporal).toContainText("2");
+    await expect(
+      regions.getByRole("button", { name: /Frontal/ }),
+    ).toContainText("1");
+    await expect(
+      regions.getByRole("button", { name: /Cerebellum/ }),
+    ).toBeDisabled();
+    await temporal.click();
+    await expect(temporal).toHaveAttribute("aria-pressed", "true");
+    await temporal.click();
+    await expect(temporal).toHaveAttribute("aria-pressed", "false");
+
+    // Selecting a memory keeps the WebGL canvas mounted (no teardown).
+    await page.locator(".graph-node-card").first().click();
+    await expect(page.locator(".brain-frame-3d canvas")).toHaveCount(1);
+
+    // Switch to the classic force layout: cortex pills disappear.
+    await forceButton.click();
+    await expect(forceButton).toHaveAttribute("aria-pressed", "true");
+    await expect(regions).toHaveCount(0);
+    await expect(page.locator(".brain-frame-3d canvas")).toHaveCount(1);
+
+    // And back to the atlas.
+    await atlasButton.click();
+    await expect(regions).toBeVisible();
+    await expect(page.locator(".brain-frame-3d canvas")).toHaveCount(1);
   } else {
     await expect(page.locator(".brain-webgl-fallback")).toHaveCount(1);
+    await forceButton.click();
+    await expect(forceButton).toHaveAttribute("aria-pressed", "true");
   }
+
+  // Back to 2D: the canvas graph still renders after leaving 3D.
+  await page
+    .getByRole("group", { name: "Brain renderer mode" })
+    .getByRole("button", { name: "2D Canvas", exact: true })
+    .click();
+  await expect(page.locator(".force-graph-frame canvas")).toHaveCount(1);
+  await expect(
+    page.getByRole("group", { name: "Brain layout mode" }),
+  ).toHaveCount(0);
 
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);

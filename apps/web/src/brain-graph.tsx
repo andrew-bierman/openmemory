@@ -5,7 +5,6 @@ import type {
 } from "@openmemory/client";
 import {
   type BrainColorBy,
-  type BrainNodeSizing,
   type BrainRenderer,
   classifyBrainRegion,
   DEFAULT_MEMORY_LAB_CONFIG,
@@ -21,7 +20,15 @@ import {
   Slider,
   Switch,
 } from "@openmemory/ui";
-import { Box, Clock, Layers, Maximize2, SlidersHorizontal } from "lucide-react";
+import {
+  Box,
+  Brain,
+  Clock,
+  Layers,
+  Maximize2,
+  Network,
+  SlidersHorizontal,
+} from "lucide-react";
 import {
   Component,
   type ComponentType,
@@ -33,11 +40,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type {
   Brain3DLink,
   Brain3DNode,
   BrainGraph3DProps,
+  BrainLayoutMode,
 } from "./brain-graph-3d";
 import { escapeTooltipHtml } from "./brain-tooltip";
 import {
@@ -144,6 +153,50 @@ export function detectWebGLSupport(): boolean {
   }
 }
 
+let cachedWebGLSupport: boolean | null = null;
+
+function getWebGLSupportSnapshot(): boolean {
+  cachedWebGLSupport ??= detectWebGLSupport();
+  return cachedWebGLSupport;
+}
+
+function getAssumedWebGLSupport(): boolean {
+  return true;
+}
+
+function subscribeNever(): () => void {
+  return () => {};
+}
+
+type VisualizationSettings = MemoryLabConfig["visualization"];
+type VisualizationOverride<Key extends keyof VisualizationSettings> = {
+  base: VisualizationSettings[Key];
+  value: VisualizationSettings[Key];
+};
+type VisualizationOverrides = {
+  [Key in keyof VisualizationSettings]?: VisualizationOverride<Key>;
+};
+
+/**
+ * Local display tweaks win only while the Memory Lab field they were made
+ * against is unchanged, so a new preset still resets them without effects.
+ */
+function resolveVisualization(
+  config: VisualizationSettings,
+  overrides: VisualizationOverrides,
+): VisualizationSettings {
+  const resolved: Record<string, unknown> = { ...config };
+  for (const [key, override] of Object.entries(overrides)) {
+    if (
+      override &&
+      Object.is(override.base, config[key as keyof VisualizationSettings])
+    ) {
+      resolved[key] = override.value;
+    }
+  }
+  return resolved as VisualizationSettings;
+}
+
 class WebGLErrorBoundary extends Component<
   {
     children: ReactNode;
@@ -209,33 +262,49 @@ export function BrainKnowledgeMap({
   const [graph2DError, setGraph2DError] = useState<string | null>(null);
   const [ForceGraph3DView, setForceGraph3DView] =
     useState<ComponentType<BrainGraph3DProps> | null>(null);
-  const [webglFallbackReason, setWebglFallbackReason] = useState<string | null>(
-    null,
+  const [runtimeFallbackReason, setRuntimeFallbackReason] = useState<
+    string | null
+  >(null);
+  const [visualizationOverrides, setVisualizationOverrides] =
+    useState<VisualizationOverrides>({});
+  const [layoutMode, setLayoutMode] = useState<BrainLayoutMode>("atlas");
+  const {
+    colorBy,
+    defaultRenderer: renderer,
+    linkDistance,
+    linkParticles,
+    nodeSizing,
+    repulsionStrength,
+    showEdgeLabels,
+    showOrphans,
+  } = resolveVisualization(
+    memoryLabConfig.visualization,
+    visualizationOverrides,
   );
-  const [renderer, setRenderer] = useState<BrainRenderer>(
-    memoryLabConfig.visualization.defaultRenderer,
+  const configVisualization = memoryLabConfig.visualization;
+  const overrideVisualization = useCallback(
+    <Key extends keyof VisualizationSettings>(
+      key: Key,
+      value: VisualizationSettings[Key],
+    ) => {
+      setVisualizationOverrides((previous) => ({
+        ...previous,
+        [key]: { base: configVisualization[key], value },
+      }));
+    },
+    [configVisualization],
   );
-  const [colorBy, setColorBy] = useState<BrainColorBy>(
-    memoryLabConfig.visualization.colorBy,
+  const webglSupported = useSyncExternalStore(
+    subscribeNever,
+    renderer === "3d" ? getWebGLSupportSnapshot : getAssumedWebGLSupport,
+    getAssumedWebGLSupport,
   );
-  const [nodeSizing, setNodeSizing] = useState<BrainNodeSizing>(
-    memoryLabConfig.visualization.nodeSizing,
-  );
-  const [showEdgeLabels, setShowEdgeLabels] = useState(
-    memoryLabConfig.visualization.showEdgeLabels,
-  );
-  const [showOrphans, setShowOrphans] = useState(
-    memoryLabConfig.visualization.showOrphans,
-  );
-  const [linkParticles, setLinkParticles] = useState(
-    memoryLabConfig.visualization.linkParticles,
-  );
-  const [repulsionStrength, setRepulsionStrength] = useState(
-    memoryLabConfig.visualization.repulsionStrength,
-  );
-  const [linkDistance, setLinkDistance] = useState(
-    memoryLabConfig.visualization.linkDistance,
-  );
+  const webglFallbackReason =
+    renderer !== "3d"
+      ? null
+      : webglSupported
+        ? runtimeFallbackReason
+        : "WebGL is unavailable in this browser — showing 2D Brain fallback.";
   const [controlsOpen, setControlsOpen] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [fitSignal, setFitSignal] = useState(0);
@@ -244,33 +313,6 @@ export function BrainKnowledgeMap({
   const graph2DRef = useRef<ForceGraph2DMethods | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [graphWidth, setGraphWidth] = useState(680);
-
-  // Sync local graph controls individually when Memory Lab config fields change
-  // so toggling renderer/color does not clobber local Display drawer tweaks.
-  useEffect(() => {
-    setRenderer(memoryLabConfig.visualization.defaultRenderer);
-  }, [memoryLabConfig.visualization.defaultRenderer]);
-  useEffect(() => {
-    setColorBy(memoryLabConfig.visualization.colorBy);
-  }, [memoryLabConfig.visualization.colorBy]);
-  useEffect(() => {
-    setNodeSizing(memoryLabConfig.visualization.nodeSizing);
-  }, [memoryLabConfig.visualization.nodeSizing]);
-  useEffect(() => {
-    setShowEdgeLabels(memoryLabConfig.visualization.showEdgeLabels);
-  }, [memoryLabConfig.visualization.showEdgeLabels]);
-  useEffect(() => {
-    setShowOrphans(memoryLabConfig.visualization.showOrphans);
-  }, [memoryLabConfig.visualization.showOrphans]);
-  useEffect(() => {
-    setLinkParticles(memoryLabConfig.visualization.linkParticles);
-  }, [memoryLabConfig.visualization.linkParticles]);
-  useEffect(() => {
-    setRepulsionStrength(memoryLabConfig.visualization.repulsionStrength);
-  }, [memoryLabConfig.visualization.repulsionStrength]);
-  useEffect(() => {
-    setLinkDistance(memoryLabConfig.visualization.linkDistance);
-  }, [memoryLabConfig.visualization.linkDistance]);
 
   const activeTimelineMemories = useMemo(() => {
     const eligible = memories.filter((memory) => {
@@ -345,14 +387,16 @@ export function BrainKnowledgeMap({
       ),
     [memories],
   );
+  // Topology is independent of selection: selecting a node must never rebuild
+  // graphData or reheat the 2D/3D force simulation.
   const baseGraph = useMemo(
     () =>
-      getKnowledgeMap(timeFilteredMemories, neighbors, selectedMemoryId, {
+      getKnowledgeMap(timeFilteredMemories, neighbors, null, {
         relationship: "all",
         search: graphSearch,
         type: graphType,
       }),
-    [graphSearch, graphType, neighbors, selectedMemoryId, timeFilteredMemories],
+    [graphSearch, graphType, neighbors, timeFilteredMemories],
   );
   const relationshipTypes = useMemo(
     () =>
@@ -405,7 +449,7 @@ export function BrainKnowledgeMap({
     }
 
     const connectedNodes = rawGraph.nodes.filter(
-      (node) => node.isSelected || (degreeById.get(node.id) ?? 0) > 0,
+      (node) => (degreeById.get(node.id) ?? 0) > 0,
     );
     const visibleIds = new Set(connectedNodes.map((node) => node.id));
     return {
@@ -464,9 +508,6 @@ export function BrainKnowledgeMap({
 
   const computeNodeRadius = useCallback(
     (node: KnowledgeNode) => {
-      if (node.isSelected) {
-        return 13;
-      }
       if (nodeSizing === "recency") {
         const updated = Date.parse(node.memory.updatedAt);
         const span = Math.max(1, recencyRange.max - recencyRange.min);
@@ -507,15 +548,20 @@ export function BrainKnowledgeMap({
   const graph3DNodes = useMemo<Brain3DNode[]>(
     () =>
       graph.nodes.map((node) => ({
+        accessCount: node.memory.accessCount,
         color: getBrainNodeColor(node.memory, colorBy),
         degree: degreeById.get(node.id) ?? 0,
         id: node.id,
-        isSelected: node.isSelected,
+        isLatest: node.memory.isLatest,
         label: node.label,
         radius: computeNodeRadius(node),
         region: classifyBrainRegion(node.memory.type),
+        status: node.memory.status,
+        tags: node.memory.tags,
         title: node.title,
         type: node.memory.type,
+        updatedAt: node.memory.updatedAt,
+        utilityQ: node.memory.utilityQ,
       })),
     [colorBy, computeNodeRadius, degreeById, graph.nodes],
   );
@@ -542,11 +588,20 @@ export function BrainKnowledgeMap({
     () => getRelationshipDistribution(graph.links),
     [graph.links],
   );
-  const selectedRelationships = useMemo(
-    () => getSelectedNodeRelationships(graph),
-    [graph],
+  const selectedNode = useMemo(
+    () => graph.nodes.find((node) => node.id === selectedMemoryId) ?? null,
+    [graph.nodes, selectedMemoryId],
   );
-  const selectedNode = graph.nodes.find((node) => node.isSelected) ?? null;
+  const selectedRelationships = useMemo(
+    () =>
+      selectedNode
+        ? getSelectedNodeRelationships({
+            links: graph.links,
+            nodes: [{ ...selectedNode, isSelected: true }],
+          })
+        : [],
+    [graph.links, selectedNode],
+  );
   const selectedSignals = selectedNode
     ? Array.from(
         new Set([
@@ -594,19 +649,7 @@ export function BrainKnowledgeMap({
 
   // Lazy-load 3D brain renderer ONLY when 3D mode is selected
   useEffect(() => {
-    if (renderer !== "3d") {
-      return;
-    }
-
-    if (!detectWebGLSupport()) {
-      setWebglFallbackReason(
-        "WebGL is unavailable in this browser — showing 2D Brain fallback.",
-      );
-      return;
-    }
-
-    setWebglFallbackReason(null);
-    if (ForceGraph3DView) {
+    if (renderer !== "3d" || !webglSupported || ForceGraph3DView) {
       return;
     }
 
@@ -619,7 +662,7 @@ export function BrainKnowledgeMap({
       })
       .catch(() => {
         if (mounted) {
-          setWebglFallbackReason(
+          setRuntimeFallbackReason(
             "3D Brain chunk could not initialize — showing 2D Brain fallback.",
           );
         }
@@ -628,7 +671,7 @@ export function BrainKnowledgeMap({
     return () => {
       mounted = false;
     };
-  }, [ForceGraph3DView, renderer]);
+  }, [ForceGraph3DView, renderer, webglSupported]);
 
   const shouldRender3D =
     renderer === "3d" && !webglFallbackReason && Boolean(ForceGraph3DView);
@@ -690,10 +733,9 @@ export function BrainKnowledgeMap({
   }, [fitGraph, graph.nodes.length, graphWidth]);
 
   const handleRendererChange = (nextRenderer: BrainRenderer) => {
-    setRenderer(nextRenderer);
-    if (nextRenderer === "2d") {
-      setWebglFallbackReason(null);
-    }
+    overrideVisualization("defaultRenderer", nextRenderer);
+    // Switching renderers retries 3D after a transient runtime failure.
+    setRuntimeFallbackReason(null);
     onUpdateMemoryLabConfig?.((prev) => ({
       ...prev,
       visualization: {
@@ -704,7 +746,7 @@ export function BrainKnowledgeMap({
   };
 
   const handleColorByChange = (nextColorBy: BrainColorBy) => {
-    setColorBy(nextColorBy);
+    overrideVisualization("colorBy", nextColorBy);
     onUpdateMemoryLabConfig?.((prev) => ({
       ...prev,
       visualization: {
@@ -713,6 +755,140 @@ export function BrainKnowledgeMap({
       },
     }));
   };
+
+  const handleWebGLError = useCallback((reason: string) => {
+    setRuntimeFallbackReason(
+      reason && !reason.toLowerCase().includes("webgl")
+        ? `3D Brain renderer error (${reason}) — showing 2D Brain fallback.`
+        : "WebGL context failed in this browser — showing 2D Brain fallback.",
+    );
+  }, []);
+
+  const handle2DLinkCanvasObject = useCallback(
+    (rawLink: object, ctx: CanvasRenderingContext2D, globalScale: number) => {
+      const link = rawLink as {
+        relationship: string;
+        source: { x?: number; y?: number };
+        target: { x?: number; y?: number };
+      };
+      const sx = link.source?.x;
+      const sy = link.source?.y;
+      const tx = link.target?.x;
+      const ty = link.target?.y;
+      if (
+        typeof sx !== "number" ||
+        typeof sy !== "number" ||
+        typeof tx !== "number" ||
+        typeof ty !== "number"
+      ) {
+        return;
+      }
+      const fontSize = Math.max(8, 9.5 / globalScale);
+      ctx.font = `600 ${fontSize}px ui-sans-serif, system-ui`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = isDark
+        ? "rgba(212, 212, 216, 0.85)"
+        : "rgba(82, 82, 91, 0.82)";
+      ctx.fillText(link.relationship, (sx + tx) / 2, (sy + ty) / 2);
+    },
+    [isDark],
+  );
+
+  const handle2DLinkColor = useCallback(
+    (rawLink: object) => {
+      if (focusNodeId) {
+        return highlightedLinkKeys.has(get2DLinkKey(rawLink))
+          ? isDark
+            ? "rgba(250, 250, 250, 0.78)"
+            : "rgba(24, 24, 27, 0.75)"
+          : isDark
+            ? "rgba(161, 161, 170, 0.14)"
+            : "rgba(113, 113, 122, 0.14)";
+      }
+      return isDark ? "rgba(161, 161, 170, 0.36)" : "rgba(63, 63, 70, 0.28)";
+    },
+    [focusNodeId, highlightedLinkKeys, isDark],
+  );
+
+  const handle2DLinkParticles = useCallback(
+    (rawLink: object) => {
+      if (!linkParticles) {
+        return 0;
+      }
+      if (!focusNodeId) {
+        return 1;
+      }
+      return highlightedLinkKeys.has(get2DLinkKey(rawLink)) ? 2 : 0;
+    },
+    [focusNodeId, highlightedLinkKeys, linkParticles],
+  );
+
+  const handle2DNodeCanvasObject = useCallback(
+    (rawNode: object, ctx: CanvasRenderingContext2D, globalScale: number) => {
+      const graphNode = rawNode as KnowledgeNode & {
+        color: string;
+        radius: number;
+      };
+      const isSelected = graphNode.id === selectedMemoryId;
+      const label = truncateGraphLabel(graphNode.label);
+      const radius = isSelected ? 13 : (graphNode.radius ?? graphNode.size);
+      const x = graphNode.x ?? 0;
+      const y = graphNode.y ?? 0;
+      const isHighlighted =
+        !focusNodeId || highlightedNodeIds.has(graphNode.id);
+
+      ctx.save();
+      ctx.globalAlpha = isHighlighted ? 1 : 0.22;
+
+      if (isSelected) {
+        ctx.beginPath();
+        ctx.arc(x, y, radius + 4, 0, 2 * Math.PI);
+        ctx.fillStyle = isDark
+          ? "rgba(250, 250, 250, 0.16)"
+          : "rgba(24, 24, 27, 0.12)";
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, 2 * Math.PI);
+      ctx.fillStyle = isSelected
+        ? graphNode.color
+        : isDark
+          ? "#18181b"
+          : "#ffffff";
+      ctx.fill();
+      ctx.lineWidth = isSelected ? 3 : 2.2;
+      ctx.strokeStyle = graphNode.color;
+      ctx.stroke();
+
+      const fontSize = Math.max(9, 11 / globalScale);
+      ctx.font = `700 ${fontSize}px ui-sans-serif, system-ui`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = isDark ? "#e4e4e7" : "#27272a";
+      ctx.fillText(label, x, y + radius + 5 / globalScale);
+      ctx.restore();
+    },
+    [focusNodeId, highlightedNodeIds, isDark, selectedMemoryId],
+  );
+
+  const handle2DNodeVal = useCallback(
+    (rawNode: object) => {
+      const node = rawNode as KnowledgeNode & { radius?: number };
+      return node.id === selectedMemoryId ? 13 : (node.radius ?? node.size);
+    },
+    [selectedMemoryId],
+  );
+
+  const handle2DNodeClick = useCallback(
+    (rawNode: object) => void onInspect((rawNode as KnowledgeNode).id),
+    [onInspect],
+  );
+
+  const handle2DNodeHover = useCallback((rawNode: object | null) => {
+    setHoveredNodeId((rawNode as KnowledgeNode | null)?.id ?? null);
+  }, []);
 
   if (graph.nodes.length === 0) {
     return (
@@ -830,6 +1006,41 @@ export function BrainKnowledgeMap({
           </button>
         </div>
 
+        {renderer === "3d" ? (
+          <div
+            aria-label="Brain layout mode"
+            className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5"
+            role="group"
+          >
+            <button
+              aria-pressed={layoutMode === "atlas"}
+              className={
+                layoutMode === "atlas"
+                  ? "inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors"
+                  : "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              }
+              onClick={() => setLayoutMode("atlas")}
+              type="button"
+            >
+              <Brain aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              Brain Atlas
+            </button>
+            <button
+              aria-pressed={layoutMode === "force"}
+              className={
+                layoutMode === "force"
+                  ? "inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors"
+                  : "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              }
+              onClick={() => setLayoutMode("force")}
+              type="button"
+            >
+              <Network aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              Force
+            </button>
+          </div>
+        ) : null}
+
         <div
           aria-label="Color brain nodes by"
           className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5"
@@ -915,30 +1126,45 @@ export function BrainKnowledgeMap({
           className="mb-2.5 grid gap-3 rounded-lg border border-border bg-muted/50 p-3"
         >
           <div className="flex flex-wrap gap-4">
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
-              <span>Show orphans</span>
+            <div className="inline-flex items-center gap-2">
+              <Label className="text-xs" htmlFor="brainShowOrphans">
+                Show orphans
+              </Label>
               <Switch
                 aria-label="Toggle orphan nodes"
                 checked={showOrphans}
-                onCheckedChange={setShowOrphans}
+                id="brainShowOrphans"
+                onCheckedChange={(checked) =>
+                  overrideVisualization("showOrphans", checked)
+                }
               />
-            </label>
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
-              <span>Edge labels</span>
+            </div>
+            <div className="inline-flex items-center gap-2">
+              <Label className="text-xs" htmlFor="brainEdgeLabels">
+                Edge labels
+              </Label>
               <Switch
                 aria-label="Toggle edge labels"
                 checked={showEdgeLabels}
-                onCheckedChange={setShowEdgeLabels}
+                id="brainEdgeLabels"
+                onCheckedChange={(checked) =>
+                  overrideVisualization("showEdgeLabels", checked)
+                }
               />
-            </label>
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
-              <span>Particle flow</span>
+            </div>
+            <div className="inline-flex items-center gap-2">
+              <Label className="text-xs" htmlFor="brainParticleFlow">
+                Particle flow
+              </Label>
               <Switch
                 aria-label="Toggle link particle flow"
                 checked={linkParticles}
-                onCheckedChange={setLinkParticles}
+                id="brainParticleFlow"
+                onCheckedChange={(checked) =>
+                  overrideVisualization("linkParticles", checked)
+                }
               />
-            </label>
+            </div>
           </div>
           <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
             <Slider
@@ -946,7 +1172,9 @@ export function BrainKnowledgeMap({
               label="Repulsion"
               max={400}
               min={30}
-              onValueChange={setRepulsionStrength}
+              onValueChange={(value) =>
+                overrideVisualization("repulsionStrength", value)
+              }
               step={10}
               value={repulsionStrength}
               valueLabel={String(repulsionStrength)}
@@ -956,7 +1184,9 @@ export function BrainKnowledgeMap({
               label="Link distance"
               max={200}
               min={30}
-              onValueChange={setLinkDistance}
+              onValueChange={(value) =>
+                overrideVisualization("linkDistance", value)
+              }
               step={5}
               value={linkDistance}
               valueLabel={`${linkDistance}px`}
@@ -966,7 +1196,10 @@ export function BrainKnowledgeMap({
               <Select
                 id="brainNodeSizing"
                 onChange={(event) =>
-                  setNodeSizing(event.target.value as BrainNodeSizing)
+                  overrideVisualization(
+                    "nodeSizing",
+                    event.target.value as VisualizationSettings["nodeSizing"],
+                  )
                 }
                 value={nodeSizing}
               >
@@ -1046,27 +1279,23 @@ export function BrainKnowledgeMap({
         <div
           className={
             shouldRender3D
-              ? "force-graph-frame brain-frame-3d min-h-[300px] w-full max-w-full min-w-0 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950 sm:min-h-[420px] [&_canvas]:block"
+              ? isDark
+                ? "force-graph-frame brain-frame-3d min-h-[300px] w-full max-w-full min-w-0 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950 sm:min-h-[420px] [&_canvas]:block"
+                : "force-graph-frame brain-frame-3d min-h-[300px] w-full max-w-full min-w-0 overflow-hidden rounded-lg border border-border bg-zinc-50 sm:min-h-[420px] [&_canvas]:block"
               : "force-graph-frame min-h-[300px] w-full max-w-full min-w-0 overflow-hidden rounded-lg border border-border bg-sidebar sm:min-h-[420px] [&_canvas]:block"
           }
           ref={frameRef}
         >
           {shouldRender3D && ForceGraph3DView ? (
-            <WebGLErrorBoundary
-              onError={(reason) =>
-                setWebglFallbackReason(
-                  reason && !reason.toLowerCase().includes("webgl")
-                    ? `3D Brain renderer error (${reason}) — showing 2D Brain fallback.`
-                    : "WebGL context failed in this browser — showing 2D Brain fallback.",
-                )
-              }
-            >
+            <WebGLErrorBoundary onError={handleWebGLError}>
               <ForceGraph3DView
                 fitSignal={fitSignal}
                 hasHighlightFocus={Boolean(focusNodeId)}
                 height={420}
                 highlightedLinkKeys={highlightedLinkKeys}
                 highlightedNodeIds={highlightedNodeIds}
+                isDark={isDark}
+                layoutMode={layoutMode}
                 linkDistance={linkDistance}
                 linkParticles={linkParticles}
                 links={graph3DLinks}
@@ -1074,6 +1303,7 @@ export function BrainKnowledgeMap({
                 onHoverNode={setHoveredNodeId}
                 onInspect={onInspect}
                 repulsionStrength={repulsionStrength}
+                selectedMemoryId={selectedMemoryId}
                 showEdgeLabels={showEdgeLabels}
                 width={graphWidth}
               />
@@ -1095,139 +1325,14 @@ export function BrainKnowledgeMap({
               graphData={graph2DData}
               height={420}
               linkCanvasObject={
-                showEdgeLabels
-                  ? (rawLink, ctx, globalScale) => {
-                      const link = rawLink as {
-                        relationship: string;
-                        source: { x?: number; y?: number };
-                        target: { x?: number; y?: number };
-                      };
-                      const sx = link.source?.x;
-                      const sy = link.source?.y;
-                      const tx = link.target?.x;
-                      const ty = link.target?.y;
-                      if (
-                        typeof sx !== "number" ||
-                        typeof sy !== "number" ||
-                        typeof tx !== "number" ||
-                        typeof ty !== "number"
-                      ) {
-                        return;
-                      }
-                      const midX = (sx + tx) / 2;
-                      const midY = (sy + ty) / 2;
-                      const fontSize = Math.max(8, 9.5 / globalScale);
-                      ctx.font = `600 ${fontSize}px ui-sans-serif, system-ui`;
-                      ctx.textAlign = "center";
-                      ctx.textBaseline = "middle";
-                      ctx.fillStyle = isDark
-                        ? "rgba(212, 212, 216, 0.85)"
-                        : "rgba(82, 82, 91, 0.82)";
-                      ctx.fillText(link.relationship, midX, midY);
-                    }
-                  : undefined
+                showEdgeLabels ? handle2DLinkCanvasObject : undefined
               }
               linkCanvasObjectMode={showEdgeLabels ? () => "after" : undefined}
               linkLabel={() => ""}
-              linkColor={(rawLink) => {
-                const link = rawLink as {
-                  relationship: string;
-                  source: { id?: string } | string;
-                  target: { id?: string } | string;
-                };
-                const sourceId =
-                  typeof link.source === "string"
-                    ? link.source
-                    : (link.source?.id ?? "");
-                const targetId =
-                  typeof link.target === "string"
-                    ? link.target
-                    : (link.target?.id ?? "");
-                const key = `${sourceId}:${targetId}:${link.relationship}`;
-                if (focusNodeId) {
-                  return highlightedLinkKeys.has(key)
-                    ? isDark
-                      ? "rgba(250, 250, 250, 0.78)"
-                      : "rgba(24, 24, 27, 0.75)"
-                    : isDark
-                      ? "rgba(161, 161, 170, 0.14)"
-                      : "rgba(113, 113, 122, 0.14)";
-                }
-                return isDark
-                  ? "rgba(161, 161, 170, 0.36)"
-                  : "rgba(63, 63, 70, 0.28)";
-              }}
+              linkColor={handle2DLinkColor}
               linkDirectionalParticleSpeed={0.004}
-              linkDirectionalParticles={(rawLink) => {
-                if (!linkParticles) {
-                  return 0;
-                }
-                if (!focusNodeId) {
-                  return 1;
-                }
-                const link = rawLink as {
-                  relationship: string;
-                  source: { id?: string } | string;
-                  target: { id?: string } | string;
-                };
-                const sourceId =
-                  typeof link.source === "string"
-                    ? link.source
-                    : (link.source?.id ?? "");
-                const targetId =
-                  typeof link.target === "string"
-                    ? link.target
-                    : (link.target?.id ?? "");
-                return highlightedLinkKeys.has(
-                  `${sourceId}:${targetId}:${link.relationship}`,
-                )
-                  ? 2
-                  : 0;
-              }}
-              nodeCanvasObject={(rawNode, ctx, globalScale) => {
-                const graphNode = rawNode as KnowledgeNode & {
-                  color: string;
-                  radius: number;
-                };
-                const label = truncateGraphLabel(graphNode.label);
-                const radius = graphNode.radius ?? graphNode.size;
-                const x = graphNode.x ?? 0;
-                const y = graphNode.y ?? 0;
-                const isHighlighted =
-                  !focusNodeId || highlightedNodeIds.has(graphNode.id);
-
-                ctx.save();
-                ctx.globalAlpha = isHighlighted ? 1 : 0.22;
-
-                if (graphNode.isSelected) {
-                  ctx.beginPath();
-                  ctx.arc(x, y, radius + 4, 0, 2 * Math.PI);
-                  ctx.fillStyle = isDark
-                    ? "rgba(250, 250, 250, 0.16)"
-                    : "rgba(24, 24, 27, 0.12)";
-                  ctx.fill();
-                }
-
-                ctx.beginPath();
-                ctx.arc(x, y, radius, 0, 2 * Math.PI);
-                ctx.fillStyle = graphNode.isSelected
-                  ? graphNode.color
-                  : isDark
-                    ? "#18181b"
-                    : "#ffffff";
-                ctx.fill();
-                ctx.lineWidth = graphNode.isSelected ? 3 : 2.2;
-                ctx.strokeStyle = graphNode.color;
-                ctx.stroke();
-
-                const fontSize = Math.max(9, 11 / globalScale);
-                ctx.font = `700 ${fontSize}px ui-sans-serif, system-ui`;
-                ctx.textAlign = "center";
-                ctx.textBaseline = "top";
-                ctx.fillStyle = isDark ? "#e4e4e7" : "#27272a";
-                ctx.fillText(label, x, y + radius + 5 / globalScale);
-                ctx.restore();
-              }}
+              linkDirectionalParticles={handle2DLinkParticles}
+              nodeCanvasObject={handle2DNodeCanvasObject}
               nodeColor={(rawNode) =>
                 (rawNode as KnowledgeNode & { color?: string }).color ??
                 "#2563eb"
@@ -1236,17 +1341,10 @@ export function BrainKnowledgeMap({
               nodeLabel={(rawNode) =>
                 escapeTooltipHtml((rawNode as KnowledgeNode).title)
               }
-              nodeVal={(rawNode) =>
-                (rawNode as KnowledgeNode & { radius?: number }).radius ??
-                (rawNode as KnowledgeNode).size
-              }
+              nodeVal={handle2DNodeVal}
               onEngineStop={fitGraph}
-              onNodeClick={(rawNode) =>
-                void onInspect((rawNode as KnowledgeNode).id)
-              }
-              onNodeHover={(rawNode) =>
-                setHoveredNodeId((rawNode as KnowledgeNode | null)?.id ?? null)
-              }
+              onNodeClick={handle2DNodeClick}
+              onNodeHover={handle2DNodeHover}
               ref={graph2DRef}
               width={graphWidth}
             />
@@ -1393,7 +1491,7 @@ export function BrainKnowledgeMap({
         {graph.nodes.map((node) => (
           <button
             className={
-              node.isSelected
+              node.id === selectedMemoryId
                 ? "graph-node-card flex min-h-[70px] min-w-0 cursor-pointer flex-col items-stretch justify-between gap-1.5 rounded-lg border border-primary bg-muted/70 p-2.5 text-left ring-1 ring-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 : "graph-node-card flex min-h-[70px] min-w-0 cursor-pointer flex-col items-stretch justify-between gap-1.5 rounded-lg border border-border bg-card p-2.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             }
@@ -1487,9 +1585,11 @@ function formatShortDate(value: string) {
     return "Unknown";
   }
 
-  return date.toLocaleDateString(undefined, {
+  // Explicit locale + time zone keep SSR and hydration output identical.
+  return date.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
+    timeZone: "UTC",
   });
 }
 
@@ -1499,12 +1599,27 @@ function formatTimelineStamp(value: string) {
     return "Unknown";
   }
 
-  return date.toLocaleString(undefined, {
+  return date.toLocaleString("en-US", {
     month: "short",
     day: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: "UTC",
+    timeZoneName: "short",
   });
+}
+
+function get2DLinkKey(rawLink: object): string {
+  const link = rawLink as {
+    relationship: string;
+    source: { id?: string } | string;
+    target: { id?: string } | string;
+  };
+  const sourceId =
+    typeof link.source === "string" ? link.source : (link.source?.id ?? "");
+  const targetId =
+    typeof link.target === "string" ? link.target : (link.target?.id ?? "");
+  return `${sourceId}:${targetId}:${link.relationship}`;
 }
 
 function truncateGraphLabel(label: string) {
