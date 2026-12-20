@@ -14,17 +14,18 @@ export function resolveBrowserApiUrl(
   storedApiUrl: string | null | undefined,
   location: Pick<Location, "hostname" | "origin" | "protocol">,
 ) {
-  const normalizedStored = storedApiUrl?.trim() ?? "";
-  const productionDefault = getProductionDefaultApiUrl(location);
+  const trimmed = storedApiUrl?.trim() ?? "";
+  const productionOrigin = getProductionDefaultApiUrl(location);
 
-  if (productionDefault) {
-    if (!normalizedStored || isLocalApiUrl(normalizedStored)) {
-      return productionDefault;
+  if (productionOrigin) {
+    if (!trimmed || isLocalApiUrl(trimmed)) {
+      return productionOrigin;
     }
-    return normalizedStored;
+
+    return trimmed;
   }
 
-  return normalizedStored || DEFAULT_API_URL;
+  return trimmed || DEFAULT_API_URL;
 }
 
 export function isLocalApiUrl(apiUrl: string) {
@@ -37,6 +38,9 @@ export function isLocalApiUrl(apiUrl: string) {
 
 export function isLocalHostname(hostname: string) {
   return (
-    hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1"
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "::1" ||
+    hostname === "[::1]"
   );
 }

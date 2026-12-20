@@ -1,5 +1,4 @@
 import type { Memory, ReadinessSnapshot } from "@openmemory/client";
-import { Activity, Brain, GitBranch, KeyRound } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -43,32 +42,11 @@ export function DashboardOverview({
   const typeSummary = getTypeDistributionSummary(typeDistribution);
 
   return (
-    <section className="overview-grid" aria-label="Memory overview">
-      <div className="metric-tile featured">
-        <Activity aria-hidden="true" />
-        <span>Active memories</span>
-        <strong>{metrics.activeMemories}</strong>
-        <small>{metrics.totalMemories} total graph nodes</small>
-      </div>
-      <div className="metric-tile">
-        <GitBranch aria-hidden="true" />
-        <span>Edges</span>
-        <strong>{metrics.totalEdges}</strong>
-        <small>{metrics.relationshipCount} relationship types</small>
-      </div>
-      <div className="metric-tile">
-        <Brain aria-hidden="true" />
-        <span>Entities</span>
-        <strong>{metrics.entityCount}</strong>
-        <small>{metrics.tagCount} tags indexed</small>
-      </div>
-      <div className="metric-tile">
-        <KeyRound aria-hidden="true" />
-        <span>MCP clients</span>
-        <strong>{metrics.oauthConnections}</strong>
-        <small>{metrics.recalledMemories} recalled in context</small>
-      </div>
-      <div className="chart-panel activity-panel">
+    <section
+      className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4"
+      aria-label="Memory analytics and graph health"
+    >
+      <div className="chart-panel md:col-span-2 xl:col-span-3">
         <div className="panel-heading">
           <span>Capture cadence</span>
           <strong>Last 7 days</strong>
@@ -76,7 +54,7 @@ export function DashboardOverview({
         <div className="chart-panel-grid">
           <div className="chart-summary">
             <span>Total captures</span>
-            <strong>{activitySummary.total}</strong>
+            <strong className="tabular-nums">{activitySummary.total}</strong>
             <small>
               {activitySummary.activeDays} active days · peak{" "}
               {activitySummary.peakLabel} ({activitySummary.peakCount})
@@ -111,6 +89,7 @@ export function DashboardOverview({
           </div>
         </div>
       </div>
+
       <div className="insight-panel graph-health-panel">
         <div className="panel-heading">
           <span>Graph health</span>
@@ -119,28 +98,33 @@ export function DashboardOverview({
         <ul aria-label="Graph health signals" className="insight-list">
           <li>
             <span>Edge density</span>
-            <strong>{graphHealth.edgeDensity}</strong>
+            <strong className="tabular-nums">{graphHealth.edgeDensity}</strong>
           </li>
           <li>
             <span>Signal coverage</span>
-            <strong>{graphHealth.signalCoverage}%</strong>
+            <strong className="tabular-nums">
+              {graphHealth.signalCoverage}%
+            </strong>
           </li>
           <li>
             <span>Active nodes</span>
-            <strong>{metrics.activeMemories}</strong>
+            <strong className="tabular-nums">{metrics.activeMemories}</strong>
           </li>
         </ul>
       </div>
-      <div className="chart-panel type-panel">
+
+      <div className="chart-panel md:col-span-2 xl:col-span-3">
         <div className="panel-heading">
           <span>Memory mix</span>
-          <strong>{typeDistribution.length} types</strong>
+          <strong className="tabular-nums">
+            {typeDistribution.length} types
+          </strong>
         </div>
         <div className="chart-panel-grid">
           <div className="chart-summary">
             <span>Leading type</span>
             <strong>{typeSummary.leadingLabel}</strong>
-            <small>
+            <small className="tabular-nums">
               {typeSummary.leadingCount} of {typeSummary.total} memories ·{" "}
               {typeSummary.leadingShare}%
             </small>
@@ -155,7 +139,7 @@ export function DashboardOverview({
                       }}
                     />
                   </div>
-                  <strong>{point.count}</strong>
+                  <strong className="tabular-nums">{point.count}</strong>
                 </li>
               ))}
             </ul>
@@ -197,6 +181,7 @@ export function DashboardOverview({
           </div>
         </div>
       </div>
+
       <div className="insight-panel relationship-health-panel">
         <div className="panel-heading">
           <span>Relationship readiness</span>
@@ -208,28 +193,37 @@ export function DashboardOverview({
         >
           <li>
             <span>Relationship diversity</span>
-            <strong>{relationshipReadiness.relationshipDiversity}%</strong>
+            <strong className="tabular-nums">
+              {relationshipReadiness.relationshipDiversity}%
+            </strong>
           </li>
           <li>
             <span>Types indexed</span>
-            <strong>{metrics.relationshipCount}</strong>
+            <strong className="tabular-nums">
+              {metrics.relationshipCount}
+            </strong>
           </li>
           <li>
             <span>Total edges</span>
-            <strong>{metrics.totalEdges}</strong>
+            <strong className="tabular-nums">{metrics.totalEdges}</strong>
           </li>
         </ul>
       </div>
-      <div className="chart-panel lifecycle-panel">
+
+      <div className="chart-panel md:col-span-2 xl:col-span-3">
         <div className="panel-heading">
           <span>Memory lifecycle</span>
-          <strong>{indexReadiness.currentShare}% current</strong>
+          <strong className="tabular-nums">
+            {indexReadiness.currentShare}% current
+          </strong>
         </div>
         <div className="chart-panel-grid">
           <div className="chart-summary">
             <span>Current index</span>
-            <strong>{indexReadiness.currentMemories}</strong>
-            <small>
+            <strong className="tabular-nums">
+              {indexReadiness.currentMemories}
+            </strong>
+            <small className="tabular-nums">
               {indexReadiness.staleMemories} stale records ·{" "}
               {indexReadiness.status}
             </small>
@@ -247,7 +241,7 @@ export function DashboardOverview({
                       }}
                     />
                   </div>
-                  <strong>{point.count}</strong>
+                  <strong className="tabular-nums">{point.count}</strong>
                 </li>
               ))}
             </ul>
@@ -297,6 +291,7 @@ export function DashboardOverview({
           </div>
         </div>
       </div>
+
       <div className="insight-panel index-health-panel">
         <div className="panel-heading">
           <span>Index readiness</span>
@@ -305,15 +300,21 @@ export function DashboardOverview({
         <ul aria-label="Index readiness signals" className="insight-list">
           <li>
             <span>Current share</span>
-            <strong>{indexReadiness.currentShare}%</strong>
+            <strong className="tabular-nums">
+              {indexReadiness.currentShare}%
+            </strong>
           </li>
           <li>
             <span>Current records</span>
-            <strong>{indexReadiness.currentMemories}</strong>
+            <strong className="tabular-nums">
+              {indexReadiness.currentMemories}
+            </strong>
           </li>
           <li>
             <span>Stale records</span>
-            <strong>{indexReadiness.staleMemories}</strong>
+            <strong className="tabular-nums">
+              {indexReadiness.staleMemories}
+            </strong>
           </li>
         </ul>
       </div>

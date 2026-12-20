@@ -36,8 +36,20 @@ export default defineConfig({
             return "react-vendor";
           }
 
-          if (id.includes("/@tanstack/")) {
+          if (id.includes("/@tanstack/") || id.includes("@tanstack+")) {
             return "tanstack-vendor";
+          }
+
+          if (
+            id.includes("/@radix-ui/") ||
+            id.includes("@radix-ui+") ||
+            id.includes("/sonner/")
+          ) {
+            return "radix-vendor";
+          }
+
+          if (id.includes("/lucide-react/") || id.includes("lucide-react@")) {
+            return "icons-vendor";
           }
 
           if (id.includes("/zod/")) {

@@ -28,12 +28,7 @@ if (!response.ok) {
 
 const html = await response.text();
 
-for (const expected of [
-  "Memory Dashboard",
-  "/assets/",
-  "OpenMemory",
-  "Operations",
-]) {
+for (const expected of ["Memories", "/assets/", "OpenMemory", "Operations"]) {
   if (!html.includes(expected)) {
     throw new Error(
       `Rendered TanStack web shell is missing expected content: ${expected}`,

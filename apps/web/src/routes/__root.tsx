@@ -5,6 +5,7 @@ import {
   Scripts,
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
+import { Toaster } from "sonner";
 import { QueryProvider } from "../query-provider";
 import "../styles/app.css";
 
@@ -39,6 +40,7 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
       </head>
       <body>
         <QueryProvider>{children}</QueryProvider>
+        <Toaster closeButton position="bottom-right" richColors />
         <Scripts />
       </body>
     </html>

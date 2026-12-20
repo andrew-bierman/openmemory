@@ -59,15 +59,13 @@ test("hosted UI uses an approved session, stores memory, and recalls context", a
 
   await page.goto(`${fixture.origin}/`);
   await expect(page).toHaveURL(/\/(\?view=recall)?$/);
-  await expect(
-    page.getByRole("heading", { name: "Memory Dashboard" }),
-  ).toBeVisible();
+  await expect(page.getByTestId("active-view-title")).toHaveText("Memories");
   await expect(page.getByText(email).first()).toBeVisible();
-  await expect(page.getByLabel("API URL")).toHaveValue(/workers\.dev|https?:/);
 
+  await page.getByRole("button", { name: "Remember", exact: true }).click();
   await page.locator("#content").fill(memory);
   await page.locator("#tags").fill("ui-e2e");
-  await page.getByRole("button", { name: "Remember" }).click();
+  await page.getByRole("button", { name: "Save memory", exact: true }).click();
   await expect(page.locator("tbody")).toContainText(memory);
 
   await page.getByRole("button", { name: /Refresh/ }).click();
@@ -121,8 +119,8 @@ test("hosted UI uses an approved session, stores memory, and recalls context", a
   };
 
   await page
-    .locator(".tabs")
-    .getByRole("button", { name: "Admin", exact: true })
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("button", { name: "Settings", exact: true })
     .click();
   await expect(page).toHaveURL(/view=admin/);
   await expect(
@@ -156,8 +154,8 @@ test("hosted UI uses an approved session, stores memory, and recalls context", a
   await expect(invitedMember).toHaveCount(0);
 
   await page
-    .locator(".tabs")
-    .getByRole("button", { name: "MCP", exact: true })
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("button", { name: "MCP Setup", exact: true })
     .click();
   await expect(page).toHaveURL(/view=mcp/);
   await expect(page.getByLabel("Client name")).toBeEnabled();
@@ -248,6 +246,10 @@ test("hosted UI uses an approved session, stores memory, and recalls context", a
   if (!beforeDelete.ok())
     throw new Error("Cannot revalidate account before cleanup");
   assertFixtureAccount(await beforeDelete.json(), fixture);
+  await page
+    .getByRole("button", { name: /Delete account/i })
+    .first()
+    .click();
   await page.getByLabel("Confirm email").fill(fixture.email);
   await page.getByLabel("Confirm tenant id").fill(fixture.tenantId);
   const [accountDeletionResponse] = await Promise.all([

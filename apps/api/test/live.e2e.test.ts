@@ -33,7 +33,7 @@ describe.runIf(runLiveE2E)("live production e2e", () => {
       const dashboard = await fetchLive("/");
       expect(dashboard.status).toBe(200);
       const dashboardHtml = await dashboard.text();
-      expect(dashboardHtml).toContain("Memory Dashboard");
+      expect(dashboardHtml).toContain("Memories");
       expect(dashboardHtml).toContain("Operations");
       expect(dashboardHtml).toContain("/assets/");
 

@@ -42,8 +42,11 @@ test("self-serve user sees Free tier quotas and GitHub upgrade CTA, then Pro tie
   );
   await expect(headerCta).toHaveAttribute("target", "_blank");
 
-  // Admin tab shows the Usage & tier card with Free limits and upgrade CTA.
-  await page.getByRole("button", { name: "Admin", exact: true }).click();
+  // Settings tab shows the Usage & tier card with Free limits and upgrade CTA.
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("button", { name: "Settings", exact: true })
+    .click();
   await expect(
     page.getByRole("heading", { name: "Usage & tier" }),
   ).toBeVisible();

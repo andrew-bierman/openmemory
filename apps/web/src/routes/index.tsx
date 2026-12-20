@@ -20,29 +20,47 @@ import {
   Badge,
   Button,
   Card,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Input,
   Label,
   OpenMemoryLogo,
   Select,
-  TabsList,
-  TabsTrigger,
   Textarea,
 } from "@openmemory/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createRoute } from "@tanstack/react-router";
 import type { Updater } from "@tanstack/react-table";
 import {
+  Activity,
   AlertTriangle,
+  BarChart3,
+  Brain,
   CheckCircle2,
+  ChevronDown,
   Database,
   FileText,
   GitBranch,
+  HelpCircle,
+  KeyRound,
+  Menu,
   Network,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plug,
+  Plus,
   RefreshCw,
   Send,
   ServerCog,
-  ShieldCheck,
+  Settings,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
@@ -56,6 +74,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { toast } from "sonner";
 import {
   AccountStatus,
   AdminWorkspace,
@@ -114,10 +133,6 @@ const MemoryLabPanel = lazy(() =>
     })),
 );
 const OVERVIEW_SKELETON_TILES = [
-  "active",
-  "edges",
-  "entities",
-  "clients",
   "activity",
   "graph",
   "types",
@@ -144,13 +159,13 @@ export const Route = createRoute({
 });
 
 const VIEW_LABELS = {
-  recall: "Recall",
+  recall: "Memories",
+  graph: "Brain",
   ingest: "Ingest",
-  graph: "Knowledge Map",
   lab: "Memory Lab",
-  mcp: "MCP",
+  mcp: "MCP Setup",
   operations: "Operations",
-  admin: "Admin",
+  admin: "Settings",
 } as const;
 
 type View = keyof typeof VIEW_LABELS;
@@ -194,7 +209,7 @@ function Home() {
   } = hasMounted ? routeSearch : DEFAULT_DASHBOARD_SEARCH;
   const view = parseView(searchView);
   const navigate = Route.useNavigate();
-  const [apiUrl, setApiUrl] = useState("");
+  const [apiUrl, setApiUrlState] = useState("");
   const [hasLoadedApiUrl, setHasLoadedApiUrl] = useState(false);
   const [tenantId, setTenantId, hasLoadedTenantId] = useLocalStorage(
     "openmemory:tenantId",
@@ -204,6 +219,27 @@ function Home() {
     "openmemory:token",
     "",
   );
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [localConnectionOpen, setLocalConnectionOpen] = useState(false);
+  const [graphImportOpen, setGraphImportOpen] = useState(false);
+  const setApiUrl = useCallback((nextValue: string) => {
+    setApiUrlState(nextValue);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("openmemory:apiUrl", nextValue);
+    }
+  }, []);
+  useEffect(() => {
+    const stored = window.localStorage.getItem("openmemory:apiUrl");
+    const resolved = resolveBrowserApiUrl(stored, window.location);
+    setApiUrlState(resolved);
+    if (stored !== null && stored !== resolved) {
+      window.localStorage.setItem("openmemory:apiUrl", resolved);
+    }
+    setHasLoadedApiUrl(true);
+  }, []);
   const [content, setContent] = useState("");
   const [ingestContent, setIngestContent] = useState("");
   const [ingestMode, setIngestMode] = useState<"document" | "conversation">(
@@ -249,7 +285,7 @@ function Home() {
   const [lastAccountDeletion, setLastAccountDeletion] =
     useState<AccountDeletionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const usesLocalTenant = isLocalApiUrl(apiUrl);
+  const usesLocalTenant = apiUrl !== "" && isLocalApiUrl(apiUrl);
   const hasLoadedConnection =
     hasLoadedApiUrl && hasLoadedTenantId && hasLoadedToken;
   const queryClient = useQueryClient();
@@ -420,23 +456,6 @@ function Home() {
   const context = contextQuery.data ?? null;
   const profile = profileQuery.data?.summary ?? "";
 
-  useEffect(() => {
-    const resolved = resolveBrowserApiUrl(
-      window.localStorage.getItem("openmemory:apiUrl"),
-      window.location,
-    );
-    setApiUrl(resolved);
-    setHasLoadedApiUrl(true);
-  }, []);
-
-  useEffect(() => {
-    if (!hasLoadedApiUrl || !apiUrl) {
-      return;
-    }
-
-    window.localStorage.setItem("openmemory:apiUrl", apiUrl);
-  }, [apiUrl, hasLoadedApiUrl]);
-
   const dashboardMetrics = useMemo(
     () => getDashboardMetrics(memories, graphStats, oauthConnections),
     [memories, graphStats, oauthConnections],
@@ -518,7 +537,7 @@ function Home() {
   const selectView = useCallback(
     (nextView: View) => {
       void navigate({
-        resetScroll: false,
+        resetScroll: nextView !== view,
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -527,7 +546,7 @@ function Home() {
         }),
       });
     },
-    [navigate],
+    [navigate, view],
   );
   const selectMemory = useCallback(
     (nextMemoryId: string | null) => {
@@ -658,9 +677,15 @@ function Home() {
 
   const createMemoryMutation = useMutation({
     mutationFn: api.createMemory,
-    onError: (caught) => setError(formatError(caught)),
+    onError: (caught) => {
+      const message = formatError(caught);
+      setError(message);
+      toast.error(message);
+    },
     onMutate: () => setError(null),
-    onSuccess: invalidateDashboard,
+    onSuccess: () => {
+      void invalidateDashboard();
+    },
   });
   const ingestSourceMutation = useMutation({
     mutationFn: async (input: {
@@ -835,6 +860,8 @@ function Home() {
       });
       setContent("");
       setTags("");
+      setCaptureOpen(false);
+      toast.success("Memory saved");
     } catch {
       // Handled by mutation onError.
     }
@@ -860,6 +887,7 @@ function Home() {
         setIngestConversationId(`conversation-${crypto.randomUUID()}`);
       }
       setLastSourceIngest(result);
+      toast.success("Source ingested");
     } catch {
       // Handled by mutation onError.
     }
@@ -872,6 +900,7 @@ function Home() {
   async function forget(id: string) {
     try {
       await forgetMemoryMutation.mutateAsync(id);
+      toast.success("Memory forgotten");
     } catch {
       // Handled by mutation onError.
     }
@@ -1052,281 +1081,502 @@ function Home() {
     profileQuery.error ??
     graphStatsQuery.error;
   const queryError = firstQueryError ? formatError(firstQueryError) : null;
+  const recentCaptureCount = recentActivity.reduce(
+    (sum, point) => sum + point.count,
+    0,
+  );
+  const handleSelectView = useCallback(
+    (nextView: View) => {
+      setMobileNavOpen(false);
+      selectView(nextView);
+    },
+    [selectView],
+  );
+  const upgradeHref = safeGitHubIssueUrl(account?.limitRequestUrl);
 
   return (
-    <main className="app-shell">
-      <aside className="sidebar">
-        <div className="brand">
-          <div className="brand-mark" aria-label="OpenMemory logo">
-            <OpenMemoryLogo size={42} />
+    <div className="flex min-h-dvh w-full max-w-full bg-white text-zinc-950">
+      <aside
+        aria-label="Workspace sidebar"
+        className={
+          sidebarCollapsed
+            ? "sidebar hidden shrink-0 flex-col items-center gap-3 overflow-y-auto overflow-x-hidden border-r border-zinc-200 bg-[#fafafa] px-2.5 py-3 transition-[width] duration-150 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-16"
+            : "sidebar hidden shrink-0 flex-col gap-3 overflow-y-auto overflow-x-hidden border-r border-zinc-200 bg-[#fafafa] p-3 transition-[width] duration-150 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-60"
+        }
+      >
+        <div
+          className={
+            sidebarCollapsed
+              ? "flex w-full flex-col items-center gap-1.5"
+              : "flex min-h-9 w-full min-w-0 items-center justify-between gap-2"
+          }
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div
+              className="brand-mark grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-lg shadow-xs"
+              aria-label="OpenMemory logo"
+            >
+              <OpenMemoryLogo size={32} />
+            </div>
+            {sidebarCollapsed ? null : (
+              <span className="truncate text-[15px] font-bold tracking-tight text-zinc-950">
+                OpenMemory
+              </span>
+            )}
           </div>
-          <div>
-            <h1>OpenMemory</h1>
-            <p>Hosted graph memory for AI tools.</p>
-          </div>
+          <Button
+            aria-label={
+              sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"
+            }
+            className="h-7 w-7 shrink-0 text-zinc-500 hover:text-zinc-950"
+            onClick={() => setSidebarCollapsed((previous) => !previous)}
+            size="icon"
+            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            type="button"
+            variant="ghost"
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen aria-hidden="true" className="h-4 w-4" />
+            ) : (
+              <PanelLeftClose aria-hidden="true" className="h-4 w-4" />
+            )}
+          </Button>
         </div>
 
-        <SidebarNav activeView={view} onSelect={selectView} />
-
-        {usesLocalTenant ? (
-          <Card className="sidebar-section">
-            <div className="section-label">Connection</div>
-            <div className="field">
-              <Label htmlFor="apiUrl">API URL</Label>
-              <Input
-                id="apiUrl"
-                onChange={(event) => setApiUrl(event.target.value)}
-                value={apiUrl}
-              />
-            </div>
-            <div className="field">
-              <Label htmlFor="tenant">Tenant</Label>
-              <Input
-                disabled={!usesLocalTenant}
-                id="tenant"
-                onChange={(event) => setTenantId(event.target.value)}
-                value={tenantId}
-              />
-            </div>
-            <div className="field">
-              <Label htmlFor="token">Bearer token</Label>
-              <Input
-                id="token"
-                onChange={(event) => setToken(event.target.value)}
-                placeholder="Optional"
-                type="password"
-                value={token}
-              />
-            </div>
-          </Card>
-        ) : null}
-
-        <AccountStatus
-          account={account}
-          apiUrl={apiBaseUrl}
-          loginRedirect={currentRedirectPath}
-          onSignOut={signOut}
-          sessionUser={sessionUser}
-          tenantId={tenantId}
-          usesLocalTenant={usesLocalTenant}
+        <SidebarNav
+          activeView={view}
+          collapsed={sidebarCollapsed}
+          onSelect={handleSelectView}
         />
 
-        {canQueryTenant ? (
-          <Card className="sidebar-section capture-section">
-            <form className="stack" onSubmit={remember}>
-              <div className="section-label">Capture</div>
-              <div className="field">
-                <Label htmlFor="content">Memory</Label>
-                <Textarea
-                  id="content"
-                  onChange={(event) => setContent(event.target.value)}
-                  placeholder="Save a fact, preference, decision, episode, or insight."
-                  required
-                  value={content}
-                />
-              </div>
-              <div className="row">
-                <div className="field">
-                  <Label htmlFor="type">Type</Label>
-                  <Select
-                    id="type"
-                    onChange={(event) => setType(event.target.value)}
-                    value={type}
-                  >
-                    <option value="fact">Fact</option>
-                    <option value="preference">Preference</option>
-                    <option value="decision">Decision</option>
-                    <option value="episode">Episode</option>
-                    <option value="insight">Insight</option>
-                    <option value="profile">Profile</option>
-                    <option value="procedure">Procedure</option>
-                  </Select>
-                </div>
-                <div className="field">
-                  <Label htmlFor="tags">Tags</Label>
-                  <Input
-                    id="tags"
-                    onChange={(event) => setTags(event.target.value)}
-                    placeholder="work, project"
-                    value={tags}
-                  />
-                </div>
-              </div>
-              <Button disabled={isLoading || !content.trim()} type="submit">
-                Remember
-              </Button>
-            </form>
-          </Card>
-        ) : null}
+        <div className="mt-auto flex w-full min-w-0 flex-col gap-2 border-t border-zinc-200 pt-2.5">
+          {usesLocalTenant && !sidebarCollapsed && !mobileNavOpen ? (
+            <LocalConnectionCollapsible
+              apiUrl={apiUrl}
+              onOpenChange={setLocalConnectionOpen}
+              open={localConnectionOpen}
+              setApiUrl={setApiUrl}
+              setTenantId={setTenantId}
+              setToken={setToken}
+              tenantId={tenantId}
+              token={token}
+              usesLocalTenant={usesLocalTenant}
+            />
+          ) : null}
+
+          <AccountStatus
+            account={account}
+            apiUrl={apiBaseUrl}
+            collapsed={sidebarCollapsed}
+            loginRedirect={currentRedirectPath}
+            onSignOut={signOut}
+            sessionUser={sessionUser}
+            tenantId={tenantId}
+            usesLocalTenant={usesLocalTenant}
+          />
+        </div>
       </aside>
 
-      <section className="content">
-        <header className="page-header">
-          <div>
-            <p className="eyebrow">OpenMemory Control Plane</p>
-            <h2>Memory Dashboard</h2>
-            <p>
-              Inspect graph health, capture context, and manage the MCP surface
-              that feeds external AI tools.
-            </p>
-            {account?.limits && account.usage ? (
-              <p className="text-xs text-muted-foreground mt-1">
+      <Dialog onOpenChange={setMobileNavOpen} open={mobileNavOpen}>
+        <DialogContent
+          className="flex flex-col gap-3 overflow-y-auto p-3.5"
+          side="left"
+        >
+          <DialogTitle className="sr-only">Navigation</DialogTitle>
+          <DialogDescription className="sr-only">
+            Switch OpenMemory workspace views and manage your account.
+          </DialogDescription>
+          <div className="flex min-h-9 items-center gap-2.5 pr-8">
+            <div
+              className="brand-mark grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-lg shadow-xs"
+              aria-label="OpenMemory logo"
+            >
+              <OpenMemoryLogo size={32} />
+            </div>
+            <span className="truncate text-[15px] font-bold tracking-tight text-zinc-950">
+              OpenMemory
+            </span>
+          </div>
+          <SidebarNav activeView={view} onSelect={handleSelectView} />
+          <div className="mt-auto flex w-full min-w-0 flex-col gap-2 border-t border-zinc-200 pt-2.5">
+            {usesLocalTenant ? (
+              <LocalConnectionCollapsible
+                apiUrl={apiUrl}
+                onOpenChange={setLocalConnectionOpen}
+                open={localConnectionOpen}
+                setApiUrl={setApiUrl}
+                setTenantId={setTenantId}
+                setToken={setToken}
+                tenantId={tenantId}
+                token={token}
+                usesLocalTenant={usesLocalTenant}
+              />
+            ) : null}
+            <AccountStatus
+              account={account}
+              apiUrl={apiBaseUrl}
+              loginRedirect={currentRedirectPath}
+              onSignOut={signOut}
+              sessionUser={sessionUser}
+              tenantId={tenantId}
+              usesLocalTenant={usesLocalTenant}
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog onOpenChange={setCaptureOpen} open={captureOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remember</DialogTitle>
+            <DialogDescription>
+              Save a fact, preference, decision, episode, or insight to your
+              memory graph.
+            </DialogDescription>
+          </DialogHeader>
+          <form className="flex flex-col gap-3.5" onSubmit={remember}>
+            {error ? (
+              <ErrorBanner
+                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
+                message={error}
+              />
+            ) : null}
+            <div className="grid gap-1.5">
+              <Label htmlFor="content">Memory</Label>
+              <Textarea
+                id="content"
+                onChange={(event) => setContent(event.target.value)}
+                placeholder="Save a fact, preference, decision, episode, or insight."
+                required
+                value={content}
+              />
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid gap-1.5">
+                <Label htmlFor="type">Type</Label>
+                <Select
+                  id="type"
+                  onChange={(event) => setType(event.target.value)}
+                  value={type}
+                >
+                  <option value="fact">Fact</option>
+                  <option value="preference">Preference</option>
+                  <option value="decision">Decision</option>
+                  <option value="episode">Episode</option>
+                  <option value="insight">Insight</option>
+                  <option value="profile">Profile</option>
+                  <option value="procedure">Procedure</option>
+                </Select>
+              </div>
+              <div className="grid gap-1.5">
+                <Label htmlFor="tags">Tags</Label>
+                <Input
+                  id="tags"
+                  onChange={(event) => setTags(event.target.value)}
+                  placeholder="work, project"
+                  value={tags}
+                />
+              </div>
+            </div>
+            <DialogFooter>
+              <DialogClose asChild>
+                <Button type="button" variant="outline">
+                  Cancel
+                </Button>
+              </DialogClose>
+              <Button disabled={isLoading || !content.trim()} type="submit">
+                Save memory
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <div className="flex min-w-0 flex-1 flex-col bg-white">
+        <header className="sticky top-0 z-30 w-full min-w-0 border-b border-zinc-200 bg-white/95 backdrop-blur">
+          <div className="flex min-h-14 min-w-0 items-center justify-between gap-2 px-3 py-2 sm:px-6">
+            <div className="flex min-w-0 items-center gap-2">
+              <Button
+                aria-label="Open navigation"
+                className="h-10 w-10 shrink-0 lg:hidden"
+                onClick={() => setMobileNavOpen(true)}
+                size="icon"
+                type="button"
+                variant="ghost"
+              >
+                <Menu aria-hidden="true" className="h-5 w-5" />
+              </Button>
+              <h1
+                className="m-0 truncate text-[15px] font-semibold tracking-tight text-zinc-950"
+                data-testid="active-view-title"
+              >
+                {VIEW_LABELS[view]}
+              </h1>
+              {account?.plan ? (
+                <Badge
+                  className="hidden sm:inline-flex"
+                  variant={account.plan === "pro" ? "default" : "secondary"}
+                >
+                  {account.plan === "pro" ? "Pro" : "Free"}
+                </Badge>
+              ) : null}
+            </div>
+            <div className="flex min-w-0 shrink-0 items-center gap-2">
+              <MemoryPresetPill
+                config={memoryLab.config}
+                onOpenLab={() => handleSelectView("lab")}
+                onSelectPreset={memoryLab.selectPreset}
+              />
+              {canQueryTenant ? (
+                <Button
+                  className="h-10 sm:h-8"
+                  onClick={() => setCaptureOpen(true)}
+                  size="sm"
+                  type="button"
+                >
+                  <Plus aria-hidden="true" className="h-4 w-4" />
+                  <span>Remember</span>
+                </Button>
+              ) : null}
+              {requiresHostedSignIn ? (
+                <a
+                  className="inline-flex h-10 items-center justify-center rounded-md bg-zinc-950 px-3 text-xs font-medium text-white transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 sm:h-8"
+                  href={loginHref}
+                >
+                  Sign in
+                </a>
+              ) : null}
+              <Button
+                aria-label="Refresh"
+                className="h-10 w-10 px-0 sm:h-8 sm:w-auto sm:px-2.5"
+                disabled={isLoading}
+                onClick={() => void refresh()}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+                <span className="sr-only sm:not-sr-only">Refresh</span>
+              </Button>
+            </div>
+          </div>
+          {account?.limits && account.usage ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-zinc-100 bg-zinc-50 px-3 py-1.5 text-xs text-zinc-600 sm:px-6">
+              <span className="tabular-nums">
                 {account.plan === "pro" ? "Pro" : "Free"} tier ·{" "}
                 {account.usage.dailyWrites}/{account.limits.dailyWrites} writes
                 today · {account.usage.dailyRecalls}/
-                {account.limits.dailyRecalls} recalls today · Resets at midnight
-                UTC
-                {safeGitHubIssueUrl(account.limitRequestUrl) ? (
-                  <>
-                    {" · "}
-                    <a
-                      className="underline underline-offset-4 hover:text-foreground"
-                      href={safeGitHubIssueUrl(account.limitRequestUrl)}
-                      rel="noopener noreferrer"
-                      target="_blank"
-                    >
-                      Request a higher limit on GitHub
-                    </a>
-                  </>
-                ) : null}
-              </p>
-            ) : null}
-          </div>
-          <div className="header-actions">
-            <MemoryPresetPill
-              config={memoryLab.config}
-              onOpenLab={() => selectView("lab")}
-              onSelectPreset={memoryLab.selectPreset}
-            />
-            <div className="runtime-pill">
-              <span>{usesLocalTenant ? "Local worker" : "Hosted worker"}</span>
-              <strong>
-                {sessionUser
-                  ? sessionUser.email
-                  : usesLocalTenant
-                    ? tenantId
-                    : "Not signed in"}
-              </strong>
-            </div>
-            {account?.plan ? (
-              <Badge variant={account.plan === "pro" ? "default" : "secondary"}>
-                {account.plan === "pro" ? "Pro" : "Free"}
-              </Badge>
-            ) : null}
-            {requiresHostedSignIn ? (
-              <a
-                className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-                href={loginHref}
+                {account.limits.dailyRecalls} recalls today
+              </span>
+              <span
+                aria-label="Daily counters reset at midnight UTC"
+                className="inline-flex text-zinc-500"
+                title="Daily counters reset at midnight UTC"
               >
-                Sign in
-              </a>
-            ) : null}
-            <Button
-              disabled={isLoading}
-              onClick={() => void refresh()}
-              type="button"
-            >
-              <RefreshCw aria-hidden="true" />
-              Refresh
-            </Button>
-          </div>
+                <HelpCircle aria-hidden="true" className="h-3.5 w-3.5" />
+              </span>
+              {upgradeHref ? (
+                <a
+                  className="underline underline-offset-4 hover:text-zinc-950"
+                  href={upgradeHref}
+                  rel="noopener noreferrer"
+                  target="_blank"
+                >
+                  Request a higher limit on GitHub
+                </a>
+              ) : null}
+            </div>
+          ) : null}
         </header>
 
-        {requiresHostedSignIn ? (
-          <Card className="panel stack" data-testid="hosted-signin-banner">
-            <div className="panel-title">
-              <div>
-                <p className="eyebrow">Hosted workspace</p>
-                <h2>Sign in to OpenMemory</h2>
+        <main className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-col gap-4 px-3 pt-4 pb-8 sm:px-6 sm:pt-5">
+          {requiresHostedSignIn ? (
+            <Card
+              className="flex min-w-0 flex-wrap items-center justify-between gap-3 p-4"
+              data-testid="hosted-signin-banner"
+            >
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
+                    Sign in to OpenMemory
+                  </h2>
+                  <Badge variant="secondary">Email code</Badge>
+                </div>
+                <p className="text-xs text-zinc-600">
+                  Free tier · 250 memories · 50 writes/day · MCP OAuth
+                </p>
               </div>
-              <Badge variant="secondary">Passwordless email code</Badge>
-            </div>
-            <p className="text-sm text-muted-foreground">
-              Sign in or create your isolated memory graph with a one-time email
-              code. Your workspace starts on the Free tier (250 memories, 50
-              writes/day, and MCP OAuth access).
-            </p>
-            <div className="row">
               <a
-                className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+                className="inline-flex h-9 shrink-0 items-center justify-center rounded-md bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
                 href={loginHref}
               >
                 Sign in with email
               </a>
-            </div>
-          </Card>
-        ) : null}
+            </Card>
+          ) : null}
 
-        <Suspense fallback={<DashboardOverviewSkeleton />}>
-          <DashboardOverview
-            lifecycleDistribution={lifecycleDistribution}
-            memories={memories}
-            metrics={dashboardMetrics}
-            readiness={readiness}
-            recentActivity={recentActivity}
-            typeDistribution={typeDistribution}
-          />
-        </Suspense>
+          {error || queryError ? (
+            <ErrorBanner message={error ?? queryError ?? ""} />
+          ) : null}
 
-        <TabsList aria-label="Workspace views" className="tabs">
-          {(
-            [
-              "recall",
-              "ingest",
-              "graph",
-              "lab",
-              "mcp",
-              "operations",
-              "admin",
-            ] as const
-          ).map((item) => (
-            <TabsTrigger
-              active={view === item}
-              aria-selected={view === item}
-              key={item}
-              onClick={() => selectView(item)}
-              type="button"
-            >
-              {VIEW_LABELS[item]}
-            </TabsTrigger>
-          ))}
-        </TabsList>
+          {view === "recall" ? (
+            <div className="flex min-w-0 flex-col gap-4">
+              <section
+                aria-label="Memory metrics"
+                className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
+              >
+                <KpiCard
+                  detail={`${dashboardMetrics.totalMemories} total`}
+                  featured
+                  icon={<Activity aria-hidden="true" className="h-4 w-4" />}
+                  label="Active memories"
+                  value={dashboardMetrics.activeMemories}
+                />
+                <KpiCard
+                  detail={`${dashboardMetrics.relationshipCount} types`}
+                  icon={<GitBranch aria-hidden="true" className="h-4 w-4" />}
+                  label="Edges"
+                  value={dashboardMetrics.totalEdges}
+                />
+                <KpiCard
+                  detail={`${dashboardMetrics.tagCount} tags`}
+                  icon={<Brain aria-hidden="true" className="h-4 w-4" />}
+                  label="Entities"
+                  value={dashboardMetrics.entityCount}
+                />
+                <KpiCard
+                  detail={`${dashboardMetrics.recalledMemories} recalled`}
+                  icon={<KeyRound aria-hidden="true" className="h-4 w-4" />}
+                  label="MCP clients"
+                  value={dashboardMetrics.oauthConnections}
+                />
+              </section>
 
-        <form className="toolbar" onSubmit={recall}>
-          <Input
-            aria-label="Recall query"
-            onChange={(event) => setRecallDraft(event.target.value)}
-            placeholder="Ask for context"
-            value={recallDraft}
-          />
-          <Button disabled={isLoading || !recallDraft.trim()} type="submit">
-            <Send aria-hidden="true" />
-            Recall
-          </Button>
-        </form>
+              <Collapsible
+                className="min-w-0 overflow-hidden rounded-xl border border-zinc-200/90 bg-white shadow-xs"
+                onOpenChange={setAnalyticsOpen}
+                open={analyticsOpen}
+              >
+                <CollapsibleTrigger asChild>
+                  <button
+                    className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+                    type="button"
+                  >
+                    <span className="flex min-w-0 flex-wrap items-center gap-2">
+                      <BarChart3
+                        aria-hidden="true"
+                        className="h-4 w-4 text-zinc-500"
+                      />
+                      <span>Analytics &amp; graph health</span>
+                      <span className="text-xs font-normal text-zinc-500 tabular-nums">
+                        {recentCaptureCount} captures (7d)
+                      </span>
+                    </span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className={
+                        analyticsOpen
+                          ? "h-4 w-4 shrink-0 rotate-180 text-zinc-500 transition-transform"
+                          : "h-4 w-4 shrink-0 text-zinc-500 transition-transform"
+                      }
+                    />
+                  </button>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="min-w-0 border-t border-zinc-200 bg-zinc-50/70 p-3.5">
+                  <Suspense fallback={<DashboardOverviewSkeleton />}>
+                    <DashboardOverview
+                      lifecycleDistribution={lifecycleDistribution}
+                      memories={memories}
+                      metrics={dashboardMetrics}
+                      readiness={readiness}
+                      recentActivity={recentActivity}
+                      typeDistribution={typeDistribution}
+                    />
+                  </Suspense>
+                </CollapsibleContent>
+              </Collapsible>
 
-        {error || queryError ? (
-          <ErrorBanner message={error ?? queryError ?? ""} />
-        ) : null}
+              <form
+                className="toolbar grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto]"
+                onSubmit={recall}
+              >
+                <Input
+                  aria-label="Recall query"
+                  onChange={(event) => setRecallDraft(event.target.value)}
+                  placeholder="Ask for context"
+                  value={recallDraft}
+                />
+                <Button
+                  disabled={isLoading || !recallDraft.trim()}
+                  type="submit"
+                >
+                  <Send aria-hidden="true" />
+                  Recall
+                </Button>
+              </form>
 
-        <div
-          className={
-            view === "admin" || view === "graph" || view === "lab"
-              ? "workspace workspace-wide"
-              : "workspace"
-          }
-        >
-          <div className="panel">
-            {view === "ingest" ? (
-              <div className="stack">
-                <form className="stack" onSubmit={ingest}>
-                  <div className="panel-title">
-                    <div>
-                      <p className="eyebrow">Pipeline</p>
-                      <h2>Ingest Source</h2>
-                    </div>
+              <div className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+                <Card className="panel min-w-0 overflow-hidden p-4 sm:p-5">
+                  <div className="mb-3.5 flex items-center justify-between gap-2">
+                    <h2 className="text-base font-semibold tracking-tight text-zinc-950">
+                      Memories
+                    </h2>
                   </div>
-                  <div className="field">
+                  {memories.length === 0 ? (
+                    <OnboardingEmptyState
+                      canCapture={canQueryTenant}
+                      hasSession={Boolean(sessionUser)}
+                      loginHref={requiresHostedSignIn ? loginHref : undefined}
+                      onGoToAdmin={() => handleSelectView("admin")}
+                      onGoToIngest={() => handleSelectView("ingest")}
+                      onOpenCapture={() => setCaptureOpen(true)}
+                    />
+                  ) : (
+                    <MemoryDataTable
+                      globalFilter={tableGlobalFilter}
+                      memories={memories}
+                      onForget={forget}
+                      onGlobalFilterChange={updateMemorySearch}
+                      onInspect={inspectMemory}
+                      onSortingChange={updateMemorySorting}
+                      onTypeFilterChange={updateMemoryType}
+                      sorting={tableSorting}
+                      typeFilter={tableTypeFilter}
+                    />
+                  )}
+                </Card>
+
+                <div className="flex min-w-0 flex-col gap-4">
+                  <Card className="min-w-0 overflow-hidden p-4">
+                    <h2 className="mb-2.5 text-sm font-semibold tracking-tight text-zinc-950">
+                      Context
+                    </h2>
+                    <pre className="context">
+                      {contextQuery.isFetching
+                        ? "Assembling graph context..."
+                        : context?.context ||
+                          "Run recall to assemble graph context."}
+                    </pre>
+                  </Card>
+                  <Card className="min-w-0 overflow-hidden p-4">
+                    <h2 className="mb-2.5 text-sm font-semibold tracking-tight text-zinc-950">
+                      Profile
+                    </h2>
+                    <pre className="context">
+                      {profile || "No profile yet."}
+                    </pre>
+                  </Card>
+                </div>
+              </div>
+            </div>
+          ) : view === "ingest" ? (
+            <Card className="panel flex min-w-0 flex-col gap-4 overflow-hidden p-4 sm:p-5">
+              <form className="flex flex-col gap-3.5" onSubmit={ingest}>
+                <h2 className="text-base font-semibold tracking-tight text-zinc-950">
+                  Ingest Source
+                </h2>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="grid gap-1.5">
                     <Label htmlFor="ingestMode">Mode</Label>
                     <Select
                       id="ingestMode"
@@ -1343,8 +1593,16 @@ function Home() {
                       <option value="document">Document</option>
                     </Select>
                   </div>
+                  <div className="grid gap-1.5">
+                    <Label htmlFor="ingestSource">Source</Label>
+                    <Input
+                      id="ingestSource"
+                      onChange={(event) => setIngestSource(event.target.value)}
+                      value={ingestSource}
+                    />
+                  </div>
                   {ingestMode === "conversation" ? (
-                    <div className="field">
+                    <div className="grid gap-1.5 sm:col-span-2">
                       <Label htmlFor="ingestConversationId">
                         Conversation id
                       </Label>
@@ -1358,28 +1616,22 @@ function Home() {
                       />
                     </div>
                   ) : null}
-                  <div className="field">
-                    <Label htmlFor="ingestSource">Source</Label>
-                    <Input
-                      id="ingestSource"
-                      onChange={(event) => setIngestSource(event.target.value)}
-                      value={ingestSource}
-                    />
-                  </div>
-                  <div className="field">
-                    <Label htmlFor="ingestContent">Content</Label>
-                    <Textarea
-                      id="ingestContent"
-                      onChange={(event) => setIngestContent(event.target.value)}
-                      placeholder={
-                        ingestMode === "conversation"
-                          ? "user: What should OpenMemory remember?\nassistant: It should link facts, decisions, and source chunks across AI chats."
-                          : undefined
-                      }
-                      required
-                      value={ingestContent}
-                    />
-                  </div>
+                </div>
+                <div className="grid gap-1.5">
+                  <Label htmlFor="ingestContent">Content</Label>
+                  <Textarea
+                    id="ingestContent"
+                    onChange={(event) => setIngestContent(event.target.value)}
+                    placeholder={
+                      ingestMode === "conversation"
+                        ? "user: What should OpenMemory remember?\nassistant: It should link facts, decisions, and source chunks across AI chats."
+                        : undefined
+                    }
+                    required
+                    value={ingestContent}
+                  />
+                </div>
+                <div>
                   <Button
                     disabled={
                       isLoading ||
@@ -1391,108 +1643,131 @@ function Home() {
                   >
                     Ingest
                   </Button>
-                </form>
-                <SourceIngestSummaryPanel
-                  onInspect={inspectMemory}
-                  result={lastSourceIngest}
-                />
-              </div>
-            ) : view === "graph" ? (
-              <div className="stack">
-                <div className="panel-title">
-                  <div>
-                    <p className="eyebrow">Graph</p>
-                    <h2>Knowledge Map</h2>
-                  </div>
                 </div>
-                <GraphStatsPanel stats={graphStats} />
-                <GraphOperationsPanel metrics={dashboardMetrics} />
-                <KnowledgeMap
-                  graphRelationship={graphRelationshipFilter}
-                  graphSearch={graphGlobalFilter}
-                  graphType={graphTypeFilter}
-                  memories={memories}
-                  memoryLabConfig={memoryLab.config}
-                  neighbors={allGraphEdges}
-                  onGraphRelationshipChange={updateGraphRelationship}
-                  onGraphSearchChange={updateGraphSearch}
-                  onGraphTypeChange={updateGraphType}
-                  onInspect={inspectMemory}
-                  onUpdateMemoryLabConfig={memoryLab.updateConfig}
-                  relationshipCatalog={graphRelationships}
-                  selectedMemoryId={selectedMemory?.id ?? null}
-                />
-                <div className="row">
-                  <Button
-                    disabled={isLoading}
-                    onClick={() => void exportGraph()}
-                    type="button"
-                    variant="outline"
-                  >
-                    Export
-                  </Button>
-                  <Button
-                    disabled={isLoading}
-                    onClick={() => void repairIndex()}
-                    type="button"
-                    variant="outline"
-                  >
-                    Repair index
-                  </Button>
-                  {lastExport ? (
-                    <span className="muted">
-                      {lastExport.memoryCount} memories exported
-                    </span>
-                  ) : null}
-                  {lastIndexRepair ? (
-                    <span className="muted">
-                      {lastIndexRepair.attempted} memories queued ·{" "}
-                      {lastIndexRepair.staleVectors.attempted} stale checked
-                    </span>
-                  ) : null}
-                </div>
-                <GraphImportPanel
-                  conflictPolicy={importConflictPolicy}
-                  confirmTenantId={importConfirmTenantId}
-                  importMode={importMode}
-                  isImporting={importGraphMutation.isPending}
-                  isLoading={isLoading}
-                  isPreviewing={importPreviewMutation.isPending}
-                  lastImportResult={lastImportResult}
-                  lastPreview={lastImportPreview}
-                  onConflictPolicyChange={(nextPolicy) => {
-                    setImportConflictPolicy(nextPolicy);
-                    setLastImportPreview(null);
-                    setLastImportResult(null);
-                  }}
-                  onConfirmTenantIdChange={(nextTenantId) => {
-                    setImportConfirmTenantId(nextTenantId);
-                    setLastImportPreview(null);
-                    setLastImportResult(null);
-                  }}
-                  onImport={() => void importGraph()}
-                  onModeChange={(nextMode) => {
-                    setImportMode(nextMode);
-                    setLastImportPreview(null);
-                    setLastImportResult(null);
-                  }}
-                  onPayloadChange={(nextPayload) => {
-                    setImportPayload(nextPayload);
-                    setLastImportPreview(null);
-                    setLastImportResult(null);
-                  }}
-                  onPreview={previewImportGraph}
-                  payload={importPayload}
-                />
-                <MemoryDetail
-                  memory={selectedMemory}
-                  memories={memories}
-                  neighbors={neighbors}
-                  onForget={forget}
-                  onInspect={inspectMemory}
-                />
+              </form>
+              <SourceIngestSummaryPanel
+                onInspect={inspectMemory}
+                result={lastSourceIngest}
+              />
+            </Card>
+          ) : view === "graph" ? (
+            <Card className="panel flex min-w-0 flex-col gap-4 overflow-hidden p-4 sm:p-5">
+              <h2 className="text-base font-semibold tracking-tight text-zinc-950">
+                Knowledge Map
+              </h2>
+              <GraphStatsPanel stats={graphStats} />
+              <GraphOperationsPanel metrics={dashboardMetrics} />
+              <KnowledgeMap
+                graphRelationship={graphRelationshipFilter}
+                graphSearch={graphGlobalFilter}
+                graphType={graphTypeFilter}
+                memories={memories}
+                memoryLabConfig={memoryLab.config}
+                neighbors={allGraphEdges}
+                onGraphRelationshipChange={updateGraphRelationship}
+                onGraphSearchChange={updateGraphSearch}
+                onGraphTypeChange={updateGraphType}
+                onInspect={inspectMemory}
+                onUpdateMemoryLabConfig={memoryLab.updateConfig}
+                relationshipCatalog={graphRelationships}
+                selectedMemoryId={selectedMemory?.id ?? null}
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  disabled={isLoading}
+                  onClick={() => void exportGraph()}
+                  type="button"
+                  variant="outline"
+                >
+                  Export
+                </Button>
+                <Button
+                  disabled={isLoading}
+                  onClick={() => void repairIndex()}
+                  type="button"
+                  variant="outline"
+                >
+                  Repair index
+                </Button>
+                {lastExport ? (
+                  <span className="text-xs text-zinc-500">
+                    {lastExport.memoryCount} memories exported
+                  </span>
+                ) : null}
+                {lastIndexRepair ? (
+                  <span className="text-xs text-zinc-500">
+                    {lastIndexRepair.attempted} memories queued ·{" "}
+                    {lastIndexRepair.staleVectors.attempted} stale checked
+                  </span>
+                ) : null}
               </div>
-            ) : view === "lab" ? (
+              <Collapsible
+                className="min-w-0 overflow-hidden rounded-lg border border-zinc-200 bg-white"
+                onOpenChange={setGraphImportOpen}
+                open={graphImportOpen}
+              >
+                <CollapsibleTrigger asChild>
+                  <button
+                    className="flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+                    type="button"
+                  >
+                    <span>Import / restore graph</span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className={
+                        graphImportOpen
+                          ? "h-4 w-4 shrink-0 rotate-180 text-zinc-600 transition-transform"
+                          : "h-4 w-4 shrink-0 text-zinc-600 transition-transform"
+                      }
+                    />
+                  </button>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="border-t border-zinc-200 p-3.5">
+                  <GraphImportPanel
+                    conflictPolicy={importConflictPolicy}
+                    confirmTenantId={importConfirmTenantId}
+                    importMode={importMode}
+                    isImporting={importGraphMutation.isPending}
+                    isLoading={isLoading}
+                    isPreviewing={importPreviewMutation.isPending}
+                    lastImportResult={lastImportResult}
+                    lastPreview={lastImportPreview}
+                    onConflictPolicyChange={(nextPolicy) => {
+                      setImportConflictPolicy(nextPolicy);
+                      setLastImportPreview(null);
+                      setLastImportResult(null);
+                    }}
+                    onConfirmTenantIdChange={(nextTenantId) => {
+                      setImportConfirmTenantId(nextTenantId);
+                      setLastImportPreview(null);
+                      setLastImportResult(null);
+                    }}
+                    onImport={() => void importGraph()}
+                    onModeChange={(nextMode) => {
+                      setImportMode(nextMode);
+                      setLastImportPreview(null);
+                      setLastImportResult(null);
+                    }}
+                    onPayloadChange={(nextPayload) => {
+                      setImportPayload(nextPayload);
+                      setLastImportPreview(null);
+                      setLastImportResult(null);
+                    }}
+                    onPreview={previewImportGraph}
+                    payload={importPayload}
+                  />
+                </CollapsibleContent>
+              </Collapsible>
+              <MemoryDetail
+                memory={selectedMemory}
+                memories={memories}
+                neighbors={neighbors}
+                onForget={forget}
+                onInspect={inspectMemory}
+              />
+            </Card>
+          ) : view === "lab" ? (
+            <Card className="panel min-w-0 overflow-hidden p-4 sm:p-5">
               <Suspense
                 fallback={
                   <div className="brain-loading">
@@ -1508,7 +1783,9 @@ function Home() {
                   onUpdateConfig={memoryLab.updateConfig}
                 />
               </Suspense>
-            ) : view === "mcp" ? (
+            </Card>
+          ) : view === "mcp" ? (
+            <Card className="panel min-w-0 overflow-hidden p-4 sm:p-5">
               <McpSetup
                 apiUrl={apiUrl}
                 canManageClients={Boolean(sessionUser)}
@@ -1526,7 +1803,9 @@ function Home() {
                 onRedirectUrisChange={setOauthRedirectUris}
                 redirectUris={oauthRedirectUris}
               />
-            ) : view === "operations" ? (
+            </Card>
+          ) : view === "operations" ? (
+            <Card className="panel min-w-0 overflow-hidden p-4 sm:p-5">
               <OperationsReadiness
                 apiUrl={apiUrl}
                 graphStats={graphStats}
@@ -1534,146 +1813,212 @@ function Home() {
                 onRefresh={refresh}
                 readiness={readiness}
               />
-            ) : view === "admin" ? (
-              <AdminWorkspace
-                teamPanel={
-                  account && sessionUser ? (
-                    <TeamPanel
-                      key={`${apiBaseUrl}:${sessionUser.id}`}
-                      api={api}
-                      userId={sessionUser.id}
-                      memories={memories}
-                    />
-                  ) : null
-                }
-                account={account}
-                apiUrl={apiUrl}
-                connections={oauthConnections}
-                deleteConfirmEmail={deleteConfirmEmail}
-                deleteConfirmTenantId={deleteConfirmTenantId}
-                isLoading={isLoading}
-                lastAccountDeletion={lastAccountDeletion}
-                loginRedirect={currentRedirectPath}
-                onDeleteAccount={deleteCurrentAccount}
-                onRevoke={revokeOAuthConnection}
-                onSaveProfile={saveCurrentProfile}
-                onRenameWorkspace={renameCurrentWorkspace}
-                onSignOut={signOut}
-                profileName={profileName || account?.user.name || ""}
-                sessionUser={sessionUser}
-                setApiUrl={setApiUrl}
-                setDeleteConfirmEmail={setDeleteConfirmEmail}
-                setDeleteConfirmTenantId={setDeleteConfirmTenantId}
-                setProfileName={setProfileName}
-                setTenantId={setTenantId}
-                setToken={setToken}
-                setWorkspaceName={setWorkspaceName}
-                tenantId={tenantId}
-                token={token}
-                usesLocalTenant={usesLocalTenant}
-                workspaceName={
-                  workspaceName ||
-                  account?.workspace.name ||
-                  (usesLocalTenant ? "Local workspace" : "")
-                }
-              />
-            ) : (
-              <>
-                <div className="panel-title">
-                  <div>
-                    <p className="eyebrow">Recall</p>
-                    <h2>Memories</h2>
-                  </div>
-                </div>
-                {memories.length === 0 ? (
-                  <OnboardingEmptyState
-                    hasSession={Boolean(sessionUser)}
-                    loginHref={requiresHostedSignIn ? loginHref : undefined}
-                    onGoToAdmin={() => selectView("admin")}
-                    onGoToIngest={() => selectView("ingest")}
-                  />
-                ) : (
-                  <MemoryDataTable
-                    globalFilter={tableGlobalFilter}
+            </Card>
+          ) : (
+            <AdminWorkspace
+              teamPanel={
+                account && sessionUser ? (
+                  <TeamPanel
+                    key={`${apiBaseUrl}:${sessionUser.id}`}
+                    api={api}
+                    userId={sessionUser.id}
                     memories={memories}
-                    onForget={forget}
-                    onGlobalFilterChange={updateMemorySearch}
-                    onInspect={inspectMemory}
-                    onSortingChange={updateMemorySorting}
-                    onTypeFilterChange={updateMemoryType}
-                    sorting={tableSorting}
-                    typeFilter={tableTypeFilter}
                   />
-                )}
-              </>
-            )}
-          </div>
-
-          {view === "admin" || view === "lab" ? null : (
-            <div className="stack">
-              <div className="panel">
-                <div className="panel-title compact">
-                  <h2>Context</h2>
-                </div>
-                <pre className="context">
-                  {contextQuery.isFetching
-                    ? "Assembling graph context..."
-                    : context?.context ||
-                      "Run recall to assemble graph context."}
-                </pre>
-              </div>
-              <div className="panel">
-                <div className="panel-title compact">
-                  <h2>Profile</h2>
-                </div>
-                <pre className="context">{profile || "No profile yet."}</pre>
-              </div>
-            </div>
+                ) : null
+              }
+              account={account}
+              apiUrl={apiUrl}
+              connections={oauthConnections}
+              deleteConfirmEmail={deleteConfirmEmail}
+              deleteConfirmTenantId={deleteConfirmTenantId}
+              isLoading={isLoading}
+              lastAccountDeletion={lastAccountDeletion}
+              loginRedirect={currentRedirectPath}
+              onDeleteAccount={deleteCurrentAccount}
+              onRevoke={revokeOAuthConnection}
+              onSaveProfile={saveCurrentProfile}
+              onRenameWorkspace={renameCurrentWorkspace}
+              onSignOut={signOut}
+              profileName={profileName || account?.user.name || ""}
+              sessionUser={sessionUser}
+              setApiUrl={setApiUrl}
+              setDeleteConfirmEmail={setDeleteConfirmEmail}
+              setDeleteConfirmTenantId={setDeleteConfirmTenantId}
+              setProfileName={setProfileName}
+              setTenantId={setTenantId}
+              setToken={setToken}
+              setWorkspaceName={setWorkspaceName}
+              tenantId={tenantId}
+              token={token}
+              usesLocalTenant={usesLocalTenant}
+              workspaceName={
+                workspaceName ||
+                account?.workspace.name ||
+                (usesLocalTenant ? "Local workspace" : "")
+              }
+            />
           )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function KpiCard({
+  detail,
+  featured = false,
+  icon,
+  label,
+  value,
+}: Readonly<{
+  detail: string;
+  featured?: boolean;
+  icon: ReactNode;
+  label: string;
+  value: number;
+}>) {
+  return (
+    <Card
+      className={
+        featured
+          ? "min-w-0 border-blue-200/80 bg-slate-50/70 p-4"
+          : "min-w-0 p-4"
+      }
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-zinc-600">{label}</span>
+        <span className={featured ? "text-blue-600" : "text-zinc-500"}>
+          {icon}
+        </span>
+      </div>
+      <div className="mt-2 text-2xl font-bold tracking-tight text-zinc-950 tabular-nums">
+        {value}
+      </div>
+      <p className="mt-1 text-xs text-zinc-600 tabular-nums">{detail}</p>
+    </Card>
+  );
+}
+
+function LocalConnectionCollapsible({
+  apiUrl,
+  onOpenChange,
+  open,
+  setApiUrl,
+  setTenantId,
+  setToken,
+  tenantId,
+  token,
+  usesLocalTenant,
+}: Readonly<{
+  apiUrl: string;
+  onOpenChange: (open: boolean) => void;
+  open: boolean;
+  setApiUrl: (value: string) => void;
+  setTenantId: (value: string) => void;
+  setToken: (value: string) => void;
+  tenantId: string;
+  token: string;
+  usesLocalTenant: boolean;
+}>) {
+  return (
+    <Collapsible
+      className="overflow-hidden rounded-lg border border-zinc-200 bg-white"
+      onOpenChange={onOpenChange}
+      open={open}
+    >
+      <CollapsibleTrigger asChild>
+        <button
+          className="flex h-8 w-full items-center justify-between gap-2 px-2.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+          type="button"
+        >
+          <span>Local connection</span>
+          <ChevronDown
+            aria-hidden="true"
+            className={
+              open
+                ? "h-3.5 w-3.5 rotate-180 text-zinc-500 transition-transform"
+                : "h-3.5 w-3.5 text-zinc-500 transition-transform"
+            }
+          />
+        </button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="flex flex-col gap-2 border-t border-zinc-200 p-2.5">
+        <div className="grid gap-1">
+          <Label htmlFor="apiUrl">API URL</Label>
+          <Input
+            id="apiUrl"
+            onChange={(event) => setApiUrl(event.target.value)}
+            value={apiUrl}
+          />
         </div>
-      </section>
-    </main>
+        <div className="grid gap-1">
+          <Label htmlFor="tenant">Tenant</Label>
+          <Input
+            disabled={!usesLocalTenant}
+            id="tenant"
+            onChange={(event) => setTenantId(event.target.value)}
+            value={tenantId}
+          />
+        </div>
+        <div className="grid gap-1">
+          <Label htmlFor="token">Bearer token</Label>
+          <Input
+            id="token"
+            onChange={(event) => setToken(event.target.value)}
+            placeholder="Optional"
+            type="password"
+            value={token}
+          />
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
 function OnboardingEmptyState({
+  canCapture,
   hasSession,
   loginHref,
   onGoToAdmin,
   onGoToIngest,
+  onOpenCapture,
 }: Readonly<{
+  canCapture: boolean;
   hasSession: boolean;
   loginHref?: string;
   onGoToAdmin: () => void;
   onGoToIngest: () => void;
+  onOpenCapture: () => void;
 }>) {
   return (
-    <div className="empty-state onboarding-empty">
-      <h3>Start your memory graph</h3>
-      <p>
-        Capture a short fact from the sidebar, ingest a conversation, or connect
-        an MCP client so external AI tools can read and write context.
+    <div className="flex min-h-56 flex-col items-center justify-center gap-3 px-4 py-8 text-center">
+      <h3 className="text-base font-semibold text-zinc-950">
+        Start your memory graph
+      </h3>
+      <p className="max-w-sm text-sm text-zinc-600">
+        Add a memory, ingest a transcript, or connect an MCP client.
       </p>
-      <div className="onboarding-steps">
-        <span>1. Save a profile or project memory</span>
-        <span>2. Ingest a chat or document for graph edges</span>
-        <span>3. Connect MCP after OAuth sign-in</span>
-      </div>
-      <div className="row">
+      <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
         {loginHref ? (
           <a
-            className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+            className="inline-flex h-9 items-center justify-center rounded-md bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
             href={loginHref}
           >
             Sign in with email
           </a>
         ) : (
           <>
+            {canCapture ? (
+              <Button onClick={onOpenCapture} type="button">
+                <Plus aria-hidden="true" className="h-4 w-4" />
+                Add memory
+              </Button>
+            ) : null}
             <Button onClick={onGoToIngest} type="button" variant="outline">
               Open ingest
             </Button>
             <Button onClick={onGoToAdmin} type="button" variant="outline">
-              {hasSession ? "Review account" : "Sign in"}
+              {hasSession ? "Settings" : "Sign in"}
             </Button>
           </>
         )}
@@ -1695,6 +2040,7 @@ function OperationsReadiness({
   onRefresh: () => Promise<void>;
   readiness: ReadinessSnapshot | null;
 }>) {
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const summary = getReadinessSummary(readiness);
   const semanticIndex = readiness?.semanticIndex ?? null;
   const rerank = readiness?.rerank ?? null;
@@ -1710,14 +2056,13 @@ function OperationsReadiness({
   return (
     <section className="operations-stack" aria-label="Operations readiness">
       <div className="panel-title">
-        <div>
-          <p className="eyebrow">Launch readiness</p>
-          <h2>Operations</h2>
-        </div>
+        <h2>Operations</h2>
         <Button
           disabled={isLoading}
           onClick={() => void onRefresh()}
+          size="sm"
           type="button"
+          variant="outline"
         >
           <RefreshCw aria-hidden="true" />
           Refresh
@@ -1803,7 +2148,10 @@ function OperationsReadiness({
             </div>
             <div>
               <dt>Better Auth URL</dt>
-              <dd>{readiness?.auth.betterAuthUrl ?? cleanBaseUrl(apiUrl)}</dd>
+              <dd>
+                {readiness?.auth.betterAuthUrl ??
+                  (cleanBaseUrl(apiUrl) || "Same-origin")}
+              </dd>
             </div>
             <div>
               <dt>Providers</dt>
@@ -1826,7 +2174,10 @@ function OperationsReadiness({
             <div>
               <dt>Endpoint</dt>
               <dd>
-                {readiness?.mcp.endpoint ?? `${cleanBaseUrl(apiUrl)}/mcp`}
+                {readiness?.mcp.endpoint ??
+                  (cleanBaseUrl(apiUrl)
+                    ? `${cleanBaseUrl(apiUrl)}/mcp`
+                    : "/mcp")}
               </dd>
             </div>
             <div>
@@ -1845,77 +2196,105 @@ function OperationsReadiness({
         </section>
       </div>
 
-      <section className="operations-card">
-        <div className="panel-heading">
-          <span>Semantic index</span>
-          <Badge
-            className={
-              semanticIndex?.repairRecommended
-                ? "border-amber-200 bg-amber-50 text-amber-800"
-                : undefined
-            }
-            variant="outline"
+      <Collapsible
+        className="min-w-0 overflow-hidden rounded-lg border border-zinc-200 bg-white"
+        onOpenChange={setDiagnosticsOpen}
+        open={diagnosticsOpen}
+      >
+        <CollapsibleTrigger asChild>
+          <button
+            className="flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+            type="button"
           >
-            {formatSemanticIndexStatus(semanticIndex?.status)}
-          </Badge>
-        </div>
-        <dl className="definition-list">
-          <div>
-            <dt>Expected vectors</dt>
-            <dd>{semanticIndex?.expectedVectors ?? 0}</dd>
-          </div>
-          <div>
-            <dt>Stale candidates</dt>
-            <dd>{semanticIndex?.staleVectorCandidates ?? 0}</dd>
-          </div>
-          <div>
-            <dt>Checked sample</dt>
-            <dd>{semanticIndex?.checkedVectorSample ?? 0}</dd>
-          </div>
-          <div>
-            <dt>Missing sample</dt>
-            <dd>{semanticIndex?.missingVectorSample.join(", ") || "None"}</dd>
-          </div>
-          <div>
-            <dt>Stale sample</dt>
-            <dd>{semanticIndex?.staleVectorSample.join(", ") || "None"}</dd>
-          </div>
-        </dl>
-      </section>
+            <span>Index &amp; rerank diagnostics</span>
+            <ChevronDown
+              aria-hidden="true"
+              className={
+                diagnosticsOpen
+                  ? "h-4 w-4 shrink-0 rotate-180 text-zinc-600 transition-transform"
+                  : "h-4 w-4 shrink-0 text-zinc-600 transition-transform"
+              }
+            />
+          </button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="grid min-w-0 grid-cols-1 gap-3 border-t border-zinc-200 p-3.5 lg:grid-cols-2">
+          <section className="operations-card">
+            <div className="panel-heading">
+              <span>Semantic index</span>
+              <Badge
+                className={
+                  semanticIndex?.repairRecommended
+                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                    : undefined
+                }
+                variant="outline"
+              >
+                {formatSemanticIndexStatus(semanticIndex?.status)}
+              </Badge>
+            </div>
+            <dl className="definition-list">
+              <div>
+                <dt>Expected vectors</dt>
+                <dd>{semanticIndex?.expectedVectors ?? 0}</dd>
+              </div>
+              <div>
+                <dt>Stale candidates</dt>
+                <dd>{semanticIndex?.staleVectorCandidates ?? 0}</dd>
+              </div>
+              <div>
+                <dt>Checked sample</dt>
+                <dd>{semanticIndex?.checkedVectorSample ?? 0}</dd>
+              </div>
+              <div>
+                <dt>Missing sample</dt>
+                <dd>
+                  {semanticIndex?.missingVectorSample.join(", ") || "None"}
+                </dd>
+              </div>
+              <div>
+                <dt>Stale sample</dt>
+                <dd>{semanticIndex?.staleVectorSample.join(", ") || "None"}</dd>
+              </div>
+            </dl>
+          </section>
 
-      <section className="operations-card">
-        <div className="panel-heading">
-          <span>Recall rerank</span>
-          <Badge
-            className={
-              rerank?.status === "misconfigured"
-                ? "border-amber-200 bg-amber-50 text-amber-800"
-                : undefined
-            }
-            variant="outline"
-          >
-            {summary.rerankStatus}
-          </Badge>
-        </div>
-        <dl className="definition-list">
-          <div>
-            <dt>Status</dt>
-            <dd>{rerank?.status ?? "loading"}</dd>
-          </div>
-          <div>
-            <dt>Model</dt>
-            <dd>{rerank?.model ?? "Not configured"}</dd>
-          </div>
-          <div>
-            <dt>Workers AI</dt>
-            <dd>{rerank?.workersAiConfigured ? "configured" : "missing"}</dd>
-          </div>
-          <div>
-            <dt>Timeout budget</dt>
-            <dd>{rerank ? `${rerank.timeoutMs}ms` : "Loading"}</dd>
-          </div>
-        </dl>
-      </section>
+          <section className="operations-card">
+            <div className="panel-heading">
+              <span>Recall rerank</span>
+              <Badge
+                className={
+                  rerank?.status === "misconfigured"
+                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                    : undefined
+                }
+                variant="outline"
+              >
+                {summary.rerankStatus}
+              </Badge>
+            </div>
+            <dl className="definition-list">
+              <div>
+                <dt>Status</dt>
+                <dd>{rerank?.status ?? "loading"}</dd>
+              </div>
+              <div>
+                <dt>Model</dt>
+                <dd>{rerank?.model ?? "Not configured"}</dd>
+              </div>
+              <div>
+                <dt>Workers AI</dt>
+                <dd>
+                  {rerank?.workersAiConfigured ? "configured" : "missing"}
+                </dd>
+              </div>
+              <div>
+                <dt>Timeout budget</dt>
+                <dd>{rerank ? `${rerank.timeoutMs}ms` : "Loading"}</dd>
+              </div>
+            </dl>
+          </section>
+        </CollapsibleContent>
+      </Collapsible>
 
       <section className="operations-card">
         <div className="panel-heading">
@@ -2002,77 +2381,108 @@ function ReadinessCard({
 
 function SidebarNav({
   activeView,
+  collapsed = false,
   onSelect,
 }: Readonly<{
   activeView: View;
+  collapsed?: boolean;
   onSelect: (view: View) => void;
 }>) {
-  const items: Array<{
-    view: View;
+  const groups: Array<{
     label: string;
-    description: string;
-    icon: ReactNode;
+    items: Array<{
+      view: View;
+      label: string;
+      icon: ReactNode;
+    }>;
   }> = [
     {
-      view: "recall",
-      label: "Dashboard",
-      description: "Memories and recall context",
-      icon: <Database aria-hidden="true" />,
+      label: "Memory",
+      items: [
+        {
+          view: "recall",
+          label: "Memories",
+          icon: <Database aria-hidden="true" />,
+        },
+        {
+          view: "graph",
+          label: "Brain",
+          icon: <Network aria-hidden="true" />,
+        },
+        {
+          view: "ingest",
+          label: "Ingest",
+          icon: <FileText aria-hidden="true" />,
+        },
+        {
+          view: "lab",
+          label: "Memory Lab",
+          icon: <SlidersHorizontal aria-hidden="true" />,
+        },
+      ],
     },
     {
-      view: "ingest",
-      label: "Sources",
-      description: "Documents and long-form context",
-      icon: <FileText aria-hidden="true" />,
-    },
-    {
-      view: "graph",
-      label: "Knowledge Map",
-      description: "2D/3D brain map and repair",
-      icon: <Network aria-hidden="true" />,
-    },
-    {
-      view: "lab",
-      label: "Memory Lab",
-      description: "Presets and pipeline config",
-      icon: <SlidersHorizontal aria-hidden="true" />,
-    },
-    {
-      view: "operations",
-      label: "Operations",
-      description: "Readiness and launch evidence",
-      icon: <ServerCog aria-hidden="true" />,
-    },
-    {
-      view: "admin",
-      label: "Admin",
-      description: "Account, tenants, and access",
-      icon: <ShieldCheck aria-hidden="true" />,
-    },
-    {
-      view: "mcp",
-      label: "MCP",
-      description: "Client setup and connections",
-      icon: <Plug aria-hidden="true" />,
+      label: "Connect & Ops",
+      items: [
+        {
+          view: "mcp",
+          label: "MCP Setup",
+          icon: <Plug aria-hidden="true" />,
+        },
+        {
+          view: "operations",
+          label: "Operations",
+          icon: <ServerCog aria-hidden="true" />,
+        },
+        {
+          view: "admin",
+          label: "Settings",
+          icon: <Settings aria-hidden="true" />,
+        },
+      ],
     },
   ];
 
   return (
-    <nav aria-label="Main navigation" className="sidebar-nav">
-      <div className="section-label">Workspace</div>
-      {items.map((item) => (
-        <button
-          className={activeView === item.view ? "nav-item active" : "nav-item"}
-          key={item.view}
-          onClick={() => onSelect(item.view)}
-          type="button"
-        >
-          {item.icon}
-          <span>
-            <strong>{item.label}</strong>
-            <small>{item.description}</small>
-          </span>
-        </button>
+    <nav
+      aria-label="Main navigation"
+      className="flex w-full min-w-0 flex-col gap-3.5"
+    >
+      {groups.map((group) => (
+        <div className="flex min-w-0 flex-col gap-0.5" key={group.label}>
+          {collapsed ? null : (
+            <div className="px-2.5 py-1 text-[11px] font-medium text-zinc-600">
+              {group.label}
+            </div>
+          )}
+          {group.items.map((item) => {
+            const isActive = activeView === item.view;
+            return (
+              <button
+                aria-current={isActive ? "page" : undefined}
+                aria-label={collapsed ? item.label : undefined}
+                className={
+                  collapsed
+                    ? isActive
+                      ? "mx-auto flex h-9 w-10 items-center justify-center rounded-md border border-zinc-200 bg-white text-blue-600 shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+                      : "mx-auto flex h-9 w-10 items-center justify-center rounded-md border border-transparent text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+                    : isActive
+                      ? "flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md border border-zinc-200 bg-white px-2.5 text-left text-[13.5px] font-semibold text-zinc-950 shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 [&>svg]:h-4 [&>svg]:w-4 [&>svg]:shrink-0 [&>svg]:text-blue-600"
+                      : "flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md border border-transparent px-2.5 text-left text-[13.5px] font-medium text-zinc-600 transition-colors hover:bg-zinc-200/60 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 [&>svg]:h-4 [&>svg]:w-4 [&>svg]:shrink-0 [&>svg]:text-zinc-500"
+                }
+                key={item.view}
+                onClick={() => onSelect(item.view)}
+                title={item.label}
+                type="button"
+              >
+                {item.icon}
+                {collapsed ? null : (
+                  <span className="min-w-0 truncate">{item.label}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
       ))}
     </nav>
   );
@@ -2082,17 +2492,17 @@ function DashboardOverviewSkeleton() {
   return (
     <section
       aria-label="Memory overview loading"
-      className="overview-grid overview-grid-loading"
+      className="grid min-h-56 min-w-0 grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4"
     >
-      {OVERVIEW_SKELETON_TILES.map((tile, index) => (
+      {OVERVIEW_SKELETON_TILES.map((tile) => (
         <div
           aria-hidden="true"
-          className={index === 0 ? "metric-tile featured" : "metric-tile"}
+          className="flex min-h-24 flex-col justify-between gap-2 rounded-lg border border-zinc-200 bg-white p-4"
           key={tile}
         >
-          <span className="skeleton-line skeleton-line-short" />
-          <strong className="skeleton-line skeleton-line-title" />
-          <small className="skeleton-line" />
+          <span className="h-2.5 w-1/2 animate-pulse rounded-full bg-zinc-200" />
+          <strong className="h-6 w-2/3 animate-pulse rounded-full bg-zinc-200" />
+          <small className="h-2.5 w-full animate-pulse rounded-full bg-zinc-200" />
         </div>
       ))}
     </section>
@@ -2350,10 +2760,7 @@ function GraphImportPanel({
       className="operations-card graph-import-panel"
     >
       <div className="panel-title">
-        <div>
-          <p className="eyebrow">Restore</p>
-          <h2>Import Preview</h2>
-        </div>
+        <h2>Import Preview</h2>
         <Badge
           className={`graph-import-status ${summary.tone}`}
           variant={summary.tone === "good" ? "default" : "secondary"}
@@ -2578,10 +2985,14 @@ function McpSetup({
   redirectUris: string;
 }>) {
   const baseUrl = cleanBaseUrl(apiUrl);
-  const mcpUrl = `${baseUrl}/mcp`;
-  const issuerUrl = `${baseUrl}/api/auth`;
-  const authServerMetadataUrl = `${baseUrl}/.well-known/oauth-authorization-server/api/auth`;
-  const protectedResourceMetadataUrl = `${baseUrl}/.well-known/oauth-protected-resource/mcp`;
+  const mcpUrl = baseUrl ? `${baseUrl}/mcp` : "/mcp";
+  const issuerUrl = baseUrl ? `${baseUrl}/api/auth` : "/api/auth";
+  const authServerMetadataUrl = baseUrl
+    ? `${baseUrl}/.well-known/oauth-authorization-server/api/auth`
+    : "/.well-known/oauth-authorization-server/api/auth";
+  const protectedResourceMetadataUrl = baseUrl
+    ? `${baseUrl}/.well-known/oauth-protected-resource/mcp`
+    : "/.well-known/oauth-protected-resource/mcp";
   const clientConfig = {
     transport: "streamable-http",
     url: mcpUrl,
@@ -2598,10 +3009,7 @@ function McpSetup({
   return (
     <div className="stack">
       <div className="panel-title">
-        <div>
-          <p className="eyebrow">Client setup</p>
-          <h2>MCP</h2>
-        </div>
+        <h2>MCP</h2>
       </div>
       <div className="settings-grid">
         <div className="field">
@@ -2631,10 +3039,7 @@ function McpSetup({
       </div>
       <pre className="context">{JSON.stringify(clientConfig, null, 2)}</pre>
       <div className="panel-title">
-        <div>
-          <p className="eyebrow">OAuth clients</p>
-          <h2>Registrations</h2>
-        </div>
+        <h2>Registrations</h2>
       </div>
       <form className="settings-grid" onSubmit={onCreateClient}>
         <label className="field settings-grid-wide">
@@ -2736,10 +3141,7 @@ function McpSetup({
         </div>
       ) : null}
       <div className="panel-title">
-        <div>
-          <p className="eyebrow">OAuth grants</p>
-          <h2>Connections</h2>
-        </div>
+        <h2>Connections</h2>
       </div>
       {connections.length === 0 ? (
         <div className="empty-state compact">
@@ -2926,7 +3328,10 @@ function useHasMounted() {
   return hasMounted;
 }
 
-function ErrorBanner({ message }: Readonly<{ message: string }>) {
+function ErrorBanner({
+  className = "error",
+  message,
+}: Readonly<{ className?: string; message: string }>) {
   const marker = " Request an increase via GitHub: ";
   const markerIndex = message.indexOf(marker);
   const inlineUrl =
@@ -2937,7 +3342,7 @@ function ErrorBanner({ message }: Readonly<{ message: string }>) {
     inlineUrl && markerIndex >= 0 ? message.slice(0, markerIndex) : message;
 
   return (
-    <div className="error">
+    <div className={className} role="alert">
       <span>{displayMessage}</span>
       {inlineUrl ? (
         <>

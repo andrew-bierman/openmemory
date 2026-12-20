@@ -1150,7 +1150,7 @@ test("worker API supports memory lifecycle, profile context, MCP, and dashboard"
   const dashboard = await worker.fetch("/");
   expect(dashboard.status).toBe(200);
   const dashboardHtml = await dashboard.text();
-  expect(dashboardHtml).toContain("Memory Dashboard");
+  expect(dashboardHtml).toContain("Memories");
   expect(dashboardHtml).toContain("Operations");
   expect(dashboardHtml).toContain("/assets/");
 }, 45_000);
