@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import ForceGraph3D, { type ForceGraphMethods } from "react-force-graph-3d";
-import { Group, Mesh, MeshStandardMaterial, SphereGeometry } from "three";
 
 export type Brain3DNode = {
   color: string;
   degree: number;
   id: string;
-  isHighlighted: boolean;
   isSelected: boolean;
   label: string;
   radius: number;
@@ -19,7 +17,7 @@ export type Brain3DNode = {
 };
 
 export type Brain3DLink = {
-  isHighlighted: boolean;
+  key: string;
   relationship: string;
   source: string;
   target: string;
@@ -30,6 +28,8 @@ export type BrainGraph3DProps = {
   fitSignal: number;
   hasHighlightFocus: boolean;
   height: number;
+  highlightedLinkKeys: ReadonlySet<string>;
+  highlightedNodeIds: ReadonlySet<string>;
   linkDistance: number;
   linkParticles: boolean;
   links: Brain3DLink[];
@@ -45,6 +45,8 @@ export function BrainGraph3D({
   fitSignal,
   hasHighlightFocus,
   height,
+  highlightedLinkKeys,
+  highlightedNodeIds,
   linkDistance,
   linkParticles,
   links,
@@ -56,47 +58,10 @@ export function BrainGraph3D({
   width,
 }: Readonly<BrainGraph3DProps>) {
   const fgRef = useRef<ForceGraphMethods | undefined>(undefined);
-  const coreGeometry = useMemo(() => new SphereGeometry(1, 20, 20), []);
-  const haloGeometry = useMemo(() => new SphereGeometry(1.55, 16, 16), []);
-  const materialCache = useMemo(
-    () => new Map<string, MeshStandardMaterial>(),
-    [],
-  );
+  const hasFittedRef = useRef(false);
 
-  useEffect(() => {
-    return () => {
-      coreGeometry.dispose();
-      haloGeometry.dispose();
-      for (const material of materialCache.values()) {
-        material.dispose();
-      }
-      materialCache.clear();
-    };
-  }, [coreGeometry, haloGeometry, materialCache]);
-
-  const getMaterial = useCallback(
-    (color: string, emissiveIntensity: number, opacity: number) => {
-      const key = `${color}:${emissiveIntensity}:${opacity}`;
-      const cached = materialCache.get(key);
-      if (cached) {
-        return cached;
-      }
-
-      const material = new MeshStandardMaterial({
-        color,
-        emissive: color,
-        emissiveIntensity,
-        metalness: 0.12,
-        opacity,
-        roughness: 0.28,
-        transparent: opacity < 1,
-      });
-      materialCache.set(key, material);
-      return material;
-    },
-    [materialCache],
-  );
-
+  // Memoize topology independently of hover state so hovering never restarts
+  // the 3D force simulation or resets node coordinates.
   const graphData = useMemo(
     () => ({
       nodes: nodes.map((node) => ({ ...node })),
@@ -104,6 +69,14 @@ export function BrainGraph3D({
     }),
     [links, nodes],
   );
+
+  // Reset initial auto-fit flag when the node count changes (e.g. filter/time-travel).
+  const nodeCount = nodes.length;
+  useEffect(() => {
+    if (nodeCount >= 0) {
+      hasFittedRef.current = false;
+    }
+  }, [nodeCount]);
 
   useEffect(() => {
     const graph = fgRef.current;
@@ -159,6 +132,14 @@ export function BrainGraph3D({
     [onInspect],
   );
 
+  const handleEngineStop = useCallback(() => {
+    if (hasFittedRef.current) {
+      return;
+    }
+    hasFittedRef.current = true;
+    fgRef.current?.zoomToFit(350, 48);
+  }, []);
+
   return (
     <ForceGraph3D
       backgroundColor="#09090b"
@@ -168,11 +149,12 @@ export function BrainGraph3D({
       height={height}
       linkColor={(rawLink) => {
         const link = rawLink as Brain3DLink;
-        if (hasHighlightFocus && !link.isHighlighted) {
+        const highlighted = highlightedLinkKeys.has(link.key);
+        if (hasHighlightFocus && !highlighted) {
           return "rgba(148, 163, 184, 0.14)";
         }
 
-        return link.isHighlighted
+        return highlighted
           ? "rgba(56, 189, 248, 0.85)"
           : "rgba(148, 163, 184, 0.42)";
       }}
@@ -187,10 +169,11 @@ export function BrainGraph3D({
           return 0;
         }
         const link = rawLink as Brain3DLink;
-        if (hasHighlightFocus && !link.isHighlighted) {
+        const highlighted = highlightedLinkKeys.has(link.key);
+        if (hasHighlightFocus && !highlighted) {
           return 0;
         }
-        return link.isHighlighted ? 3 : 1;
+        return highlighted ? 3 : 1;
       }}
       linkLabel={(rawLink) =>
         showEdgeLabels ? (rawLink as Brain3DLink).relationship : ""
@@ -199,48 +182,31 @@ export function BrainGraph3D({
       linkWidth={(rawLink) => {
         const link = rawLink as Brain3DLink;
         const base = Math.max(0.7, (link.weight || 0.5) * 1.8);
-        return link.isHighlighted ? base + 1 : base;
+        return highlightedLinkKeys.has(link.key) ? base + 1 : base;
+      }}
+      nodeColor={(rawNode) => {
+        const node = rawNode as Brain3DNode;
+        if (node.isSelected) {
+          return "#38bdf8";
+        }
+        if (hasHighlightFocus && !highlightedNodeIds.has(node.id)) {
+          return "#3f3f46";
+        }
+        return node.color;
       }}
       nodeId="id"
       nodeLabel={(rawNode) => {
         const node = rawNode as Brain3DNode;
         return `${node.type.toUpperCase()} (${node.region}) — ${node.title}`;
       }}
-      nodeThreeObject={(rawNode) => {
+      nodeOpacity={0.94}
+      nodeResolution={18}
+      nodeVal={(rawNode) => {
         const node = rawNode as Brain3DNode;
-        const dimmed = hasHighlightFocus && !node.isHighlighted;
-        const scale = Math.max(3.6, node.radius * 0.72);
-        const group = new Group();
-
-        const core = new Mesh(
-          coreGeometry,
-          getMaterial(
-            node.color,
-            node.isSelected ? 0.95 : dimmed ? 0.12 : 0.48,
-            dimmed ? 0.35 : 0.96,
-          ),
-        );
-        core.scale.setScalar(scale);
-        group.add(core);
-
-        if (node.isSelected || (node.isHighlighted && hasHighlightFocus)) {
-          const halo = new Mesh(
-            haloGeometry,
-            getMaterial(
-              node.isSelected ? "#38bdf8" : node.color,
-              0.8,
-              node.isSelected ? 0.28 : 0.16,
-            ),
-          );
-          halo.scale.setScalar(scale);
-          group.add(halo);
-        }
-
-        return group;
+        const scale = Math.max(1.2, node.radius * 0.45);
+        return node.isSelected ? scale * 1.35 : scale;
       }}
-      onEngineStop={() => {
-        fgRef.current?.zoomToFit(350, 48);
-      }}
+      onEngineStop={handleEngineStop}
       onNodeClick={handleNodeClick}
       onNodeHover={(rawNode) => {
         const node = rawNode as Brain3DNode | null;

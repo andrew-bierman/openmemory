@@ -395,7 +395,10 @@ export function normalizeRetrievalWeights(
   }
 
   const semanticPercent = Math.round((retrieval.semanticWeight / total) * 100);
-  const keywordPercent = Math.round((retrieval.keywordWeight / total) * 100);
+  const keywordPercent = Math.min(
+    100 - semanticPercent,
+    Math.round((retrieval.keywordWeight / total) * 100),
+  );
   const graphPercent = Math.max(0, 100 - semanticPercent - keywordPercent);
 
   return {

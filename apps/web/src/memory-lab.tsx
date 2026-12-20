@@ -77,15 +77,33 @@ export function MemoryLabPanel({
   const [jsonDraft, setJsonDraft] = useState(() =>
     serializeMemoryLabConfig(config),
   );
+  const [defaultTagsDraft, setDefaultTagsDraft] = useState(() =>
+    config.capture.defaultTags.join(", "),
+  );
   const [jsonStatus, setJsonStatus] = useState<{
     tone: "good" | "error";
     message: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
 
+  const canonicalTagsKey = config.capture.defaultTags.join(", ");
   useEffect(() => {
     setJsonDraft(serializeMemoryLabConfig(config));
   }, [config]);
+
+  useEffect(() => {
+    setDefaultTagsDraft((current) => {
+      const normalizedCurrent = current
+        .split(",")
+        .map((tag) => tag.trim().slice(0, 60))
+        .filter(Boolean)
+        .slice(0, 20)
+        .join(", ");
+      return normalizedCurrent === canonicalTagsKey
+        ? current
+        : canonicalTagsKey;
+    });
+  }, [canonicalTagsKey]);
 
   const weights = useMemo(
     () => normalizeRetrievalWeights(config.retrieval),
@@ -290,21 +308,23 @@ export function MemoryLabPanel({
                 <Label htmlFor="labDefaultTags">Default capture tags</Label>
                 <Input
                   id="labDefaultTags"
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    const nextDraft = event.target.value;
+                    setDefaultTagsDraft(nextDraft);
                     onUpdateConfig((prev) => ({
                       ...prev,
                       capture: {
                         ...prev.capture,
-                        defaultTags: event.target.value
+                        defaultTags: nextDraft
                           .split(",")
-                          .map((tag) => tag.trim())
+                          .map((tag) => tag.trim().slice(0, 60))
                           .filter(Boolean)
                           .slice(0, 20),
                       },
-                    }))
-                  }
+                    }));
+                  }}
                   placeholder="architecture, research"
-                  value={config.capture.defaultTags.join(", ")}
+                  value={defaultTagsDraft}
                 />
               </div>
             </div>

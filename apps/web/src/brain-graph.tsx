@@ -231,17 +231,32 @@ export function BrainKnowledgeMap({
   const frameRef = useRef<HTMLDivElement | null>(null);
   const [graphWidth, setGraphWidth] = useState(680);
 
-  // Sync local graph controls when Memory Lab config changes (e.g., preset switch)
+  // Sync local graph controls individually when Memory Lab config fields change
+  // so toggling renderer/color does not clobber local Display drawer tweaks.
   useEffect(() => {
     setRenderer(memoryLabConfig.visualization.defaultRenderer);
+  }, [memoryLabConfig.visualization.defaultRenderer]);
+  useEffect(() => {
     setColorBy(memoryLabConfig.visualization.colorBy);
+  }, [memoryLabConfig.visualization.colorBy]);
+  useEffect(() => {
     setNodeSizing(memoryLabConfig.visualization.nodeSizing);
+  }, [memoryLabConfig.visualization.nodeSizing]);
+  useEffect(() => {
     setShowEdgeLabels(memoryLabConfig.visualization.showEdgeLabels);
+  }, [memoryLabConfig.visualization.showEdgeLabels]);
+  useEffect(() => {
     setShowOrphans(memoryLabConfig.visualization.showOrphans);
+  }, [memoryLabConfig.visualization.showOrphans]);
+  useEffect(() => {
     setLinkParticles(memoryLabConfig.visualization.linkParticles);
+  }, [memoryLabConfig.visualization.linkParticles]);
+  useEffect(() => {
     setRepulsionStrength(memoryLabConfig.visualization.repulsionStrength);
+  }, [memoryLabConfig.visualization.repulsionStrength]);
+  useEffect(() => {
     setLinkDistance(memoryLabConfig.visualization.linkDistance);
-  }, [memoryLabConfig.visualization]);
+  }, [memoryLabConfig.visualization.linkDistance]);
 
   const activeTimelineMemories = useMemo(() => {
     const eligible = memories.filter((memory) => {
@@ -257,11 +272,16 @@ export function BrainKnowledgeMap({
       return true;
     });
 
+    const parseTimestamp = (value: string) => {
+      const parsed = Date.parse(value);
+      return Number.isFinite(parsed) ? parsed : 0;
+    };
+
     return eligible
       .slice()
       .sort(
         (left, right) =>
-          Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
+          parseTimestamp(left.createdAt) - parseTimestamp(right.createdAt) ||
           left.id.localeCompare(right.id),
       );
   }, [memories, memoryLabConfig.evolution.showSuperseded]);
@@ -480,7 +500,6 @@ export function BrainKnowledgeMap({
         color: getBrainNodeColor(node.memory, colorBy),
         degree: degreeById.get(node.id) ?? 0,
         id: node.id,
-        isHighlighted: highlightedNodeIds.has(node.id),
         isSelected: node.isSelected,
         label: node.label,
         radius: computeNodeRadius(node),
@@ -488,7 +507,7 @@ export function BrainKnowledgeMap({
         title: node.title,
         type: node.memory.type,
       })),
-    [colorBy, computeNodeRadius, degreeById, graph.nodes, highlightedNodeIds],
+    [colorBy, computeNodeRadius, degreeById, graph.nodes],
   );
 
   const graph3DLinks = useMemo<Brain3DLink[]>(
@@ -496,14 +515,14 @@ export function BrainKnowledgeMap({
       graph.links.map((link) => {
         const key = `${link.source.id}:${link.target.id}:${link.relationship}`;
         return {
-          isHighlighted: highlightedLinkKeys.has(key),
+          key,
           relationship: link.relationship,
           source: link.source.id,
           target: link.target.id,
           weight: edgeWeightByKey.get(key) ?? 0.5,
         };
       }),
-    [edgeWeightByKey, graph.links, highlightedLinkKeys],
+    [edgeWeightByKey, graph.links],
   );
 
   const visibleRelationshipCount = new Set(
@@ -601,8 +620,15 @@ export function BrainKnowledgeMap({
     };
   }, [ForceGraph3DView, renderer]);
 
-  // Apply live physics forces to 2D graph
+  const shouldRender3D =
+    renderer === "3d" && !webglFallbackReason && Boolean(ForceGraph3DView);
+  const hasVisibleNodes = graph.nodes.length > 0;
+
+  // Apply live physics forces to 2D graph (including after 3D -> 2D or 0 -> N remounts)
   useEffect(() => {
+    if (shouldRender3D || !hasVisibleNodes) {
+      return;
+    }
     const graph2D = graph2DRef.current;
     if (!graph2D) {
       return;
@@ -617,9 +643,18 @@ export function BrainKnowledgeMap({
     linkForce?.distance?.(linkDistance);
 
     graph2D.d3ReheatSimulation?.();
-  }, [ForceGraph2D, linkDistance, repulsionStrength]);
+  }, [
+    ForceGraph2D,
+    hasVisibleNodes,
+    linkDistance,
+    repulsionStrength,
+    shouldRender3D,
+  ]);
 
   useEffect(() => {
+    if (!hasVisibleNodes) {
+      return;
+    }
     const frame = frameRef.current;
     if (!frame) {
       return;
@@ -636,7 +671,7 @@ export function BrainKnowledgeMap({
     observer.observe(frame);
 
     return () => observer.disconnect();
-  }, []);
+  }, [hasVisibleNodes]);
 
   useEffect(() => {
     const delay = graph.nodes.length > 12 || graphWidth < 480 ? 180 : 120;
@@ -669,9 +704,6 @@ export function BrainKnowledgeMap({
     }));
   };
 
-  const shouldRender3D =
-    renderer === "3d" && !webglFallbackReason && Boolean(ForceGraph3DView);
-
   if (graph.nodes.length === 0) {
     return (
       <section className="knowledge-map" aria-label="Knowledge map">
@@ -687,6 +719,24 @@ export function BrainKnowledgeMap({
           relationshipLabelById={relationshipLabelById}
           relationshipTypes={relationshipTypes}
         />
+        {isTimeTravelActive ? (
+          <div className="brain-timeline-bar" role="region" aria-label="Time-travel scrubber">
+            <div className="brain-timeline-header">
+              <span>
+                Time-travel slice paused at {effectiveTimelineStep} of{" "}
+                {activeTimelineMemories.length} memories
+              </span>
+              <Button
+                onClick={() => setTimelineStep(null)}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                Live
+              </Button>
+            </div>
+          </div>
+        ) : null}
         <div className="empty-map">
           <p className="muted">
             No memories match this graph filter. Clear the filter or capture new
@@ -946,6 +996,8 @@ export function BrainKnowledgeMap({
                 fitSignal={fitSignal}
                 hasHighlightFocus={Boolean(focusNodeId)}
                 height={420}
+                highlightedLinkKeys={highlightedLinkKeys}
+                highlightedNodeIds={highlightedNodeIds}
                 linkDistance={linkDistance}
                 linkParticles={linkParticles}
                 links={graph3DLinks}

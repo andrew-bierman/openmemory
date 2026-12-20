@@ -54,11 +54,15 @@ export function useMemoryLabConfig() {
   const updateConfig = useCallback(
     (updater: (previous: MemoryLabConfig) => MemoryLabConfig) => {
       setConfig((previous) => {
-        const next = updater(previous);
-        return parseMemoryLabConfig({
-          ...next,
-          preset: "custom",
-        });
+        try {
+          const next = updater(previous);
+          return parseMemoryLabConfig({
+            ...next,
+            preset: "custom",
+          });
+        } catch {
+          return previous;
+        }
       });
     },
     [],
@@ -117,8 +121,13 @@ export function MemoryPresetPill({
               onSelectPreset(value as NamedMemoryLabPresetId);
             }
           }}
-          value={config.preset === "custom" ? "balanced" : config.preset}
+          value={config.preset}
         >
+          {config.preset === "custom" ? (
+            <option disabled value="custom">
+              Custom
+            </option>
+          ) : null}
           {MEMORY_LAB_PRESET_LIST.map((preset) => (
             <option key={preset.id} value={preset.id}>
               {preset.shortLabel}
