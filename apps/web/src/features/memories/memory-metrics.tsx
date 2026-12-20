@@ -41,7 +41,7 @@ export function MemoryMetricCards({
       className="grid min-w-0 grid-cols-2 gap-3 lg:grid-cols-4"
     >
       <KpiCard
-        detail={`${metrics.totalMemories} total`}
+        detail={`${metrics.totalMemories} total · ${metrics.historicalMemories} historical`}
         icon={<Activity aria-hidden="true" className="h-4 w-4" />}
         label="Active memories"
         value={metrics.activeMemories}
@@ -59,7 +59,7 @@ export function MemoryMetricCards({
         value={metrics.entityCount}
       />
       <KpiCard
-        detail={`${metrics.recalledMemories} recalled`}
+        detail="OAuth connections"
         icon={<KeyRound aria-hidden="true" className="h-4 w-4" />}
         label="MCP clients"
         value={metrics.oauthConnections}

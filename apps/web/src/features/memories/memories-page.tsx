@@ -2,24 +2,20 @@ import { Card } from "@openmemory/ui";
 import { Link, useNavigate } from "@tanstack/react-router";
 import type { Updater } from "@tanstack/react-table";
 import { Network, X } from "lucide-react";
-import { useCallback, useMemo } from "react";
-import {
-  MemoryDataTable,
-  type MemoryTableSorting,
-} from "../../dashboard-components";
+import { useCallback, useMemo, useRef } from "react";
 import { getDashboardMetrics } from "../../dashboard-model";
 import { formatError } from "../../lib/format";
 import { ErrorBanner } from "../workspace/error-banner";
 import {
   EMPTY_GRAPH_EDGES,
-  EMPTY_MEMORIES,
   EMPTY_OAUTH_CONNECTIONS,
 } from "../workspace/query-keys";
 import {
   useAccountQuery,
   useGraphStatsQuery,
-  useMemoriesQuery,
+  useMemoryPages,
   useMemoryQuery,
+  useNeighborMemories,
   useNeighborsQuery,
   useOAuthConnectionsQuery,
   useProfileQuery,
@@ -29,11 +25,15 @@ import { AnalyticsPanel } from "./analytics-panel";
 import { useForgetMemory } from "./memory-actions";
 import { MemoryDetail } from "./memory-detail";
 import { MemoryMetricCards } from "./memory-metrics";
+import { MemoryDataTable, type MemoryTablePaging } from "./memory-table";
 import {
+  DEFAULT_MEMORY_STATUS,
   type MemoriesSearch,
+  type MemoryTableSorting,
   parseMemorySort,
   pickMemoriesSearch,
   serializeMemorySort,
+  toMemoryPageQuery,
   validateMemoriesSearch,
 } from "./memories-search";
 import { OnboardingEmptyState } from "./onboarding-empty-state";
@@ -50,7 +50,6 @@ export type UpdateMemoriesSearch = (
 function useMemoriesQueryError() {
   const errors = [
     useAccountQuery().error,
-    useMemoriesQuery().error,
     useProfileQuery().error,
     useGraphStatsQuery().error,
   ];
@@ -58,14 +57,26 @@ function useMemoriesQueryError() {
   return first ? formatError(first) : null;
 }
 
+/** The table's current server page (shared cache with the table itself). */
+function useTablePages(search: MemoriesSearch) {
+  const { memorySearch, memorySort, memoryStatus, memoryType } = search;
+  const query = useMemo(
+    () =>
+      toMemoryPageQuery({ memorySearch, memorySort, memoryStatus, memoryType }),
+    [memorySearch, memorySort, memoryStatus, memoryType],
+  );
+  return useMemoryPages(query);
+}
+
 function MemoryInspector({
   memoryId,
   search,
 }: Readonly<{ memoryId: string; search: MemoriesSearch }>) {
   const navigate = useNavigate();
-  const memories = useMemoriesQuery().data ?? EMPTY_MEMORIES;
+  const loaded = useTablePages(search).memories;
   const memoryQuery = useMemoryQuery(memoryId);
   const neighbors = useNeighborsQuery(memoryId).data ?? EMPTY_GRAPH_EDGES;
+  const neighborMemories = useNeighborMemories(memoryId, neighbors, loaded);
   const forget = useForgetMemory();
   const inspect = useCallback(
     (nextId: string) => {
@@ -108,7 +119,7 @@ function MemoryInspector({
         <p className="m-0 text-xs text-muted-foreground">Loading memory…</p>
       ) : (
         <MemoryDetail
-          memories={memories}
+          memories={neighborMemories}
           memory={memoryQuery.data ?? null}
           neighbors={neighbors}
           onForget={forget}
@@ -116,6 +127,14 @@ function MemoryInspector({
         />
       )}
     </Card>
+  );
+}
+
+function hasActiveFilters(search: MemoriesSearch) {
+  return Boolean(
+    search.memorySearch?.trim() ||
+    search.memoryType ||
+    (search.memoryStatus && search.memoryStatus !== DEFAULT_MEMORY_STATUS),
   );
 }
 
@@ -127,11 +146,24 @@ function MemoriesTableCard({
   updateSearch: UpdateMemoriesSearch;
 }>) {
   const navigate = useNavigate();
-  const memories = useMemoriesQuery().data ?? EMPTY_MEMORIES;
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const { memories, query, total, totalIsLowerBound } = useTablePages(search);
   const forget = useForgetMemory();
   const sorting = useMemo(
     () => parseMemorySort(search.memorySort),
     [search.memorySort],
+  );
+  // New filters show a new result set: bring the top of the list (not the
+  // page) back into view when the user has scrolled past it.
+  const updateFilters = useCallback(
+    (patch: Partial<MemoriesSearch>) => {
+      const section = sectionRef.current;
+      if (section && section.getBoundingClientRect().top < 0) {
+        section.scrollIntoView({ block: "start" });
+      }
+      updateSearch(patch);
+    },
+    [updateSearch],
   );
   // Reads filters from the previous location so the callback (and the
   // table's memoized columns) stay stable while the user types.
@@ -148,39 +180,76 @@ function MemoriesTableCard({
   );
   const updateFilter = useCallback(
     (value: string) =>
-      updateSearch({ memorySearch: value.trim() ? value : undefined }),
-    [updateSearch],
+      updateFilters({ memorySearch: value.trim() ? value : undefined }),
+    [updateFilters],
   );
   const updateType = useCallback(
     (value: string) =>
-      updateSearch({ memoryType: value === "all" ? undefined : value }),
-    [updateSearch],
+      updateFilters({ memoryType: value === "all" ? undefined : value }),
+    [updateFilters],
+  );
+  const updateStatus = useCallback(
+    (value: string) =>
+      updateFilters({
+        memoryStatus: value === DEFAULT_MEMORY_STATUS ? undefined : value,
+      }),
+    [updateFilters],
   );
   const updateSorting = useCallback(
     (updater: Updater<MemoryTableSorting>) => {
       const next = typeof updater === "function" ? updater(sorting) : updater;
-      updateSearch({ memorySort: serializeMemorySort(next) });
+      updateFilters({ memorySort: serializeMemorySort(next) });
     },
-    [sorting, updateSearch],
+    [sorting, updateFilters],
   );
+  const { fetchNextPage, refetch } = query;
+  const loadMore = useCallback(() => {
+    void fetchNextPage({ cancelRefetch: false });
+  }, [fetchNextPage]);
+  const retry = useCallback(() => {
+    void refetch();
+  }, [refetch]);
+  const paging: MemoryTablePaging = {
+    error: query.error ? formatError(query.error) : null,
+    hasNextPage: query.hasNextPage,
+    isFetchingNextPage: query.isFetchingNextPage,
+    isLoading: query.isPending && !query.isError,
+    isStale: query.isPlaceholderData,
+    onLoadMore: loadMore,
+    onRetry: retry,
+    total,
+    totalIsLowerBound,
+  };
+  const isEmptyGraph =
+    query.isSuccess &&
+    !query.isPlaceholderData &&
+    total === 0 &&
+    !hasActiveFilters(search);
 
   return (
-    <section aria-labelledby="memory-records-title" className="panel min-w-0">
+    <section
+      aria-labelledby="memory-records-title"
+      className="panel min-w-0 scroll-mt-16"
+      ref={sectionRef}
+    >
       <h2 className="sr-only" id="memory-records-title">
         Memory records
       </h2>
-      {memories.length === 0 ? (
+      {isEmptyGraph ? (
         <OnboardingEmptyState />
       ) : (
         <MemoryDataTable
-          globalFilter={search.memorySearch ?? ""}
+          filter={search.memorySearch ?? ""}
           memories={memories}
+          onFilterChange={updateFilter}
           onForget={forget}
-          onGlobalFilterChange={updateFilter}
           onInspect={inspect}
           onSortingChange={updateSorting}
+          onStatusFilterChange={updateStatus}
           onTypeFilterChange={updateType}
+          paging={paging}
           sorting={sorting}
+          statusFilter={search.memoryStatus ?? DEFAULT_MEMORY_STATUS}
           typeFilter={search.memoryType ?? "all"}
         />
       )}
@@ -202,15 +271,14 @@ export function MemoriesPage({
   selectedMemoryId?: string;
   updateSearch: UpdateMemoriesSearch;
 }>) {
-  const memories = useMemoriesQuery().data ?? EMPTY_MEMORIES;
   const graphStats = useGraphStatsQuery().data ?? null;
   const oauthConnections =
     useOAuthConnectionsQuery().data ?? EMPTY_OAUTH_CONNECTIONS;
   const readiness = useReadinessQuery().data ?? null;
   const queryError = useMemoriesQueryError();
   const metrics = useMemo(
-    () => getDashboardMetrics(memories, graphStats, oauthConnections),
-    [graphStats, memories, oauthConnections],
+    () => getDashboardMetrics(graphStats, oauthConnections),
+    [graphStats, oauthConnections],
   );
   const submitRecall = useCallback(
     (query: string) =>
@@ -239,7 +307,7 @@ export function MemoriesPage({
       {queryError ? <ErrorBanner message={queryError} /> : null}
       <MemoryMetricCards metrics={metrics} />
       <AnalyticsPanel
-        memories={memories}
+        graphStats={graphStats}
         metrics={metrics}
         readiness={readiness}
       />

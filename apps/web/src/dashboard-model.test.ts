@@ -13,7 +13,7 @@ import {
   getGraphOperationsSummary,
   getIndexReadinessSummary,
   getKnowledgeMap,
-  getLifecycleDistribution,
+  getLifecycleDistributionFromStats,
   getMemoryLabel,
   getMemoryNeighborDetails,
   getReadinessSummary,
@@ -23,6 +23,7 @@ import {
   getSelectedNodeRelationships,
   getSourceIngestSummary,
   getTypeDistribution,
+  getTypeDistributionFromCounts,
   getTypeDistributionSummary,
 } from "./dashboard-model";
 
@@ -50,26 +51,28 @@ describe("dashboard model", () => {
       generatedAt: "2026-07-01T12:00:00.000Z",
     };
 
-    expect(getDashboardMetrics(memories, stats, [oauthConnection])).toEqual({
+    expect(getDashboardMetrics(stats, [oauthConnection])).toEqual({
       activeMemories: 9,
       totalMemories: 12,
+      historicalMemories: 2,
       totalEdges: 21,
       relationshipCount: 4,
       entityCount: 18,
       tagCount: 7,
       oauthConnections: 1,
-      recalledMemories: 3,
     });
   });
 
-  test("falls back to memory signals when graph stats are unavailable", () => {
-    expect(getDashboardMetrics(memories, null, [])).toMatchObject({
-      activeMemories: 3,
-      totalMemories: 4,
-      entityCount: 5,
-      tagCount: 7,
+  test("reports zero counts instead of loading memories when stats are missing", () => {
+    expect(getDashboardMetrics(null, [])).toEqual({
+      activeMemories: 0,
+      totalMemories: 0,
+      historicalMemories: 0,
+      totalEdges: 0,
+      relationshipCount: 0,
+      entityCount: 0,
+      tagCount: 0,
       oauthConnections: 0,
-      recalledMemories: 3,
     });
   });
 
@@ -141,8 +144,29 @@ describe("dashboard model", () => {
     });
   });
 
-  test("summarizes memory lifecycle for dashboard health charts", () => {
-    expect(getLifecycleDistribution(memories)).toEqual([
+  test("ranks server-side type counts and drops empty types", () => {
+    expect(
+      getTypeDistributionFromCounts([
+        { count: 2, type: "fact" },
+        { count: 0, type: "episode" },
+        { count: 4, type: "decision" },
+        { count: 2, type: "insight" },
+      ]),
+    ).toEqual([
+      { label: "decision", count: 4, percent: 100 },
+      { label: "fact", count: 2, percent: 50 },
+      { label: "insight", count: 2, percent: 50 },
+    ]);
+  });
+
+  test("summarizes memory lifecycle from graph stats counts", () => {
+    expect(
+      getLifecycleDistributionFromStats({
+        activeMemories: 3,
+        forgottenMemories: 1,
+        historicalMemories: 0,
+      } as GraphStats),
+    ).toEqual([
       { label: "active", count: 3, percent: 100 },
       { label: "historical", count: 0, percent: 0 },
       { label: "forgotten", count: 1, percent: 33 },
@@ -159,7 +183,7 @@ describe("dashboard model", () => {
         entityCount: 6,
         tagCount: 10,
         oauthConnections: 0,
-        recalledMemories: 4,
+        historicalMemories: 0,
       }),
     ).toEqual({
       edgeDensity: 1.3,
@@ -178,7 +202,7 @@ describe("dashboard model", () => {
         entityCount: 6,
         tagCount: 10,
         oauthConnections: 0,
-        recalledMemories: 4,
+        historicalMemories: 0,
       }),
     ).toEqual({
       relationshipDiversity: 60,
@@ -196,7 +220,7 @@ describe("dashboard model", () => {
         entityCount: 220,
         tagCount: 30,
         oauthConnections: 2,
-        recalledMemories: 230,
+        historicalMemories: 0,
       }),
     ).toEqual({
       averageDegree: 3,
@@ -207,17 +231,13 @@ describe("dashboard model", () => {
     });
   });
 
-  test("summarizes index readiness from latest memory state", () => {
+  test("summarizes index readiness from graph stats counts", () => {
     expect(
-      getIndexReadinessSummary([
-        ...memories,
-        memory({
-          id: "mem_superseded",
-          content: "Older project preference revision.",
-          isLatest: false,
-          status: "superseded",
-        }),
-      ]),
+      getIndexReadinessSummary({
+        activeMemories: 3,
+        forgottenMemories: 1,
+        historicalMemories: 1,
+      } as GraphStats),
     ).toEqual({
       currentMemories: 3,
       currentShare: 75,
@@ -226,7 +246,7 @@ describe("dashboard model", () => {
     });
 
     expect(
-      getIndexReadinessSummary(memories, {
+      getIndexReadinessSummary(null, {
         ...readiness,
         semanticIndex: {
           ...readiness.semanticIndex,
@@ -694,6 +714,54 @@ describe("dashboard model", () => {
       type: "all",
     });
     expect(limitedGraph.nodes).toHaveLength(25);
+  });
+
+  test("keeps all 500 memories as nodes; a render cap is explicit and reported", () => {
+    // Regression for the Brain once showing ~18 nodes on a large account.
+    const fiveHundred: Memory[] = Array.from({ length: 500 }, (_, index) =>
+      memory({
+        id: `mem_${String(index).padStart(4, "0")}`,
+        content: `Large account memory ${index}`,
+        type: index % 2 === 0 ? "fact" : "decision",
+        status: index % 10 === 0 ? "superseded" : "active",
+        isLatest: index % 10 !== 0,
+        tags: [`topic-${index % 25}`],
+        entityIds: [],
+        updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      }),
+    );
+    const chainEdges: GraphEdge[] = fiveHundred.slice(1).map((node, index) => ({
+      sourceId: fiveHundred[index]?.id ?? "",
+      targetId: node.id,
+      relationship: "supports",
+      weight: 0.5,
+      metadata: {},
+    }));
+
+    const graph = getKnowledgeMap(fiveHundred, chainEdges, null);
+    expect(graph.nodes).toHaveLength(500);
+    expect(graph.matchingNodes).toBe(500);
+    expect(new Set(graph.nodes.map((node) => node.id)).size).toBe(500);
+    expect(
+      graph.links.filter((link) => link.relationship === "supports"),
+    ).toHaveLength(499);
+
+    const capped = getKnowledgeMap(fiveHundred, chainEdges, null, {
+      maxNodes: 200,
+      search: "",
+      type: "all",
+    });
+    expect(capped.nodes).toHaveLength(200);
+    expect(capped.matchingNodes).toBe(500);
+    // The cap keeps the most recently updated memories.
+    expect(capped.nodes[0]?.id).toBe("mem_0499");
+
+    const filtered = getKnowledgeMap(fiveHundred, chainEdges, null, {
+      maxNodes: Number.POSITIVE_INFINITY,
+      search: "",
+      type: "decision",
+    });
+    expect(filtered.nodes).toHaveLength(250);
   });
 
   test("bounds synthetic shared-signal links per node and ignores type-only overlap", () => {

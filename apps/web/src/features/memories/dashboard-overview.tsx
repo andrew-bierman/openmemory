@@ -1,4 +1,4 @@
-import type { Memory, ReadinessSnapshot } from "@openmemory/client";
+import type { GraphStats, ReadinessSnapshot } from "@openmemory/client";
 import { Card } from "@openmemory/ui";
 import { lazy, type ReactNode, Suspense } from "react";
 import {
@@ -255,22 +255,22 @@ function LifecycleCard({
 
 /** Analytics cards; the bar charts stream in from a lazily loaded chunk. */
 export function DashboardOverview({
+  graphStats,
   lifecycleDistribution,
-  memories,
   metrics,
   readiness,
   recentActivity,
   typeDistribution,
 }: Readonly<{
+  graphStats: GraphStats | null;
   lifecycleDistribution: DistributionPoint[];
-  memories: Memory[];
   metrics: DashboardMetrics;
   readiness: ReadinessSnapshot | null;
   recentActivity: ActivityPoint[];
   typeDistribution: DistributionPoint[];
 }>) {
   const graphHealth = getGraphHealthSummary(metrics);
-  const indexReadiness = getIndexReadinessSummary(memories, readiness);
+  const indexReadiness = getIndexReadinessSummary(graphStats, readiness);
   const relationshipReadiness = getRelationshipReadinessSummary(metrics);
 
   return (

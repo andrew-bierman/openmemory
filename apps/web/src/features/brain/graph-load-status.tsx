@@ -1,0 +1,112 @@
+import {
+  Button,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@openmemory/ui";
+import { Loader2 } from "lucide-react";
+import type { BrainGraphData } from "./use-brain-graph-data";
+import {
+  GRAPH_NODE_CAP_ALL,
+  GRAPH_NODE_CAP_OPTIONS,
+  type GraphNodeCapParam,
+} from "./brain-search";
+
+const formatCount = (value: number) => value.toLocaleString("en-US");
+
+function capLabel(cap: GraphNodeCapParam) {
+  return cap === GRAPH_NODE_CAP_ALL ? "All nodes" : `${formatCount(cap)} nodes`;
+}
+
+/**
+ * "Loaded X of ~Y" for the Brain's streamed memory pages, the explicit
+ * render cap, and a "Load all" escape hatch. The graph never drops nodes
+ * without this bar saying so.
+ */
+export function GraphLoadStatus({
+  cap,
+  data,
+  onCapChange,
+}: Readonly<{
+  cap: GraphNodeCapParam;
+  data: BrainGraphData;
+  onCapChange: (cap: GraphNodeCapParam) => void;
+}>) {
+  const loaded = data.memories.length;
+  const total = data.memoriesTotal;
+  const options = GRAPH_NODE_CAP_OPTIONS.includes(cap)
+    ? GRAPH_NODE_CAP_OPTIONS
+    : [...GRAPH_NODE_CAP_OPTIONS, cap];
+  const isLoading = data.isLoadingMemories || data.edgesLoading;
+  return (
+    <section
+      aria-label="Graph loading status"
+      className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between"
+    >
+      <p
+        aria-live="polite"
+        className="m-0 inline-flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground tabular-nums"
+        data-testid="graph-load-status"
+      >
+        {isLoading ? (
+          <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+        ) : null}
+        <span>
+          Loaded{" "}
+          <strong className="font-semibold text-foreground">
+            {formatCount(loaded)}
+          </strong>{" "}
+          of ~{formatCount(total)}
+          {data.memoriesTotalIsLowerBound ? "+" : ""} memories
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>
+          {formatCount(data.edges.length)}
+          {data.edgesTotal !== null && data.edgesLoading
+            ? ` of ~${formatCount(data.edgesTotal)}`
+            : ""}{" "}
+          edges
+        </span>
+        {data.error ? (
+          <span className="text-destructive" role="alert">
+            · {data.error}
+          </span>
+        ) : null}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Select
+          onValueChange={(value) =>
+            onCapChange(
+              value === GRAPH_NODE_CAP_ALL ? GRAPH_NODE_CAP_ALL : Number(value),
+            )
+          }
+          value={String(cap)}
+        >
+          <SelectTrigger aria-label="Node cap" className="h-9 w-[150px]">
+            <span className="text-muted-foreground">Cap</span>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            {options.map((option) => (
+              <SelectItem key={option} value={String(option)}>
+                {capLabel(option)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {data.hasMoreMemories && cap !== GRAPH_NODE_CAP_ALL ? (
+          <Button
+            onClick={() => onCapChange(GRAPH_NODE_CAP_ALL)}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Load all
+          </Button>
+        ) : null}
+      </div>
+    </section>
+  );
+}

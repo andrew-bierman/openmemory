@@ -1,3 +1,4 @@
+import type { Memory } from "@openmemory/client";
 import {
   Button,
   Card,
@@ -15,24 +16,30 @@ import { useForgetMemory } from "../memories/memory-actions";
 import { MemoryDetail } from "../memories/memory-detail";
 import {
   EMPTY_GRAPH_EDGES,
-  EMPTY_MEMORIES,
   EMPTY_OAUTH_CONNECTIONS,
   EMPTY_RELATIONSHIPS,
 } from "../workspace/query-keys";
 import {
   useGraphRelationshipsQuery,
   useGraphStatsQuery,
-  useMemoriesQuery,
   useMemoryQuery,
   useMergedGraphEdges,
+  useNeighborMemories,
   useNeighborsQuery,
   useOAuthConnectionsQuery,
 } from "../workspace/queries";
-import type { BrainSearch } from "./brain-search";
+import {
+  type BrainSearch,
+  DEFAULT_GRAPH_NODE_CAP,
+  type GraphNodeCapParam,
+  resolveGraphNodeCap,
+} from "./brain-search";
 import { DreamJournalPanel } from "./dream-journal-panel";
 import { GraphImportSection } from "./graph-import-panel";
+import { GraphLoadStatus } from "./graph-load-status";
 import { GraphMaintenanceActions } from "./graph-maintenance";
 import { GraphOperationsPanel, GraphStatsPanel } from "./graph-stats-panel";
+import { useBrainGraphData } from "./use-brain-graph-data";
 
 /** Keeps `/brain` vs `/brain/$memoryId` while patching graph filters. */
 function useBrainNavigation(memoryId: string | undefined) {
@@ -75,19 +82,21 @@ function useBrainNavigation(memoryId: string | undefined) {
 }
 
 function SelectedMemoryPanel({
+  loaded,
   memoryId,
   onInspect,
 }: Readonly<{
+  loaded: Memory[];
   memoryId: string | undefined;
   onInspect: (id: string) => void;
 }>) {
-  const memories = useMemoriesQuery().data ?? EMPTY_MEMORIES;
   const memory = useMemoryQuery(memoryId).data ?? null;
   const neighbors = useNeighborsQuery(memoryId).data ?? EMPTY_GRAPH_EDGES;
+  const neighborMemories = useNeighborMemories(memoryId, neighbors, loaded);
   const forget = useForgetMemory();
   return (
     <MemoryDetail
-      memories={memories}
+      memories={neighborMemories}
       memory={memoryId ? memory : null}
       neighbors={neighbors}
       onForget={forget}
@@ -106,17 +115,27 @@ export function BrainPage({
   search,
 }: Readonly<{ memoryId: string | undefined; search: BrainSearch }>) {
   const memoryLab = useMemoryLabConfig();
-  const memories = useMemoriesQuery().data ?? EMPTY_MEMORIES;
+  const nodeCap = resolveGraphNodeCap(search.graphLimit);
+  const graphData = useBrainGraphData(nodeCap);
   const relationships =
     useGraphRelationshipsQuery().data ?? EMPTY_RELATIONSHIPS;
   const graphStats = useGraphStatsQuery().data ?? null;
   const oauthConnections =
     useOAuthConnectionsQuery().data ?? EMPTY_OAUTH_CONNECTIONS;
-  const edges = useMergedGraphEdges(memoryId);
+  const edges = useMergedGraphEdges(graphData.edges, memoryId);
   const selectedMemory = useMemoryQuery(memoryId).data ?? null;
+  // A selected memory outside the loaded pages still gets a node.
+  const memories = useMemo(
+    () =>
+      selectedMemory &&
+      !graphData.memories.some((memory) => memory.id === selectedMemory.id)
+        ? [...graphData.memories, selectedMemory]
+        : graphData.memories,
+    [graphData.memories, selectedMemory],
+  );
   const metrics = useMemo(
-    () => getDashboardMetrics(memories, graphStats, oauthConnections),
-    [graphStats, memories, oauthConnections],
+    () => getDashboardMetrics(graphStats, oauthConnections),
+    [graphStats, oauthConnections],
   );
   const { selectMemory, updateFilters } = useBrainNavigation(memoryId);
   const inspect = useCallback(
@@ -133,6 +152,13 @@ export function BrainPage({
       updateFilters({ graphType: value === "all" ? undefined : value }),
     [updateFilters],
   );
+  const onCapChange = useCallback(
+    (cap: GraphNodeCapParam) =>
+      updateFilters({
+        graphLimit: cap === DEFAULT_GRAPH_NODE_CAP ? undefined : cap,
+      }),
+    [updateFilters],
+  );
   const onRelationshipChange = useCallback(
     (value: string) =>
       updateFilters({
@@ -144,10 +170,16 @@ export function BrainPage({
   return (
     <Card className="panel flex min-w-0 flex-col gap-4 overflow-hidden p-4 sm:p-5">
       <h2 className="sr-only">Knowledge Map</h2>
+      <GraphLoadStatus
+        cap={search.graphLimit ?? DEFAULT_GRAPH_NODE_CAP}
+        data={graphData}
+        onCapChange={onCapChange}
+      />
       <KnowledgeMap
         graphRelationship={search.graphRelationship ?? "all"}
         graphSearch={search.graphSearch ?? ""}
         graphType={search.graphType ?? "all"}
+        maxNodes={nodeCap}
         memories={memories}
         memoryLabConfig={memoryLab.config}
         neighbors={edges}
@@ -184,7 +216,11 @@ export function BrainPage({
       </Collapsible>
       <GraphMaintenanceActions />
       <GraphImportSection />
-      <SelectedMemoryPanel memoryId={memoryId} onInspect={selectMemory} />
+      <SelectedMemoryPanel
+        loaded={memories}
+        memoryId={memoryId}
+        onInspect={selectMemory}
+      />
     </Card>
   );
 }

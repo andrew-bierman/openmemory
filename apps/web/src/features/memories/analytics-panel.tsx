@@ -1,4 +1,4 @@
-import type { Memory, ReadinessSnapshot } from "@openmemory/client";
+import type { GraphStats, ReadinessSnapshot } from "@openmemory/client";
 import {
   Collapsible,
   CollapsibleContent,
@@ -8,27 +8,39 @@ import { BarChart3, ChevronDown } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
   type DashboardMetrics,
-  getLifecycleDistribution,
+  getLifecycleDistributionFromStats,
   getRecentActivity,
-  getTypeDistribution,
+  getTypeDistributionFromCounts,
 } from "../../dashboard-model";
 import { useMinuteClock } from "../../lib/clock";
+import { EMPTY_MEMORIES } from "../workspace/query-keys";
+import {
+  useMemoryTypeCountsQuery,
+  useRecentMemoriesQuery,
+} from "../workspace/queries";
 import { DashboardOverview } from "./dashboard-overview";
 
+/**
+ * Charts read server counts (graph stats, per-type `totalEstimate`) and only
+ * the last seven days of captures, never the whole graph.
+ */
 export function AnalyticsPanel({
-  memories,
+  graphStats,
   metrics,
   readiness,
 }: Readonly<{
-  memories: Memory[];
+  graphStats: GraphStats | null;
   metrics: DashboardMetrics;
   readiness: ReadinessSnapshot | null;
 }>) {
   const [open, setOpen] = useState(false);
   const now = useMinuteClock();
+  const sinceDay = getRecentActivity(EMPTY_MEMORIES, now)[0]?.key ?? "";
+  const recentMemories =
+    useRecentMemoriesQuery(sinceDay).data ?? EMPTY_MEMORIES;
   const recentActivity = useMemo(
-    () => getRecentActivity(memories, now),
-    [memories, now],
+    () => getRecentActivity(recentMemories, now),
+    [recentMemories, now],
   );
   const recentCaptureCount = recentActivity.reduce(
     (sum, point) => sum + point.count,
@@ -67,7 +79,7 @@ export function AnalyticsPanel({
       </CollapsibleTrigger>
       <CollapsibleContent className="min-w-0 border-t border-border bg-muted/30 p-3.5">
         <AnalyticsContent
-          memories={memories}
+          graphStats={graphStats}
           metrics={metrics}
           readiness={readiness}
           recentActivity={recentActivity}
@@ -77,29 +89,31 @@ export function AnalyticsPanel({
   );
 }
 
+/** Mounted only while the panel is open, so type counts load on demand. */
 function AnalyticsContent({
-  memories,
+  graphStats,
   metrics,
   readiness,
   recentActivity,
 }: Readonly<{
-  memories: Memory[];
+  graphStats: GraphStats | null;
   metrics: DashboardMetrics;
   readiness: ReadinessSnapshot | null;
   recentActivity: ReturnType<typeof getRecentActivity>;
 }>) {
+  const typeCounts = useMemoryTypeCountsQuery("historical").data;
   const typeDistribution = useMemo(
-    () => getTypeDistribution(memories),
-    [memories],
+    () => getTypeDistributionFromCounts(typeCounts ?? []),
+    [typeCounts],
   );
   const lifecycleDistribution = useMemo(
-    () => getLifecycleDistribution(memories),
-    [memories],
+    () => getLifecycleDistributionFromStats(graphStats),
+    [graphStats],
   );
   return (
     <DashboardOverview
+      graphStats={graphStats}
       lifecycleDistribution={lifecycleDistribution}
-      memories={memories}
       metrics={metrics}
       readiness={readiness}
       recentActivity={recentActivity}

@@ -1,6 +1,9 @@
-import { lazy, Suspense } from "react";
-import { EMPTY_MEMORIES } from "../workspace/query-keys";
-import { useAccountQuery, useMemoriesQuery } from "../workspace/queries";
+import { lazy, Suspense, useCallback } from "react";
+import {
+  type MemoryPageParams,
+  useAccountQuery,
+  useMemoryPages,
+} from "../workspace/queries";
 import { useWorkspace } from "../workspace/workspace-context";
 import { AccountCard } from "./account-card";
 import { DeleteAccountCard } from "./delete-account-card";
@@ -14,9 +17,23 @@ const TeamPanel = lazy(() =>
   })),
 );
 
+/** Shareable memories: active ones, newest first, a page at a time. */
+const SHAREABLE_MEMORIES_QUERY: MemoryPageParams = {
+  limit: 50,
+  order: "desc",
+  sort: "updated",
+  status: "active",
+};
+
 function SignedInTeamPanel() {
   const { apiBaseUrl, mainApi, sandboxId, sessionUser } = useWorkspace();
-  const memories = useMemoriesQuery().data ?? EMPTY_MEMORIES;
+  const { memories, query } = useMemoryPages(SHAREABLE_MEMORIES_QUERY, {
+    enabled: !sandboxId,
+  });
+  const { fetchNextPage, hasNextPage } = query;
+  const loadMore = useCallback(() => {
+    void fetchNextPage({ cancelRefetch: false });
+  }, [fetchNextPage]);
   // Sharing grants come from Main only, so teams stay hidden in a sandbox.
   if (!sessionUser || sandboxId) {
     return null;
@@ -27,6 +44,7 @@ function SignedInTeamPanel() {
         api={mainApi}
         key={`${apiBaseUrl}:${sessionUser.id}`}
         memories={memories}
+        onLoadMoreMemories={hasNextPage ? loadMore : undefined}
         userId={sessionUser.id}
       />
     </Suspense>
