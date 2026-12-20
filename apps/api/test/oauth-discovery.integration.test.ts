@@ -162,7 +162,7 @@ describe("OAuth discovery for MCP clients", () => {
     client.state.authorizationUrl = undefined;
     expect(await client.start()).toBe("AUTHORIZED");
     expect(client.state.authorizationUrl).toBeUndefined();
-    expect(client.state.tokens?.access_token).not.toBe(first?.access_token);
+    expect(client.state.tokens?.refresh_token).not.toBe(first?.refresh_token);
   });
 
   test("still authorizes a client registered without offline_access", async () => {
