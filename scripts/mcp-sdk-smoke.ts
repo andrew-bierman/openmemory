@@ -1,17 +1,15 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import net from "node:net";
-import { tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 const repoRoot = new URL("..", import.meta.url).pathname;
-const externalTmpRoot = "/Volumes/CrucialX10/tmp/openmemory-mcp-sdk-smoke";
-const testTmpRoot = existsSync("/Volumes/CrucialX10")
-  ? externalTmpRoot
-  : join(tmpdir(), "openmemory-mcp-sdk-smoke");
+const baseTmpRoot =
+  process.env.TMPDIR || join(homedir(), ".cache", "openmemory", "tmp");
+const testTmpRoot = join(baseTmpRoot, "openmemory-mcp-sdk-smoke");
 
 type ClientProfile = {
   expectedPrompts: string[];
@@ -21,7 +19,56 @@ type ClientProfile = {
   userAgent: string;
 };
 
-const profiles = await loadProfiles();
+const EXPECTED_PROMPTS = ["context"];
+const EXPECTED_RESOURCES = ["openmemory://profile", "openmemory://recent"];
+const EXPECTED_TOOLS = [
+  "remember",
+  "recall",
+  "profile",
+  "forget",
+  "shared_workspaces",
+  "shared_list",
+  "shared_read",
+  "shared_search",
+];
+
+const profiles: ClientProfile[] = [
+  {
+    id: "official-typescript-sdk",
+    userAgent: "OpenMemory-MCP-SDK-Smoke",
+    expectedPrompts: EXPECTED_PROMPTS,
+    expectedResources: EXPECTED_RESOURCES,
+    expectedTools: EXPECTED_TOOLS,
+  },
+  {
+    id: "mcp-inspector",
+    userAgent: "MCP-Inspector/OpenMemory-Smoke",
+    expectedPrompts: EXPECTED_PROMPTS,
+    expectedResources: EXPECTED_RESOURCES,
+    expectedTools: EXPECTED_TOOLS,
+  },
+  {
+    id: "cursor-remote-mcp",
+    userAgent: "Cursor/OpenMemory-Smoke",
+    expectedPrompts: EXPECTED_PROMPTS,
+    expectedResources: EXPECTED_RESOURCES,
+    expectedTools: EXPECTED_TOOLS,
+  },
+  {
+    id: "claude-remote-mcp",
+    userAgent: "Claude-MCP/OpenMemory-Smoke",
+    expectedPrompts: EXPECTED_PROMPTS,
+    expectedResources: EXPECTED_RESOURCES,
+    expectedTools: EXPECTED_TOOLS,
+  },
+  {
+    id: "chatgpt-connector-mcp",
+    userAgent: "ChatGPT-Connector/OpenMemory-Smoke",
+    expectedPrompts: EXPECTED_PROMPTS,
+    expectedResources: EXPECTED_RESOURCES,
+    expectedTools: EXPECTED_TOOLS,
+  },
+];
 
 const worker = await startWorker();
 try {
@@ -124,40 +171,6 @@ async function runSdkSmoke(baseUrl: string, profile: ClientProfile) {
   } finally {
     await client.close();
   }
-}
-
-async function loadProfiles(): Promise<ClientProfile[]> {
-  const raw = await readFile(
-    join(repoRoot, "config/mcp-client-profiles.json"),
-    "utf8",
-  );
-  const parsed = JSON.parse(raw) as {
-    profiles?: Array<Partial<ClientProfile>>;
-  };
-  const profiles = parsed.profiles ?? [];
-  if (profiles.length === 0) {
-    throw new Error("No MCP client profiles configured.");
-  }
-
-  return profiles.map((profile) => {
-    if (
-      !profile.id ||
-      !profile.userAgent ||
-      !Array.isArray(profile.expectedPrompts) ||
-      !Array.isArray(profile.expectedResources) ||
-      !Array.isArray(profile.expectedTools)
-    ) {
-      throw new Error(`Invalid MCP client profile: ${JSON.stringify(profile)}`);
-    }
-
-    return {
-      expectedPrompts: profile.expectedPrompts,
-      expectedResources: profile.expectedResources,
-      expectedTools: profile.expectedTools,
-      id: profile.id,
-      userAgent: profile.userAgent,
-    };
-  });
 }
 
 function assertIncludes(values: string[], expected: string) {
