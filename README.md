@@ -71,7 +71,7 @@ Every AI tool builds its own walled-off memory silo. Switch from Claude Code to 
 | :--- | :--- | :--- | :--- |
 | **1. Hosted (10 seconds)** | Instant personal or team memory across all MCP clients | [`openmemory.biermancollective.com`](https://openmemory.biermancollective.com) | **1-click GitHub OAuth** (or passwordless Email OTP) |
 | **2. 100% Local** | Offline hacking, privacy-first local graph, zero cloud accounts | `bun install && bun run db:migrate:local && bun run dev` | Bun ≥ 1.4.4 only — **zero Cloudflare login, zero API keys** |
-| **3. Self-Host on Cloudflare** | Full ownership on your own Cloudflare Workers account | `bun run setup:cloudflare && bun run deploy` | Cloudflare account (Workers, DO SQLite, D1, Vectorize, R2) |
+| **3. Self-Host on Cloudflare** | Full ownership on your own Cloudflare Workers account | [`wrangler.selfhost.jsonc`](wrangler.selfhost.jsonc) + `bun run setup:cloudflare && bun run deploy` | Cloudflare account (Workers, DO SQLite, D1, Vectorize, R2) |
 
 Local mode boots the real SQLite Durable Object (`MemoryGraph` with FTS5 BM25, 2-hop PPR, and bi-temporal `asOf`), the TanStack Start web UI, and the local Streamable HTTP MCP endpoint via `wrangler dev --local` — and works cleanly with [`portless`](https://github.com/vercel-labs/portless) for worktree-friendly `.localhost` URLs.
 
@@ -137,8 +137,9 @@ Works with **Antigravity (`agy`)**, **ChatGPT**, **VS Code**, **Windsurf**, and 
 | **Tri-Memory `procedure` + `openmemory://procedures`** | **Beta** | Separate procedural playbooks loaded cleanly at session start |
 | **2D/3D Interactive Brain + Config-Driven Memory Lab** | **Beta** | WebGL 3D & 2D Canvas views, Time-Travel scrubber, live preset & stage tuning |
 | **Data Ownership (R2 Export, Import Preview, SDK)** | **Live** | Full versioned JSON export, dry-run merge/replace import, `@openmemory/client` Eden RPC |
-| **Zero-LLM Vectorize Top-*k* Auto-Linking** | **Next** | Automatic cosine neighbor `similar_to` weaving behind a benchmark-gated flag |
-| **Pro Reversible AI Dreaming Journal** | **Next** | DO `alarm()` debounced `MemoryConsolidationWorkflow` with Approve/Undo ledger |
+| **Zero-LLM Vectorize Top-*k* Auto-Linking** | **Beta** | Automatic cosine neighbor `similar_to` weaving behind a benchmark-gated flag |
+| **Pro Reversible AI Dreaming Journal** | **Beta** | DO `alarm()` debounced `MemoryConsolidationWorkflow` with Approve/Undo ledger |
+| **Cloudflare Access Operator Admin API** | **Live** | Zero-trust `/v1/operator/*` tier promotion, tenant inspection, and audit trails |
 | **Custom Memory Plugins & Dynamic Workers** | **Next** | Sandboxed user-defined extractors, rankers, and sync connectors (see below) |
 
 ---
@@ -271,20 +272,20 @@ Self-hosters control their own limits. On the hosted instance (`openmemory.bierm
 
 ### Self-Hosting on Cloudflare
 
-Provision D1, Vectorize, R2, Queues, and secrets, then deploy the single Worker:
+Start from the account-agnostic [`wrangler.selfhost.jsonc`](wrangler.selfhost.jsonc) template (root `wrangler.jsonc` is bound to `openmemory.biermancollective.com`), provision D1, Vectorize + metadata indexes, R2, Queues, and secrets, then deploy the single Worker:
 
 ```sh
 bun run setup:cloudflare
 bun run deploy
 ```
 
-Full step-by-step setup (including GitHub OAuth, Cloudflare Email Service `send_email`, and CI-gated D1 migrations): [docs/deployment.md](docs/deployment.md).
+Full step-by-step setup (including `wrangler.selfhost.jsonc`, GitHub OAuth, Cloudflare Email Service `send_email`, CI-gated D1 migrations, and why a one-click root Deploy button is not used): [docs/deployment.md](docs/deployment.md) · [docs/marketplace.md](docs/marketplace.md).
 
 ---
 
 ## Documentation, Security & License
 
-- **Docs**: [Architecture](docs/architecture.md) · [Features](docs/features.md) · [API Reference](docs/api.md) · [Data Model](docs/data-model.md) · [MCP Setup](docs/mcp.md) · [Deployment](docs/deployment.md) · [Operations](docs/operations.md)
-- **Research & Roadmap**: [Frontier Memory Architectures](docs/research/frontier-memory-architectures.md) · [Engineering Roadmap](docs/roadmap.md)
+- **Docs**: [Architecture](docs/architecture.md) · [Features](docs/features.md) · [API Reference](docs/api.md) · [Data Model](docs/data-model.md) · [MCP Setup](docs/mcp.md) · [Deployment](docs/deployment.md) · [Marketplace & Releases](docs/marketplace.md) · [Operations](docs/operations.md)
+- **Research & Roadmap**: [Frontier Memory Architectures](docs/research/frontier-memory-architectures.md) · [Engineering Roadmap](docs/roadmap.md) · [Changelog](CHANGELOG.md)
 - **Trust & Compliance**: [Security Policy](SECURITY.md) · [Privacy Policy](PRIVACY.md) · [Contributing](CONTRIBUTING.md)
 - **License**: [AGPL-3.0](LICENSE)

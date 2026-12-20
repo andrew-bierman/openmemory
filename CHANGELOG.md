@@ -1,26 +1,97 @@
 # Changelog
 
-All notable changes to OpenMemory will be documented here.
+All notable changes to OpenMemory are documented in this file.
 
-This project follows date-based alpha milestones until stable versioned
-releases begin.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
+Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ## Unreleased
 
-- Remove password sign-in/sign-up endpoints: hosted authentication is
-  invitation-only passwordless (email OTP), and signup opens only when the
-  operator sets `OPENMEMORY_ALLOW_SIGN_UP` to the exact string `true`.
-- Every pre-cutover MCP access and refresh token fails closed at first use;
-  each live MCP client must re-authorize once via OTP plus consent.
-- `DELETE /v1/account/members/:memberId` now returns `403
-  owner_member_required` for unknown members where it previously returned
-  `404 not_found`, and `/v1/account` routes enforce a same-origin check on
-  all methods including GET.
-- Relicense from MIT to AGPL-3.0: forks snapshot under the license they
-  forked from, new versions require publishing source including for hosted
-  use, and CONTRIBUTING records the inbound AGPL grant for contributions.
-- Prepare open-source launch scaffolding: license, contribution guide, security
-  policy, support docs, issue templates, PR template, and launch checklist.
+## [0.3.0] - 2026-12-20
+
+### Added
+
+- **Frontier Memory Phase 1 (zero hot-path LLM tokens)** (#137):
+  - Bi-temporal knowledge graph (`validFrom`, `validUntil`, `supersededAt`) with
+    `asOf` point-in-time recall across search, context, and the Brain UI.
+  - Durable Object SQLite FTS5 BM25 (`memories_fts`) fused with Vectorize
+    candidates and bounded 2-hop HippoRAG Personalized PageRank (PPR).
+  - ACT-R activation, FadeMem type-aware differential decay, and MemRL runtime
+    Q-utility (`POST /v1/memories/:id/feedback`).
+  - Tri-Memory `procedure` type and `openmemory://procedures` MCP resource.
+  - Deterministic zero-credential 5-slice frontier memory benchmark
+    (`apps/api/test/frontier-benchmark.test.ts`).
+- **Zero-LLM Semantic Auto-Linking & Pro Reversible AI Dreaming** (#139):
+  - Vectorize top-*k* cosine neighbor auto-linking (`similar_to` edges) behind a
+    benchmark-gated flag.
+  - Pro-tier debounced background consolidation (`MemoryConsolidationWorkflow`)
+    with a reversible Approve/Undo Dream Journal and hardened quota/prompt
+    sanitization.
+- **2D/3D Interactive Brain Visualizer, Config-Driven Memory Lab & Dashboard
+  Shell** (#130, #133, #134, #136, #138):
+  - WebGL 3D and 2D Canvas graph views with Time-Travel scrubber, spreading
+    activation inspection, and paginated full-graph loading.
+  - Config-Driven Memory Lab for live retrieval presets, decay curves, and
+    hybrid scoring controls.
+  - Rebuilt TanStack Start dashboard on a shadcn `sidebar-07` shell with
+    accessible focus, scroll preservation, and error feedback.
+- **OAuth Bulk Memory Import CLI & Backfill Collector** (#132):
+  - Resumable OAuth bulk import CLI (`bun run memory:import`) with batch undo.
+  - Atuin, shell history, and GitHub backfill collector plus `openmemory-backfill`
+    skill and chat handoff prompts.
+- **Multi-Tenant Tiers & Cloudflare Access Operator Admin API** (#123, #125, #143):
+  - Code-level `free` and `pro` tier quotas (`PLAN_LIMITS` in `@openmemory/core`).
+  - Zero-trust operator admin API (`/v1/operator/{me,tenants,tenants/:id/plan,audit}`)
+    with RS256 Cloudflare Access JWT verification, fail-closed defaults, and
+    typed `@openmemory/client` helpers.
+- **MCP Marketplace, Registry & Self-Host Distribution** (#118):
+  - Aligned `package.json`, `server.json`, and `McpServer` runtime version to
+    `0.3.0`.
+  - Added `glama.json`, `smithery.yaml`, `wrangler.selfhost.jsonc`,
+    `.github/workflows/publish-mcp-registry.yml`, and `docs/marketplace.md`.
+- **Engineering & Quality Gates** (#127, #129, #142):
+  - Converted D1 control-plane queries to typed Drizzle ORM with append-only
+    migration checks, remote D1 Time Travel recovery verification, and raw SQL
+    ratchet.
+  - Added strict Bun canary lint, `portless` dev support, SemVer merge-base
+    check, repo pattern linter, and React Doctor ratchet.
+
+### Changed
+
+- Removed dead launch-evidence theater scripts, configs, and no-op workflows in
+  favor of real local Wrangler integration, MCP SDK smoke, and Playwright E2E
+  coverage (#129).
+- Polished `README.md` with framed screenshots, architecture diagram, memory
+  science references, and deterministic benchmark reproduction (#140).
+
+### Fixed
+
+- Included memory IDs in MCP `recall` output so clients can call `forget`
+  directly on recalled items (#135).
+- Fixed hosted Sign-in redirect loopback href (#131), 3D Brain reheat mount
+  crash (#133), scroll reset during in-page navigation (#134), and sign-in
+  delivery / GitHub OAuth onboarding edge cases (#126).
+- Hardened API auth-before-validation, CSRF/CORS origin checks, global rate
+  limiter key handling, and Vectorize delete/reindex synchronization (#128).
+
+## [0.2.0] - 2026-12-19
+
+- Switched production to custom domain `https://openmemory.biermancollective.com`
+  with `workers_dev: false` on root `wrangler.jsonc` and aligned Better Auth
+  trusted origins (#117, #119).
+- Consolidated authentication email delivery onto Cloudflare Email Service
+  (`send_email` binding directly on `openmemory-api`) and removed password
+  sign-in/sign-up endpoints in favor of GitHub OAuth + passwordless Email OTP
+  (#104, #106).
+- Added deep `/health/ready` dependency checks, Live Smoke contract coverage
+  (O1–O7), and security/CORS/auth-gate regression tests (#111, #114, #115).
+- Added shared workspace read-only MCP tools (`shared_workspaces`,
+  `shared_list`, `shared_read`, `shared_search`) alongside personal tools
+  (`remember`, `recall`, `profile`, `forget`).
+- Added Official MCP Registry manifest (`server.json`), `ROADMAP.md`, and
+  automated GitHub Release workflow (`.github/workflows/release.yml`) (#120).
+- Relicensed from MIT to AGPL-3.0-only with contribution grant, security policy,
+  privacy policy, and support docs.
 
 ## 2026-07-16 Alpha
 

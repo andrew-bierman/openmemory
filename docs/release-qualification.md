@@ -11,36 +11,27 @@ bounded local graph performance, MCP compatibility, auth, and browser flows.
 bun run release:validate
 ```
 
-The release validation command runs formatting, secret scanning, type checks,
-unit/integration tests, the production build, MCP SDK smoke tests, local
-Playwright E2E, recall benchmarks, and the heavier opt-in scale gate.
+The release validation command runs formatting, secret scanning, Drizzle
+migration and SQL ratchet checks, marketplace manifest validation
+(`bun run mcp:server-manifest:check`), type checks, unit/integration tests, the
+production build, MCP SDK smoke tests, local Playwright E2E, recall benchmarks,
+and the heavier opt-in scale gate.
 
-It also validates the MCP vendor dogfood status artifact in allow-pending mode.
-MCP Inspector dogfooding passed in
-`https://github.com/andrew-bierman/openmemory/actions/runs/33257516761` and can
-be rerun from CI or a local shell with:
+MCP Inspector live CLI verification can be rerun from CI
+(`.github/workflows/mcp-inspector-dogfood.yml`) or a local shell with:
 
 ```sh
 bun run mcp:inspector:live
 ```
 
-Before broad hosted launch, replace the remaining pending entries in
-`config/mcp-vendor-dogfood.json` with real Cursor, Claude, and ChatGPT evidence and run the strict gate:
+Before broad public launch, complete manual interactive OAuth sign-in
+dogfooding across Claude Code, Cursor, Codex, and ChatGPT and publish registry
+listings per [docs/marketplace.md](marketplace.md).
 
-```sh
-bun run mcp:vendor-dogfood:check
-```
-
-Hosted social login is disabled for alpha. When it is re-enabled, install
-`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, and
-`GOOGLE_CLIENT_SECRET`, verify GitHub and Google report `ready` in
-`/v1/readiness`, complete hosted sign-in through both providers, mark the
-providers required in `config/social-oauth-dogfood.json`, update their
-evidence, and run:
-
-```sh
-bun run social-oauth:check
-```
+Hosted sign-in uses GitHub OAuth (primary) plus passwordless Email OTP via
+Cloudflare Email Service (`send_email`), with optional Google OAuth when
+`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are configured. Verify provider
+readiness via `/v1/readiness` and `/health/ready`.
 
 The local browser E2E suite also captures launch-review screenshots under
 `.tmp/screenshots/launch-readiness/`. Those artifacts are intentionally ignored
@@ -143,31 +134,9 @@ release:validate` and, by default, follows it with the 1,000-memory local scale
 gate. Set `scale_graph_size` to `0` only when intentionally skipping the
 additional high-volume local gate for a maintenance-only release.
 
-Use the manual `MCP Vendor Dogfood` workflow in strict mode after updating
-`config/mcp-vendor-dogfood.json`; it is the durable GitHub Actions record for
-real MCP Inspector, Cursor, Claude, and ChatGPT surface compatibility.
-
-Use the manual `Social OAuth Dogfood` workflow in strict mode after updating
-`config/social-oauth-dogfood.json`; it is the durable GitHub Actions record for
-hosted GitHub and Google sign-in compatibility.
-
 The workflow uploads the generated `.tmp/benchmark-reports/*.jsonl` files as a
 `benchmark-reports` artifact so release reviewers can compare graph latency and
 recall-quality evidence across candidate commits.
-
-The historical recorded release gate for
-`3e4b35fa57c0dfb2d7cc45359858145dbf272813` passed in
-`https://github.com/andrew-bierman/openmemory/actions/runs/29666687105` with
-recall MRR `1.0`, Hit@3 `1.0`, 220-memory graph recall `18.82ms`,
-360-memory graph recall `21.28ms`, and 1,000-memory graph recall `39.67ms`.
-
-Launch-readiness evidence pointers live in
-`config/launch-evidence.json`. Keep that manifest and
-`docs/launch-readiness.md` synchronized when promoting a candidate:
-
-```sh
-bun run launch:evidence:check
-```
 
 ## Optional Live Gate
 
@@ -223,25 +192,14 @@ To generate the same summary from local JSONL files:
 bun run benchmark:trend -- .tmp/benchmark-reports/live-production.jsonl --out .tmp/benchmark-reports/live-production-summary.md
 ```
 
-Broad hosted launch also requires the remaining graph/RAG production review
-items. Update `config/rag-production-review.json` after reviewing semantic RAG
-trace review and rerank threshold review evidence, then run:
-
-```sh
-bun run rag:production-review:check
-```
-
-Use the manual `RAG Production Review` workflow in strict mode for the durable
-GitHub Actions record.
-
 ## Cutting a GitHub Release
 
 Use the `Release` workflow (`.github/workflows/release.yml`) to validate, tag, and publish a GitHub Release cleanly:
 
-- **Manual dispatch from `main`:** trigger `Release` with a semantic version tag (for example `v0.2.0` for a stable release that updates `/releases/latest`, or `v0.2.0-alpha.1` for a prerelease). With `prerelease: auto`, tags containing `-` are published as prereleases and clean `vMAJOR.MINOR.PATCH` tags update `/releases/latest`.
+- **Manual dispatch from `main`:** trigger `Release` with a semantic version tag (for example `v0.3.0` for a stable release that updates `/releases/latest`, or `v0.3.0-rc.1` for a prerelease). With `prerelease: auto`, tags containing `-` are published as prereleases and clean `vMAJOR.MINOR.PATCH` tags update `/releases/latest`.
 - **Tag push:** pushing a `v*` tag runs `bun run release:validate`, runs the 1,000-memory scale gate, attaches `.tmp/benchmark-reports/*.jsonl`, and publishes the GitHub Release with generated notes and qualification metadata.
 
-Before cutting a release, keep `server.json` version metadata aligned with the release and verify it with `bun run mcp:server-manifest:check`.
+Before cutting a release, keep `package.json`, `server.json`, `apps/api/src/mcp.ts` (`MCP_SERVER_VERSION`), and `CHANGELOG.md` aligned and verify with `bun run mcp:server-manifest:check`. After publishing the GitHub Release, follow [docs/marketplace.md](marketplace.md) to publish `server.json` to the Official MCP Registry and update Smithery/Glama listings.
 
 ## Release Evidence
 
@@ -257,17 +215,5 @@ For each release, record:
 - known skipped checks or production limitations
 - screenshot capture path for the current launch-review pass, when relevant
 
-Do not publish a release as broadly production-ready while launch readiness
-still has unchecked operational controls, async ingestion, extraction workers,
-real Cursor, Claude, and ChatGPT vendor dogfooding, enabled hosted social OAuth
-dogfooding, or graph/RAG production review.
-
-## Local candidate evidence (2026-10-17)
-
-`config/launch-evidence.json.currentLocalCandidate` records the exact locally
-qualified application commit and its external SSD manifest. Historical GitHub
-CI, runtime, benchmark and cleanup fields remain unchanged and apply only to
-their named commits/runs. A successful launch-evidence checker establishes
-documentation consistency, not permission to release or proof that pending
-vendor/hosted gates passed. Maintenance integration is locally qualified
-separately; deployment and hosted writes require scoped approval.
+Do not publish a release as broadly production-ready while operational
+controls, live smoke checks, or manual vendor MCP dogfooding remain incomplete.

@@ -1,84 +1,76 @@
-# OpenMemory Alpha Launch
+# OpenMemory `v0.3.0` Release Notes
 
-OpenMemory is now public alpha: a Cloudflare-native, open-source memory layer
-for AI tools and MCP clients.
+OpenMemory is an open-source, Cloudflare-native memory graph for AI tools and
+MCP clients — built to run on a single Cloudflare Worker with zero hot-path LLM
+tokens.
 
 AI memory should not be trapped inside one closed chat product. OpenMemory gives
-developers a self-hostable memory service that can save, search, evolve, and
-traverse user or team context through a common API and an OAuth-backed MCP
-server.
+developers a hosted and self-hostable memory service that saves, searches,
+evolves, and traverses personal or shared workspace context through a typed HTTP
+API, an interactive web dashboard, and an OAuth 2.1 Streamable HTTP MCP server.
 
-## What ships in `v0.1.0-alpha.1`
+## What ships in `v0.3.0`
 
-- Cloudflare Worker API built with Elysia, TypeScript, Bun, Turborepo, and
-  Drizzle.
-- Durable Object SQLite graph store for tenant-isolated memories, edges,
-  entities, tags, supersession, and soft forgetting.
-- Hybrid recall through keyword search, graph expansion, deterministic
-  reranking, Workers AI embeddings, and Vectorize when configured.
-- Better Auth email/password sessions plus OAuth 2.1/OIDC discovery and dynamic
-  client registration for MCP clients.
-- Streamable HTTP MCP endpoint with `remember`, `recall`, `profile`, and
-  `forget`.
-- Cloudflare-native async pipelines with Queues and Workflows for source
-  ingestion and entity/relationship extraction.
-- R2 graph exports, index repair, global Durable Object rate limiting, and
-  Workers Analytics Engine telemetry.
-- TanStack Start dashboard with shadcn-style UI, charts, table filters,
-  knowledge map, graph operations signals, MCP setup, account settings, hosted
-  profile editing, onboarding empty states, and workspace/team management.
-- Testing trophy baseline covering static checks, unit tests, local
-  Wrangler/D1/Queues/Workflows integration, browser E2E, MCP SDK smoke, recall
-  benchmarks, larger graph-scale checks, Cloudflare Workers Build, and live
-  production smoke.
-
-## Who should try it now
-
-This release is for technical early adopters who are comfortable with
-Cloudflare Workers, D1, Durable Objects, Vectorize, Workers AI, R2, OAuth, and
-MCP.
-
-It is not positioned as a broad self-serve SaaS launch yet. The backend and
-Cloudflare-native paths are hardened enough to inspect and build on, while
-higher-volume operations, external OAuth callback dogfooding, and larger
-third-party benchmark corpus imports remain active work.
+- **Single-Worker Cloudflare runtime (`openmemory-api`)** serving Elysia REST
+  `/v1/*`, Better Auth, Streamable HTTP `/mcp`, and the TanStack Start
+  dashboard from `https://openmemory.biermancollective.com`.
+- **Per-tenant Durable Object SQLite graph (`MemoryGraph`)** with typed
+  memories (`fact`, `preference`, `decision`, `episode`, `insight`, `profile`,
+  `procedure`), 12 canonical edge relationships, soft forgetting, R2 exports,
+  merge/replace import preview, and confirmed account deletion.
+- **Frontier Memory Phase 1 (0 hot-path LLM tokens)**:
+  - Bi-temporal `validFrom`/`validUntil`/`supersededAt` intervals and `asOf`
+    point-in-time recall.
+  - Edge-local SQLite FTS5 BM25 fused with Vectorize semantic search and
+    bounded 2-hop HippoRAG Personalized PageRank (PPR).
+  - ACT-R activation, FadeMem type-aware differential decay, and MemRL runtime
+    Q-utility feedback (`POST /v1/memories/:id/feedback`).
+  - Tri-Memory `procedure` memories exposed via `openmemory://procedures`.
+  - Deterministic 5-slice local benchmark (`bun test apps/api/test/frontier-benchmark.test.ts`).
+- **Zero-LLM Semantic Auto-Linking & Pro Reversible AI Dreaming**:
+  - Vectorize cosine neighbor `similar_to` auto-linking behind a benchmark-gated
+    flag.
+  - Pro-tier debounced `MemoryConsolidationWorkflow` with a reversible
+    Approve/Undo Dream Journal.
+- **Interactive 2D/3D Brain Visualizer & Config-Driven Memory Lab** on a rebuilt
+  shadcn `sidebar-07` TanStack Start dashboard.
+- **Passwordless Authentication & OAuth 2.1 MCP**:
+  - 1-click GitHub OAuth plus passwordless Email OTP via Cloudflare Email
+    Service (`send_email`) — password login is disabled server-side.
+  - Streamable HTTP `/mcp` with RFC 7591 Dynamic Client Registration, PKCE,
+    8 tools (`remember`, `recall`, `profile`, `forget`, `shared_workspaces`,
+    `shared_list`, `shared_read`, `shared_search`), 3 resources
+    (`openmemory://profile`, `openmemory://recent`, `openmemory://procedures`),
+    and the `context` prompt.
+- **Bulk Import CLI, Multi-Tenant Quotas & Operator Admin API**:
+  - Resumable OAuth import CLI (`bun run memory:import`) with Atuin/GitHub
+    backfill support and batch undo.
+  - `free` / `pro` quotas (`PLAN_LIMITS`) and zero-trust Cloudflare Access
+    Operator Admin API (`/v1/operator/*`).
+- **Marketplace & Self-Host Distribution**:
+  - Official MCP Registry (`server.json`), Glama (`glama.json`), Smithery
+    (`smithery.yaml`), and account-agnostic self-hosting manifest
+    (`wrangler.selfhost.jsonc`).
 
 ## Try it
 
-- Repo: https://github.com/andrew-bierman/openmemory
-- Release: https://github.com/andrew-bierman/openmemory/releases/tag/v0.1.0-alpha.1
-- Hosted alpha Worker: https://openmemory.biermancollective.com
-- Setup docs: [README](../README.md)
-- MCP docs: [mcp.md](mcp.md)
-- Operations docs: [operations.md](operations.md)
+- Hosted app: <https://openmemory.biermancollective.com>
+- MCP endpoint: `https://openmemory.biermancollective.com/mcp`
+- Repository: <https://github.com/andrew-bierman/openmemory>
+- Releases: <https://github.com/andrew-bierman/openmemory/releases/latest>
+- Quickstart & 100% local mode: [README](../README.md)
+- MCP setup: [mcp.md](mcp.md)
+- Marketplace & self-host guide: [marketplace.md](marketplace.md)
+- Self-hosting & deployment: [deployment.md](deployment.md)
+- Operations runbook: [operations.md](operations.md)
 
 ## Feedback we want first
 
-- MCP client compatibility with Inspector, Cursor, Claude, ChatGPT connectors,
-  and other Streamable HTTP clients, especially full interactive OAuth callback
-  flows.
-- Self-hosting friction in Cloudflare account setup, D1 migrations, Vectorize,
-  Workers AI, and OAuth provider configuration.
-- Recall quality issues where graph expansion or reranking returns stale,
-  missing, or weak context.
-- Dashboard usability issues in capture, recall, knowledge map inspection, MCP
-  setup, workspace/team management, and account flows.
-- Security or privacy issues in auth, tenant isolation, exports, deletion,
-  tokens, or logs.
-
-## Maintainer triage
-
-Route first public feedback into these labels:
-
-- `mcp-compatibility`: client handshake, OAuth, transport, or tool behavior.
-- `cloudflare-setup`: deploy, migration, resource provisioning, bindings, or
-  secrets friction.
-- `recall-quality`: ranking, graph expansion, stale memory, or benchmark gaps.
-- `dashboard-ux`: hosted UI workflows, layout, accessibility, or knowledge map
-  issues.
-- `security`: auth, tenant isolation, token, export, logging, or disclosure
-  concerns.
-- `docs`: setup, architecture, operations, or examples that are unclear.
-
-Prioritize reproducible bugs and self-hosting blockers first, then MCP client
-compatibility, then recall-quality fixtures, then UI polish.
+- Interactive OAuth 2.1 MCP client compatibility across Claude Code, Cursor,
+  Codex, Gemini CLI, ChatGPT, and other Streamable HTTP hosts.
+- Self-hosting ergonomics using `wrangler.selfhost.jsonc` across D1, Vectorize,
+  R2, Queues, Workflows, and OAuth provider setup.
+- Recall quality and benchmark feedback on bi-temporal `asOf`, 2-hop PPR, and
+  Memory Lab presets.
+- Security or privacy reports in auth, tenant isolation, exports, deletion, or
+  operator access controls.
