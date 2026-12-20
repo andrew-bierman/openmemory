@@ -22,8 +22,19 @@ if (!server || typeof server.fetch !== "function") {
   );
 }
 
-const ROUTES: Array<{ path: string; expected: string[] }> = [
-  { path: "/", expected: ["Memories", "Operations", "/theme-init.js"] },
+// Signed-out visitors get the landing page at `/`; a session cookie gets the
+// workspace shell.
+const SESSION_COOKIE = "better-auth.session_token=ssr-smoke";
+const ROUTES: Array<{ cookie?: string; path: string; expected: string[] }> = [
+  {
+    path: "/",
+    expected: ["landing-page", "Continue with GitHub", "/theme-init.js"],
+  },
+  {
+    cookie: SESSION_COOKIE,
+    path: "/",
+    expected: ["Memories", "Operations", "/theme-init.js"],
+  },
   { path: "/brain", expected: ["Brain"] },
   { path: "/settings", expected: ["Settings", "admin-grid"] },
   { path: "/connect", expected: ["MCP Setup", "Server URL"] },
@@ -32,7 +43,10 @@ const ROUTES: Array<{ path: string; expected: string[] }> = [
 for (const route of ROUTES) {
   const response = await server.fetch(
     new Request(`https://openmemory.local${route.path}`, {
-      headers: { accept: "text/html" },
+      headers: {
+        accept: "text/html",
+        ...(route.cookie ? { cookie: route.cookie } : {}),
+      },
     }),
   );
   if (!response.ok) {
