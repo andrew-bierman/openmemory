@@ -58,6 +58,7 @@ import {
   AccountStatus,
   AdminWorkspace,
   type AuthUser,
+  buildLoginHref,
   safeGitHubIssueUrl,
 } from "../admin-components";
 import {
@@ -257,6 +258,17 @@ function Home() {
     queryFn: () => getSession(apiBaseUrl),
   });
   const sessionUser = sessionQuery.data ?? null;
+  const canQueryTenant =
+    hasLoadedConnection && (usesLocalTenant || Boolean(sessionUser));
+  const requiresHostedSignIn =
+    hasLoadedConnection &&
+    !usesLocalTenant &&
+    sessionQuery.isFetched &&
+    !sessionUser;
+  const currentRedirectPath = hasMounted
+    ? `${window.location.pathname}${window.location.search}`
+    : "/";
+  const loginHref = buildLoginHref(apiBaseUrl, currentRedirectPath);
   const identityScope = JSON.stringify([
     apiBaseUrl,
     sessionUser?.id ?? null,
@@ -293,32 +305,32 @@ function Home() {
     setSharedReadAccess(false);
   }, [sessionUser?.id]);
   const memoriesQuery = useQuery({
-    enabled: hasLoadedConnection,
+    enabled: canQueryTenant,
     queryKey: ["openmemory", "memories", ...queryScope],
     queryFn: () => api.listMemories(),
   });
   const profileQuery = useQuery({
-    enabled: hasLoadedConnection,
+    enabled: canQueryTenant,
     queryKey: ["openmemory", "profile", ...queryScope],
     queryFn: () => api.getProfile(),
   });
   const graphStatsQuery = useQuery({
-    enabled: hasLoadedConnection,
+    enabled: canQueryTenant,
     queryKey: ["openmemory", "graph-stats", ...queryScope],
     queryFn: () => api.getGraphStats(),
   });
   const graphRelationshipsQuery = useQuery({
-    enabled: hasLoadedConnection && view === "graph",
+    enabled: canQueryTenant && view === "graph",
     queryKey: ["openmemory", "graph-relationships", ...queryScope],
     queryFn: () => api.getGraphRelationships(),
   });
   const selectedMemoryQuery = useQuery({
-    enabled: hasLoadedConnection && Boolean(memoryId),
+    enabled: canQueryTenant && Boolean(memoryId),
     queryKey: ["openmemory", "memory", memoryId, ...queryScope],
     queryFn: () => api.getMemory(memoryId ?? ""),
   });
   const neighborsQuery = useQuery({
-    enabled: hasLoadedConnection && Boolean(memoryId),
+    enabled: canQueryTenant && Boolean(memoryId),
     queryKey: ["openmemory", "neighbors", memoryId, ...queryScope],
     queryFn: () => api.getNeighbors(memoryId ?? ""),
   });
@@ -333,17 +345,17 @@ function Home() {
     queryFn: () => api.listOAuthClients().catch(() => []),
   });
   const readinessQuery = useQuery({
-    enabled: hasLoadedConnection,
+    enabled: canQueryTenant,
     queryKey: ["openmemory", "readiness", ...queryScope],
     queryFn: () => api.getReadiness().catch(() => null),
   });
   const accountQuery = useQuery<Account | null>({
     enabled: hasLoadedConnection && Boolean(sessionUser),
     queryKey: ["openmemory", "account", ...queryScope],
-    queryFn: () => api.getAccount().catch(() => null),
+    queryFn: () => api.getAccount(),
   });
   const contextQuery = useQuery({
-    enabled: hasLoadedConnection && Boolean(recallQuery),
+    enabled: canQueryTenant && Boolean(recallQuery),
     queryKey: ["openmemory", "context", recallQuery, ...queryScope],
     queryFn: () => api.getContext(recallQuery ?? ""),
   });
@@ -909,7 +921,9 @@ function Home() {
 
   const queryError = contextQuery.error
     ? formatError(contextQuery.error)
-    : null;
+    : accountQuery.error
+      ? formatError(accountQuery.error)
+      : null;
 
   return (
     <main className="app-shell">
@@ -926,90 +940,95 @@ function Home() {
 
         <SidebarNav activeView={view} onSelect={selectView} />
 
-        <Card className="sidebar-section">
-          <div className="section-label">Connection</div>
-          <div className="field">
-            <Label htmlFor="apiUrl">API URL</Label>
-            <Input
-              id="apiUrl"
-              onChange={(event) => setApiUrl(event.target.value)}
-              value={apiUrl}
-            />
-          </div>
-          <div className="field">
-            <Label htmlFor="tenant">Tenant</Label>
-            <Input
-              disabled={!usesLocalTenant}
-              id="tenant"
-              onChange={(event) => setTenantId(event.target.value)}
-              value={tenantId}
-            />
-          </div>
-          <div className="field">
-            <Label htmlFor="token">Bearer token</Label>
-            <Input
-              id="token"
-              onChange={(event) => setToken(event.target.value)}
-              placeholder="Optional"
-              type="password"
-              value={token}
-            />
-          </div>
-        </Card>
+        {usesLocalTenant ? (
+          <Card className="sidebar-section">
+            <div className="section-label">Connection</div>
+            <div className="field">
+              <Label htmlFor="apiUrl">API URL</Label>
+              <Input
+                id="apiUrl"
+                onChange={(event) => setApiUrl(event.target.value)}
+                value={apiUrl}
+              />
+            </div>
+            <div className="field">
+              <Label htmlFor="tenant">Tenant</Label>
+              <Input
+                disabled={!usesLocalTenant}
+                id="tenant"
+                onChange={(event) => setTenantId(event.target.value)}
+                value={tenantId}
+              />
+            </div>
+            <div className="field">
+              <Label htmlFor="token">Bearer token</Label>
+              <Input
+                id="token"
+                onChange={(event) => setToken(event.target.value)}
+                placeholder="Optional"
+                type="password"
+                value={token}
+              />
+            </div>
+          </Card>
+        ) : null}
 
         <AccountStatus
           account={account}
           apiUrl={apiBaseUrl}
+          loginRedirect={currentRedirectPath}
           onSignOut={signOut}
           sessionUser={sessionUser}
           tenantId={tenantId}
           usesLocalTenant={usesLocalTenant}
         />
 
-        <Card className="sidebar-section capture-section">
-          <form className="stack" onSubmit={remember}>
-            <div className="section-label">Capture</div>
-            <div className="field">
-              <Label htmlFor="content">Memory</Label>
-              <Textarea
-                id="content"
-                onChange={(event) => setContent(event.target.value)}
-                placeholder="Save a fact, preference, decision, episode, or insight."
-                required
-                value={content}
-              />
-            </div>
-            <div className="row">
+        {canQueryTenant ? (
+          <Card className="sidebar-section capture-section">
+            <form className="stack" onSubmit={remember}>
+              <div className="section-label">Capture</div>
               <div className="field">
-                <Label htmlFor="type">Type</Label>
-                <Select
-                  id="type"
-                  onChange={(event) => setType(event.target.value)}
-                  value={type}
-                >
-                  <option value="fact">Fact</option>
-                  <option value="preference">Preference</option>
-                  <option value="decision">Decision</option>
-                  <option value="episode">Episode</option>
-                  <option value="insight">Insight</option>
-                  <option value="profile">Profile</option>
-                </Select>
-              </div>
-              <div className="field">
-                <Label htmlFor="tags">Tags</Label>
-                <Input
-                  id="tags"
-                  onChange={(event) => setTags(event.target.value)}
-                  placeholder="work, project"
-                  value={tags}
+                <Label htmlFor="content">Memory</Label>
+                <Textarea
+                  id="content"
+                  onChange={(event) => setContent(event.target.value)}
+                  placeholder="Save a fact, preference, decision, episode, or insight."
+                  required
+                  value={content}
                 />
               </div>
-            </div>
-            <Button disabled={isLoading || !content.trim()} type="submit">
-              Remember
-            </Button>
-          </form>
-        </Card>
+              <div className="row">
+                <div className="field">
+                  <Label htmlFor="type">Type</Label>
+                  <Select
+                    id="type"
+                    onChange={(event) => setType(event.target.value)}
+                    value={type}
+                  >
+                    <option value="fact">Fact</option>
+                    <option value="preference">Preference</option>
+                    <option value="decision">Decision</option>
+                    <option value="episode">Episode</option>
+                    <option value="insight">Insight</option>
+                    <option value="profile">Profile</option>
+                  </Select>
+                </div>
+                <div className="field">
+                  <Label htmlFor="tags">Tags</Label>
+                  <Input
+                    id="tags"
+                    onChange={(event) => setTags(event.target.value)}
+                    placeholder="work, project"
+                    value={tags}
+                  />
+                </div>
+              </div>
+              <Button disabled={isLoading || !content.trim()} type="submit">
+                Remember
+              </Button>
+            </form>
+          </Card>
+        ) : null}
       </aside>
 
       <section className="content">
@@ -1047,12 +1066,26 @@ function Home() {
           <div className="header-actions">
             <div className="runtime-pill">
               <span>{usesLocalTenant ? "Local worker" : "Hosted worker"}</span>
-              <strong>{sessionUser ? sessionUser.email : tenantId}</strong>
+              <strong>
+                {sessionUser
+                  ? sessionUser.email
+                  : usesLocalTenant
+                    ? tenantId
+                    : "Not signed in"}
+              </strong>
             </div>
             {account?.plan ? (
               <Badge variant={account.plan === "pro" ? "default" : "secondary"}>
                 {account.plan === "pro" ? "Pro" : "Free"}
               </Badge>
+            ) : null}
+            {requiresHostedSignIn ? (
+              <a
+                className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+                href={loginHref}
+              >
+                Sign in
+              </a>
             ) : null}
             <Button
               disabled={isLoading}
@@ -1064,6 +1097,31 @@ function Home() {
             </Button>
           </div>
         </header>
+
+        {requiresHostedSignIn ? (
+          <Card className="panel stack" data-testid="hosted-signin-banner">
+            <div className="panel-title">
+              <div>
+                <p className="eyebrow">Hosted workspace</p>
+                <h2>Sign in to OpenMemory</h2>
+              </div>
+              <Badge variant="secondary">Passwordless email code</Badge>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              Sign in or create your isolated memory graph with a one-time email
+              code. Your workspace starts on the Free tier (250 memories, 50
+              writes/day, and MCP OAuth access).
+            </p>
+            <div className="row">
+              <a
+                className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+                href={loginHref}
+              >
+                Sign in with email
+              </a>
+            </div>
+          </Card>
+        ) : null}
 
         <Suspense fallback={<DashboardOverviewSkeleton />}>
           <DashboardOverview
@@ -1335,6 +1393,7 @@ function Home() {
                 deleteConfirmTenantId={deleteConfirmTenantId}
                 isLoading={isLoading}
                 lastAccountDeletion={lastAccountDeletion}
+                loginRedirect={currentRedirectPath}
                 onDeleteAccount={deleteCurrentAccount}
                 onRevoke={revokeOAuthConnection}
                 onSaveProfile={saveCurrentProfile}
@@ -1369,6 +1428,7 @@ function Home() {
                 {memories.length === 0 ? (
                   <OnboardingEmptyState
                     hasSession={Boolean(sessionUser)}
+                    loginHref={requiresHostedSignIn ? loginHref : undefined}
                     onGoToAdmin={() => selectView("admin")}
                     onGoToIngest={() => selectView("ingest")}
                   />
@@ -1418,10 +1478,12 @@ function Home() {
 
 function OnboardingEmptyState({
   hasSession,
+  loginHref,
   onGoToAdmin,
   onGoToIngest,
 }: Readonly<{
   hasSession: boolean;
+  loginHref?: string;
   onGoToAdmin: () => void;
   onGoToIngest: () => void;
 }>) {
@@ -1438,12 +1500,23 @@ function OnboardingEmptyState({
         <span>3. Connect MCP after OAuth sign-in</span>
       </div>
       <div className="row">
-        <Button onClick={onGoToIngest} type="button" variant="outline">
-          Open ingest
-        </Button>
-        <Button onClick={onGoToAdmin} type="button" variant="outline">
-          {hasSession ? "Review account" : "Sign in"}
-        </Button>
+        {loginHref ? (
+          <a
+            className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
+            href={loginHref}
+          >
+            Sign in with email
+          </a>
+        ) : (
+          <>
+            <Button onClick={onGoToIngest} type="button" variant="outline">
+              Open ingest
+            </Button>
+            <Button onClick={onGoToAdmin} type="button" variant="outline">
+              {hasSession ? "Review account" : "Sign in"}
+            </Button>
+          </>
+        )}
       </div>
     </div>
   );
