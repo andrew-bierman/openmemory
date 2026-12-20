@@ -47,13 +47,23 @@ export function isMcpClientId(value: string): value is McpClientId {
   return (MCP_CLIENT_IDS as readonly string[]).includes(value);
 }
 
-export function getMcpEndpoints(baseUrl: string): McpEndpoints {
+/**
+ * MCP discovery URLs. With `sandboxId`, the server URL targets that sandbox
+ * (`/mcp?sandbox=<id>`); OAuth endpoints are the same as Main's.
+ */
+export function getMcpEndpoints(
+  baseUrl: string,
+  sandboxId?: string | null,
+): McpEndpoints {
+  const mcpPath = baseUrl ? `${baseUrl}/mcp` : "/mcp";
   return {
     authServerMetadataUrl: baseUrl
       ? `${baseUrl}/.well-known/oauth-authorization-server/api/auth`
       : "/.well-known/oauth-authorization-server/api/auth",
     issuerUrl: baseUrl ? `${baseUrl}/api/auth` : "/api/auth",
-    mcpUrl: baseUrl ? `${baseUrl}/mcp` : "/mcp",
+    mcpUrl: sandboxId
+      ? `${mcpPath}?sandbox=${encodeURIComponent(sandboxId)}`
+      : mcpPath,
     protectedResourceMetadataUrl: baseUrl
       ? `${baseUrl}/.well-known/oauth-protected-resource/mcp`
       : "/.well-known/oauth-protected-resource/mcp",

@@ -21,7 +21,7 @@ import {
 } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ChevronDown, ShieldCheck, Zap } from "lucide-react";
+import { ChevronDown, GitBranch, ShieldCheck, Zap } from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { parseRedirectUris } from "../../lib/format";
 import { cleanBaseUrl } from "../../lib/urls";
@@ -445,7 +445,7 @@ function AdvancedOAuthClients({
 export function McpSetup({
   client,
 }: Readonly<{ client: McpClientId | undefined }>) {
-  const { apiUrl, sessionUser } = useWorkspace();
+  const { apiUrl, sandboxId, sessionUser } = useWorkspace();
   const clients = useOAuthClientsQuery().data ?? EMPTY_OAUTH_CLIENTS;
   const connections =
     useOAuthConnectionsQuery().data ?? EMPTY_OAUTH_CONNECTIONS;
@@ -454,7 +454,7 @@ export function McpSetup({
   const [sharedReadAccess, setSharedReadAccess] = useState(false);
   const canManageClients = Boolean(sessionUser);
   const selected = client ?? DEFAULT_MCP_CLIENT_ID;
-  const endpoints = getMcpEndpoints(cleanBaseUrl(apiUrl));
+  const endpoints = getMcpEndpoints(cleanBaseUrl(apiUrl), sandboxId);
   const scopes = [
     ...BASE_SCOPES,
     ...(sharedReadAccess ? ["memory:shared:read"] : []),
@@ -477,6 +477,24 @@ export function McpSetup({
           content="Connect any MCP client in one step. OAuth 2.1 + PKCE with Dynamic Client Registration handles sign-in."
           label="About MCP setup"
         />
+        {sandboxId ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge
+                className="gap-1"
+                data-testid="mcp-sandbox-badge"
+                tabIndex={0}
+                variant="outline"
+              >
+                <GitBranch aria-hidden="true" className="size-3" />
+                Sandbox URL
+              </Badge>
+            </TooltipTrigger>
+            <TooltipContent>
+              Clients added with this URL read and write the active sandbox.
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
       </div>
       <ClientTabs selected={selected} />
       <ClientPresetPanel client={selected} endpoints={endpoints} />

@@ -25,6 +25,13 @@ describe("MCP connect presets", () => {
     expect(getMcpEndpoints("").mcpUrl).toBe("/mcp");
   });
 
+  test("targets the active sandbox only on the server URL", () => {
+    const sandbox = getMcpEndpoints(PROD_BASE, "3f9a1c2b7d4e");
+    expect(sandbox.mcpUrl).toBe(`${PROD_BASE}/mcp?sandbox=3f9a1c2b7d4e`);
+    expect(sandbox.issuerUrl).toBe(prod.issuerUrl);
+    expect(getMcpEndpoints(PROD_BASE, null).mcpUrl).toBe(`${PROD_BASE}/mcp`);
+  });
+
   test("defaults to the universal add-mcp installer", () => {
     expect(DEFAULT_MCP_CLIENT_ID).toBe("add-mcp");
     expect(codeFor("add-mcp")).toBe(`npx add-mcp ${PROD_BASE}/mcp`);

@@ -18,6 +18,7 @@ import { ChevronDown } from "lucide-react";
 import { type FormEvent, useMemo, useState } from "react";
 import { fromPromise } from "xstate";
 import { getGraphImportPreviewSummary } from "../../dashboard-model";
+import { useSafetySnapshotNotice } from "../history/snapshot-restore";
 import { useWorkspaceInvalidation } from "../workspace/queries";
 import { useWorkspace } from "../workspace/workspace-context";
 import {
@@ -247,6 +248,7 @@ function GraphImportResultSummary({
 function useGraphImportMachine() {
   const { api } = useWorkspace();
   const { invalidateMemoryGraph } = useWorkspaceInvalidation();
+  const notify = useSafetySnapshotNotice();
   const machine = useMemo(
     () =>
       importMachine.provide({
@@ -254,12 +256,13 @@ function useGraphImportMachine() {
           preview: fromPromise(({ input }) => api.previewGraphImport(input)),
           runImport: fromPromise(async ({ input }) => {
             const result = await api.importGraph(input);
+            notify("Graph imported", result);
             await invalidateMemoryGraph();
             return result;
           }),
         },
       }),
-    [api, invalidateMemoryGraph],
+    [api, invalidateMemoryGraph, notify],
   );
   return useMachine(machine);
 }

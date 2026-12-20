@@ -16,6 +16,7 @@ import { Route as WorkspaceOperatorRouteImport } from './routes/_workspace/opera
 import { Route as WorkspaceOperationsRouteImport } from './routes/_workspace/operations'
 import { Route as WorkspaceLabRouteImport } from './routes/_workspace/lab'
 import { Route as WorkspaceIngestRouteImport } from './routes/_workspace/ingest'
+import { Route as WorkspaceHistoryRouteImport } from './routes/_workspace/history'
 import { Route as WorkspaceConnectRouteImport } from './routes/_workspace/connect'
 import { Route as WorkspaceBrainRouteImport } from './routes/_workspace/brain'
 import { Route as WorkspaceMemoriesMemoryIdRouteImport } from './routes/_workspace/memories.$memoryId'
@@ -57,6 +58,11 @@ const WorkspaceIngestRoute = WorkspaceIngestRouteImport.update({
   path: '/ingest',
   getParentRoute: () => WorkspaceRoute,
 } as any)
+const WorkspaceHistoryRoute = WorkspaceHistoryRouteImport.update({
+  id: '/history',
+  path: '/history',
+  getParentRoute: () => WorkspaceRoute,
+} as any)
 const WorkspaceConnectRoute = WorkspaceConnectRouteImport.update({
   id: '/connect',
   path: '/connect',
@@ -93,6 +99,7 @@ export interface FileRoutesByFullPath {
   '/': typeof WorkspaceIndexRoute
   '/brain': typeof WorkspaceBrainRouteWithChildren
   '/connect': typeof WorkspaceConnectRouteWithChildren
+  '/history': typeof WorkspaceHistoryRoute
   '/ingest': typeof WorkspaceIngestRoute
   '/lab': typeof WorkspaceLabRouteWithChildren
   '/operations': typeof WorkspaceOperationsRoute
@@ -106,6 +113,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/brain': typeof WorkspaceBrainRouteWithChildren
   '/connect': typeof WorkspaceConnectRouteWithChildren
+  '/history': typeof WorkspaceHistoryRoute
   '/ingest': typeof WorkspaceIngestRoute
   '/lab': typeof WorkspaceLabRouteWithChildren
   '/operations': typeof WorkspaceOperationsRoute
@@ -122,6 +130,7 @@ export interface FileRoutesById {
   '/_workspace': typeof WorkspaceRouteWithChildren
   '/_workspace/brain': typeof WorkspaceBrainRouteWithChildren
   '/_workspace/connect': typeof WorkspaceConnectRouteWithChildren
+  '/_workspace/history': typeof WorkspaceHistoryRoute
   '/_workspace/ingest': typeof WorkspaceIngestRoute
   '/_workspace/lab': typeof WorkspaceLabRouteWithChildren
   '/_workspace/operations': typeof WorkspaceOperationsRoute
@@ -139,6 +148,7 @@ export interface FileRouteTypes {
     | '/'
     | '/brain'
     | '/connect'
+    | '/history'
     | '/ingest'
     | '/lab'
     | '/operations'
@@ -152,6 +162,7 @@ export interface FileRouteTypes {
   to:
     | '/brain'
     | '/connect'
+    | '/history'
     | '/ingest'
     | '/lab'
     | '/operations'
@@ -167,6 +178,7 @@ export interface FileRouteTypes {
     | '/_workspace'
     | '/_workspace/brain'
     | '/_workspace/connect'
+    | '/_workspace/history'
     | '/_workspace/ingest'
     | '/_workspace/lab'
     | '/_workspace/operations'
@@ -232,6 +244,13 @@ declare module '@tanstack/react-router' {
       path: '/ingest'
       fullPath: '/ingest'
       preLoaderRoute: typeof WorkspaceIngestRouteImport
+      parentRoute: typeof WorkspaceRoute
+    }
+    '/_workspace/history': {
+      id: '/_workspace/history'
+      path: '/history'
+      fullPath: '/history'
+      preLoaderRoute: typeof WorkspaceHistoryRouteImport
       parentRoute: typeof WorkspaceRoute
     }
     '/_workspace/connect': {
@@ -317,6 +336,7 @@ const WorkspaceLabRouteWithChildren = WorkspaceLabRoute._addFileChildren(
 interface WorkspaceRouteChildren {
   WorkspaceBrainRoute: typeof WorkspaceBrainRouteWithChildren
   WorkspaceConnectRoute: typeof WorkspaceConnectRouteWithChildren
+  WorkspaceHistoryRoute: typeof WorkspaceHistoryRoute
   WorkspaceIngestRoute: typeof WorkspaceIngestRoute
   WorkspaceLabRoute: typeof WorkspaceLabRouteWithChildren
   WorkspaceOperationsRoute: typeof WorkspaceOperationsRoute
@@ -329,6 +349,7 @@ interface WorkspaceRouteChildren {
 const WorkspaceRouteChildren: WorkspaceRouteChildren = {
   WorkspaceBrainRoute: WorkspaceBrainRouteWithChildren,
   WorkspaceConnectRoute: WorkspaceConnectRouteWithChildren,
+  WorkspaceHistoryRoute: WorkspaceHistoryRoute,
   WorkspaceIngestRoute: WorkspaceIngestRoute,
   WorkspaceLabRoute: WorkspaceLabRouteWithChildren,
   WorkspaceOperationsRoute: WorkspaceOperationsRoute,

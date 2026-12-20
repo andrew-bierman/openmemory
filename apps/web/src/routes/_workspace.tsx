@@ -1,10 +1,20 @@
-import { createFileRoute, Outlet, useLocation } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  Outlet,
+  retainSearchParams,
+  useLocation,
+} from "@tanstack/react-router";
 import { type ReactNode, useCallback, useState } from "react";
 import { LandingPage } from "../features/landing/landing-page";
 import {
   readVisitorHint,
   type VisitorHint,
 } from "../features/landing/visitor-hint";
+import { SnapshotRestoreProvider } from "../features/history/snapshot-restore";
+import {
+  SANDBOX_SEARCH_KEY,
+  validateSandboxSearch,
+} from "../features/sandboxes/sandbox-search";
 import { RememberDialog } from "../features/workspace/remember-dialog";
 import {
   useWorkspace,
@@ -14,6 +24,10 @@ import { WorkspaceShell } from "../features/workspace/workspace-shell";
 import { MemoryLabProvider } from "../memory-lab-store";
 
 export const Route = createFileRoute("/_workspace")({
+  // `?sandbox=<id>` scopes the workspace to a sandbox. The middleware carries
+  // it across every navigation; set it to `undefined` to return to Main.
+  validateSearch: validateSandboxSearch,
+  search: { middlewares: [retainSearchParams([SANDBOX_SEARCH_KEY])] },
   loader: () => ({
     visitorHint: readVisitorHint(),
   }),
@@ -60,12 +74,14 @@ function WorkspaceLayout() {
   return (
     <MemoryLabProvider>
       <WorkspaceProvider openCapture={openCapture}>
-        <HomeGate visitorHint={visitorHint}>
-          <WorkspaceShell>
-            <Outlet />
-          </WorkspaceShell>
-          <RememberDialog onOpenChange={setCaptureOpen} open={captureOpen} />
-        </HomeGate>
+        <SnapshotRestoreProvider>
+          <HomeGate visitorHint={visitorHint}>
+            <WorkspaceShell>
+              <Outlet />
+            </WorkspaceShell>
+            <RememberDialog onOpenChange={setCaptureOpen} open={captureOpen} />
+          </HomeGate>
+        </SnapshotRestoreProvider>
       </WorkspaceProvider>
     </MemoryLabProvider>
   );

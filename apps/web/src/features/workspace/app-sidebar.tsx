@@ -1,6 +1,5 @@
 import type { OperatorSession } from "@openmemory/client";
 import {
-  OpenMemoryLogo,
   Sidebar,
   SidebarContent,
   SidebarFooter,
@@ -20,6 +19,7 @@ import {
   Database,
   FileText,
   FlaskConical,
+  History,
   Network,
   Plug,
   ServerCog,
@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import type { ComponentType } from "react";
 import { operatorKeys } from "../operator/operator-keys";
+import { SandboxSwitcher } from "../sandboxes/sandbox-controls";
 import { NavUser } from "./nav-user";
 
 type NavTarget =
@@ -36,6 +37,7 @@ type NavTarget =
   | "/ingest"
   | "/lab"
   | "/connect"
+  | "/history"
   | "/operations"
   | "/settings"
   | "/operator";
@@ -62,6 +64,7 @@ const WORKSPACE_ITEMS: readonly NavItem[] = [
 ];
 
 const MANAGE_ITEMS: readonly NavItem[] = [
+  { icon: History, label: "History", to: "/history" },
   { icon: ServerCog, label: "Operations", to: "/operations" },
   { icon: Settings, label: "Settings", to: "/settings" },
 ];
@@ -146,26 +149,7 @@ export function AppSidebar() {
   return (
     <Sidebar aria-label="Workspace sidebar" collapsible="icon">
       <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton asChild size="lg" tooltip="OpenMemory">
-              <Link resetScroll to="/">
-                <span
-                  aria-hidden="true"
-                  className="brand-mark grid size-8 shrink-0 place-items-center overflow-hidden rounded-lg"
-                >
-                  <OpenMemoryLogo size={32} />
-                </span>
-                <span className="grid flex-1 text-left leading-tight">
-                  <span className="truncate font-semibold">OpenMemory</span>
-                  <span className="truncate text-xs text-muted-foreground">
-                    Memory for every agent
-                  </span>
-                </span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+        <SandboxSwitcher />
       </SidebarHeader>
       <SidebarContent>
         <nav aria-label="Main navigation" className="contents">
