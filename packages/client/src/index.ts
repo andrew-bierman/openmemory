@@ -519,6 +519,121 @@ export type SourceIngestResult = {
   edges: GraphEdge[];
 };
 
+export type DreamProposalKind =
+  | "link_memories"
+  | "merge_duplicate"
+  | "supersede_outdated"
+  | "distill_procedure";
+
+export type DreamProposalStatus =
+  "pending" | "applied" | "rejected" | "reverted";
+
+export type DreamRunStatus = "pending" | "applied" | "partial" | "reverted";
+
+export type DreamProposalOrigin = "deterministic" | "workers_ai";
+
+type DreamProposalBase = {
+  id: string;
+  runId: string;
+  status: DreamProposalStatus;
+  origin: DreamProposalOrigin;
+  confidence: number;
+  summary: string;
+  rollback?: Record<string, unknown>;
+  createdAt: string;
+  appliedAt?: string;
+  revertedAt?: string;
+};
+
+export type DreamProposal =
+  | (DreamProposalBase & {
+      kind: "link_memories";
+      payload: {
+        sourceId: string;
+        targetId: string;
+        relationship: string;
+        weight: number;
+        rationale: string;
+      };
+    })
+  | (DreamProposalBase & {
+      kind: "merge_duplicate";
+      payload: {
+        keepId: string;
+        duplicateId: string;
+        mergedTags: string[];
+        mergedEntityIds: string[];
+        similarity?: number;
+        rationale: string;
+      };
+    })
+  | (DreamProposalBase & {
+      kind: "supersede_outdated";
+      payload: {
+        newerId: string;
+        outdatedId: string;
+        rationale: string;
+      };
+    })
+  | (DreamProposalBase & {
+      kind: "distill_procedure";
+      payload: {
+        sourceIds: string[];
+        content: string;
+        tags: string[];
+        importance: number;
+        confidence: number;
+        rationale: string;
+      };
+    });
+
+export type DreamRun = {
+  id: string;
+  status: DreamRunStatus;
+  useAi: boolean;
+  aiUsed: boolean;
+  aiModel?: string;
+  aiFallbackReason?: string;
+  analyzedMemoryCount: number;
+  proposals: DreamProposal[];
+  summary: {
+    total: number;
+    pending: number;
+    applied: number;
+    rejected: number;
+    reverted: number;
+  };
+  createdAt: string;
+  appliedAt?: string;
+  revertedAt?: string;
+};
+
+export type DreamAnalyzeInput = {
+  useAi?: boolean;
+  maxMemories?: number;
+  maxProposals?: number;
+};
+
+export type DreamApplyInput = {
+  proposalIds?: string[];
+};
+
+export type DreamApplyResult = {
+  run: DreamRun;
+  appliedProposalIds: string[];
+  createdMemoryIds: string[];
+  supersededMemoryIds: string[];
+  updatedMemoryIds: string[];
+};
+
+export type DreamRevertResult = {
+  run: DreamRun;
+  revertedProposalIds: string[];
+  restoredMemoryIds: string[];
+  deletedMemoryIds: string[];
+  updatedMemoryIds: string[];
+};
+
 export type OpenMemoryClientOptions = {
   tenantId?: string;
   token?: string;
@@ -833,6 +948,20 @@ export function createOpenMemoryClient(
       unwrap<GraphRelationshipDefinition[]>(
         client.v1.graph.relationships.get(),
       ),
+    analyzeDream: (input?: DreamAnalyzeInput) =>
+      unwrap<DreamRun>(client.v1.dream.analyze.post(input ?? {})),
+    listDreamRuns: (limit?: number) =>
+      unwrap<DreamRun[]>(
+        client.v1.dream.runs.get(
+          limit !== undefined ? { query: { limit: String(limit) } } : undefined,
+        ),
+      ),
+    applyDreamRun: (runId: string, input?: DreamApplyInput) =>
+      unwrap<DreamApplyResult>(
+        client.v1.dream.runs({ runId }).apply.post(input ?? {}),
+      ),
+    revertDreamRun: (runId: string) =>
+      unwrap<DreamRevertResult>(client.v1.dream.runs({ runId }).revert.post()),
     getAccount: () => unwrap<Account>(client.v1.account.get()),
     deleteAccount: (input: { confirmEmail: string; confirmTenantId: string }) =>
       unwrap<AccountDeletionResult>(client.v1.account.delete(input)),
@@ -1104,6 +1233,21 @@ type EdenClient = {
         get(input?: { query?: Record<string, string> }): EdenResult;
         post(input: GraphEdge): EdenResult;
       };
+    };
+    dream: {
+      analyze: {
+        post(input?: DreamAnalyzeInput): EdenResult;
+      };
+      runs: {
+        get(input?: { query?: Record<string, string> }): EdenResult;
+      } & ((params: { runId: string }) => {
+        apply: {
+          post(input?: DreamApplyInput): EdenResult;
+        };
+        revert: {
+          post(): EdenResult;
+        };
+      });
     };
   };
 };

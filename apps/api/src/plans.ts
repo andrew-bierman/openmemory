@@ -323,6 +323,17 @@ export function assertAsyncIngestionAllowed(
   }
 }
 
+export function assertDreamAiAllowed(plan: OpenMemoryPlan) {
+  if (plan !== "pro") {
+    throw new PlanQuotaError({
+      status: 403,
+      code: "pro_plan_required",
+      message: "AI-assisted dreaming requires the Pro plan.",
+      plan,
+    });
+  }
+}
+
 export async function enforceTenantRateLimit(
   env: Env,
   request: Request,

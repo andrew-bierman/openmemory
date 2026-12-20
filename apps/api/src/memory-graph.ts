@@ -5,6 +5,10 @@ import {
   ContextSchema,
   CreateMemorySchema,
   createMemoryId,
+  type DreamProposal,
+  DreamProposalSchema,
+  type DreamRun,
+  DreamRunSchema,
   ForgetMemorySchema,
   GraphEdgeSchema,
   type GraphExportPayload,
@@ -36,7 +40,10 @@ import {
   runBoundedPpr,
   updateUtilityQ,
 } from "./frontier-ranking";
-import type { ExtractedRelationship } from "./memory-signals";
+import {
+  type ExtractedRelationship,
+  extractMemorySignals,
+} from "./memory-signals";
 import type { RateLimitResult } from "./operational-controls";
 import { clampPagination, memoryVisibilityWhere } from "./pagination";
 import { nextUtcMidnightIso, utcDayKey } from "./plans";
@@ -1638,6 +1645,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
     this.sqlState.storage.sql.exec(`delete from memory_shares`);
     this.sqlState.storage.sql.exec(`delete from memory_share_audit`);
+    this.sqlState.storage.sql.exec(`delete from dream_proposals`);
+    this.sqlState.storage.sql.exec(`delete from dream_runs`);
     this.sqlState.storage.sql.exec(`delete from edges`);
     this.sqlState.storage.sql.exec(`delete from memory_tags`);
     this.sqlState.storage.sql.exec(`delete from memory_entities`);
@@ -2193,6 +2202,38 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         updated_at text not null,
         primary key (day_utc, metric)
       );
+
+      create table if not exists dream_runs (
+        id text primary key,
+        status text not null default 'pending',
+        use_ai integer not null default 0,
+        ai_used integer not null default 0,
+        ai_model text,
+        ai_fallback_reason text,
+        analyzed_memory_count integer not null default 0,
+        created_at text not null,
+        applied_at text,
+        reverted_at text
+      );
+
+      create index if not exists dream_runs_created_at_idx on dream_runs(created_at desc);
+
+      create table if not exists dream_proposals (
+        id text primary key,
+        run_id text not null,
+        kind text not null,
+        status text not null default 'pending',
+        origin text not null default 'deterministic',
+        confidence real not null default 0.8,
+        summary text not null,
+        payload_json text not null,
+        rollback_json text,
+        created_at text not null,
+        applied_at text,
+        reverted_at text
+      );
+
+      create index if not exists dream_proposals_run_idx on dream_proposals(run_id, created_at asc);
     `);
 
     this.initFts5();
@@ -2726,6 +2767,847 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       ...boundedIds,
     );
   }
+
+  async saveDreamRun(input: unknown): Promise<DreamRun> {
+    this.assertTenantActive();
+    const run = DreamRunSchema.parse(input);
+    this.runTransactionSync(() => {
+      this.sqlState.storage.sql.exec(
+        `insert or replace into dream_runs (
+          id, status, use_ai, ai_used, ai_model, ai_fallback_reason,
+          analyzed_memory_count, created_at, applied_at, reverted_at
+        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        run.id,
+        run.status,
+        run.useAi ? 1 : 0,
+        run.aiUsed ? 1 : 0,
+        run.aiModel ?? null,
+        run.aiFallbackReason ?? null,
+        run.analyzedMemoryCount,
+        run.createdAt,
+        run.appliedAt ?? null,
+        run.revertedAt ?? null,
+      );
+      this.sqlState.storage.sql.exec(
+        `delete from dream_proposals where run_id = ?`,
+        run.id,
+      );
+      for (const proposal of run.proposals) {
+        this.sqlState.storage.sql.exec(
+          `insert into dream_proposals (
+            id, run_id, kind, status, origin, confidence, summary,
+            payload_json, rollback_json, created_at, applied_at, reverted_at
+          ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          proposal.id,
+          run.id,
+          proposal.kind,
+          proposal.status,
+          proposal.origin,
+          proposal.confidence,
+          proposal.summary,
+          JSON.stringify(proposal.payload),
+          proposal.rollback ? JSON.stringify(proposal.rollback) : null,
+          proposal.createdAt,
+          proposal.appliedAt ?? null,
+          proposal.revertedAt ?? null,
+        );
+      }
+    });
+
+    const saved = this.readDreamRun(run.id);
+    if (!saved) {
+      throw new Error("dream_run_save_failed");
+    }
+    return saved;
+  }
+
+  async listDreamRuns(limit = 20): Promise<DreamRun[]> {
+    const safeLimit = clampPagination(limit, 20, 1, 100);
+    const rows = this.sqlState.storage.sql
+      .exec<DreamRunRow>(
+        `select * from dream_runs order by created_at desc, id desc limit ?`,
+        safeLimit,
+      )
+      .toArray();
+    return rows.map((row) => this.hydrateDreamRunRow(row));
+  }
+
+  async getDreamRun(runId: string): Promise<DreamRun | undefined> {
+    return this.readDreamRun(runId);
+  }
+
+  async applyDreamRun(
+    runId: string,
+    proposalIds?: string[],
+  ): Promise<
+    | {
+        run: DreamRun;
+        appliedProposalIds: string[];
+        createdMemoryIds: string[];
+        supersededMemoryIds: string[];
+        updatedMemoryIds: string[];
+      }
+    | undefined
+  > {
+    this.assertTenantActive();
+    const existingRun = this.readDreamRunRow(runId);
+    if (!existingRun) {
+      return undefined;
+    }
+
+    const filterIds =
+      proposalIds !== undefined ? new Set(proposalIds) : undefined;
+    const now = new Date().toISOString();
+    const appliedProposalIds: string[] = [];
+    const createdMemoryIds: string[] = [];
+    const supersededMemoryIds: string[] = [];
+    const updatedMemoryIds: string[] = [];
+
+    this.runTransactionSync(() => {
+      const rows = this.sqlState.storage.sql
+        .exec<DreamProposalRow>(
+          `select * from dream_proposals where run_id = ? order by rowid asc`,
+          runId,
+        )
+        .toArray();
+
+      for (const row of rows) {
+        if (row.status !== "pending") {
+          continue;
+        }
+        if (filterIds && !filterIds.has(row.id)) {
+          continue;
+        }
+
+        const proposal = rowToDreamProposal(row);
+        const applied = this.applySingleDreamProposal(proposal, runId, now);
+        if (!applied) {
+          this.sqlState.storage.sql.exec(
+            `update dream_proposals set status = 'rejected' where id = ?`,
+            row.id,
+          );
+          continue;
+        }
+
+        this.sqlState.storage.sql.exec(
+          `update dream_proposals
+           set status = 'applied', rollback_json = ?, applied_at = ?, reverted_at = null
+           where id = ?`,
+          JSON.stringify(applied.rollback),
+          now,
+          row.id,
+        );
+        appliedProposalIds.push(row.id);
+        if (applied.createdMemoryId) {
+          createdMemoryIds.push(applied.createdMemoryId);
+        }
+        if (applied.supersededMemoryId) {
+          supersededMemoryIds.push(applied.supersededMemoryId);
+        }
+        if (applied.updatedMemoryId) {
+          updatedMemoryIds.push(applied.updatedMemoryId);
+        }
+      }
+
+      const updatedRows = this.sqlState.storage.sql
+        .exec<{ status: string }>(
+          `select status from dream_proposals where run_id = ?`,
+          runId,
+        )
+        .toArray();
+      const pendingCount = updatedRows.filter(
+        (item) => item.status === "pending",
+      ).length;
+      const appliedCount = updatedRows.filter(
+        (item) => item.status === "applied",
+      ).length;
+      const nextRunStatus =
+        appliedCount > 0 && pendingCount > 0
+          ? "partial"
+          : appliedCount > 0
+            ? "applied"
+            : existingRun.status;
+      const nextAppliedAt =
+        appliedCount > 0
+          ? (existingRun.applied_at ?? now)
+          : existingRun.applied_at;
+
+      this.sqlState.storage.sql.exec(
+        `update dream_runs set status = ?, applied_at = ?, reverted_at = null where id = ?`,
+        nextRunStatus,
+        nextAppliedAt,
+        runId,
+      );
+    });
+
+    const run = this.readDreamRun(runId);
+    if (!run) {
+      return undefined;
+    }
+    return {
+      run,
+      appliedProposalIds,
+      createdMemoryIds,
+      supersededMemoryIds,
+      updatedMemoryIds,
+    };
+  }
+
+  async revertDreamRun(runId: string): Promise<
+    | {
+        run: DreamRun;
+        revertedProposalIds: string[];
+        restoredMemoryIds: string[];
+        deletedMemoryIds: string[];
+        updatedMemoryIds: string[];
+      }
+    | undefined
+  > {
+    this.assertTenantActive();
+    const existingRun = this.readDreamRunRow(runId);
+    if (!existingRun) {
+      return undefined;
+    }
+
+    const now = new Date().toISOString();
+    const revertedProposalIds: string[] = [];
+    const restoredMemoryIds: string[] = [];
+    const deletedMemoryIds: string[] = [];
+    const updatedMemoryIds: string[] = [];
+
+    this.runTransactionSync(() => {
+      const appliedRows = this.sqlState.storage.sql
+        .exec<DreamProposalRow>(
+          `select * from dream_proposals
+           where run_id = ? and status = 'applied'
+           order by rowid desc`,
+          runId,
+        )
+        .toArray();
+
+      for (const row of appliedRows) {
+        const rollback = row.rollback_json
+          ? parseJson<DreamProposalRollback | undefined>(
+              row.rollback_json,
+              undefined,
+            )
+          : undefined;
+        if (rollback) {
+          const effect = this.revertSingleDreamProposal(rollback);
+          if (effect.restoredMemoryId) {
+            restoredMemoryIds.push(effect.restoredMemoryId);
+          }
+          if (effect.deletedMemoryId) {
+            deletedMemoryIds.push(effect.deletedMemoryId);
+          }
+          if (effect.updatedMemoryId) {
+            updatedMemoryIds.push(effect.updatedMemoryId);
+          }
+        }
+        this.sqlState.storage.sql.exec(
+          `update dream_proposals set status = 'reverted', reverted_at = ? where id = ?`,
+          now,
+          row.id,
+        );
+        revertedProposalIds.push(row.id);
+      }
+
+      this.sqlState.storage.sql.exec(
+        `update dream_runs set status = 'reverted', reverted_at = ? where id = ?`,
+        now,
+        runId,
+      );
+    });
+
+    const run = this.readDreamRun(runId);
+    if (!run) {
+      return undefined;
+    }
+    return {
+      run,
+      revertedProposalIds,
+      restoredMemoryIds,
+      deletedMemoryIds,
+      updatedMemoryIds,
+    };
+  }
+
+  private readDreamRunRow(runId: string): DreamRunRow | undefined {
+    return this.sqlState.storage.sql
+      .exec<DreamRunRow>(`select * from dream_runs where id = ? limit 1`, runId)
+      .toArray()[0];
+  }
+
+  private readDreamRun(runId: string): DreamRun | undefined {
+    const row = this.readDreamRunRow(runId);
+    return row ? this.hydrateDreamRunRow(row) : undefined;
+  }
+
+  private hydrateDreamRunRow(row: DreamRunRow): DreamRun {
+    const proposalRows = this.sqlState.storage.sql
+      .exec<DreamProposalRow>(
+        `select * from dream_proposals where run_id = ? order by rowid asc`,
+        row.id,
+      )
+      .toArray();
+    const proposals = proposalRows.map(rowToDreamProposal);
+    const summary = {
+      total: proposals.length,
+      pending: proposals.filter((item) => item.status === "pending").length,
+      applied: proposals.filter((item) => item.status === "applied").length,
+      rejected: proposals.filter((item) => item.status === "rejected").length,
+      reverted: proposals.filter((item) => item.status === "reverted").length,
+    };
+    return DreamRunSchema.parse({
+      id: row.id,
+      status: row.status,
+      useAi: Boolean(row.use_ai),
+      aiUsed: Boolean(row.ai_used),
+      aiModel: row.ai_model ?? undefined,
+      aiFallbackReason: row.ai_fallback_reason ?? undefined,
+      analyzedMemoryCount: row.analyzed_memory_count,
+      proposals,
+      summary,
+      createdAt: row.created_at,
+      appliedAt: row.applied_at ?? undefined,
+      revertedAt: row.reverted_at ?? undefined,
+    });
+  }
+
+  private readEdgeRow(
+    sourceId: string,
+    relationship: string,
+    targetId: string,
+  ): EdgeRow | undefined {
+    return this.sqlState.storage.sql
+      .exec<EdgeRow>(
+        `select * from edges
+         where source_id = ? and relationship = ? and target_id = ?
+         limit 1`,
+        sourceId,
+        relationship,
+        targetId,
+      )
+      .toArray()[0];
+  }
+
+  private applySingleDreamProposal(
+    proposal: DreamProposal,
+    runId: string,
+    now: string,
+  ):
+    | {
+        rollback: DreamProposalRollback;
+        createdMemoryId?: string;
+        supersededMemoryId?: string;
+        updatedMemoryId?: string;
+      }
+    | undefined {
+    if (proposal.kind === "link_memories") {
+      const { sourceId, targetId, relationship, weight, rationale } =
+        proposal.payload;
+      const source = this.readMemoryRecord(sourceId);
+      const target = this.readMemoryRecord(targetId);
+      if (
+        !source ||
+        !target ||
+        source.status === "forgotten" ||
+        target.status === "forgotten"
+      ) {
+        return undefined;
+      }
+      const existingEdge = this.readEdgeRow(sourceId, relationship, targetId);
+      this.upsertEdgeSync({
+        sourceId,
+        targetId,
+        relationship,
+        weight,
+        metadata: {
+          origin: "dream_weaver",
+          dreamRunId: runId,
+          dreamProposalId: proposal.id,
+          rationale,
+        },
+      });
+      return {
+        rollback: {
+          kind: "link_memories",
+          edgeKey: { sourceId, relationship, targetId },
+          previousEdge: existingEdge ? rowToEdge(existingEdge) : null,
+        },
+      };
+    }
+
+    if (proposal.kind === "merge_duplicate") {
+      const { keepId, duplicateId, mergedTags, mergedEntityIds, rationale } =
+        proposal.payload;
+      const keep = this.readMemoryRecord(keepId);
+      const duplicate = this.readMemoryRecord(duplicateId);
+      if (
+        !keep ||
+        !duplicate ||
+        keep.status !== "active" ||
+        !keep.isLatest ||
+        duplicate.status !== "active" ||
+        !duplicate.isLatest
+      ) {
+        return undefined;
+      }
+      const existingEdge = this.readEdgeRow(keepId, "replaces", duplicateId);
+      const rollback: DreamProposalRollback = {
+        kind: "merge_duplicate",
+        keepSnapshot: {
+          id: keep.id,
+          tags: keep.tags,
+          entityIds: keep.entityIds,
+          metadata: keep.metadata,
+          updatedAt: keep.updatedAt,
+        },
+        duplicateSnapshot: {
+          id: duplicate.id,
+          status: duplicate.status,
+          isLatest: duplicate.isLatest,
+          validUntil: duplicate.validUntil ?? null,
+          supersededAt: duplicate.supersededAt ?? null,
+          updatedAt: duplicate.updatedAt,
+        },
+        edgeKey: {
+          sourceId: keepId,
+          relationship: "replaces",
+          targetId: duplicateId,
+        },
+        previousEdge: existingEdge ? rowToEdge(existingEdge) : null,
+      };
+
+      const nextTags = mergeUnique([
+        ...keep.tags,
+        ...duplicate.tags,
+        ...mergedTags,
+      ]).slice(0, 50);
+      const nextEntities = mergeUnique([
+        ...keep.entityIds,
+        ...duplicate.entityIds,
+        ...mergedEntityIds,
+      ]).slice(0, 50);
+      const nextMetadata = {
+        ...keep.metadata,
+        dreamMerge: {
+          dreamRunId: runId,
+          dreamProposalId: proposal.id,
+          mergedFromId: duplicate.id,
+          mergedAt: now,
+          rationale,
+        },
+      };
+
+      this.sqlState.storage.sql.exec(
+        `update memories
+         set tags_json = ?, entity_ids_json = ?, metadata_json = ?, updated_at = ?
+         where id = ?`,
+        JSON.stringify(nextTags),
+        JSON.stringify(nextEntities),
+        JSON.stringify(nextMetadata),
+        now,
+        keep.id,
+      );
+      this.upsertTags(keep.id, nextTags);
+      this.upsertEntities(keep.id, nextEntities);
+      this.syncFts5Memory(keep.id, keep.content, nextTags);
+
+      this.invalidateMemoryShares(duplicate.id);
+      this.sqlState.storage.sql.exec(
+        `update memories
+         set status = 'superseded', is_latest = 0, valid_until = coalesce(valid_until, ?), superseded_at = ?, updated_at = ?
+         where id = ?`,
+        now,
+        now,
+        now,
+        duplicate.id,
+      );
+
+      this.upsertEdgeSync({
+        sourceId: keep.id,
+        targetId: duplicate.id,
+        relationship: "replaces",
+        weight: 0.9,
+        metadata: {
+          origin: "dream_merge",
+          dreamRunId: runId,
+          dreamProposalId: proposal.id,
+          rationale,
+        },
+      });
+
+      return {
+        rollback,
+        supersededMemoryId: duplicate.id,
+        updatedMemoryId: keep.id,
+      };
+    }
+
+    if (proposal.kind === "supersede_outdated") {
+      const { newerId, outdatedId, rationale } = proposal.payload;
+      const newer = this.readMemoryRecord(newerId);
+      const outdated = this.readMemoryRecord(outdatedId);
+      if (
+        !newer ||
+        !outdated ||
+        newer.status !== "active" ||
+        !newer.isLatest ||
+        outdated.status !== "active" ||
+        !outdated.isLatest
+      ) {
+        return undefined;
+      }
+      const existingEdge = this.readEdgeRow(newerId, "updates", outdatedId);
+      const rollback: DreamProposalRollback = {
+        kind: "supersede_outdated",
+        outdatedSnapshot: {
+          id: outdated.id,
+          status: outdated.status,
+          isLatest: outdated.isLatest,
+          validUntil: outdated.validUntil ?? null,
+          supersededAt: outdated.supersededAt ?? null,
+          updatedAt: outdated.updatedAt,
+        },
+        edgeKey: {
+          sourceId: newerId,
+          relationship: "updates",
+          targetId: outdatedId,
+        },
+        previousEdge: existingEdge ? rowToEdge(existingEdge) : null,
+      };
+
+      this.invalidateMemoryShares(outdated.id);
+      this.sqlState.storage.sql.exec(
+        `update memories
+         set status = 'superseded', is_latest = 0, valid_until = coalesce(valid_until, ?), superseded_at = ?, updated_at = ?
+         where id = ?`,
+        now,
+        now,
+        now,
+        outdated.id,
+      );
+
+      this.upsertEdgeSync({
+        sourceId: newer.id,
+        targetId: outdated.id,
+        relationship: "updates",
+        weight: 1,
+        metadata: {
+          origin: "dream_supersede",
+          dreamRunId: runId,
+          dreamProposalId: proposal.id,
+          rationale,
+        },
+      });
+
+      return {
+        rollback,
+        supersededMemoryId: outdated.id,
+      };
+    }
+
+    // distill_procedure
+    const { sourceIds, content, tags, importance, confidence, rationale } =
+      proposal.payload;
+    const validSourceIds = sourceIds.filter((id) => {
+      const record = this.readMemoryRecord(id);
+      return Boolean(record && record.status !== "forgotten");
+    });
+    if (validSourceIds.length === 0) {
+      return undefined;
+    }
+
+    const signals = extractMemorySignals(content);
+    const created = this.insertParsedMemory(
+      CreateMemorySchema.parse({
+        content,
+        source: "dream-engine",
+        type: "procedure",
+        tags: mergeUnique([...tags, ...signals.tags]).slice(0, 50),
+        entityIds: signals.entityIds.slice(0, 50),
+        importance,
+        confidence,
+        metadata: {
+          origin: "dream_distill",
+          dreamRunId: runId,
+          dreamProposalId: proposal.id,
+          sourceIds: validSourceIds,
+          rationale,
+        },
+      }),
+    );
+
+    const createdEdges: DreamEdgeKey[] = [];
+    for (const sourceId of validSourceIds) {
+      this.upsertEdgeSync({
+        sourceId: created.id,
+        targetId: sourceId,
+        relationship: "derived_from",
+        weight: 0.78,
+        metadata: {
+          origin: "dream_distill",
+          dreamRunId: runId,
+          dreamProposalId: proposal.id,
+        },
+      });
+      createdEdges.push({
+        sourceId: created.id,
+        relationship: "derived_from",
+        targetId: sourceId,
+      });
+    }
+
+    return {
+      rollback: {
+        kind: "distill_procedure",
+        createdMemoryId: created.id,
+        createdEdges,
+      },
+      createdMemoryId: created.id,
+    };
+  }
+
+  private revertSingleDreamProposal(rollback: DreamProposalRollback): {
+    restoredMemoryId?: string;
+    deletedMemoryId?: string;
+    updatedMemoryId?: string;
+  } {
+    if (rollback.kind === "link_memories") {
+      this.restoreOrDeleteEdge(rollback.edgeKey, rollback.previousEdge);
+      return {};
+    }
+
+    if (rollback.kind === "merge_duplicate") {
+      this.restoreOrDeleteEdge(rollback.edgeKey, rollback.previousEdge);
+
+      const keep = this.readMemoryRecord(rollback.keepSnapshot.id);
+      if (keep) {
+        this.sqlState.storage.sql.exec(
+          `update memories
+           set tags_json = ?, entity_ids_json = ?, metadata_json = ?, updated_at = ?
+           where id = ?`,
+          JSON.stringify(rollback.keepSnapshot.tags),
+          JSON.stringify(rollback.keepSnapshot.entityIds),
+          JSON.stringify(rollback.keepSnapshot.metadata),
+          rollback.keepSnapshot.updatedAt,
+          keep.id,
+        );
+        this.upsertTags(keep.id, rollback.keepSnapshot.tags);
+        this.upsertEntities(keep.id, rollback.keepSnapshot.entityIds);
+        this.syncFts5Memory(keep.id, keep.content, rollback.keepSnapshot.tags);
+      }
+
+      const duplicate = this.readMemoryRecord(rollback.duplicateSnapshot.id);
+      if (duplicate) {
+        this.sqlState.storage.sql.exec(
+          `update memories
+           set status = ?, is_latest = ?, valid_until = ?, superseded_at = ?, updated_at = ?
+           where id = ?`,
+          rollback.duplicateSnapshot.status,
+          rollback.duplicateSnapshot.isLatest ? 1 : 0,
+          rollback.duplicateSnapshot.validUntil,
+          rollback.duplicateSnapshot.supersededAt,
+          rollback.duplicateSnapshot.updatedAt,
+          duplicate.id,
+        );
+        if (rollback.duplicateSnapshot.status !== "forgotten") {
+          this.syncFts5Memory(duplicate.id, duplicate.content, duplicate.tags);
+        }
+      }
+
+      return {
+        restoredMemoryId: duplicate?.id,
+        updatedMemoryId: keep?.id,
+      };
+    }
+
+    if (rollback.kind === "supersede_outdated") {
+      this.restoreOrDeleteEdge(rollback.edgeKey, rollback.previousEdge);
+
+      const outdated = this.readMemoryRecord(rollback.outdatedSnapshot.id);
+      if (outdated) {
+        this.sqlState.storage.sql.exec(
+          `update memories
+           set status = ?, is_latest = ?, valid_until = ?, superseded_at = ?, updated_at = ?
+           where id = ?`,
+          rollback.outdatedSnapshot.status,
+          rollback.outdatedSnapshot.isLatest ? 1 : 0,
+          rollback.outdatedSnapshot.validUntil,
+          rollback.outdatedSnapshot.supersededAt,
+          rollback.outdatedSnapshot.updatedAt,
+          outdated.id,
+        );
+        if (rollback.outdatedSnapshot.status !== "forgotten") {
+          this.syncFts5Memory(outdated.id, outdated.content, outdated.tags);
+        }
+      }
+
+      return {
+        restoredMemoryId: outdated?.id,
+      };
+    }
+
+    // distill_procedure: remove edges, FTS5 entry (before deleting row!), tags, entities, memory
+    const createdId = rollback.createdMemoryId;
+    for (const edgeKey of rollback.createdEdges) {
+      this.sqlState.storage.sql.exec(
+        `delete from edges where source_id = ? and relationship = ? and target_id = ?`,
+        edgeKey.sourceId,
+        edgeKey.relationship,
+        edgeKey.targetId,
+      );
+    }
+    this.sqlState.storage.sql.exec(
+      `delete from edges where source_id = ? or target_id = ?`,
+      createdId,
+      createdId,
+    );
+    this.deleteFts5Memory(createdId);
+    this.sqlState.storage.sql.exec(
+      `delete from memory_tags where memory_id = ?`,
+      createdId,
+    );
+    this.sqlState.storage.sql.exec(
+      `delete from memory_entities where memory_id = ?`,
+      createdId,
+    );
+    this.sqlState.storage.sql.exec(
+      `delete from memory_shares where memory_id = ?`,
+      createdId,
+    );
+    this.sqlState.storage.sql.exec(
+      `delete from memories where id = ?`,
+      createdId,
+    );
+
+    return {
+      deletedMemoryId: createdId,
+    };
+  }
+
+  private restoreOrDeleteEdge(
+    edgeKey: DreamEdgeKey,
+    previousEdge: ReturnType<typeof rowToEdge> | null,
+  ) {
+    if (previousEdge) {
+      this.insertEdge({
+        ...previousEdge,
+        relationship: GraphEdgeSchema.shape.relationship.parse(
+          previousEdge.relationship,
+        ),
+      });
+      return;
+    }
+    this.sqlState.storage.sql.exec(
+      `delete from edges where source_id = ? and relationship = ? and target_id = ?`,
+      edgeKey.sourceId,
+      edgeKey.relationship,
+      edgeKey.targetId,
+    );
+  }
+}
+
+type DreamRunRow = {
+  id: string;
+  status: string;
+  use_ai: number;
+  ai_used: number;
+  ai_model: string | null;
+  ai_fallback_reason: string | null;
+  analyzed_memory_count: number;
+  created_at: string;
+  applied_at: string | null;
+  reverted_at: string | null;
+};
+
+type DreamProposalRow = {
+  id: string;
+  run_id: string;
+  kind: string;
+  status: string;
+  origin: string;
+  confidence: number;
+  summary: string;
+  payload_json: string;
+  rollback_json: string | null;
+  created_at: string;
+  applied_at: string | null;
+  reverted_at: string | null;
+};
+
+type DreamEdgeKey = {
+  sourceId: string;
+  relationship: string;
+  targetId: string;
+};
+
+type DreamProposalRollback =
+  | {
+      kind: "link_memories";
+      edgeKey: DreamEdgeKey;
+      previousEdge: ReturnType<typeof rowToEdge> | null;
+    }
+  | {
+      kind: "merge_duplicate";
+      keepSnapshot: {
+        id: string;
+        tags: string[];
+        entityIds: string[];
+        metadata: Record<string, unknown>;
+        updatedAt: string;
+      };
+      duplicateSnapshot: {
+        id: string;
+        status: MemoryRecord["status"];
+        isLatest: boolean;
+        validUntil: string | null;
+        supersededAt: string | null;
+        updatedAt: string;
+      };
+      edgeKey: DreamEdgeKey;
+      previousEdge: ReturnType<typeof rowToEdge> | null;
+    }
+  | {
+      kind: "supersede_outdated";
+      outdatedSnapshot: {
+        id: string;
+        status: MemoryRecord["status"];
+        isLatest: boolean;
+        validUntil: string | null;
+        supersededAt: string | null;
+        updatedAt: string;
+      };
+      edgeKey: DreamEdgeKey;
+      previousEdge: ReturnType<typeof rowToEdge> | null;
+    }
+  | {
+      kind: "distill_procedure";
+      createdMemoryId: string;
+      createdEdges: DreamEdgeKey[];
+    };
+
+function rowToDreamProposal(row: DreamProposalRow): DreamProposal {
+  return DreamProposalSchema.parse({
+    id: row.id,
+    runId: row.run_id,
+    kind: row.kind,
+    status: row.status,
+    origin: row.origin,
+    confidence: row.confidence,
+    summary: row.summary,
+    payload: parseJson(row.payload_json, {}),
+    rollback: row.rollback_json
+      ? parseJson<Record<string, unknown> | undefined>(
+          row.rollback_json,
+          undefined,
+        )
+      : undefined,
+    createdAt: row.created_at,
+    appliedAt: row.applied_at ?? undefined,
+    revertedAt: row.reverted_at ?? undefined,
+  });
 }
 
 type MemoryRow = {

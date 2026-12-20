@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import type { MemoryGraph } from "./memory-graph";
 import { isRecord } from "./utils";
 
 type IndexInventory = {
@@ -12,8 +13,27 @@ export type SemanticIndexResult = {
   attempted: boolean;
   indexed: boolean;
   vectorId?: string;
+  embedding?: number[];
   error?: string;
 };
+
+export type SemanticAutoLinkGraph = Partial<
+  Pick<
+    MemoryGraph,
+    "addEdge" | "getIngestionGeneration" | "getMemory" | "getNeighbors"
+  >
+>;
+
+export type SemanticAutoLinkOptions = {
+  generation?: number;
+  minScore?: number;
+  topK?: number;
+  maxLinks?: number;
+};
+
+export const DEFAULT_SEMANTIC_AUTOLINK_MIN_SCORE = 0.78;
+export const DEFAULT_SEMANTIC_AUTOLINK_TOP_K = 6;
+export const DEFAULT_SEMANTIC_AUTOLINK_MAX_LINKS = 3;
 
 export type SemanticIndexDiagnostic = {
   configured: boolean;
@@ -105,6 +125,7 @@ export async function indexMemory(
       attempted: true,
       indexed: true,
       vectorId,
+      embedding,
     } satisfies SemanticIndexResult;
   } catch (error) {
     console.error(
@@ -120,6 +141,133 @@ export async function indexMemory(
       vectorId,
       error: "semantic_index_failed",
     } satisfies SemanticIndexResult;
+  }
+}
+
+export async function autoLinkSemanticNeighbors(
+  env: Env,
+  tenantId: string,
+  graph: SemanticAutoLinkGraph,
+  memory: { id: string },
+  embedding: number[] | undefined,
+  options: SemanticAutoLinkOptions = {},
+): Promise<Awaited<ReturnType<MemoryGraph["addEdge"]>>[]> {
+  if (
+    !env.MEMORY_VECTORS ||
+    !Array.isArray(embedding) ||
+    embedding.length === 0 ||
+    typeof graph.addEdge !== "function" ||
+    typeof graph.getMemory !== "function"
+  ) {
+    return [];
+  }
+
+  try {
+    const generation =
+      options.generation ??
+      (typeof graph.getIngestionGeneration === "function"
+        ? await graph.getIngestionGeneration()
+        : 0);
+    const minScore = options.minScore ?? DEFAULT_SEMANTIC_AUTOLINK_MIN_SCORE;
+    const topK = options.topK ?? DEFAULT_SEMANTIC_AUTOLINK_TOP_K;
+    const maxLinks = options.maxLinks ?? DEFAULT_SEMANTIC_AUTOLINK_MAX_LINKS;
+
+    if (maxLinks <= 0 || topK <= 0) {
+      return [];
+    }
+
+    const queryResult = await env.MEMORY_VECTORS.query(embedding, {
+      topK,
+      filter: {
+        tenantId: semanticTenantPartition(tenantId, generation),
+      },
+      returnMetadata: "all",
+    });
+
+    if (
+      typeof graph.getIngestionGeneration === "function" &&
+      (await graph.getIngestionGeneration()) !== generation
+    ) {
+      return [];
+    }
+
+    const existingNeighbors =
+      typeof graph.getNeighbors === "function"
+        ? await graph.getNeighbors(memory.id)
+        : [];
+    const linkedMemoryIds = new Set<string>();
+    for (const edge of existingNeighbors) {
+      if (edge.sourceId === memory.id) {
+        linkedMemoryIds.add(edge.targetId);
+      }
+      if (edge.targetId === memory.id) {
+        linkedMemoryIds.add(edge.sourceId);
+      }
+    }
+
+    const sortedMatches = [...(queryResult.matches ?? [])].sort(
+      (a, b) => (b.score ?? -1) - (a.score ?? -1),
+    );
+    const seenCandidateIds = new Set<string>();
+    const createdEdges: Awaited<ReturnType<MemoryGraph["addEdge"]>>[] = [];
+
+    for (const match of sortedMatches) {
+      if (createdEdges.length >= maxLinks) {
+        break;
+      }
+      const score = match.score;
+      if (
+        typeof score !== "number" ||
+        !Number.isFinite(score) ||
+        score < minScore
+      ) {
+        continue;
+      }
+      const candidateId = match.metadata?.memoryId;
+      if (
+        typeof candidateId !== "string" ||
+        !candidateId ||
+        candidateId === memory.id ||
+        seenCandidateIds.has(candidateId) ||
+        linkedMemoryIds.has(candidateId)
+      ) {
+        continue;
+      }
+      seenCandidateIds.add(candidateId);
+
+      const candidate = await graph.getMemory(candidateId);
+      if (!candidate || candidate.status !== "active" || !candidate.isLatest) {
+        continue;
+      }
+
+      const weight = Math.min(0.95, Math.max(0.5, Number(score.toFixed(3))));
+      const edge = await graph.addEdge(
+        {
+          sourceId: memory.id,
+          targetId: candidateId,
+          relationship: "relates_to",
+          weight,
+          metadata: {
+            origin: "semantic_autolink",
+            cosineScore: score,
+          },
+        },
+        generation,
+      );
+      createdEdges.push(edge);
+      linkedMemoryIds.add(candidateId);
+    }
+
+    return createdEdges;
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "openmemory.semantic_autolink_error",
+        memoryId: memory.id,
+        message: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
+    return [];
   }
 }
 
