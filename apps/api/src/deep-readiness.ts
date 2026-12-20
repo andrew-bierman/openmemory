@@ -1,12 +1,13 @@
 import { emailDeliveryReady } from "./email-delivery";
 import type { Env } from "./env";
-import { passwordlessReady } from "./passwordless";
+import { passwordlessReady, signUpAllowed } from "./passwordless";
 
 export interface DeepReadinessChecks {
   authDb: boolean;
   authSchema: boolean;
   emailDelivery: boolean;
   passwordless: boolean;
+  socialAuth: boolean;
   durableObjects: boolean;
 }
 
@@ -21,6 +22,8 @@ const REQUIRED_AUTH_TABLES = [
   "session",
   "passwordless_otp",
   "send_budget",
+  "workspace",
+  "workspace_member",
 ] as const;
 
 async function checkAuthDatabase(
@@ -48,10 +51,16 @@ async function checkAuthDatabase(
       .bind(...REQUIRED_AUTH_TABLES)
       .all<{ name: string }>();
     const present = new Set((rows.results ?? []).map((row) => row.name));
-    const authSchema = REQUIRED_AUTH_TABLES.every((table) =>
-      present.has(table),
+    if (!REQUIRED_AUTH_TABLES.every((table) => present.has(table))) {
+      return { authDb: true, authSchema: false };
+    }
+    const workspaceColumns = await env.AUTH_DB.prepare(
+      "PRAGMA table_info(workspace)",
+    ).all<{ name: string }>();
+    const hasWorkspacePlan = (workspaceColumns.results ?? []).some(
+      (column) => column.name === "plan",
     );
-    return { authDb: true, authSchema };
+    return { authDb: true, authSchema: hasWorkspacePlan };
   } catch {
     return { authDb: true, authSchema: false };
   }
@@ -63,9 +72,20 @@ export async function checkDeepReadiness(
   const { authDb, authSchema } = await checkAuthDatabase(env);
   const emailDelivery = emailDeliveryReady(env);
   const passwordless = passwordlessReady(env);
+  const hasSocialProvider = Boolean(
+    (env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET) ||
+    (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
+  );
+  const socialAuth = Boolean(
+    env.AUTH_DB &&
+    env.BETTER_AUTH_SECRET &&
+    hasSocialProvider &&
+    (signUpAllowed(env) ||
+      Boolean((env.OPENMEMORY_AUTH_ALLOWED_EMAILS ?? "").trim())),
+  );
   const durableObjects = Boolean(env.MEMORY_GRAPHS);
-  const ok =
-    authDb && authSchema && emailDelivery && passwordless && durableObjects;
+  const authReady = (emailDelivery && passwordless) || socialAuth;
+  const ok = authDb && authSchema && authReady && durableObjects;
 
   return {
     status: ok ? 200 : 503,
@@ -77,6 +97,7 @@ export async function checkDeepReadiness(
         authSchema,
         emailDelivery,
         passwordless,
+        socialAuth,
         durableObjects,
       },
     },

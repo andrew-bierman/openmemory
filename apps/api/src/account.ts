@@ -6,6 +6,7 @@ import {
 } from "@openmemory/core";
 import { and, asc, count, eq, gt, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { getGraph } from "./auth";
 import { resolveOpenMemorySession } from "./better-auth";
 import {
@@ -143,13 +144,21 @@ export async function renameWorkspace(
     .update(workspace)
     .set({ name, updatedAt: now })
     .where(eq(workspace.id, context.workspace.id))
-    .returning();
+    .returning({
+      id: workspace.id,
+      ownerUserId: workspace.ownerUserId,
+      name: workspace.name,
+      createdAt: workspace.createdAt,
+      updatedAt: workspace.updatedAt,
+    });
 
   return {
     status: 200,
     body: await readAccount(env, {
       ...context,
-      workspace: renamedWorkspace ?? context.workspace,
+      workspace: renamedWorkspace
+        ? { ...renamedWorkspace, plan: context.workspace.plan }
+        : context.workspace,
     }),
   } satisfies AccountResult;
 }
@@ -385,16 +394,74 @@ async function getAccountContext(
   };
 }
 
+function isMissingWorkspacePlanColumnError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current; depth += 1) {
+    const message =
+      current instanceof Error
+        ? current.message
+        : typeof current === "string"
+          ? current
+          : "";
+    if (
+      /(no such column|has no column named)/i.test(message) &&
+      /\bplan\b/i.test(message)
+    ) {
+      return true;
+    }
+    current =
+      current instanceof Error && "cause" in current ? current.cause : null;
+  }
+  return false;
+}
+
+// Pre-0009 Drizzle projection used only while a deploy races ahead of D1
+// migration 0009 (which adds workspace.plan). Keeps queries typed in Drizzle.
+const legacyWorkspace = sqliteTable("workspace", {
+  id: text("id").primaryKey(),
+  ownerUserId: text("owner_user_id").notNull(),
+  name: text("name").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
+});
+
 async function ensureWorkspace(
   env: Env,
   db: ReturnType<typeof drizzle>,
   user: { email: string; name: string; userId: string },
 ) {
-  const [existing] = await db
-    .select()
-    .from(workspace)
-    .where(eq(workspace.ownerUserId, user.userId))
-    .limit(1);
+  let existing: typeof workspace.$inferSelect | undefined;
+  let hasPlanColumn = true;
+  try {
+    const rows = await db
+      .select()
+      .from(workspace)
+      .where(eq(workspace.ownerUserId, user.userId))
+      .limit(1);
+    existing = rows[0];
+  } catch (error) {
+    if (!isMissingWorkspacePlanColumnError(error)) {
+      throw error;
+    }
+    hasPlanColumn = false;
+    const rows = await db
+      .select({
+        id: workspace.id,
+        ownerUserId: workspace.ownerUserId,
+        name: workspace.name,
+        createdAt: workspace.createdAt,
+        updatedAt: workspace.updatedAt,
+      })
+      .from(workspace)
+      .where(eq(workspace.ownerUserId, user.userId))
+      .limit(1);
+    if (rows[0]) {
+      existing = {
+        ...rows[0],
+        plan: userPlan(env, user.email),
+      };
+    }
+  }
 
   if (existing) {
     await ensureOwnerMember(db, existing.id, user);
@@ -402,19 +469,47 @@ async function ensureWorkspace(
   }
 
   const now = new Date();
+  const id = crypto.randomUUID();
+  const name = `${user.name || user.email}'s workspace`;
+  const plan = userPlan(env, user.email);
+  if (hasPlanColumn) {
+    try {
+      const [created] = await db
+        .insert(workspace)
+        .values({
+          id,
+          ownerUserId: user.userId,
+          name,
+          plan,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+      await ensureOwnerMember(db, created.id, user);
+      return created;
+    } catch (error) {
+      if (!isMissingWorkspacePlanColumnError(error)) {
+        throw error;
+      }
+    }
+  }
+
   const [created] = await db
-    .insert(workspace)
+    .insert(legacyWorkspace)
     .values({
-      id: crypto.randomUUID(),
+      id,
       ownerUserId: user.userId,
-      name: `${user.name || user.email}'s workspace`,
-      plan: userPlan(env, user.email),
+      name,
       createdAt: now,
       updatedAt: now,
     })
     .returning();
-  await ensureOwnerMember(db, created.id, user);
-  return created;
+  const workspaceRow: typeof workspace.$inferSelect = {
+    ...created,
+    plan,
+  };
+  await ensureOwnerMember(db, workspaceRow.id, user);
+  return workspaceRow;
 }
 
 async function ensureOwnerMember(

@@ -222,8 +222,9 @@ export function passwordlessPlugin(env: Env) {
                 attempts: 0,
               },
             });
+          let delivery: Awaited<ReturnType<typeof sendOtpEmail>> | null = null;
           try {
-            const delivery = await sendOtpEmail(env, {
+            delivery = await sendOtpEmail(env, {
               email,
               otp,
               type: "sign-in",
@@ -239,11 +240,30 @@ export function passwordlessPlugin(env: Env) {
                   eq(passwordlessOtp.hash, hash),
                 ),
               );
-            // Preserve the same public send response for invited and unknown
-            // addresses even when delivery fails; the invalidated code cannot log in.
+            const openSignUp = signUpAllowed(env);
             console.error(
-              JSON.stringify({ event: "otp_email_delivery_failed" }),
+              JSON.stringify({
+                event: "otp_email_delivery_failed",
+                status: delivery?.status ?? 502,
+                openSignUp,
+              }),
             );
+            // In open multi-tenant signup mode every valid email is eligible,
+            // so surfacing delivery outages avoids showing a dead OTP form.
+            // In invite-only mode preserve the generic 200 response to prevent
+            // account enumeration between invited and unknown addresses.
+            if (openSignUp) {
+              if (delivery?.status === 429) {
+                throw new APIError("TOO_MANY_REQUESTS", {
+                  message:
+                    "Sign-in email rate limit reached. Please try again later.",
+                });
+              }
+              throw new APIError("SERVICE_UNAVAILABLE", {
+                message:
+                  "Unable to send sign-in email right now. Please try again later.",
+              });
+            }
           }
           return ctx.json({ success: true });
         },

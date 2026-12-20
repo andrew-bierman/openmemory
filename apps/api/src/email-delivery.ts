@@ -93,6 +93,31 @@ export function emailDeliveryReady(
   );
 }
 
+function redactEmailError(
+  error: unknown,
+  otp: string,
+  email: string,
+): { errorName: string; errorMessage: string } {
+  const errorName =
+    error instanceof Error && error.name ? error.name : "UnknownError";
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "Email delivery failed";
+  const sanitized = rawMessage
+    .replaceAll(otp, "[redacted-code]")
+    .replaceAll(email, "[redacted-email]")
+    .replace(
+      /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/gi,
+      "[redacted-email]",
+    )
+    .replace(/\b\d{6}\b/g, "[redacted-code]")
+    .slice(0, 240);
+  return { errorName, errorMessage: sanitized };
+}
+
 export async function sendOtpEmail(
   env: EmailDeliveryEnv,
   input: OtpEmailInput,
@@ -157,11 +182,26 @@ export async function sendOtpEmail(
         typeof accepted?.messageId !== "string" ||
         !accepted.messageId.trim()
       ) {
+        console.error(
+          JSON.stringify({
+            event: "email_send_error",
+            status: 502,
+            reason: signal.aborted ? "aborted" : "missing_message_id",
+          }),
+        );
         return { ok: false, status: 502 as const };
       }
       return { ok: true, status: 204 as const };
     }, timeoutMs);
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "email_send_error",
+        status: 502,
+        reason: "provider_exception",
+        ...redactEmailError(error, input.otp, normalizedEmail),
+      }),
+    );
     return { ok: false, status: 502 };
   }
 }

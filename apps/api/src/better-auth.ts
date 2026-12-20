@@ -279,6 +279,15 @@ export function resolveAuthBaseUrl(env: Env, request: Request) {
 
 export function resolveTrustedOrigins(env: Env, baseURL: string) {
   const origins = new Set<string>([baseURL]);
+  try {
+    const parsedBase = new URL(baseURL);
+    if (["localhost", "127.0.0.1", "[::1]"].includes(parsedBase.hostname)) {
+      origins.add("http://127.0.0.1:54152");
+      origins.add("http://localhost:54152");
+    }
+  } catch {
+    // Ignore invalid baseURL strings.
+  }
   for (const candidate of [
     env.OPENMEMORY_BASE_URL,
     ...(env.OPENMEMORY_CORS_ALLOWED_ORIGINS ?? "").split(","),
