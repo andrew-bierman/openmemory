@@ -1,4 +1,7 @@
 import { normalizeTenantId } from "@openmemory/core";
+import { and, asc, eq, gt, or } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
+import { workspaceShareDirectory } from "./db/schema";
 import type { Env } from "./env";
 import { getWorkspaceAccess, WorkspaceAccessError } from "./workspace-access";
 
@@ -12,11 +15,11 @@ export type SharedMemory = {
   tags: string[];
 };
 type DirectoryRow = {
-  share_id: string;
-  workspace_id: string;
-  owner_user_id: string;
-  memory_id: string;
-  created_at: number;
+  shareId: string;
+  workspaceId: string;
+  ownerUserId: string;
+  memoryId: string;
+  createdAt: Date;
 };
 type SharedPageInput = { limit?: number; cursor?: string; q?: string };
 function database(env: Env) {
@@ -39,48 +42,40 @@ function ownerGraph(env: Env, ownerId: string) {
 }
 
 async function authorizeRow(env: Env, actorId: string, row: DirectoryRow) {
-  const reader = await getWorkspaceAccess(env, actorId, row.workspace_id);
-  const owner = await getWorkspaceAccess(
-    env,
-    row.owner_user_id,
-    row.workspace_id,
-  );
+  const reader = await getWorkspaceAccess(env, actorId, row.workspaceId);
+  const owner = await getWorkspaceAccess(env, row.ownerUserId, row.workspaceId);
   if (!reader || !owner) return undefined;
-  const graph = ownerGraph(env, row.owner_user_id);
-  const grant = await graph.readMemoryShare(row.share_id, row.workspace_id);
+  const graph = ownerGraph(env, row.ownerUserId);
+  const grant = await graph.readMemoryShare(row.shareId, row.workspaceId);
   if (
     !grant ||
     grant.ownerMembershipId !== owner.memberId ||
-    grant.memoryId !== row.memory_id
+    grant.memoryId !== row.memoryId
   )
     return undefined;
-  const currentReader = await getWorkspaceAccess(
-    env,
-    actorId,
-    row.workspace_id,
-  );
+  const currentReader = await getWorkspaceAccess(env, actorId, row.workspaceId);
   const currentOwner = await getWorkspaceAccess(
     env,
-    row.owner_user_id,
-    row.workspace_id,
+    row.ownerUserId,
+    row.workspaceId,
   );
   if (
     currentReader?.memberId !== reader.memberId ||
     currentOwner?.memberId !== owner.memberId
   )
     return undefined;
-  const current = await graph.readMemoryShare(row.share_id, row.workspace_id);
+  const current = await graph.readMemoryShare(row.shareId, row.workspaceId);
   if (
     !current ||
     current.ownerMembershipId !== owner.memberId ||
     current.generation !== grant.generation ||
-    current.memoryId !== row.memory_id
+    current.memoryId !== row.memoryId
   )
     return undefined;
   return {
     shareId: current.shareId,
     workspaceId: current.workspaceId,
-    ownerUserId: row.owner_user_id,
+    ownerUserId: row.ownerUserId,
     memoryId: current.memoryId,
     content: current.content,
     type: current.type,
@@ -135,12 +130,15 @@ export async function revokeSharedMemory(
   shareId: string,
 ) {
   await ownerGraph(env, actorId).revokeMemoryShare(shareId, workspaceId);
-  await database(env)
-    .prepare(
-      "DELETE FROM workspace_share_directory WHERE share_id=? AND workspace_id=? AND owner_user_id=?",
-    )
-    .bind(shareId, workspaceId, actorId)
-    .run();
+  await drizzle(database(env))
+    .delete(workspaceShareDirectory)
+    .where(
+      and(
+        eq(workspaceShareDirectory.shareId, shareId),
+        eq(workspaceShareDirectory.workspaceId, workspaceId),
+        eq(workspaceShareDirectory.ownerUserId, actorId),
+      ),
+    );
   return { revoked: true };
 }
 
@@ -151,12 +149,22 @@ export async function readSharedMemory(
   shareId: string,
 ) {
   await requireMembership(env, actorId, workspaceId);
-  const row = await database(env)
-    .prepare(
-      "SELECT share_id,owner_user_id,workspace_id,memory_id,created_at FROM workspace_share_directory WHERE workspace_id=? AND share_id=?",
+  const [row] = await drizzle(database(env))
+    .select({
+      shareId: workspaceShareDirectory.shareId,
+      ownerUserId: workspaceShareDirectory.ownerUserId,
+      workspaceId: workspaceShareDirectory.workspaceId,
+      memoryId: workspaceShareDirectory.memoryId,
+      createdAt: workspaceShareDirectory.createdAt,
+    })
+    .from(workspaceShareDirectory)
+    .where(
+      and(
+        eq(workspaceShareDirectory.workspaceId, workspaceId),
+        eq(workspaceShareDirectory.shareId, shareId),
+      ),
     )
-    .bind(workspaceId, shareId)
-    .first<DirectoryRow>();
+    .limit(1);
   return row ? authorizeRow(env, actorId, row) : undefined;
 }
 
@@ -197,15 +205,33 @@ export async function listSharedMemories(
       throw new WorkspaceAccessError(400, "invalid_shared_cursor");
     }
   }
-  const rows = (
-    await database(env)
-      .prepare(
-        `SELECT share_id,owner_user_id,workspace_id,memory_id,created_at FROM workspace_share_directory
-    WHERE workspace_id=? AND (created_at>? OR (created_at=? AND share_id>?)) ORDER BY created_at,share_id LIMIT 101`,
-      )
-      .bind(workspaceId, after, after, afterId)
-      .all<DirectoryRow>()
-  ).results;
+  const afterDate = new Date(after * 1000);
+  const rows = await drizzle(database(env))
+    .select({
+      shareId: workspaceShareDirectory.shareId,
+      ownerUserId: workspaceShareDirectory.ownerUserId,
+      workspaceId: workspaceShareDirectory.workspaceId,
+      memoryId: workspaceShareDirectory.memoryId,
+      createdAt: workspaceShareDirectory.createdAt,
+    })
+    .from(workspaceShareDirectory)
+    .where(
+      and(
+        eq(workspaceShareDirectory.workspaceId, workspaceId),
+        or(
+          gt(workspaceShareDirectory.createdAt, afterDate),
+          and(
+            eq(workspaceShareDirectory.createdAt, afterDate),
+            gt(workspaceShareDirectory.shareId, afterId),
+          ),
+        ),
+      ),
+    )
+    .orderBy(
+      asc(workspaceShareDirectory.createdAt),
+      asc(workspaceShareDirectory.shareId),
+    )
+    .limit(101);
   const candidates: DirectoryRow[] = [];
   const terms = (input.q ?? "")
     .toLocaleLowerCase()
@@ -230,7 +256,13 @@ export async function listSharedMemories(
   const last = rows[processed - 1];
   const nextCursor =
     last && processed < rows.length
-      ? btoa(JSON.stringify([workspaceId, last.created_at, last.share_id]))
+      ? btoa(
+          JSON.stringify([
+            workspaceId,
+            Math.floor(last.createdAt.getTime() / 1000),
+            last.shareId,
+          ]),
+        )
       : undefined;
   if (terms.length)
     fresh.sort((a, b) => lexicalScore(b, terms) - lexicalScore(a, terms));

@@ -4,7 +4,7 @@ import {
   type PlanLimits,
   type PlanUsageSnapshot,
 } from "@openmemory/core";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { getGraph } from "./auth";
 import { resolveOpenMemorySession } from "./better-auth";
@@ -17,6 +17,7 @@ import {
   oauthConsent,
   oauthRefreshToken,
   workspace,
+  workspaceInvitation,
   workspaceMember,
 } from "./db/schema";
 import type { Env } from "./env";
@@ -507,18 +508,21 @@ async function readAccount(
   const activeMembers = members.filter(
     (member) => member.acceptedAt !== null || member.status === "active",
   ).length;
-  let pendingInvitations = 0;
-  if (env.AUTH_DB) {
-    try {
-      const pendingRow = await env.AUTH_DB.prepare(
-        "SELECT count(*) AS count FROM workspace_invitation WHERE workspace_id=? AND accepted_at IS NULL AND expires_at > ?",
-      )
-        .bind(context.workspace.id, Math.floor(Date.now() / 1000))
-        .first<{ count: number }>();
-      pendingInvitations = Number(pendingRow?.count ?? 0);
-    } catch {
-      pendingInvitations = 0;
-    }
+  let pendingInvitations: number;
+  try {
+    const [pendingRow] = await context.db
+      .select({ count: count() })
+      .from(workspaceInvitation)
+      .where(
+        and(
+          eq(workspaceInvitation.workspaceId, context.workspace.id),
+          isNull(workspaceInvitation.acceptedAt),
+          gt(workspaceInvitation.expiresAt, new Date()),
+        ),
+      );
+    pendingInvitations = Number(pendingRow?.count ?? 0);
+  } catch {
+    pendingInvitations = 0;
   }
 
   return {

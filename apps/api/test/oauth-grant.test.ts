@@ -21,8 +21,9 @@ function request(body: string, authorization?: string, json = false) {
 }
 function fixture() {
   const state = { id: "consent-A", grant_version: "version-A" };
-  const bind = vi.fn((_userId: string, _clientId: string) => ({
+  const bind = vi.fn((..._args: unknown[]) => ({
     first: async () => ({ ...state }),
+    raw: async () => [[state.id, state.grant_version]],
   }));
   const env = { AUTH_DB: { prepare: () => ({ bind }) } } as unknown as Env;
   return { state, bind, env };
@@ -80,7 +81,7 @@ describe("OAuth grant binding", () => {
       tenantId: "user-A",
       ...binding,
     });
-    expect(f.bind.mock.calls).toEqual([["user-A", "client-A"]]);
+    expect(f.bind.mock.calls).toEqual([["user-A", "client-A", 1]]);
     const oldRefresh = await resolver.generateRefreshToken();
     const resumed = createGrantClaimsResolver(
       f.env,
