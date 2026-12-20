@@ -44,12 +44,19 @@ For a clean self-hosted deploy on your own Cloudflare account, start from the
 account-agnostic [`wrangler.selfhost.jsonc`](../wrangler.selfhost.jsonc)
 manifest (it uses `workers_dev: true` and omits the hosted
 `openmemory.biermancollective.com` custom domain, production D1 `database_id`,
-and `login@biermancollective.com` `send_email` binding). See
+and `login@openmemory.biermancollective.com` `send_email` binding). See
 [docs/marketplace.md](marketplace.md#self-hosting-on-cloudflare-wranglerselfhostjsonc)
 for the exact `wrangler.selfhost.jsonc` command sequence and why OpenMemory does
 not wire a broken root `deploy.workers.cloudflare.com` button to the production
 custom-domain `wrangler.jsonc` (one-click flows also do not create Vectorize
 metadata indexes or OAuth app credentials).
+
+The hosted deployment sends sign-in codes from
+`login@openmemory.biermancollective.com`. Cloudflare Email Sending is enabled per
+domain or subdomain, so enable the sender's exact domain before deploying:
+`wrangler email sending enable openmemory.biermancollective.com`. `/health/ready`
+only checks that the binding is configured, so confirm delivery by requesting a
+code.
 
 To provision resources in-place with the default script:
 
