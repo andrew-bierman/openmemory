@@ -500,6 +500,8 @@ export function getMemoryNeighborDetails(
   );
 }
 
+const MAX_SYNTHETIC_LINKS_PER_NODE = 2;
+
 export function getKnowledgeMap(
   memories: Memory[],
   neighbors: GraphEdge[],
@@ -508,7 +510,7 @@ export function getKnowledgeMap(
 ): KnowledgeGraph {
   const search = filters.search.trim().toLowerCase();
   const relationship = filters.relationship ?? "all";
-  const visibleMemories = memories
+  const sortedMemories = memories
     .filter((memory) => {
       if (memory.status === "forgotten") {
         return false;
@@ -536,8 +538,11 @@ export function getKnowledgeMap(
     .slice()
     .sort(
       (left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
-    )
-    .slice(0, 18);
+    );
+  const visibleMemories =
+    filters.maxNodes !== undefined && Number.isFinite(filters.maxNodes)
+      ? sortedMemories.slice(0, Math.max(0, Math.trunc(filters.maxNodes)))
+      : sortedMemories;
   const selectedMemory = selectedMemoryId
     ? memories.find((memory) => memory.id === selectedMemoryId)
     : null;
@@ -573,28 +578,84 @@ export function getKnowledgeMap(
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
   const links: KnowledgeLink[] = [];
   const linkKeys = new Set<string>();
+  const explicitPairs = new Set<string>();
 
   for (const edge of neighbors) {
     const source = nodeById.get(edge.sourceId);
     const target = nodeById.get(edge.targetId);
     if (source && target) {
       const key = [source.id, target.id, edge.relationship].join(":");
-      linkKeys.add(key);
-      links.push({ source, target, relationship: edge.relationship });
+      if (!linkKeys.has(key)) {
+        linkKeys.add(key);
+        links.push({ source, target, relationship: edge.relationship });
+      }
+      explicitPairs.add(canonicalPairKey(source.id, target.id));
     }
   }
 
-  for (let index = 0; index < nodes.length; index += 1) {
-    const source = nodes[index];
-    for (let nextIndex = index + 1; nextIndex < nodes.length; nextIndex += 1) {
-      const target = nodes[nextIndex];
-      if (!sharesMemorySignal(source.memory, target.memory)) {
+  const nodesBySignal = new Map<string, KnowledgeNode[]>();
+  for (const node of nodes) {
+    const signals = new Set([...node.memory.tags, ...node.memory.entityIds]);
+    for (const signal of signals) {
+      const normalized = signal.trim();
+      if (!normalized) {
         continue;
       }
-      const key = [source.id, target.id, "shared-signal"].join(":");
-      if (!linkKeys.has(key) && links.length < 34) {
-        linkKeys.add(key);
-        links.push({ source, target, relationship: "shared-signal" });
+      const bucket = nodesBySignal.get(normalized);
+      if (bucket) {
+        bucket.push(node);
+      } else {
+        nodesBySignal.set(normalized, [node]);
+      }
+    }
+  }
+
+  const syntheticDegree = new Map<string, number>();
+  const syntheticPairs = new Set<string>();
+  for (const bucket of nodesBySignal.values()) {
+    if (bucket.length < 2) {
+      continue;
+    }
+    const eligible = bucket.filter(
+      (node) =>
+        (syntheticDegree.get(node.id) ?? 0) < MAX_SYNTHETIC_LINKS_PER_NODE,
+    );
+    for (let index = 0; index < eligible.length; index += 1) {
+      const source = eligible[index];
+      if (!source) {
+        continue;
+      }
+      let sourceDegree = syntheticDegree.get(source.id) ?? 0;
+      if (sourceDegree >= MAX_SYNTHETIC_LINKS_PER_NODE) {
+        continue;
+      }
+      for (
+        let nextIndex = index + 1;
+        nextIndex < eligible.length &&
+        sourceDegree < MAX_SYNTHETIC_LINKS_PER_NODE;
+        nextIndex += 1
+      ) {
+        const target = eligible[nextIndex];
+        if (!target) {
+          continue;
+        }
+        const targetDegree = syntheticDegree.get(target.id) ?? 0;
+        if (targetDegree >= MAX_SYNTHETIC_LINKS_PER_NODE) {
+          continue;
+        }
+        const pairKey = canonicalPairKey(source.id, target.id);
+        if (explicitPairs.has(pairKey) || syntheticPairs.has(pairKey)) {
+          continue;
+        }
+        const key = [source.id, target.id, "shared-signal"].join(":");
+        if (!linkKeys.has(key)) {
+          linkKeys.add(key);
+          syntheticPairs.add(pairKey);
+          links.push({ source, target, relationship: "shared-signal" });
+          sourceDegree += 1;
+          syntheticDegree.set(source.id, sourceDegree);
+          syntheticDegree.set(target.id, targetDegree + 1);
+        }
       }
     }
   }
@@ -617,11 +678,8 @@ export function getMemoryLabel(memory: Pick<Memory, "content">) {
   return `${clean.slice(0, 17)}...`;
 }
 
-function sharesMemorySignal(left: Memory, right: Memory) {
-  const leftSignals = new Set([...left.tags, ...left.entityIds, left.type]);
-  return [...right.tags, ...right.entityIds, right.type].some((signal) =>
-    leftSignals.has(signal),
-  );
+function canonicalPairKey(leftId: string, rightId: string) {
+  return leftId < rightId ? `${leftId}\0${rightId}` : `${rightId}\0${leftId}`;
 }
 
 function getRelationshipPriority(relationship: string) {
@@ -769,6 +827,7 @@ export type MemoryNeighborDetail = {
 };
 
 export type GraphFilters = {
+  maxNodes?: number;
   relationship?: string;
   search: string;
   type: string;

@@ -71,6 +71,7 @@ import {
   logRequest,
   type RateLimitResult,
 } from "./operational-controls";
+import { parsePaginationParam } from "./pagination";
 import {
   assertAsyncIngestionAllowed,
   assertMemoryContentLength,
@@ -981,19 +982,27 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .get(
     "/v1/memories",
-    async ({ headers, query, request, requestEnv, status }) => {
+    async ({ headers, query, request, requestEnv, set, status }) => {
       const { tenant, graph } = await withTenant(requestEnv, request, headers);
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
 
-      const rawLimit =
-        typeof query.limit === "string" ? Number(query.limit) : 25;
-      const includeHistorical = query.includeHistorical === "true";
-      return graph.listMemories(
-        Number.isFinite(rawLimit) ? rawLimit : 25,
-        includeHistorical,
+      const limit = parsePaginationParam(query.limit, 200, 1, 1000);
+      const offset = parsePaginationParam(
+        query.offset,
+        0,
+        0,
+        Number.MAX_SAFE_INTEGER,
       );
+      const includeHistorical = query.includeHistorical === "true";
+      const [memories, total] = await Promise.all([
+        graph.listMemories(limit, includeHistorical, offset),
+        graph.countMemories(includeHistorical),
+      ]);
+      set.headers["x-total-count"] = String(total);
+      set.headers["x-has-more"] = String(offset + memories.length < total);
+      return memories;
     },
   )
   .get(
@@ -1533,6 +1542,31 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       });
     },
   )
+  .get(
+    "/v1/graph/edges",
+    async ({ headers, query, request, requestEnv, set, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const limit = parsePaginationParam(query.limit, 1000, 1, 5000);
+      const offset = parsePaginationParam(
+        query.offset,
+        0,
+        0,
+        Number.MAX_SAFE_INTEGER,
+      );
+      const includeHistorical = query.includeHistorical === "true";
+      const [edges, total] = await Promise.all([
+        graph.listEdges(limit, offset, includeHistorical),
+        graph.countEdges(includeHistorical),
+      ]);
+      set.headers["x-total-count"] = String(total);
+      set.headers["x-has-more"] = String(offset + edges.length < total);
+      return edges;
+    },
+  )
   .post(
     "/v1/graph/edges",
     async ({ body, headers, request, requestEnv, status }) => {
@@ -1974,6 +2008,7 @@ function corsHeaders(request: Request, requestEnv: Env) {
       "access-control-allow-methods",
       "GET, POST, PATCH, DELETE, OPTIONS",
     );
+    headers.set("access-control-expose-headers", "x-total-count, x-has-more");
   }
   return headers;
 }

@@ -604,6 +604,115 @@ export function createOpenMemoryClient(
     if (input.cursor) params.set("cursor", input.cursor);
     return params.size ? `?${params}` : "";
   };
+  const listMemories = (
+    limit?: number,
+    options?: boolean | { includeHistorical?: boolean; offset?: number },
+  ) => {
+    const normalizedOptions =
+      typeof options === "boolean" ? { includeHistorical: options } : options;
+    const includeHistorical = normalizedOptions?.includeHistorical ?? true;
+    const query: Record<string, string> = {
+      includeHistorical: String(includeHistorical),
+    };
+    if (limit !== undefined) {
+      query.limit = String(limit);
+    }
+    if (normalizedOptions?.offset !== undefined) {
+      query.offset = String(normalizedOptions.offset);
+    }
+    return unwrap<Memory[]>(client.v1.memories.get({ query }));
+  };
+  const listAllMemories = async (options?: {
+    includeHistorical?: boolean;
+    pageSize?: number;
+  }): Promise<Memory[]> => {
+    const pageSize = Math.max(
+      1,
+      Math.min(Math.trunc(options?.pageSize ?? 500), 1000),
+    );
+    const includeHistorical = options?.includeHistorical ?? true;
+    const all: Memory[] = [];
+    const seen = new Set<string>();
+    let offset = 0;
+
+    while (true) {
+      const page = await listMemories(pageSize, {
+        includeHistorical,
+        offset,
+      });
+      let added = 0;
+      for (const memory of page) {
+        if (!seen.has(memory.id)) {
+          seen.add(memory.id);
+          all.push(memory);
+          added += 1;
+        }
+      }
+      if (page.length < pageSize || (offset > 0 && added === 0)) {
+        break;
+      }
+      offset += page.length;
+    }
+
+    return all;
+  };
+  const listGraphEdges = (options?: {
+    limit?: number;
+    offset?: number;
+    includeHistorical?: boolean;
+  }) => {
+    const query: Record<string, string> = {};
+    if (options?.limit !== undefined) {
+      query.limit = String(options.limit);
+    }
+    if (options?.offset !== undefined) {
+      query.offset = String(options.offset);
+    }
+    if (options?.includeHistorical !== undefined) {
+      query.includeHistorical = String(options.includeHistorical);
+    }
+    return unwrap<GraphEdge[]>(
+      client.v1.graph.edges.get(
+        Object.keys(query).length > 0 ? { query } : undefined,
+      ),
+    );
+  };
+  const listAllGraphEdges = async (options?: {
+    includeHistorical?: boolean;
+    pageSize?: number;
+  }): Promise<GraphEdge[]> => {
+    const pageSize = Math.max(
+      1,
+      Math.min(Math.trunc(options?.pageSize ?? 1000), 5000),
+    );
+    const includeHistorical = options?.includeHistorical ?? true;
+    const all: GraphEdge[] = [];
+    const seen = new Set<string>();
+    let offset = 0;
+
+    while (true) {
+      const page = await listGraphEdges({
+        limit: pageSize,
+        offset,
+        includeHistorical,
+      });
+      let added = 0;
+      for (const edge of page) {
+        const key = `${edge.sourceId}:${edge.relationship}:${edge.targetId}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          all.push(edge);
+          added += 1;
+        }
+      }
+      if (page.length < pageSize || (offset > 0 && added === 0)) {
+        break;
+      }
+      offset += page.length;
+    }
+
+    return all;
+  };
   return {
     eden: client,
     listWorkspaces: () => teamRequest<TeamWorkspace[]>("/v1/workspaces"),
@@ -690,6 +799,8 @@ export function createOpenMemoryClient(
     getMemory: (id: string) => unwrap<Memory>(client.v1.memories({ id }).get()),
     getNeighbors: (id: string) =>
       unwrap<GraphEdge[]>(client.v1.graph({ id }).neighbors.get()),
+    listGraphEdges,
+    listAllGraphEdges,
     getGraphStats: () => unwrap<GraphStats>(client.v1.graph.stats.get()),
     getGraphRelationships: () =>
       unwrap<GraphRelationshipDefinition[]>(
@@ -783,10 +894,8 @@ export function createOpenMemoryClient(
         }),
       ),
     getProfile: () => unwrap<Profile>(client.v1.profile.get()),
-    listMemories: () =>
-      unwrap<Memory[]>(
-        client.v1.memories.get({ query: { includeHistorical: "true" } }),
-      ),
+    listMemories,
+    listAllMemories,
     search: (q: string) =>
       unwrap<SearchResult[]>(client.v1.search.post({ q, limit: 8 })),
   };
@@ -904,6 +1013,7 @@ type EdenClient = {
         get(): EdenResult;
       };
       edges: {
+        get(input?: { query?: Record<string, string> }): EdenResult;
         post(input: GraphEdge): EdenResult;
       };
     };

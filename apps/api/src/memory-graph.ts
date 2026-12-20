@@ -20,6 +20,7 @@ import {
 } from "@openmemory/core";
 import type { ExtractedRelationship } from "./memory-signals";
 import type { RateLimitResult } from "./operational-controls";
+import { clampPagination, memoryVisibilityWhere } from "./pagination";
 import { nextUtcMidnightIso, utcDayKey } from "./plans";
 import { isRecord } from "./utils";
 
@@ -890,19 +891,30 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return this.getMemoryById(id);
   }
 
-  async listMemories(limit: number, includeHistorical = false) {
-    const safeLimit = Math.max(1, Math.min(limit, 100));
-    const where = includeHistorical
-      ? `status != 'forgotten'`
-      : `status = 'active' and is_latest = 1`;
+  async listMemories(limit = 200, includeHistorical = false, offset = 0) {
+    const safeLimit = clampPagination(limit, 200, 1, 1000);
+    const safeOffset = clampPagination(offset, 0, 0, Number.MAX_SAFE_INTEGER);
+    const where = memoryVisibilityWhere(includeHistorical);
     const rows = this.sqlState.storage.sql
       .exec<MemoryRow>(
-        `select * from memories where ${where} order by created_at desc limit ?`,
+        `select * from memories where ${where} order by created_at desc, id desc limit ? offset ?`,
         safeLimit,
+        safeOffset,
       )
       .toArray();
 
     return rows.map(rowToMemory);
+  }
+
+  async countMemories(includeHistorical = false) {
+    const where = memoryVisibilityWhere(includeHistorical);
+    const [{ count = 0 } = { count: 0 }] = this.sqlState.storage.sql
+      .exec<{ count: number }>(
+        `select count(*) as count from memories where ${where}`,
+      )
+      .toArray();
+
+    return count;
   }
 
   async listIndexableMemories() {
@@ -1121,6 +1133,42 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       .toArray();
 
     return rows.map(rowToEdge);
+  }
+
+  async listEdges(limit = 1000, offset = 0, includeHistorical = false) {
+    const safeLimit = clampPagination(limit, 1000, 1, 5000);
+    const safeOffset = clampPagination(offset, 0, 0, Number.MAX_SAFE_INTEGER);
+    const where = `${memoryVisibilityWhere(includeHistorical, "src")} and ${memoryVisibilityWhere(includeHistorical, "dst")}`;
+    const rows = this.sqlState.storage.sql
+      .exec<EdgeRow>(
+        `select e.*
+         from edges e
+         join memories src on src.id = e.source_id
+         join memories dst on dst.id = e.target_id
+         where ${where}
+         order by e.weight desc, e.created_at desc, e.source_id asc, e.relationship asc, e.target_id asc
+         limit ? offset ?`,
+        safeLimit,
+        safeOffset,
+      )
+      .toArray();
+
+    return rows.map(rowToEdge);
+  }
+
+  async countEdges(includeHistorical = false) {
+    const where = `${memoryVisibilityWhere(includeHistorical, "src")} and ${memoryVisibilityWhere(includeHistorical, "dst")}`;
+    const [{ count = 0 } = { count: 0 }] = this.sqlState.storage.sql
+      .exec<{ count: number }>(
+        `select count(*) as count
+         from edges e
+         join memories src on src.id = e.source_id
+         join memories dst on dst.id = e.target_id
+         where ${where}`,
+      )
+      .toArray();
+
+    return count;
   }
 
   async getStats() {
