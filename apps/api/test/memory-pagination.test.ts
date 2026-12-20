@@ -406,20 +406,188 @@ describe("memory search", () => {
     ]);
   });
 
-  test("rebuilds a missing search index on startup", async () => {
-    const { graph, sql } = await seededGraph(docs);
-    sql.exec("delete from memories_search");
-    // A fresh instance over the same storage runs the schema-init path.
-    const restarted = new MemoryGraph(
-      (graph as unknown as { ctx: never }).ctx,
-      {},
-    );
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(await search(restarted, "snake")).toEqual([
+  test("returns identical results on the index and LIKE paths", async () => {
+    const accents = [
+      ...docs,
+      memory(10, { content: "École normale supérieure" }),
+      memory(11, { content: "Plain", tags: ["alpha", "beta"] }),
+    ];
+    const { graph } = await seededGraph(accents);
+    for (const q of [
+      "éco",
+      "Éco",
+      "ECOLE",
+      "alpha beta",
+      "a b",
+      "100%",
+      "e_c",
+      "deploy reached",
+      "PLAIN",
+    ]) {
+      // `historical` uses the trigram index; `all` forces the LIKE scan.
+      const indexed = await search(graph, q, { status: "historical" });
+      const scanned = (await search(graph, q, { status: "all" })).filter(
+        (id) => id !== "mem_00009",
+      );
+      expect({ q, ids: indexed }).toEqual({ q, ids: scanned });
+    }
+    // memory(3) carries the default ["alpha", "beta"] tags too.
+    expect(await search(graph, "alpha beta")).toEqual([
       "mem_00003",
-      "mem_00004",
+      "mem_00011",
     ]);
+    expect(await search(graph, "Éco")).toEqual(["mem_00010"]);
   });
+});
+
+function restart(graph: Graph) {
+  // A fresh instance over the same storage runs the schema-init path.
+  return new MemoryGraph((graph as unknown as { ctx: never }).ctx, {});
+}
+
+describe("search index backfill", () => {
+  const many = Array.from({ length: 1_234 }, (_, index) =>
+    memory(index, {
+      content: index % 100 === 0 ? `Needle ${index} haystack` : `Hay ${index}`,
+    }),
+  );
+  const needles = many
+    .filter((_, index) => index % 100 === 0)
+    .map((m) => m.id)
+    .sort();
+
+  test("existing graphs backfill in batches and search falls back until ready", async () => {
+    const { graph, sql } = await seededGraph(many);
+    // Simulate a tenant created before the index existed.
+    sql.exec("drop table memories_search");
+    sql.exec("drop table memory_search_index_state");
+    const upgraded = restart(graph);
+    const parse = (q: string) => request({ q, limit: "200" });
+
+    let described = await upgraded.describeMemoryPageQuery(parse("needle"));
+    expect(described.searchIndex).toEqual({ writable: true, ready: false });
+    expect(described.plan.join(" ")).not.toContain("memories_search");
+
+    // Startup did no indexing; the first slice indexes a bounded batch.
+    const [{ indexed: before }] = sql
+      .exec<{ indexed: number }>(
+        "select count(*) as indexed from memories_search",
+      )
+      .toArray();
+    expect(before).toBe(0);
+    expect(upgraded.backfillSearchIndex(500)).toBe(false);
+    const [{ last }] = sql
+      .exec<{ last: number }>(
+        "select last_rowid as last from memory_search_index_state",
+      )
+      .toArray();
+    expect(last).toBe(500);
+
+    // Results are complete while the backfill is still running (LIKE path),
+    // and writes during the backfill are indexed exactly once.
+    const late = await upgraded.createMemory({ content: "Late needle" });
+    expect(
+      (await collect(upgraded, { q: "needle", limit: "200" })).ids.sort(),
+    ).toEqual([...needles, late.id].sort());
+
+    // Listing reads also advance the backfill until it completes.
+    for (let guard = 0; guard < 20; guard += 1) {
+      if (upgraded.backfillSearchIndex(500)) break;
+    }
+    described = await upgraded.describeMemoryPageQuery(parse("needle"));
+    expect(described.searchIndex.ready).toBe(true);
+    expect(described.plan.join(" ")).toContain("memories_search");
+    expect(
+      (await collect(upgraded, { q: "needle", limit: "200" })).ids.sort(),
+    ).toEqual([...needles, late.id].sort());
+    const [{ indexed }] = sql
+      .exec<{ indexed: number }>(
+        "select count(*) as indexed from memories_search",
+      )
+      .toArray();
+    expect(indexed).toBe(many.length + 1);
+
+    // A ready index is reused on the next start without any rebuild.
+    const again = restart(upgraded);
+    expect(
+      (await again.describeMemoryPageQuery(parse("needle"))).searchIndex,
+    ).toEqual({
+      writable: true,
+      ready: true,
+    });
+  });
+
+  test("purging a graph leaves an empty, ready index", async () => {
+    const { graph } = await seededGraph(many.slice(0, 20));
+    await graph.purgeTenantData();
+    const created = await graph.createMemory({ content: "After purge needle" });
+    expect((await collect(graph, { q: "needle", limit: "200" })).ids).toEqual([
+      created.id,
+    ]);
+    expect(
+      (await graph.describeMemoryPageQuery(request({ q: "needle" })))
+        .searchIndex.ready,
+    ).toBe(true);
+  });
+});
+
+describe("memory page query plans", () => {
+  test.each(["updated", "created", "type", "signals"] as const)(
+    "sort=%s seeks an index without a temp sort",
+    async (sort) => {
+      const { graph } = await seededGraph(
+        Array.from({ length: 50 }, (_, index) => memory(index)),
+      );
+      for (const order of ["asc", "desc"] as const) {
+        const first = await graph.listMemoriesPage(
+          request({ sort, order, limit: "10" }),
+        );
+        const cursor = first.nextCursor ?? "";
+        for (const [status, index] of [
+          ["active", `memories_active_${sort}_idx`],
+          ["all", `memories_${sort}_order_idx`],
+        ] as const) {
+          for (const query of [
+            { sort, order, status, limit: "10" },
+            ...(status === "active"
+              ? [{ sort, order, status, limit: "10", cursor }]
+              : []),
+          ]) {
+            const { plan } = await graph.describeMemoryPageQuery(
+              request(query),
+            );
+            const text = plan.join(" | ");
+            expect(text).toContain(`USING INDEX ${index}`);
+            expect(text).not.toContain("TEMP B-TREE");
+            if ("cursor" in query) {
+              expect(text).toContain("SEARCH m USING INDEX");
+              expect(text).toMatch(/\(.*,id\)[<>]\(\?,\?\)/);
+            }
+          }
+        }
+      }
+    },
+  );
+});
+
+describe("capped totals", () => {
+  test("caps totalEstimate and flags it as a lower bound", async () => {
+    const big = Array.from({ length: 10_000 }, (_, index) => memory(index));
+    const { graph } = await seededGraph(big);
+    const exact = await graph.listMemoriesPage(request({ limit: "1" }));
+    expect(exact).toMatchObject({
+      totalEstimate: 10_000,
+      totalIsLowerBound: false,
+    });
+    await graph.createMemory({ content: "One more" });
+    const capped = await graph.listMemoriesPage(request({ limit: "1" }));
+    expect(capped).toMatchObject({
+      totalEstimate: 10_000,
+      totalIsLowerBound: true,
+    });
+    const small = await graph.listMemoriesPage(request({ type: "fact" }));
+    expect(small.totalIsLowerBound).toBe(false);
+  }, 60_000);
 });
 
 describe("graph edge keyset pagination", () => {

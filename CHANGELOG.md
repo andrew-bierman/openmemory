@@ -13,10 +13,13 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   `GET /v1/memories` takes `cursor`, `limit` (default 50, max 200), `q`,
   `type`, `status`, `sort`, `order` and `tag`, and returns
   `{ items, nextCursor, totalEstimate? }`. Pages use a keyset on
-  `(sortKey, id)`, never `OFFSET`. `q` is a substring search over content,
-  tags and `metadata.title`, backed by a new trigram FTS5 index
-  (`memories_search`) that the Durable Object builds at startup, with an
-  escaped `LIKE` fallback. Cursors are bound to the tenant (and sandbox) and
+  `(sortKey, id)`, never `OFFSET`, and seek new
+  `(status, is_latest, sortKey, id)` indexes. `q` is a substring search over
+  content, tags and `metadata.title`, backed by a new contentless trigram
+  FTS5 index (`memories_search`). Existing graphs are indexed in batches by a
+  Durable Object alarm; search uses an escaped `LIKE` scan with the same
+  results until then. `totalEstimate` counts up to 10,000 and sets
+  `totalIsLowerBound` beyond that. Cursors are bound to the tenant (and sandbox) and
   the filters; edited or foreign cursors return `400 invalid_cursor`.
   Requests without the new params keep the legacy array response.
 - **Cursor pagination for graph edges**: `GET /v1/graph/edges?format=page`

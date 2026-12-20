@@ -63,23 +63,33 @@ while you page do not shift or repeat later pages.
 Response:
 
 ```json
-{ "items": [Memory], "nextCursor": "eyJ2Ijox….1k3x9a", "totalEstimate": 1342 }
+{ "items": [Memory], "nextCursor": "eyJ2Ijox….1k3x9a", "totalEstimate": 1342, "totalIsLowerBound": false }
 ```
 
 - `nextCursor` is `null` on the last page. Pass it back unchanged with the
   same filters; `limit` may change between pages.
-- `totalEstimate` counts every memory matching the filters. It is returned on
-  the first page only (no `cursor`).
+- `totalEstimate` counts memories matching the filters, up to 10,000. It is
+  returned on the first page only (no `cursor`), with `totalIsLowerBound: true`
+  when more than 10,000 match.
 - Rows are ordered by `(sortKey, id)`, so ties are stable.
 - Cursors are opaque and bound to the tenant (a sandbox counts as its own
   tenant), the filters and the sort. An edited, foreign or mismatched cursor
   returns `400 { "error": "invalid_cursor" }`; start again from the first
   page. Invalid params return `400 { "error": "invalid_memory_query" }`.
   `offset` cannot be combined with the page shape.
-- `q` uses a trigram FTS5 index in the Durable Object for queries of three or
-  more characters. Shorter queries, and `status=forgotten`/`all` (forgotten
-  memories are not indexed), use an escaped `LIKE` scan with the same
-  matching rules.
+- `q` matches each field separately: content, the tags joined by spaces, and
+  `metadata.title`. Matching ignores ASCII letter case; other characters must
+  match exactly (`é` does not match `É`). Results are the same whether or not
+  the search index is used.
+- Search is backed by a contentless trigram FTS5 index (`memories_search`) in
+  the Durable Object. Graphs that existed before it are indexed in the
+  background in batches by a Durable Object alarm. Until that finishes, and
+  for queries under three characters or `status=forgotten`/`all` (forgotten
+  memories are not indexed), search uses an escaped `LIKE` scan.
+- Every `sort` has a `(status, is_latest, sortKey, id)` index for the default
+  `active` filter and a `(sortKey, id)` index for the others, so pages seek
+  the index instead of sorting the filtered set. `signals` is a generated
+  column (`signals_count`) that stays in sync with the tags and entities.
 - `x-openmemory-sandbox` is honored like on every other memory route.
 
 **Backward compatibility.** A request that sends none of `cursor`, `q`,
@@ -92,7 +102,7 @@ response: a bare `Memory[]` ordered by `created_at desc`, with `limit`
 ### Listing graph edges
 
 `GET /v1/graph/edges?format=page` (or any request with `cursor`) returns
-`{ items, nextCursor, totalEstimate? }`. Edges are ordered by their key
+`{ items, nextCursor, totalEstimate?, totalIsLowerBound? }`. Edges are ordered by their key
 `(sourceId, relationship, targetId)`, which never changes, so weight updates
 during iteration cannot skip or repeat an edge. `limit` defaults to 1000 and is
 clamped to 5000; `includeHistorical=true` includes edges between historical
@@ -107,6 +117,7 @@ These caps are deliberate and reported, not silent:
 | Endpoint | Cap | How it is reported |
 | --- | --- | --- |
 | `GET /v1/memories` (page mode) | 200 per page | `nextCursor` continues |
+| `totalEstimate` (memories and edges) | counts up to 10,000 | `totalIsLowerBound: true` |
 | `GET /v1/graph/edges` (page mode) | 5000 per page | `nextCursor` continues |
 | `GET /v1/graph/:id/neighbors` | `limit` default 100, max 500 | `x-openmemory-truncated: true` header; `format=page` returns `{ items, truncated }` |
 | `POST /v1/exports` / imports | 10,000 memories, 50,000 edges per payload | `422` validation error |

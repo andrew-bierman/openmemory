@@ -4818,6 +4818,7 @@ test("memory and edge listings page by cursor with filters, isolation and sandbo
     items: Array<{ id: string; content: string; type: string }>;
     nextCursor: string | null;
     totalEstimate?: number;
+    totalIsLowerBound?: boolean;
   };
   const list = (tenantId: string, query: string, extra = {}) =>
     worker.fetch(`/v1/memories?${query}`, {
@@ -4865,6 +4866,7 @@ test("memory and edge listings page by cursor with filters, isolation and sandbo
   expect(new Set(seen).size).toBe(seen.length);
   expect([...seen].sort()).toEqual([...created].sort());
   expect(first?.totalEstimate).toBe(6);
+  expect(first?.totalIsLowerBound).toBe(false);
 
   // Filters and escaped search.
   const percent = await getJson<Page>(await list(tenant, "q=100%25"));

@@ -987,8 +987,12 @@ export type MemoryPage = {
   items: Memory[];
   /** Pass back as `cursor` for the next page; `null` on the last page. */
   nextCursor: string | null;
-  /** Matching memory count, returned on the first page only. */
+  /**
+   * Matching memory count, returned on the first page only. Counting stops
+   * at 10,000; `totalIsLowerBound` is true when there are more.
+   */
   totalEstimate?: number;
+  totalIsLowerBound?: boolean;
 };
 
 export type GraphEdgePageQuery = {
@@ -1001,7 +1005,9 @@ export type GraphEdgePageQuery = {
 export type GraphEdgePage = {
   items: GraphEdge[];
   nextCursor: string | null;
+  /** First page only; capped at 10,000 like {@link MemoryPage}. */
   totalEstimate?: number;
+  totalIsLowerBound?: boolean;
 };
 
 export type GraphNeighborPage = {
