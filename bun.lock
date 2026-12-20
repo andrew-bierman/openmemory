@@ -14,7 +14,7 @@
     },
     "apps/api": {
       "name": "@openmemory/api",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@better-auth/drizzle-adapter": "1.6.14",
         "@better-auth/memory-adapter": "1.6.14",
@@ -75,7 +75,7 @@
     },
     "packages/client": {
       "name": "@openmemory/client",
-      "version": "0.0.0",
+      "version": "0.0.1",
       "dependencies": {
         "@elysia/eden": "^1.4.10",
       },

@@ -69,6 +69,18 @@
 - `GET /v1/oauth/connections`
 - `DELETE /v1/oauth/connections/:clientId`
 
+### Operator Admin
+Operator-only control plane, separate from end-user sessions. Every route
+authenticates with Cloudflare Access (`Cf-Access-Jwt-Assertion` header or
+`CF_Authorization` cookie, RS256 verified against the team's JWKS) or the
+`OPENMEMORY_OPERATOR_SECRET` break-glass secret (`X-OpenMemory-Operator-Secret`
+or `Authorization: Bearer`). Unconfigured deployments fail closed with `503`.
+See [deployment](deployment.md#operator-admin-access).
+- `GET /v1/operator/me` — current operator identity and configured auth methods
+- `GET /v1/operator/tenants?q=&plan=free|pro&limit=50&offset=0` — workspaces with owner, stored `plan`, `effectivePlan` (stored plan or `OPENMEMORY_PRO_EMAILS`), `proViaAllowlist`, and member count; `plan` filters on the effective plan
+- `PATCH /v1/operator/tenants/:workspaceId/plan` — body `{ "plan": "free" | "pro", "reason"?: string (<= 240) }`; writes an `operator.plan_updated` row to `workspace_audit` when the plan changes
+- `GET /v1/operator/audit?limit=50` — recent operator audit entries, newest first
+
 ### MCP Streamable HTTP
 - `POST /mcp` (8 tools: `remember`, `recall`, `profile`, `forget`, `shared_workspaces`, `shared_list`, `shared_read`, `shared_search`; resources: `openmemory://profile`, `openmemory://recent`; prompt: `context`)
 

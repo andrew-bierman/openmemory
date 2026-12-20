@@ -75,6 +75,7 @@ import {
   revokeOAuthConnection,
 } from "./oauth-connections";
 import { writeErrorAnalytics, writeRequestAnalytics } from "./observability";
+import { handleOperatorRequest, isOperatorRoute } from "./operator-admin";
 import {
   checkGlobalRateLimit,
   jsonResponse,
@@ -2098,6 +2099,8 @@ async function handleWorkerFetch(
       );
     } else if (isAuthRoute(pathname)) {
       response = await handleOpenMemoryAuthRequest(requestEnv, request);
+    } else if (isOperatorRoute(pathname)) {
+      response = await handleOperatorRequest(requestEnv, request);
     } else if (isWorkspaceRoute(pathname)) {
       response = await handleWorkspaceRequest(requestEnv, request);
     } else if (pathname === "/mcp") {
