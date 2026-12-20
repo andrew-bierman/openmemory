@@ -55,6 +55,7 @@ function GraphImportForm({
   onPreview: (event: FormEvent<HTMLFormElement>) => void;
   previewMode: ImportMode | undefined;
 }>) {
+  const busy = isImporting || isPreviewing;
   return (
     <form
       className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3"
@@ -63,6 +64,7 @@ function GraphImportForm({
       <div className="grid min-w-0 gap-1.5">
         <Label htmlFor="importConfirmTenantId">Confirm tenant id</Label>
         <Input
+          disabled={busy}
           id="importConfirmTenantId"
           onChange={(event) =>
             onChange({ confirmTenantId: event.target.value })
@@ -74,6 +76,7 @@ function GraphImportForm({
       <div className="grid min-w-0 gap-1.5">
         <Label htmlFor="importMode">Import mode</Label>
         <Select
+          disabled={busy}
           id="importMode"
           onChange={(event) =>
             onChange({
@@ -89,7 +92,7 @@ function GraphImportForm({
       <div className="grid min-w-0 gap-1.5">
         <Label htmlFor="importConflictPolicy">Conflict policy</Label>
         <Select
-          disabled={draft.mode === "replace"}
+          disabled={busy || draft.mode === "replace"}
           id="importConflictPolicy"
           onChange={(event) =>
             onChange({ conflictPolicy: event.target.value as ConflictPolicy })
@@ -105,6 +108,7 @@ function GraphImportForm({
         <Label htmlFor="importPayload">Graph export JSON</Label>
         <Textarea
           className="min-h-[120px] font-mono text-xs"
+          disabled={busy}
           id="importPayload"
           onChange={(event) => onChange({ payload: event.target.value })}
           placeholder={`{"version":1,"exportedAt":"2026-07-18T00:00:00.000Z","memories":[],"edges":[]}`}

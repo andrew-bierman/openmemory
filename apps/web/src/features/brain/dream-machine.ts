@@ -92,7 +92,7 @@ export const dreamMachine = setup({
     idle: {
       on: {
         ANALYZE: { target: "analyzing", actions: "clearError" },
-        REVERT: "reverting",
+        REVERT: { target: "reverting", actions: "clearError" },
       },
     },
     analyzing: {
@@ -125,7 +125,6 @@ export const dreamMachine = setup({
           actions: assign({ activeRun: null, selectedOpIds: [] }),
         },
         ANALYZE: { target: "analyzing", actions: "clearError" },
-        REVERT: "reverting",
       },
     },
     applying: {
@@ -149,7 +148,7 @@ export const dreamMachine = setup({
     applied: {
       on: {
         ANALYZE: { target: "analyzing", actions: "clearError" },
-        REVERT: "reverting",
+        REVERT: { target: "reverting", actions: "clearError" },
         RESET: {
           target: "idle",
           actions: assign({ activeRun: null, selectedOpIds: [] }),
@@ -176,7 +175,7 @@ export const dreamMachine = setup({
     error: {
       on: {
         ANALYZE: { target: "analyzing", actions: "clearError" },
-        REVERT: "reverting",
+        REVERT: { target: "reverting", actions: "clearError" },
         RESET: {
           target: "idle",
           actions: [

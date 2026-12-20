@@ -128,12 +128,16 @@ function useMemoryFeedback() {
   const { api } = useWorkspace();
   const queryClient = useQueryClient();
   const [votes, setVotes] = useState<Readonly<Record<string, boolean>>>({});
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const feedback = useMutation({
     mutationFn: ({ helpful, id }: { helpful: boolean; id: string }) =>
       api.feedbackMemory(id, { helpful }),
     onMutate: ({ helpful, id }) => {
       const previous = votes[id];
       setVotes((current) => ({ ...current, [id]: helpful }));
+      setPendingIds((current) => new Set(current).add(id));
       return { previous };
     },
     onError: (caught, { id }, context) => {
@@ -147,16 +151,30 @@ function useMemoryFeedback() {
     },
     // Feedback updates the memory's MemRL utility; refresh memory records
     // without re-running recall (which would reshuffle the citations).
-    onSettled: () =>
-      Promise.all([
+    onSettled: (_memory, _error, { id }) => {
+      setPendingIds((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+      return Promise.all([
         queryClient.invalidateQueries({ queryKey: ["openmemory", "memories"] }),
         queryClient.invalidateQueries({ queryKey: ["openmemory", "memory"] }),
-      ]),
+      ]);
+    },
     onSuccess: (_memory, { helpful }) => {
       toast.success(helpful ? "Marked helpful" : "Marked not helpful");
     },
   });
-  return { submit: feedback.mutate, votes };
+  // Feedback reinforcement is not idempotent: ignore repeat votes and
+  // clicks while a vote for the same memory is still in flight.
+  const submit = (input: { helpful: boolean; id: string }) => {
+    if (pendingIds.has(input.id) || votes[input.id] === input.helpful) {
+      return;
+    }
+    feedback.mutate(input);
+  };
+  return { submit, votes };
 }
 
 function FeedbackButtons({

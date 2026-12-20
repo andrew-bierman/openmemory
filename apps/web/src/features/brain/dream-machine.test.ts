@@ -181,6 +181,28 @@ describe("dreamMachine", () => {
     expect(calls.revert).toEqual([{ runId: "run-9" }]);
   });
 
+  test("ignores journal reverts while a review is open", async () => {
+    const { actor, calls } = startActor();
+    actor.send({ type: "ANALYZE" });
+    await waitFor(actor, (s) => s.matches("reviewing"));
+    actor.send({ runId: "run-9", type: "REVERT" });
+    expect(actor.getSnapshot().matches("reviewing")).toBe(true);
+    expect(calls.revert).toEqual([]);
+  });
+
+  test("clears a stale error when a revert succeeds", async () => {
+    const { actor } = startActor({
+      analyze: async () => {
+        throw new Error("boom");
+      },
+    });
+    actor.send({ type: "ANALYZE" });
+    await waitFor(actor, (s) => s.matches("error"));
+    actor.send({ runId: "run-9", type: "REVERT" });
+    const snapshot = await waitFor(actor, (s) => s.matches("idle"));
+    expect(snapshot.context.error).toBeNull();
+  });
+
   test("captures errors and recovers with RESET or a fresh ANALYZE", async () => {
     let fail = true;
     const { actor } = startActor({
