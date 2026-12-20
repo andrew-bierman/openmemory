@@ -195,6 +195,73 @@ export type SharedMemoryPage = {
   ranking: "page-local";
 };
 
+export type OperatorAuthMethod =
+  "cloudflare_access" | "operator_secret" | "local_dev";
+export type OperatorSession = {
+  actorEmail: string;
+  authMethod: OperatorAuthMethod;
+  configuredMethods: { cloudflareAccess: boolean; operatorSecret: boolean };
+};
+export type OperatorTenant = {
+  workspaceId: string;
+  workspaceName: string;
+  ownerUserId: string;
+  ownerEmail: string;
+  ownerName: string;
+  ownerImage: string | null;
+  /** Plan stored on the workspace row. */
+  plan: OpenMemoryPlan;
+  /** Stored plan combined with the OPENMEMORY_PRO_EMAILS allowlist. */
+  effectivePlan: OpenMemoryPlan;
+  proViaAllowlist: boolean;
+  memberCount: number;
+  createdAt: string | null;
+  updatedAt: string | null;
+};
+export type OperatorTenantQuery = {
+  q?: string;
+  /** Filters on the effective plan. */
+  plan?: OpenMemoryPlan;
+  limit?: number;
+  offset?: number;
+};
+export type OperatorTenantPage = {
+  tenants: OperatorTenant[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+export type OperatorPlanUpdateInput = {
+  plan: OpenMemoryPlan;
+  reason?: string;
+};
+export type OperatorPlanUpdateResult = {
+  ok: true;
+  workspaceId: string;
+  previousPlan: OpenMemoryPlan;
+  plan: OpenMemoryPlan;
+  effectivePlan: OpenMemoryPlan;
+  proViaAllowlist: boolean;
+  changed: boolean;
+  updatedAt: string | null;
+};
+export type OperatorAuditEntry = {
+  id: string;
+  workspaceId: string;
+  workspaceName: string | null;
+  subjectUserId: string | null;
+  action: string;
+  fromPlan: OpenMemoryPlan | null;
+  toPlan: OpenMemoryPlan | null;
+  actorEmail: string | null;
+  reason: string | null;
+  createdAt: string | null;
+};
+export type OperatorAuditPage = {
+  entries: OperatorAuditEntry[];
+  limit: number;
+};
+
 export type GraphExportResult = {
   key: string;
   bytes: number;
@@ -639,6 +706,8 @@ export type OpenMemoryClientOptions = {
   token?: string;
   fetch?: typeof fetch;
   credentials?: RequestCredentials;
+  /** Break-glass operator secret sent only on `/v1/operator/*` requests. */
+  operatorSecret?: string;
 };
 
 export class OpenMemoryApiError extends Error {
@@ -687,11 +756,16 @@ export function createOpenMemoryClient(
     path: string,
     method = "GET",
     body?: unknown,
+    extraHeaders: Record<string, string> = {},
   ): Promise<T> {
     const hasBody = body !== undefined;
+    const headers = {
+      ...(hasBody ? { "content-type": "application/json" } : {}),
+      ...extraHeaders,
+    };
     const response = await credentialedFetch(new URL(path, baseUrl), {
       method,
-      ...(hasBody ? { headers: { "content-type": "application/json" } } : {}),
+      ...(Object.keys(headers).length ? { headers } : {}),
       cache: "no-store",
       ...(hasBody ? { body: JSON.stringify(body) } : {}),
     });
@@ -732,6 +806,11 @@ export function createOpenMemoryClient(
     }
     return data as T;
   }
+  const operatorHeaders: Record<string, string> = options.operatorSecret
+    ? { "x-openmemory-operator-secret": options.operatorSecret }
+    : {};
+  const operatorRequest = <T>(path: string, method = "GET", body?: unknown) =>
+    teamRequest<T>(path, method, body, operatorHeaders);
   const teamPath = (workspaceId: string) =>
     `/v1/workspaces/${encodeURIComponent(workspaceId)}`;
   const pageQuery = (input: { limit?: number; cursor?: string } = {}) => {
@@ -855,6 +934,32 @@ export function createOpenMemoryClient(
   };
   return {
     eden: client,
+    getOperatorSession: () =>
+      operatorRequest<OperatorSession>("/v1/operator/me"),
+    listOperatorTenants: (input: OperatorTenantQuery = {}) => {
+      const params = new URLSearchParams();
+      if (input.q) params.set("q", input.q);
+      if (input.plan) params.set("plan", input.plan);
+      if (input.limit !== undefined) params.set("limit", String(input.limit));
+      if (input.offset !== undefined)
+        params.set("offset", String(input.offset));
+      return operatorRequest<OperatorTenantPage>(
+        `/v1/operator/tenants${params.size ? `?${params}` : ""}`,
+      );
+    },
+    updateOperatorTenantPlan: (
+      workspaceId: string,
+      input: OperatorPlanUpdateInput,
+    ) =>
+      operatorRequest<OperatorPlanUpdateResult>(
+        `/v1/operator/tenants/${encodeURIComponent(workspaceId)}/plan`,
+        "PATCH",
+        input,
+      ),
+    listOperatorAudit: (input: { limit?: number } = {}) =>
+      operatorRequest<OperatorAuditPage>(
+        `/v1/operator/audit${input.limit !== undefined ? `?limit=${input.limit}` : ""}`,
+      ),
     listWorkspaces: () => teamRequest<TeamWorkspace[]>("/v1/workspaces"),
     listTeamMembers: (workspaceId: string) =>
       teamRequest<TeamMember[]>(`${teamPath(workspaceId)}/members`),
