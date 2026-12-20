@@ -8,27 +8,45 @@ import {
   Badge,
   Button,
   Input,
-  NativeSelect,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  StatusDot,
   Table,
   TableBody,
   TableCell,
   TableHead,
   TableHeader,
   TableRow,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from "@openmemory/ui";
 import {
   type ColumnDef,
   flexRender,
   getCoreRowModel,
   getFilteredRowModel,
-  getPaginationRowModel,
   getSortedRowModel,
+  type SortDirection,
   type SortingState,
   type Updater,
   useReactTable,
 } from "@tanstack/react-table";
-import { Eye, Trash2 } from "lucide-react";
-import { lazy, Suspense, useDeferredValue, useMemo } from "react";
+import { useWindowVirtualizer } from "@tanstack/react-virtual";
+import { ArrowDown, ArrowUp, Eye, Trash2 } from "lucide-react";
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useDeferredValue,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 const BrainKnowledgeMap = lazy(() =>
   import("./brain-graph")
@@ -48,6 +66,73 @@ const BrainKnowledgeMap = lazy(() =>
 );
 
 export type MemoryTableSorting = SortingState;
+
+const ROW_ESTIMATE_PX = 56;
+
+/**
+ * Window-virtualized rows: the document stays the only scroller, and only the
+ * rows near the viewport mount, so large graphs render without a page cap.
+ */
+function useWindowRows(count: number) {
+  const bodyRef = useRef<HTMLTableSectionElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) {
+      return;
+    }
+    const next = Math.round(body.getBoundingClientRect().top + window.scrollY);
+    setScrollMargin((previous) => (previous === next ? previous : next));
+  });
+  const virtualizer = useWindowVirtualizer({
+    count,
+    estimateSize: () => ROW_ESTIMATE_PX,
+    overscan: 8,
+    scrollMargin,
+  });
+  const items = virtualizer.getVirtualItems();
+  const first = items[0];
+  const last = items.at(-1);
+  const paddingTop = first ? first.start - scrollMargin : 0;
+  const paddingBottom = last ? virtualizer.getTotalSize() - last.end : 0;
+  return { bodyRef, items, paddingBottom, paddingTop, virtualizer };
+}
+
+function SortIcon({
+  direction,
+}: Readonly<{ direction: false | SortDirection }>) {
+  if (direction === "asc") {
+    return <ArrowUp aria-hidden="true" className="size-3" />;
+  }
+  if (direction === "desc") {
+    return <ArrowDown aria-hidden="true" className="size-3" />;
+  }
+  return null;
+}
+
+function RowAction({
+  icon,
+  label,
+  onClick,
+}: Readonly<{ icon: ReactNode; label: string; onClick: () => void }>) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          aria-label={label}
+          className="size-10 text-muted-foreground hover:text-foreground sm:size-8"
+          onClick={onClick}
+          size="icon"
+          type="button"
+          variant="ghost"
+        >
+          {icon}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
 
 export function MemoryDataTable({
   globalFilter,
@@ -131,7 +216,12 @@ export function MemoryDataTable({
         accessorKey: "status",
         header: "Status",
         cell: ({ row }) => (
-          <Badge variant="outline">{row.original.status}</Badge>
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <StatusDot
+              tone={row.original.status === "active" ? "ok" : "idle"}
+            />
+            {row.original.status}
+          </span>
         ),
       },
       {
@@ -160,29 +250,19 @@ export function MemoryDataTable({
       {
         id: "actions",
         enableSorting: false,
-        header: "",
+        header: () => <span className="sr-only">Actions</span>,
         cell: ({ row }) => (
-          <div className="flex flex-nowrap items-center justify-end gap-1.5">
-            <Button
-              className="h-7 px-2 text-xs"
+          <div className="flex flex-nowrap items-center justify-end">
+            <RowAction
+              icon={<Eye aria-hidden="true" className="size-4" />}
+              label="Inspect"
               onClick={() => void onInspect(row.original.id)}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              <Eye aria-hidden="true" className="h-3.5 w-3.5" />
-              Inspect
-            </Button>
-            <Button
-              className="h-7 px-2 text-xs"
+            />
+            <RowAction
+              icon={<Trash2 aria-hidden="true" className="size-4" />}
+              label="Forget"
               onClick={() => void onForget(row.original.id)}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
-              Forget
-            </Button>
+            />
           </div>
         ),
       },
@@ -194,7 +274,6 @@ export function MemoryDataTable({
     data: filteredMemories,
     getFilteredRowModel: getFilteredRowModel(),
     getCoreRowModel: getCoreRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
     getSortedRowModel: getSortedRowModel(),
     globalFilterFn: (row, _columnId, filterValue) => {
       const needle = String(filterValue).trim().toLowerCase();
@@ -204,9 +283,6 @@ export function MemoryDataTable({
 
       return searchIndexById.get(row.original.id)?.includes(needle) ?? false;
     },
-    initialState: {
-      pagination: { pageIndex: 0, pageSize: 5 },
-    },
     onGlobalFilterChange: (updater) => {
       const nextValue =
         typeof updater === "function" ? updater(globalFilter) : updater;
@@ -215,9 +291,10 @@ export function MemoryDataTable({
     onSortingChange,
     state: { globalFilter: deferredGlobalFilter, sorting },
   });
-  const filteredRowCount = table.getFilteredRowModel().rows.length;
-  const currentPage = table.getState().pagination.pageIndex + 1;
-  const pageCount = Math.max(1, table.getPageCount());
+  const rows = table.getRowModel().rows;
+  const { bodyRef, items, paddingBottom, paddingTop, virtualizer } =
+    useWindowRows(rows.length);
+  const columnCount = table.getVisibleLeafColumns().length;
 
   if (memories.length === 0) {
     return (
@@ -226,77 +303,101 @@ export function MemoryDataTable({
           No memories yet
         </h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          Add a memory or ingest a source to populate this graph.
+          Add a memory or ingest a source.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="min-w-0 max-w-full overflow-hidden rounded-lg border border-border bg-card">
+    <div className="min-w-0 max-w-full rounded-lg border border-border bg-card">
       <div className="flex min-w-0 flex-col gap-2.5 border-b border-border px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-baseline gap-2">
-          <strong className="text-sm font-semibold text-foreground">
-            Memory records
-          </strong>
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {filteredRowCount} of {memories.length} rows
-          </span>
-        </div>
-        <div className="grid w-full min-w-0 grid-cols-1 gap-2 sm:w-auto sm:min-w-[300px] sm:grid-cols-[minmax(0,1fr)_136px]">
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {rows.length} of {memories.length} rows
+        </span>
+        <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_128px] gap-2 sm:w-auto sm:min-w-[320px]">
           <Input
             aria-label="Search memory records"
+            className="h-10 sm:h-9"
             onChange={(event) => onGlobalFilterChange(event.target.value)}
             placeholder="Filter memories"
+            type="search"
             value={globalFilter}
           />
-          <NativeSelect
-            aria-label="Filter memories by type"
-            onChange={(event) => onTypeFilterChange(event.target.value)}
-            value={typeFilter}
-          >
-            <option value="all">All types</option>
-            {memoryTypes.map((memoryType) => (
-              <option key={memoryType} value={memoryType}>
-                {memoryType}
-              </option>
-            ))}
-          </NativeSelect>
+          <Select onValueChange={onTypeFilterChange} value={typeFilter}>
+            <SelectTrigger
+              aria-label="Filter memories by type"
+              className="h-10 sm:h-9"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent align="end">
+              <SelectItem value="all">All types</SelectItem>
+              {memoryTypes.map((memoryType) => (
+                <SelectItem key={memoryType} value={memoryType}>
+                  {memoryType}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       </div>
-      <div className="w-full max-w-full min-w-0 overflow-x-auto">
-        <Table className="min-w-[560px] table-fixed text-[13px]">
-          <TableHeader>
-            {table.getHeaderGroups().map((headerGroup) => (
-              <TableRow key={headerGroup.id}>
-                {headerGroup.headers.map((header) => (
-                  <TableHead
-                    className={getColumnWidthClass(header.column.id)}
-                    key={header.id}
-                  >
-                    {header.isPlaceholder ? null : (
-                      <button
-                        className="inline-flex min-h-7 cursor-pointer items-center whitespace-nowrap border-0 bg-transparent p-0 font-inherit uppercase text-inherit transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
-                        disabled={!header.column.getCanSort()}
-                        onClick={header.column.getToggleSortingHandler()}
-                        type="button"
-                      >
-                        {flexRender(
-                          header.column.columnDef.header,
-                          header.getContext(),
-                        )}
-                        {header.column.getIsSorted() === "asc" ? " ↑" : null}
-                        {header.column.getIsSorted() === "desc" ? " ↓" : null}
-                      </button>
-                    )}
-                  </TableHead>
-                ))}
-              </TableRow>
-            ))}
-          </TableHeader>
-          <TableBody>
-            {table.getRowModel().rows.map((row) => (
-              <TableRow key={row.id}>
+      <Table className="table-fixed text-[13px]">
+        <TableHeader>
+          {table.getHeaderGroups().map((headerGroup) => (
+            <TableRow key={headerGroup.id}>
+              {headerGroup.headers.map((header) => (
+                <TableHead
+                  aria-sort={
+                    header.column.getIsSorted() === "asc"
+                      ? "ascending"
+                      : header.column.getIsSorted() === "desc"
+                        ? "descending"
+                        : undefined
+                  }
+                  className={getColumnWidthClass(header.column.id)}
+                  key={header.id}
+                >
+                  {header.isPlaceholder ? null : header.column.getCanSort() ? (
+                    <button
+                      className="inline-flex min-h-7 cursor-pointer items-center gap-1 whitespace-nowrap border-0 bg-transparent p-0 font-inherit uppercase text-inherit transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={header.column.getToggleSortingHandler()}
+                      type="button"
+                    >
+                      {flexRender(
+                        header.column.columnDef.header,
+                        header.getContext(),
+                      )}
+                      <SortIcon direction={header.column.getIsSorted()} />
+                    </button>
+                  ) : (
+                    flexRender(
+                      header.column.columnDef.header,
+                      header.getContext(),
+                    )
+                  )}
+                </TableHead>
+              ))}
+            </TableRow>
+          ))}
+        </TableHeader>
+        <TableBody ref={bodyRef}>
+          {paddingTop > 0 ? (
+            <tr aria-hidden="true">
+              <td colSpan={columnCount} style={{ height: paddingTop }} />
+            </tr>
+          ) : null}
+          {items.map((item) => {
+            const row = rows[item.index];
+            if (!row) {
+              return null;
+            }
+            return (
+              <TableRow
+                data-index={item.index}
+                key={row.id}
+                ref={virtualizer.measureElement}
+              >
                 {row.getVisibleCells().map((cell) => (
                   <TableCell
                     className={getColumnWidthClass(cell.column.id)}
@@ -306,50 +407,20 @@ export function MemoryDataTable({
                   </TableCell>
                 ))}
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </div>
-      <div className="flex flex-col items-stretch justify-between gap-2.5 border-t border-border px-3.5 py-2.5 text-xs text-muted-foreground sm:flex-row sm:items-center">
-        <div className="flex items-center justify-between gap-2 sm:justify-start">
-          <span className="whitespace-nowrap">Rows per page</span>
-          <NativeSelect
-            aria-label="Rows per page"
-            className="h-8 w-[74px]"
-            onChange={(event) => table.setPageSize(Number(event.target.value))}
-            value={String(table.getState().pagination.pageSize)}
-          >
-            {[5, 10, 20].map((pageSize) => (
-              <option key={pageSize} value={pageSize}>
-                {pageSize}
-              </option>
-            ))}
-          </NativeSelect>
-        </div>
-        <span className="whitespace-nowrap tabular-nums">
-          Page {currentPage} of {pageCount}
-        </span>
-        <div className="flex items-center justify-between gap-2 sm:justify-end">
-          <Button
-            disabled={!table.getCanPreviousPage()}
-            onClick={() => table.previousPage()}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            Previous
-          </Button>
-          <Button
-            disabled={!table.getCanNextPage()}
-            onClick={() => table.nextPage()}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            Next
-          </Button>
-        </div>
-      </div>
+            );
+          })}
+          {paddingBottom > 0 ? (
+            <tr aria-hidden="true">
+              <td colSpan={columnCount} style={{ height: paddingBottom }} />
+            </tr>
+          ) : null}
+        </TableBody>
+      </Table>
+      {rows.length === 0 ? (
+        <p className="px-4 py-6 text-center text-xs text-muted-foreground">
+          No memories match these filters.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -359,13 +430,13 @@ function getColumnWidthClass(columnId: string) {
     case "type":
       return "w-[92px]";
     case "status":
-      return "w-[82px]";
+      return "hidden w-[96px] md:table-cell";
     case "signals":
-      return "w-[68px]";
+      return "hidden w-[72px] lg:table-cell";
     case "updatedAt":
-      return "w-[96px]";
+      return "hidden w-[84px] sm:table-cell";
     case "actions":
-      return "w-[184px]";
+      return "w-[88px] sm:w-[76px]";
     default:
       return undefined;
   }
