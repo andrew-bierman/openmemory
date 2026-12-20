@@ -68,7 +68,7 @@ test("worker API isolates tenants and supports memory recall plus graph edges", 
     );
   expect(protectedResourceMetadata.resource).toContain("/mcp");
   expect(protectedResourceMetadata.authorization_servers).toContain(
-    `${worker.baseUrl}/.well-known/oauth-authorization-server/api/auth`,
+    `${worker.baseUrl}/api/auth`,
   );
   expect(protectedResourceMetadata.scopes_supported).toContain("memory:write");
   expect(protectedResourceMetadata.bearer_methods_supported).toContain(
