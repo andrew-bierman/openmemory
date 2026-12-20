@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   check,
+  customType,
   index,
   integer,
   sqliteTable,
@@ -72,6 +73,19 @@ export const jwks = sqliteTable("jwks", {
   expiresAt: integer("expires_at", { mode: "timestamp" }),
 });
 
+// Better Auth reads string lists as JSON. Dashboard clients created before
+// 0.5.5 stored "a b c", which it could not parse and so did not restrict at all.
+// Read those as the JSON it expects, keeping the refresh tokens they could get.
+const clientScopes = customType<{ data: string; driverData: string }>({
+  dataType: () => "text",
+  fromDriver: (value) =>
+    value.startsWith("[")
+      ? value
+      : JSON.stringify([
+          ...new Set([...value.split(" ").filter(Boolean), "offline_access"]),
+        ]),
+});
+
 export const oauthClient = sqliteTable("oauth_client", {
   id: text("id").primaryKey(),
   clientId: text("client_id").notNull().unique(),
@@ -81,7 +95,7 @@ export const oauthClient = sqliteTable("oauth_client", {
   tokenEndpointAuthMethod: text("token_endpoint_auth_method"),
   grantTypes: text("grant_types"),
   responseTypes: text("response_types"),
-  scopes: text("scopes"),
+  scopes: clientScopes("scopes"),
   public: integer("public", { mode: "boolean" }),
   disabled: integer("disabled", { mode: "boolean" }).default(false),
   skipConsent: integer("skip_consent", { mode: "boolean" }),

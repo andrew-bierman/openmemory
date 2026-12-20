@@ -59,6 +59,7 @@ beforeAll(async () => {
   env = {
     AUTH_DB: db,
     BETTER_AUTH_URL: origin,
+    OPENMEMORY_PRO_EMAILS: "discovery@example.test",
     BETTER_AUTH_SECRET: "local-test-discovery-secret-with-sufficient-entropy",
     EMAIL_FROM: "login@biermancollective.com",
     EMAIL_MODE: "production",
@@ -110,6 +111,9 @@ function mcpClient(registeredScope?: string, clientId?: string) {
       state.verifier = verifier;
     },
     codeVerifier: () => state.verifier,
+    invalidateCredentials: (scope) => {
+      if (scope === "tokens") state.tokens = undefined;
+    },
   };
   const options = { serverUrl: `${origin}/mcp`, fetchFn: serve };
   return {
@@ -224,5 +228,70 @@ describe("OAuth discovery for MCP clients", () => {
     await expect(
       auth(provider, { serverUrl: `${origin}/mcp`, fetchFn: serve }),
     ).rejects.toThrow(/403.*Sign-in is unavailable/s);
+  });
+});
+
+describe("dashboard-created clients", () => {
+  async function dashboardClient(scopes?: string[]) {
+    const created = await createOAuthClient(
+      env,
+      new Request(`${origin}/v1/oauth/clients`, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ redirectUris: [redirectUri], scopes }),
+      }),
+    );
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    return (created.body as { clientId: string }).clientId;
+  }
+  // Rows written before scopes were stored as JSON.
+  const storeAsBefore = (clientId: string, scopes: string) =>
+    (env.AUTH_DB as NonNullable<Env["AUTH_DB"]>)
+      .prepare("UPDATE oauth_client SET scopes = ? WHERE client_id = ?")
+      .bind(scopes, clientId)
+      .run();
+
+  async function authorize(clientId: string) {
+    const client = mcpClient(undefined, clientId);
+    expect(await client.start()).toBe("REDIRECT");
+    expect(await client.finish()).toBe("AUTHORIZED");
+    return client;
+  }
+
+  test("are granted only their registered scopes, with a refresh token", async () => {
+    const client = await authorize(await dashboardClient(["memory:read"]));
+    expect(client.state.tokens?.scope).toBe("offline_access memory:read");
+    expect(client.state.tokens?.refresh_token).toBeTruthy();
+    client.state.authorizationUrl = undefined;
+    expect(await client.start()).toBe("AUTHORIZED");
+    expect(client.state.authorizationUrl).toBeUndefined();
+    expect(client.state.tokens?.scope).toBe("offline_access memory:read");
+  });
+
+  test("stored space-separated are restricted the same way", async () => {
+    const clientId = await dashboardClient();
+    await storeAsBefore(clientId, "openid profile memory:read memory:write");
+    const client = await authorize(clientId);
+    expect(client.state.tokens?.scope).toBe(
+      "openid profile offline_access memory:read memory:write",
+    );
+    expect(client.state.tokens?.refresh_token).toBeTruthy();
+  });
+
+  // Refresh tokens issued while restrictions were ignored carry more than the
+  // client registered. The SDK only recovers from invalid_grant.
+  test("re-authorize when an earlier grant exceeds the registration", async () => {
+    const clientId = await dashboardClient([
+      "memory:read",
+      "memory:write",
+      "memory:shared:read",
+    ]);
+    const client = await authorize(clientId);
+    expect(client.state.tokens?.scope).toContain("memory:shared:read");
+    await storeAsBefore(clientId, "memory:read");
+    client.state.authorizationUrl = undefined;
+    expect(await client.start()).toBe("REDIRECT");
+    expect(await client.finish()).toBe("AUTHORIZED");
+    expect(client.state.tokens?.scope).toBe("offline_access memory:read");
   });
 });
