@@ -1,5 +1,6 @@
 {
   "name": "openmemory",
+  "version": "0.2.1",
   "private": true,
   "description": "Cloudflare-native open-source memory infrastructure for AI tools and MCP clients",
   "license": "AGPL-3.0-only",
@@ -19,6 +20,7 @@
   "scripts": {
     "tool-versions:check": "bun run scripts/tool-versions-check.ts",
     "dev": "turbo dev",
+    "dev:portless": "turbo dev:portless",
     "dev:api": "bun run web:ensure-assets && bun run --cwd apps/api dev",
     "dev:web": "bun run --cwd apps/web dev",
     "build": "turbo run build && bun run web:shell && bun run web:bundle:check",
@@ -32,7 +34,14 @@
     "db:migrate:remote": "bash scripts/apply-d1-migrations-remote.sh",
     "db:check": "bun scripts/check-drizzle-migrations.ts",
     "db:sql-ratchet": "bun scripts/check-d1-sql-ratchet.ts",
-    "verify": "bun run tool-versions:check && bun run db:check && bun run db:sql-ratchet && bun run security:secrets && bun run security:secrets:self-test && bun run observability:alerts:self-test && bun run live-benchmark:workflow:check && bun run mcp:server-manifest:check && bun run benchmark:trend:self-test && turbo run check-types test",
+    "verify": "bun run tool-versions:check && bun run db:check && bun run db:sql-ratchet && bun run security:secrets && bun run security:secrets:self-test && bun run patterns:check && bun run patterns:self-test && bun run semver:self-test && bun run react-doctor:self-test && bun run observability:alerts:self-test && bun run live-benchmark:workflow:check && bun run mcp:server-manifest:check && bun run benchmark:trend:self-test && turbo run check-types test",
+    "lint": "bunx bun@$(cat .bun-canary-version) lint --no-script --max-warnings 51",
+    "patterns:check": "bun scripts/check-repo-patterns.ts",
+    "patterns:self-test": "bun scripts/check-repo-patterns.ts --self-test",
+    "semver:check": "bun scripts/check-semver.ts",
+    "semver:self-test": "bun scripts/check-semver.ts --self-test",
+    "react-doctor:check": "bun scripts/check-react-doctor.ts",
+    "react-doctor:self-test": "bun scripts/check-react-doctor.ts --self-test",
     "check-types": "turbo run check-types",
     "format": "bun fmt",
     "format:check": "bun fmt --check",
@@ -66,6 +75,8 @@
   "devDependencies": {
     "@playwright/test": "^1.57.0",
     "drizzle-kit": "^0.31.10",
+    "portless": "^0.19.0",
+    "react-doctor": "0.9.23",
     "turbo": "^2.9.16",
     "typescript": "^5.9.2",
     "vitest": "^4.1.8"

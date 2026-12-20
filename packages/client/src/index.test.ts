@@ -393,6 +393,91 @@ describe("OpenMemory client", () => {
       },
     ]);
   });
+
+  test("supports dream analyze, list runs, apply, and revert endpoints", async () => {
+    const requests: Array<{ url: string; method: string; body?: unknown }> = [];
+    const sampleRun = {
+      id: "dream_1",
+      status: "pending",
+      useAi: false,
+      aiUsed: false,
+      analyzedMemoryCount: 3,
+      proposals: [],
+      summary: { total: 0, pending: 0, applied: 0, rejected: 0, reverted: 0 },
+      createdAt: "2026-06-01T00:00:00.000Z",
+    };
+
+    const api = createOpenMemoryClient("https://api.openmemory.test", {
+      tenantId: "dream-user",
+      fetch: fakeFetch(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const body =
+          typeof init?.body === "string" && init.body.length > 0
+            ? JSON.parse(init.body)
+            : undefined;
+        requests.push({ url, method: init?.method ?? "GET", body });
+        if (url.endsWith("/v1/dream/runs?limit=5")) {
+          return Response.json([sampleRun]);
+        }
+        if (url.endsWith("/apply")) {
+          return Response.json({
+            run: { ...sampleRun, status: "applied" },
+            appliedProposalIds: ["dprop_1"],
+            createdMemoryIds: [],
+            supersededMemoryIds: [],
+            updatedMemoryIds: [],
+          });
+        }
+        if (url.endsWith("/revert")) {
+          return Response.json({
+            run: { ...sampleRun, status: "reverted" },
+            revertedProposalIds: ["dprop_1"],
+            restoredMemoryIds: [],
+            deletedMemoryIds: [],
+            updatedMemoryIds: [],
+          });
+        }
+        return Response.json(sampleRun);
+      }),
+    });
+
+    const analyzed = await api.analyzeDream({ useAi: false, maxProposals: 10 });
+    expect(analyzed.id).toBe("dream_1");
+
+    const runs = await api.listDreamRuns(5);
+    expect(runs).toHaveLength(1);
+
+    const applied = await api.applyDreamRun("dream_1", {
+      proposalIds: ["dprop_1"],
+    });
+    expect(applied.run.status).toBe("applied");
+
+    const reverted = await api.revertDreamRun("dream_1");
+    expect(reverted.run.status).toBe("reverted");
+
+    expect(requests).toEqual([
+      {
+        url: "https://api.openmemory.test/v1/dream/analyze",
+        method: "POST",
+        body: { useAi: false, maxProposals: 10 },
+      },
+      {
+        url: "https://api.openmemory.test/v1/dream/runs?limit=5",
+        method: "GET",
+        body: undefined,
+      },
+      {
+        url: "https://api.openmemory.test/v1/dream/runs/dream_1/apply",
+        method: "POST",
+        body: { proposalIds: ["dprop_1"] },
+      },
+      {
+        url: "https://api.openmemory.test/v1/dream/runs/dream_1/revert",
+        method: "POST",
+        body: undefined,
+      },
+    ]);
+  });
 });
 
 function fakeFetch(

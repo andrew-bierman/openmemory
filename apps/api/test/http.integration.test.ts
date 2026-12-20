@@ -4334,6 +4334,171 @@ test("paginates /v1/memories and /v1/graph/edges without silent truncation and f
   expect(await otherEdgesRes.json()).toEqual([]);
 }, 60_000);
 
+test("dream journal analyzes, applies, reverts graph proposals and enforces Pro gate on useAi", async () => {
+  const worker = await startWorker({
+    OPENMEMORY_LOCAL_PLAN: "free",
+  });
+  workers.push(worker);
+
+  const tenant = `dream-tenant-${crypto.randomUUID()}`;
+  const headers = {
+    ...tenantHeaders(tenant),
+    "content-type": "application/json",
+  };
+
+  // Seed duplicate pair, unlinked related facts, and 3 related episodes
+  const dupA = await createMemory(worker, tenant, {
+    content:
+      "Release workflow runs bun verify and wrangler tests before deploy",
+    tags: ["release"],
+  });
+  const dupB = await createMemory(worker, tenant, {
+    content:
+      "Release workflow runs bun verify and wrangler tests before deploy to edge",
+    tags: ["release", "ci"],
+  });
+  const ep1 = await createMemory(worker, tenant, {
+    content: "Migration drill: snapshot D1 bookmark before applying schema.",
+    tags: ["d1-runbook"],
+    type: "episode",
+  });
+  const ep2 = await createMemory(worker, tenant, {
+    content: "Migration drill: verify Drizzle checksums locally before deploy.",
+    tags: ["d1-runbook"],
+    type: "episode",
+  });
+  const ep3 = await createMemory(worker, tenant, {
+    content: "Migration drill: check /health/ready after D1 rollout finishes.",
+    tags: ["d1-runbook"],
+    type: "episode",
+  });
+
+  // Free tier must receive 403 pro_plan_required for useAi: true
+  const proGateRes = await worker.fetch("/v1/dream/analyze", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ useAi: true }),
+  });
+  expect(proGateRes.status).toBe(403);
+  expect(await proGateRes.json()).toMatchObject({
+    error: "pro_plan_required",
+    plan: "free",
+  });
+
+  // Deterministic analysis works on free tier
+  const analyzeRes = await worker.fetch("/v1/dream/analyze", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ useAi: false }),
+  });
+  expect(analyzeRes.status).toBe(201);
+  const run = (await analyzeRes.json()) as {
+    id: string;
+    status: string;
+    useAi: boolean;
+    aiUsed: boolean;
+    proposals: Array<{ id: string; kind: string; status: string }>;
+  };
+  expect(run.id).toMatch(/^dream_/);
+  expect(run.status).toBe("pending");
+  expect(run.useAi).toBe(false);
+  expect(run.aiUsed).toBe(false);
+  expect(run.proposals.some((p) => p.kind === "merge_duplicate")).toBe(true);
+  expect(run.proposals.some((p) => p.kind === "distill_procedure")).toBe(true);
+
+  // List dream runs returns our saved run
+  const runs = await getJson<Array<{ id: string; status: string }>>(
+    await worker.fetch("/v1/dream/runs?limit=10", {
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  expect(runs[0]).toMatchObject({ id: run.id, status: "pending" });
+
+  // Apply the dream run atomically
+  const applied = await getJson<{
+    run: { id: string; status: string };
+    appliedProposalIds: string[];
+    createdMemoryIds: string[];
+    supersededMemoryIds: string[];
+  }>(
+    await worker.fetch(`/v1/dream/runs/${run.id}/apply`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    }),
+  );
+  expect(applied.run.status).toBe("applied");
+  expect(applied.appliedProposalIds.length).toBeGreaterThanOrEqual(2);
+  expect(applied.createdMemoryIds).toHaveLength(1);
+  expect(applied.supersededMemoryIds).toContain(dupA.id);
+
+  const createdProcId = applied.createdMemoryIds[0]!;
+  const createdProc = await getJson<MemoryResponse>(
+    await worker.fetch(`/v1/memories/${createdProcId}`, {
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  expect(createdProc.type).toBe("procedure");
+  expect(createdProc.status).toBe("active");
+
+  const dupAAfterApply = await getJson<MemoryResponse>(
+    await worker.fetch(`/v1/memories/${dupA.id}`, {
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  expect(dupAAfterApply.status).toBe("superseded");
+  expect(dupAAfterApply.isLatest).toBe(false);
+
+  const dupBAfterApply = await getJson<MemoryResponse>(
+    await worker.fetch(`/v1/memories/${dupB.id}`, {
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  expect(dupBAfterApply.tags).toEqual(
+    expect.arrayContaining(["release", "ci"]),
+  );
+
+  // Revert the dream run (1-click Undo)
+  const reverted = await getJson<{
+    run: { id: string; status: string };
+    revertedProposalIds: string[];
+    restoredMemoryIds: string[];
+    deletedMemoryIds: string[];
+  }>(
+    await worker.fetch(`/v1/dream/runs/${run.id}/revert`, {
+      method: "POST",
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  expect(reverted.run.status).toBe("reverted");
+  expect(reverted.restoredMemoryIds).toContain(dupA.id);
+  expect(reverted.deletedMemoryIds).toEqual([createdProcId]);
+
+  // Verify restored duplicate is active again and distilled procedure is deleted
+  const dupAAfterRevert = await getJson<MemoryResponse>(
+    await worker.fetch(`/v1/memories/${dupA.id}`, {
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  expect(dupAAfterRevert.status).toBe("active");
+  expect(dupAAfterRevert.isLatest).toBe(true);
+
+  const missingProc = await worker.fetch(`/v1/memories/${createdProcId}`, {
+    headers: tenantHeaders(tenant),
+  });
+  expect(missingProc.status).toBe(404);
+
+  // Original episodes remain intact
+  for (const ep of [ep1, ep2, ep3]) {
+    const record = await getJson<MemoryResponse>(
+      await worker.fetch(`/v1/memories/${ep.id}`, {
+        headers: tenantHeaders(tenant),
+      }),
+    );
+    expect(record.status).toBe("active");
+  }
+}, 60_000);
+
 test("auth helpers keep tenant headers local-only", () => {
   const local = new Request("http://127.0.0.1:54150/v1/memories");
   const deployed = new Request("https://openmemory.example/v1/memories");

@@ -33,7 +33,7 @@ describe("auth helpers", () => {
     });
   });
 
-  test("recognizes IPv6 loopback [::1] as local development", () => {
+  test("recognizes loopback hosts and RFC 6761 *.localhost subdomains as local development", () => {
     expect(
       isLocalDevelopmentRequest(new Request("http://[::1]:8787/v1/memories")),
     ).toBe(true);
@@ -49,7 +49,27 @@ describe("auth helpers", () => {
     ).toBe(true);
     expect(
       isLocalDevelopmentRequest(
+        new Request("https://my-branch.openmemory.localhost/v1/memories"),
+      ),
+    ).toBe(true);
+    expect(
+      isLocalDevelopmentRequest(
+        new Request("http://api.openmemory.localhost:1355/v1/memories"),
+      ),
+    ).toBe(true);
+    expect(
+      isLocalDevelopmentRequest(
         new Request("https://openmemory.test/v1/memories"),
+      ),
+    ).toBe(false);
+    expect(
+      isLocalDevelopmentRequest(
+        new Request("https://localhost.evil.test/v1/memories"),
+      ),
+    ).toBe(false);
+    expect(
+      isLocalDevelopmentRequest(
+        new Request("https://notlocalhost/v1/memories"),
       ),
     ).toBe(false);
   });

@@ -14,16 +14,23 @@ import {
   enforceWriteQuota,
   throwWriteQuotaFailure,
 } from "./plans";
-import { deleteTenantVectors, indexMemory } from "./semantic-index";
+import {
+  autoLinkSemanticNeighbors,
+  deleteTenantVectors,
+  indexMemory,
+} from "./semantic-index";
 import { indexMemoryWithGeneration } from "./source-ingestion";
 
 export type CreateMemoryLifecycleGraph = Pick<MemoryGraph, "createMemory"> &
   Partial<
     Pick<
       MemoryGraph,
+      | "addEdge"
       | "consumeWriteQuota"
       | "createMemoryWithQuota"
       | "getIngestionGeneration"
+      | "getMemory"
+      | "getNeighbors"
       | "linkRelatedMemories"
     >
   >;
@@ -84,22 +91,32 @@ export async function createAndIndexMemory(options: {
     memory = await options.graph.createMemory(parsed, generation);
   }
 
-  if (hasGeneration) {
-    await indexMemoryWithGeneration(
-      options.env,
-      options.tenantId,
-      options.graph as Pick<MemoryGraph, "getIngestionGeneration">,
-      memory,
-      generation,
-    );
-  } else {
-    await indexMemory(options.env, options.tenantId, memory, generation);
-  }
+  const indexResult = hasGeneration
+    ? await indexMemoryWithGeneration(
+        options.env,
+        options.tenantId,
+        options.graph as Pick<MemoryGraph, "getIngestionGeneration">,
+        memory,
+        generation,
+      )
+    : await indexMemory(options.env, options.tenantId, memory, generation);
 
-  const edges =
+  const relatedEdges =
     typeof options.graph.linkRelatedMemories === "function"
       ? await options.graph.linkRelatedMemories(memory.id, generation)
       : [];
+  const autoLinkedEdges =
+    indexResult.indexed && indexResult.embedding
+      ? await autoLinkSemanticNeighbors(
+          options.env,
+          options.tenantId,
+          options.graph,
+          memory,
+          indexResult.embedding,
+          { generation },
+        )
+      : [];
+  const edges = [...relatedEdges, ...autoLinkedEdges];
 
   try {
     await enqueueMemoryExtraction(options.env, {
@@ -153,4 +170,54 @@ export async function forgetAndDeindexMemory(options: {
     generation,
   );
   return memory;
+}
+
+export async function syncDreamVectorChanges(options: {
+  env: Env;
+  tenantId: string;
+  graph: Pick<MemoryGraph, "getMemory"> &
+    Partial<Pick<MemoryGraph, "getIngestionGeneration">>;
+  indexMemoryIds: string[];
+  deindexMemoryIds: string[];
+  generation?: number;
+}) {
+  const generation =
+    options.generation ??
+    (typeof options.graph.getIngestionGeneration === "function"
+      ? await options.graph.getIngestionGeneration()
+      : 0);
+
+  const uniqueDeindex = [...new Set(options.deindexMemoryIds.filter(Boolean))];
+  const uniqueIndex = [...new Set(options.indexMemoryIds.filter(Boolean))];
+
+  if (uniqueDeindex.length > 0) {
+    await deleteTenantVectors(
+      options.env,
+      options.tenantId,
+      uniqueDeindex,
+      generation,
+    );
+  }
+
+  let indexed = 0;
+  for (const memoryId of uniqueIndex) {
+    const memory = await options.graph.getMemory(memoryId);
+    if (!memory || memory.status !== "active" || !memory.isLatest) {
+      continue;
+    }
+    const result = await indexMemory(
+      options.env,
+      options.tenantId,
+      memory,
+      generation,
+    );
+    if (result.indexed) {
+      indexed += 1;
+    }
+  }
+
+  return {
+    indexed,
+    deindexedAttempted: uniqueDeindex.length,
+  };
 }

@@ -36,11 +36,16 @@ export function isLocalApiUrl(apiUrl: string) {
   }
 }
 
+const LOCALHOST_SUBDOMAIN_PATTERN =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.localhost$/;
+
 export function isLocalHostname(hostname: string) {
+  const normalized = hostname.trim().toLowerCase();
   return (
-    hostname === "localhost" ||
-    hostname === "127.0.0.1" ||
-    hostname === "::1" ||
-    hostname === "[::1]"
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "[::1]" ||
+    LOCALHOST_SUBDOMAIN_PATTERN.test(normalized)
   );
 }

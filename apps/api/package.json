@@ -1,6 +1,6 @@
 {
   "name": "@openmemory/api",
-  "version": "0.0.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "bun run --cwd ../.. web:ensure-assets && wrangler dev --local --port 54150",
+    "dev:portless": "bun run --cwd ../.. web:ensure-assets && portless run wrangler dev --local",
     "dev:remote": "bun run --cwd ../.. web:ensure-assets && wrangler dev --remote",
     "deploy": "bun run --cwd ../.. build:web-shell && wrangler deploy --config ../../wrangler.jsonc --keep-vars",
     "check-types": "bun check --no-script && cd test && bun check --no-script",

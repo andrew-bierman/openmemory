@@ -2,7 +2,13 @@ import { describe, expect, test } from "vitest";
 import {
   ContextSchema,
   CreateMemorySchema,
+  createDreamProposalId,
+  createDreamRunId,
   createMemoryId,
+  DreamAnalyzeRequestSchema,
+  DreamApplyRequestSchema,
+  DreamRunSchema,
+  GRAPH_RELATIONSHIPS,
   GraphEdgeSchema,
   GraphExportPayloadSchema,
   GraphRelationshipCatalog,
@@ -250,5 +256,53 @@ describe("core contracts", () => {
     });
     expect(parsedRecord.utilityQ).toBe(0.91);
     expect(parsedRecord.accessCount).toBe(4);
+  });
+
+  test("exports canonical relates_to and derived_from relationships plus dream schemas", () => {
+    expect(GRAPH_RELATIONSHIPS).toContain("relates_to");
+    expect(GRAPH_RELATIONSHIPS).toContain("derived_from");
+    expect(normalizeGraphRelationship("Relates To")).toBe("relates_to");
+    expect(normalizeGraphRelationship("derived-from")).toBe("derived_from");
+
+    expect(DreamAnalyzeRequestSchema.parse({})).toEqual({
+      useAi: false,
+      maxMemories: 100,
+      maxProposals: 25,
+    });
+    expect(DreamApplyRequestSchema.parse({})).toEqual({});
+
+    const runId = createDreamRunId();
+    const proposalId = createDreamProposalId();
+    const now = "2026-06-15T12:00:00.000Z";
+    const run = DreamRunSchema.parse({
+      id: runId,
+      status: "pending",
+      useAi: false,
+      aiUsed: false,
+      analyzedMemoryCount: 2,
+      proposals: [
+        {
+          id: proposalId,
+          runId,
+          kind: "link_memories",
+          status: "pending",
+          origin: "deterministic",
+          confidence: 0.85,
+          summary: "Link related memories.",
+          payload: {
+            sourceId: "mem_1",
+            targetId: "mem_2",
+            relationship: "relates_to",
+            weight: 0.8,
+            rationale: "Shared domain tags.",
+          },
+          createdAt: now,
+        },
+      ],
+      summary: { total: 1, pending: 1, applied: 0, rejected: 0, reverted: 0 },
+      createdAt: now,
+    });
+    expect(run.id).toMatch(/^dream_/);
+    expect(run.proposals[0]?.id).toMatch(/^dprop_/);
   });
 });

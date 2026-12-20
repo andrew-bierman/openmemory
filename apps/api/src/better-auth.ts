@@ -334,9 +334,13 @@ export function resolveTrustedOrigins(env: Env, baseURL: string) {
   const origins = new Set<string>([baseURL]);
   try {
     const parsedBase = new URL(baseURL);
-    if (["localhost", "127.0.0.1", "[::1]"].includes(parsedBase.hostname)) {
+    if (isLocalHostname(parsedBase.hostname)) {
       origins.add("http://127.0.0.1:54152");
       origins.add("http://localhost:54152");
+      origins.add("http://*.localhost");
+      origins.add("http://*.localhost:*");
+      origins.add("https://*.localhost");
+      origins.add("https://*.localhost:*");
     }
   } catch {
     // Ignore invalid baseURL strings.
