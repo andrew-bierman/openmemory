@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { trackPageErrors } from "./page-errors";
 
 const API_URL = "http://127.0.0.1:54150";
 
@@ -105,8 +106,7 @@ test("desktop (1440x900) shell, scroll reset vs preserve, theme toggle, and zero
   page,
 }) => {
   const tenant = `layout-e2e-${crypto.randomUUID()}`;
-  const pageErrors: string[] = [];
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const pageErrors = trackPageErrors(page);
 
   const seedResponse = await fetch(`${API_URL}/v1/memories`, {
     method: "POST",
@@ -312,8 +312,7 @@ for (const device of [
       hasTouch: true,
     });
     const page = await context.newPage();
-    const pageErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const pageErrors = trackPageErrors(page);
 
     const email = `device-${device.name}-${crypto.randomUUID()}@example.com`;
     try {

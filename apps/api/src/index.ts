@@ -2780,6 +2780,17 @@ const LOGIN_HTML = `<!doctype html>
       return location.origin + "/";
     }
     function showError(message) { error.textContent = message; error.classList.remove("hidden"); }
+    // /api/auth/oauth2/authorize sends signed-out clients here with a signed query.
+    // Handing it back with sign-in lets Better Auth resume the authorization.
+    function pendingOAuth() {
+      const query = new URLSearchParams(location.search);
+      if (!query.has("sig") || !query.has("client_id")) return {};
+      if (Number(query.get("exp")) * 1000 <= Date.now()) return {};
+      return { oauth_query: location.search.slice(1) };
+    }
+    if (new URLSearchParams(location.search).has("sig") && !pendingOAuth().oauth_query) {
+      showError("This connection request expired. Sign in, then start the connection again from your client.");
+    }
     function setBusy(value) {
       busy = value;
       sendCode.disabled = value || !emailEnabled;
@@ -2833,13 +2844,16 @@ const LOGIN_HTML = `<!doctype html>
       error.classList.add("hidden");
       try {
         const code = otp.value.replace(/\\s+/g, "");
-        await auth(
+        const pending = pendingOAuth();
+        const result = await auth(
           "/api/auth/sign-in/email-otp",
-          { email: sentEmail, otp: code },
+          { email: sentEmail, otp: code, ...pending },
           "Sign-in could not be completed. Check your code or request another.",
         );
         otp.value = "";
-        location.href = nextURL();
+        // With a pending authorization the server answers with where to go next:
+        // consent, or the client's registered redirect URI.
+        location.href = pending.oauth_query && result?.redirect ? result.url : nextURL();
       } catch (caught) {
         otp.value = "";
         showError(
@@ -2885,7 +2899,7 @@ const LOGIN_HTML = `<!doctype html>
             try {
               const result = await auth(
                 "/api/auth/sign-in/social",
-                { provider, callbackURL: nextURL() },
+                { provider, callbackURL: nextURL(), ...pendingOAuth() },
                 "Provider sign-in is currently unavailable. Please try again later.",
               );
               const target = new URL(result.url);
