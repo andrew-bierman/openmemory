@@ -364,7 +364,9 @@ export function runBoundedPpr(
 
   for (const edge of edges) {
     const baseWeight = Math.max(0.05, Math.min(1, edge.weight));
-    const isBidirectional = edge.relationship === "shares_entity";
+    const isBidirectional =
+      edge.relationship === "shares_entity" ||
+      edge.relationship === "relates_to";
     pushArc(edge.sourceId, edge.targetId, baseWeight);
     pushArc(
       edge.targetId,
