@@ -2,12 +2,12 @@
 
 ## Current Deployment
 
-The API is deployed to Cloudflare Workers:
+The API is deployed as a single Cloudflare Worker (`openmemory-api`):
 
 - `https://openmemory.biermancollective.com`
-- HTTP API, Better Auth routes, the TanStack hosted dashboard, static web
-  assets, and `/mcp` currently deploy as one Worker.
-- D1 `openmemory-auth` is bound as `AUTH_DB`.
+- HTTP API, Better Auth (GitHub OAuth + Passwordless Email OTP via `send_email`), the TanStack hosted dashboard, static web assets, and `/mcp` deploy as one Worker (there is no split `openmemory-auth-email` worker).
+- D1 `openmemory-auth` is bound as `AUTH_DB` (managed via Drizzle ORM and schema-only Drizzle Kit migrations).
+- Cloudflare Email Service (`send_email`) is bound as `EMAIL` directly on `openmemory-api` for passwordless OTP delivery.
 - Durable Object `MemoryGraph` is bound as `MEMORY_GRAPHS`.
 - Vectorize `openmemory-vectors` is bound as `MEMORY_VECTORS`.
 - Workers AI is bound as `AI` for embeddings and optional recall reranking.
@@ -97,7 +97,7 @@ bun --cwd apps/api wrangler secret put BETTER_AUTH_URL
 
 Tenant headers are a localhost-only development mechanism. Deployed HTTP and MCP requests must use OAuth-backed identity.
 
-Optional OAuth login providers (configure provider callback URLs to
+OAuth login providers (GitHub OAuth is the primary social sign-in; Google OAuth is optional — configure provider callback URLs to
 `https://openmemory.biermancollective.com/api/auth/callback/github` and
 `https://openmemory.biermancollective.com/api/auth/callback/google`):
 
@@ -113,14 +113,7 @@ without exposing credential values. A `partial` provider means only the client
 id or only the client secret is configured, and the readiness response includes
 `github_oauth_provider_partial` or `google_oauth_provider_partial`.
 
-Hosted social login launch evidence is tracked in
-`config/social-oauth-dogfood.json`. After installing GitHub and Google OAuth app
-secrets, verify `/v1/readiness` reports both providers as `ready`, complete
-hosted sign-in through each provider, update the evidence ledger, and run:
-
-```sh
-bun run social-oauth:check
-```
+Passwordless Email OTP uses the `EMAIL` (`send_email`) binding directly on `openmemory-api` with `EMAIL_FROM` and `EMAIL_MODE` (`production` or `staging`). Password authentication is disabled server-side.
 
 Optional machine-token fallback:
 
@@ -177,15 +170,12 @@ Preferred production deploy path:
    keep `apps/api/wrangler.jsonc` aligned for app-local Wrangler commands.
 4. Use the dashboard integration for deploy auth instead of storing a deploy token in GitHub.
 
-Before applying production D1 migrations, both the main-branch CI job and the
-manual API deploy verify migration order and require a D1 Time Travel recovery
-point for `openmemory-auth`. The recovery check verifies the bookmark through
-Cloudflare and logs only the UTC timestamp. An authorized operator can use that
-timestamp to retrieve the bookmark from Cloudflare within the database's
-Time Travel retention window. A missing or invalid receipt blocks migration.
+## D1 Migrations (Drizzle ORM & CI-Only Production Gate)
 
-The `0003_workspaces.sql` migration creates the account workspace and team
-member tables used by `/v1/account` and the hosted admin panel.
+D1 schema authority lives in `apps/api/src/db/schema.ts` (Drizzle ORM), and migrations in `apps/api/drizzle/` are generated with Drizzle Kit (`bun run db:generate`).
+
+- **Schema-only migrations**: migrations contain DDL only (`CREATE TABLE`, `ALTER TABLE`, `CREATE INDEX`) with **zero data seeding in migrations**.
+- **CI-only production execution**: never run ad-hoc `wrangler d1 migrations apply --remote` from a laptop against production. Before applying production D1 migrations, CI verifies migration ordering (`scripts/check-d1-migration-order.sh`) and requires a Cloudflare D1 Time Travel recovery point for `openmemory-auth` (`scripts/check-d1-recovery-point.sh`). A missing or invalid receipt blocks migration.
 
 ## GitHub Actions
 

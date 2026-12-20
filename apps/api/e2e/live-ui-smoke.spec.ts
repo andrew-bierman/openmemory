@@ -13,26 +13,23 @@ test("hosted UI shell, navigation, security headers, /login, and /consent load c
   test.setTimeout(90_000);
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
-  const failedAssets: string[] = [];
+  const failedResponses: string[] = [];
 
   page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("console", (message) => {
     if (message.type() !== "error") return;
     const text = message.text();
     // Unauthenticated hosted dashboard visits receive expected 401s on /v1/* queries.
-    if (
-      text.includes("401") ||
-      text.includes("Unauthorized") ||
-      text.includes("Failed to load resource")
-    ) {
+    if (text.includes("401") || text.includes("Unauthorized")) {
       return;
     }
     consoleErrors.push(text);
   });
   page.on("response", (response) => {
+    const status = response.status();
     const pathname = new URL(response.url()).pathname;
-    if (pathname.startsWith("/assets/") && response.status() >= 400) {
-      failedAssets.push(`${response.status()} ${pathname}`);
+    if (status >= 500 || (pathname.startsWith("/assets/") && status >= 400)) {
+      failedResponses.push(`${status} ${response.url()}`);
     }
   });
 
@@ -97,7 +94,7 @@ test("hosted UI shell, navigation, security headers, /login, and /consent load c
   expect(consentResponse!.status()).toBe(200);
   await expect(page).toHaveTitle(/OpenMemory Consent/);
 
-  expect(failedAssets).toEqual([]);
+  expect(failedResponses).toEqual([]);
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });

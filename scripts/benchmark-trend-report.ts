@@ -70,6 +70,7 @@ function parseArgs(values: string[]) {
     } else if (value.startsWith("--out=")) {
       outPath = value.slice("--out=".length);
     } else if (value === "--") {
+      continue;
     } else {
       inputPaths.push(value);
     }
@@ -90,7 +91,7 @@ async function readBenchmarkRows(inputPaths: string[]) {
 
   for (const path of paths) {
     const resolvedPath = resolve(path);
-    let content = "";
+    let content: string;
     try {
       content = await readFile(resolvedPath, "utf8");
     } catch {
@@ -110,6 +111,7 @@ async function readBenchmarkRows(inputPaths: string[]) {
       } catch (error) {
         throw new Error(
           `Invalid JSONL row in ${resolvedPath}:${index + 1}: ${String(error)}`,
+          { cause: error },
         );
       }
     }
