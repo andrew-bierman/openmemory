@@ -4,6 +4,27 @@
     "check-types": {
       "outputs": []
     },
+    "lint": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/bunfig.toml",
+        "$TURBO_ROOT$/.bun-canary-version"
+      ],
+      "outputs": []
+    },
+    "//#lint": {
+      "inputs": [
+        "apps/**",
+        "packages/**",
+        "scripts/**",
+        "bunfig.toml",
+        ".bun-canary-version",
+        "!**/dist/**",
+        "!**/.output/**",
+        "!**/node_modules/**"
+      ],
+      "outputs": []
+    },
     "test": {
       "dependsOn": ["^check-types"],
       "outputs": []
@@ -13,6 +34,10 @@
       "outputs": ["dist/**", ".output/**"]
     },
     "dev": {
+      "cache": false,
+      "persistent": true
+    },
+    "dev:portless": {
       "cache": false,
       "persistent": true
     },

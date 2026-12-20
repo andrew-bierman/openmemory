@@ -59,6 +59,18 @@ jobs:
       - name: Check
         run: bun run verify
 
+      - name: Check semver bump on source changes
+        if: github.event_name == 'pull_request'
+        env:
+          OPENMEMORY_ENFORCE_SEMVER: "1"
+          OPENMEMORY_SEMVER_BASE_REF: origin/${{ github.base_ref }}
+        run: bun run semver:check
+
+      - name: React Doctor ratchet
+        env:
+          TMPDIR: ${{ runner.temp }}/openmemory-react-doctor
+        run: bun run react-doctor:check
+
       - name: Build
         run: bun run build
 
@@ -78,7 +90,7 @@ jobs:
       - name: Lint on the pinned canary
         # Canaries ship to npm, not GitHub releases, so the pin resolves
         # through bunx rather than the bun.sh installer.
-        run: bunx bun@$(cat .bun-canary-version) lint
+        run: bun run lint
 
   local-wrangler-integration:
     name: Local Wrangler integration

@@ -1,0 +1,5 @@
+{
+  "description": "Minimum React Doctor score floor and maximum error count ceiling. Ratchet minScore upward toward 90+ and maxErrorCount down to 0 as frontend cleanup plans land.",
+  "minScore": 45,
+  "maxErrorCount": 2
+}

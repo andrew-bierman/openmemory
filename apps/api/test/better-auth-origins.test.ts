@@ -46,6 +46,32 @@ describe("better-auth custom domain origins", () => {
     ]);
   });
 
+  test("trusts local *.localhost worktree origins when baseURL is local", () => {
+    const origins = resolveTrustedOrigins(
+      {} as Env,
+      "https://api.my-branch.openmemory.localhost",
+    );
+
+    expect(origins).toContain("https://api.my-branch.openmemory.localhost");
+    expect(origins).toContain("http://127.0.0.1:54152");
+    expect(origins).toContain("http://localhost:54152");
+    expect(origins).toContain("http://*.localhost");
+    expect(origins).toContain("http://*.localhost:*");
+    expect(origins).toContain("https://*.localhost");
+    expect(origins).toContain("https://*.localhost:*");
+  });
+
+  test("allows ephemeral local dev secret on *.localhost origins", async () => {
+    const response = await handleOpenMemoryAuthRequest(
+      {} as Env,
+      new Request(
+        "https://my-branch.openmemory.localhost/api/auth/get-session",
+      ),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toBeNull();
+  });
+
   test("handles malformed percent-encoded session cookies without throwing URIError", async () => {
     const headers = new Headers({
       cookie: "better-auth.session_token=%E0%A4%A.signature",
