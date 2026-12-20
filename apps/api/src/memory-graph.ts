@@ -51,6 +51,7 @@ import { isRecord } from "./utils";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const IMPORT_PREVIEW_DETAIL_LIMIT = 25;
+const MAX_RETAINED_DREAM_RUNS = 25;
 
 type GraphImportMode = "replace" | "merge";
 type GraphImportConflictPolicy = "skip" | "overwrite" | "semantic_merge";
@@ -2812,6 +2813,29 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           proposal.revertedAt ?? null,
         );
       }
+
+      const staleRunIds = this.sqlState.storage.sql
+        .exec<{ id: string }>(
+          `select id from dream_runs
+           where id != ?
+           order by created_at desc, id desc
+           limit -1 offset ?`,
+          run.id,
+          MAX_RETAINED_DREAM_RUNS - 1,
+        )
+        .toArray()
+        .map((row) => row.id);
+      if (staleRunIds.length > 0) {
+        const placeholders = staleRunIds.map(() => "?").join(",");
+        this.sqlState.storage.sql.exec(
+          `delete from dream_proposals where run_id in (${placeholders})`,
+          ...staleRunIds,
+        );
+        this.sqlState.storage.sql.exec(
+          `delete from dream_runs where id in (${placeholders})`,
+          ...staleRunIds,
+        );
+      }
     });
 
     const saved = this.readDreamRun(run.id);
@@ -2853,6 +2877,15 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const existingRun = this.readDreamRunRow(runId);
     if (!existingRun) {
       return undefined;
+    }
+    if (existingRun.status === "reverted") {
+      return {
+        run: this.hydrateDreamRunRow(existingRun),
+        appliedProposalIds: [],
+        createdMemoryIds: [],
+        supersededMemoryIds: [],
+        updatedMemoryIds: [],
+      };
     }
 
     const filterIds =
@@ -2931,11 +2964,14 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         appliedCount > 0
           ? (existingRun.applied_at ?? now)
           : existingRun.applied_at;
+      const nextRevertedAt =
+        appliedProposalIds.length > 0 ? null : existingRun.reverted_at;
 
       this.sqlState.storage.sql.exec(
-        `update dream_runs set status = ?, applied_at = ?, reverted_at = null where id = ?`,
+        `update dream_runs set status = ?, applied_at = ?, reverted_at = ? where id = ?`,
         nextRunStatus,
         nextAppliedAt,
+        nextRevertedAt,
         runId,
       );
     });
@@ -2968,6 +3004,15 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     if (!existingRun) {
       return undefined;
     }
+    if (existingRun.status === "reverted") {
+      return {
+        run: this.hydrateDreamRunRow(existingRun),
+        revertedProposalIds: [],
+        restoredMemoryIds: [],
+        deletedMemoryIds: [],
+        updatedMemoryIds: [],
+      };
+    }
 
     const now = new Date().toISOString();
     const revertedProposalIds: string[] = [];
@@ -2993,7 +3038,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
             )
           : undefined;
         if (rollback) {
-          const effect = this.revertSingleDreamProposal(rollback);
+          const effect = this.revertSingleDreamProposal(rollback, row.id);
           if (effect.restoredMemoryId) {
             restoredMemoryIds.push(effect.restoredMemoryId);
           }
@@ -3011,6 +3056,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         );
         revertedProposalIds.push(row.id);
       }
+
+      this.sqlState.storage.sql.exec(
+        `update dream_proposals
+         set status = 'rejected'
+         where run_id = ? and status = 'pending'`,
+        runId,
+      );
 
       this.sqlState.storage.sql.exec(
         `update dream_runs set status = 'reverted', reverted_at = ? where id = ?`,
@@ -3111,8 +3163,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       if (
         !source ||
         !target ||
-        source.status === "forgotten" ||
-        target.status === "forgotten"
+        source.status !== "active" ||
+        !source.isLatest ||
+        target.status !== "active" ||
+        !target.isLatest
       ) {
         return undefined;
       }
@@ -3163,6 +3217,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           metadata: keep.metadata,
           updatedAt: keep.updatedAt,
         },
+        keepAfterUpdatedAt: now,
         duplicateSnapshot: {
           id: duplicate.id,
           status: duplicate.status,
@@ -3369,21 +3424,38 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     };
   }
 
-  private revertSingleDreamProposal(rollback: DreamProposalRollback): {
+  private revertSingleDreamProposal(
+    rollback: DreamProposalRollback,
+    proposalId: string,
+  ): {
     restoredMemoryId?: string;
     deletedMemoryId?: string;
     updatedMemoryId?: string;
   } {
     if (rollback.kind === "link_memories") {
-      this.restoreOrDeleteEdge(rollback.edgeKey, rollback.previousEdge);
+      this.restoreOrDeleteEdge(
+        rollback.edgeKey,
+        rollback.previousEdge,
+        proposalId,
+      );
       return {};
     }
 
     if (rollback.kind === "merge_duplicate") {
-      this.restoreOrDeleteEdge(rollback.edgeKey, rollback.previousEdge);
+      this.restoreOrDeleteEdge(
+        rollback.edgeKey,
+        rollback.previousEdge,
+        proposalId,
+      );
 
       const keep = this.readMemoryRecord(rollback.keepSnapshot.id);
-      if (keep) {
+      let updatedKeepId: string | undefined;
+      if (
+        keep &&
+        keep.status !== "forgotten" &&
+        (rollback.keepAfterUpdatedAt === undefined ||
+          keep.updatedAt === rollback.keepAfterUpdatedAt)
+      ) {
         this.sqlState.storage.sql.exec(
           `update memories
            set tags_json = ?, entity_ids_json = ?, metadata_json = ?, updated_at = ?
@@ -3397,10 +3469,12 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         this.upsertTags(keep.id, rollback.keepSnapshot.tags);
         this.upsertEntities(keep.id, rollback.keepSnapshot.entityIds);
         this.syncFts5Memory(keep.id, keep.content, rollback.keepSnapshot.tags);
+        updatedKeepId = keep.id;
       }
 
       const duplicate = this.readMemoryRecord(rollback.duplicateSnapshot.id);
-      if (duplicate) {
+      let restoredDuplicateId: string | undefined;
+      if (duplicate && duplicate.status !== "forgotten") {
         this.sqlState.storage.sql.exec(
           `update memories
            set status = ?, is_latest = ?, valid_until = ?, superseded_at = ?, updated_at = ?
@@ -3415,19 +3489,25 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         if (rollback.duplicateSnapshot.status !== "forgotten") {
           this.syncFts5Memory(duplicate.id, duplicate.content, duplicate.tags);
         }
+        restoredDuplicateId = duplicate.id;
       }
 
       return {
-        restoredMemoryId: duplicate?.id,
-        updatedMemoryId: keep?.id,
+        restoredMemoryId: restoredDuplicateId,
+        updatedMemoryId: updatedKeepId,
       };
     }
 
     if (rollback.kind === "supersede_outdated") {
-      this.restoreOrDeleteEdge(rollback.edgeKey, rollback.previousEdge);
+      this.restoreOrDeleteEdge(
+        rollback.edgeKey,
+        rollback.previousEdge,
+        proposalId,
+      );
 
       const outdated = this.readMemoryRecord(rollback.outdatedSnapshot.id);
-      if (outdated) {
+      let restoredOutdatedId: string | undefined;
+      if (outdated && outdated.status !== "forgotten") {
         this.sqlState.storage.sql.exec(
           `update memories
            set status = ?, is_latest = ?, valid_until = ?, superseded_at = ?, updated_at = ?
@@ -3442,28 +3522,40 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         if (rollback.outdatedSnapshot.status !== "forgotten") {
           this.syncFts5Memory(outdated.id, outdated.content, outdated.tags);
         }
+        restoredOutdatedId = outdated.id;
       }
 
       return {
-        restoredMemoryId: outdated?.id,
+        restoredMemoryId: restoredOutdatedId,
       };
     }
 
-    // distill_procedure: remove edges, FTS5 entry (before deleting row!), tags, entities, memory
+    // distill_procedure: remove ONLY edges created by this proposal; hard-delete createdId
+    // only if no external incoming `updates` supersession points to it.
     const createdId = rollback.createdMemoryId;
     for (const edgeKey of rollback.createdEdges) {
-      this.sqlState.storage.sql.exec(
-        `delete from edges where source_id = ? and relationship = ? and target_id = ?`,
-        edgeKey.sourceId,
-        edgeKey.relationship,
-        edgeKey.targetId,
-      );
+      this.restoreOrDeleteEdge(edgeKey, null, proposalId);
     }
-    this.sqlState.storage.sql.exec(
-      `delete from edges where source_id = ? or target_id = ?`,
-      createdId,
-      createdId,
+
+    const incomingUpdates = this.sqlState.storage.sql
+      .exec<EdgeRow>(
+        `select * from edges where target_id = ? and relationship = 'updates'`,
+        createdId,
+      )
+      .toArray();
+    const hasExternalSupersession = incomingUpdates.some(
+      (edgeRow) =>
+        readDreamProposalId(rowToEdge(edgeRow).metadata) !== proposalId,
     );
+    if (hasExternalSupersession) {
+      return {};
+    }
+
+    const created = this.readMemoryRecord(createdId);
+    if (!created) {
+      return {};
+    }
+
     this.deleteFts5Memory(createdId);
     this.sqlState.storage.sql.exec(
       `delete from memory_tags where memory_id = ?`,
@@ -3490,7 +3582,20 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   private restoreOrDeleteEdge(
     edgeKey: DreamEdgeKey,
     previousEdge: ReturnType<typeof rowToEdge> | null,
+    proposalId: string,
   ) {
+    const currentEdgeRow = this.readEdgeRow(
+      edgeKey.sourceId,
+      edgeKey.relationship,
+      edgeKey.targetId,
+    );
+    if (!currentEdgeRow) {
+      return;
+    }
+    const currentMetadata = rowToEdge(currentEdgeRow).metadata;
+    if (readDreamProposalId(currentMetadata) !== proposalId) {
+      return;
+    }
     if (previousEdge) {
       this.insertEdge({
         ...previousEdge,
@@ -3558,6 +3663,7 @@ type DreamProposalRollback =
         metadata: Record<string, unknown>;
         updatedAt: string;
       };
+      keepAfterUpdatedAt?: string;
       duplicateSnapshot: {
         id: string;
         status: MemoryRecord["status"];
@@ -3587,6 +3693,12 @@ type DreamProposalRollback =
       createdMemoryId: string;
       createdEdges: DreamEdgeKey[];
     };
+
+function readDreamProposalId(metadata: unknown): string | undefined {
+  return isRecord(metadata) && typeof metadata.dreamProposalId === "string"
+    ? metadata.dreamProposalId
+    : undefined;
+}
 
 function rowToDreamProposal(row: DreamProposalRow): DreamProposal {
   return DreamProposalSchema.parse({

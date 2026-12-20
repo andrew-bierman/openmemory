@@ -45,7 +45,11 @@ import {
   resolveOpenMemorySession,
 } from "./better-auth";
 import { checkDeepReadiness } from "./deep-readiness";
-import { analyzeDreamGraph } from "./dreaming";
+import {
+  analyzeDreamGraph,
+  computeDreamApplyQuota,
+  computeDreamRevertQuota,
+} from "./dreaming";
 import type { Env } from "./env";
 import { deleteTenantExports, tenantExportPrefix } from "./export-storage";
 import {
@@ -1729,7 +1733,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .post(
     "/v1/dream/analyze",
     async ({ body, headers, request, requestEnv, status }) => {
-      const { tenant, graph, plan } = await withTenant(
+      const { tenant, graph, plan, limits } = await withTenant(
         requestEnv,
         request,
         headers,
@@ -1742,6 +1746,11 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       if (parsed.useAi) {
         assertDreamAiAllowed(plan);
       }
+
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: 0,
+        writeCost: 1,
+      });
 
       const run = await analyzeDreamGraph({
         env: requestEnv,
@@ -1783,32 +1792,21 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(404, { error: "not_found" as const });
       }
 
-      const filterIds =
-        parsed.proposalIds !== undefined
-          ? new Set(parsed.proposalIds)
-          : undefined;
-      const targetProposals = existingRun.proposals.filter(
-        (proposal) =>
-          proposal.status === "pending" &&
-          (!filterIds || filterIds.has(proposal.id)),
+      const applyQuota = computeDreamApplyQuota(
+        existingRun,
+        parsed.proposalIds,
       );
-      for (const proposal of targetProposals) {
+      for (const proposal of applyQuota.targetProposals) {
         if (proposal.kind === "distill_procedure") {
           assertMemoryContentLength(plan, limits, proposal.payload.content);
         }
       }
-      const distillCount = targetProposals.filter(
-        (proposal) => proposal.kind === "distill_procedure",
-      ).length;
-      const supersedeCount = targetProposals.filter(
-        (proposal) =>
-          proposal.kind === "merge_duplicate" ||
-          proposal.kind === "supersede_outdated",
-      ).length;
-      await enforceWriteQuota(graph, plan, limits, {
-        memoryDelta: Math.max(0, distillCount - supersedeCount),
-        writeCost: Math.max(1, targetProposals.length),
-      });
+      if (applyQuota.writeCost > 0) {
+        await enforceWriteQuota(graph, plan, limits, {
+          memoryDelta: applyQuota.memoryDelta,
+          writeCost: applyQuota.writeCost,
+        });
+      }
 
       const applied = await graph.applyDreamRun(
         params.runId,
@@ -1823,10 +1821,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         env: requestEnv,
         tenantId,
         graph,
-        indexMemoryIds: [
-          ...applied.createdMemoryIds,
-          ...applied.updatedMemoryIds,
-        ],
+        indexMemoryIds: applied.createdMemoryIds,
         deindexMemoryIds: applied.supersededMemoryIds,
       });
 
@@ -1851,10 +1846,13 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(404, { error: "not_found" as const });
       }
 
-      await enforceWriteQuota(graph, plan, limits, {
-        memoryDelta: 0,
-        writeCost: 1,
-      });
+      const revertQuota = computeDreamRevertQuota(existingRun);
+      if (revertQuota.writeCost > 0) {
+        await enforceWriteQuota(graph, plan, limits, {
+          memoryDelta: revertQuota.memoryDelta,
+          writeCost: revertQuota.writeCost,
+        });
+      }
 
       const reverted = await graph.revertDreamRun(params.runId);
       if (!reverted) {
@@ -1866,10 +1864,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         env: requestEnv,
         tenantId,
         graph,
-        indexMemoryIds: [
-          ...reverted.restoredMemoryIds,
-          ...reverted.updatedMemoryIds,
-        ],
+        indexMemoryIds: reverted.restoredMemoryIds,
         deindexMemoryIds: reverted.deletedMemoryIds,
       });
 
