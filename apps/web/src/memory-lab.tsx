@@ -293,8 +293,8 @@ export function MemoryLabPanel({
                     aria-pressed={enabled}
                     className={
                       enabled
-                        ? "inline-flex cursor-pointer items-center rounded-full border border-primary bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        : "inline-flex cursor-pointer items-center rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        ? "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-full border border-primary bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        : "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     }
                     key={item.id}
                     onClick={() => toggleMemoryType(item.id)}

@@ -402,7 +402,7 @@ export function MemoryDataTable({
                 >
                   {header.isPlaceholder ? null : header.column.getCanSort() ? (
                     <button
-                      className="inline-flex min-h-7 cursor-pointer items-center gap-1 whitespace-nowrap border-0 bg-transparent p-0 font-inherit uppercase text-inherit transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex min-h-7 pointer-coarse:min-h-10 cursor-pointer items-center gap-1 whitespace-nowrap border-0 bg-transparent p-0 font-inherit uppercase text-inherit transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       onClick={header.column.getToggleSortingHandler()}
                       type="button"
                     >

@@ -1,4 +1,11 @@
-import { Card } from "@openmemory/ui";
+import {
+  Button,
+  Card,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@openmemory/ui";
+import { BarChart3, ChevronDown } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo } from "react";
 import { KnowledgeMap } from "../../dashboard-components";
@@ -136,9 +143,7 @@ export function BrainPage({
 
   return (
     <Card className="panel flex min-w-0 flex-col gap-4 overflow-hidden p-4 sm:p-5">
-      <h2 className="text-base font-semibold tracking-tight text-foreground">
-        Knowledge Map
-      </h2>
+      <h2 className="sr-only">Knowledge Map</h2>
       <KnowledgeMap
         graphRelationship={search.graphRelationship ?? "all"}
         graphSearch={search.graphSearch ?? ""}
@@ -155,8 +160,28 @@ export function BrainPage({
         selectedMemoryId={selectedMemory?.id ?? memoryId ?? null}
       />
       <DreamJournalPanel />
-      <GraphStatsPanel stats={graphStats} />
-      <GraphOperationsPanel metrics={metrics} />
+      <Collapsible className="min-w-0 rounded-lg border border-border">
+        <CollapsibleTrigger asChild>
+          <Button
+            className="group h-11 w-full justify-between px-4"
+            type="button"
+            variant="ghost"
+          >
+            <span className="inline-flex items-center gap-2">
+              <BarChart3 aria-hidden="true" className="size-4" />
+              Graph stats
+            </span>
+            <ChevronDown
+              aria-hidden="true"
+              className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
+            />
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="grid min-w-0 gap-4 border-t border-border p-4">
+          <GraphStatsPanel stats={graphStats} />
+          <GraphOperationsPanel metrics={metrics} />
+        </CollapsibleContent>
+      </Collapsible>
       <GraphMaintenanceActions />
       <GraphImportSection />
       <SelectedMemoryPanel memoryId={memoryId} onInspect={selectMemory} />

@@ -57,7 +57,7 @@ const DEFAULT_REDIRECT_URI = ["http:", "", "127.0.0.1:39123", "callback"].join(
 );
 const BASE_SCOPES = ["openid", "profile", "memory:read", "memory:write"];
 const TAB_CLASS =
-  "inline-flex h-10 items-center sm:h-8 rounded-md border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "inline-flex h-10 items-center sm:h-8 pointer-coarse:h-10 rounded-md border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function SectionHeading({
   count,

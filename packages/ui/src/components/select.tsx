@@ -20,6 +20,7 @@ export function SelectTrigger({
       className={cn(
         "flex w-full min-w-0 items-center justify-between gap-2 whitespace-nowrap rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 data-[placeholder]:text-muted-foreground *:data-[slot=select-value]:truncate",
         size === "sm" ? "h-8" : "h-9",
+        "pointer-coarse:h-10",
         className,
       )}
       data-slot="select-trigger"

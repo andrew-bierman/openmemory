@@ -9,7 +9,7 @@ import {
 } from "./collapsible";
 
 const DISCLOSURE_TRIGGER_CLASS =
-  "group flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "group flex min-h-8 pointer-coarse:min-h-10 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 const CHEVRON_CLASS =
   "ml-auto h-3.5 w-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-180";
 
@@ -148,7 +148,7 @@ export function Suggestions({
       {items.map((item) => (
         <li key={item}>
           <button
-            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1 text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1 pointer-coarse:min-h-10 text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => onSelect(item)}
             type="button"
           >

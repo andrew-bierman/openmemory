@@ -123,7 +123,7 @@ function LandingNav({ loginHref }: Readonly<{ loginHref: string }>) {
         aria-label="Site"
         className="mx-auto flex h-14 max-w-6xl items-center gap-2 px-4 sm:px-6"
       >
-        <a className="flex min-w-0 items-center gap-2" href="/">
+        <a className="flex h-10 min-w-0 items-center gap-2" href="/">
           <span className="brand-mark grid size-8 shrink-0 place-items-center overflow-hidden rounded-lg">
             <OpenMemoryLogo size={32} />
           </span>
@@ -197,7 +197,7 @@ function Hero({ loginHref }: Readonly<{ loginHref: string }>) {
       </div>
       <Card className="relative aspect-[4/3] min-w-0 overflow-hidden border-zinc-800 bg-zinc-950 p-0 shadow-xl">
         <LandingBrain />
-        <div className="pointer-events-none absolute top-3 left-3 flex items-center gap-2">
+        <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-2">
           <Badge
             className="border-zinc-700 bg-zinc-900/80 text-zinc-100"
             variant="outline"

@@ -699,8 +699,8 @@ function AtlasRegionPills({
             aria-pressed={pressed}
             className={
               pressed
-                ? "pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-primary bg-background px-2 py-0.5 text-[11px] font-semibold text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                : "pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground backdrop-blur-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
+                ? "pointer-events-auto inline-flex cursor-pointer items-center pointer-coarse:min-h-10 gap-1.5 rounded-full border border-primary bg-background px-2 py-0.5 text-[11px] font-semibold text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "pointer-events-auto inline-flex cursor-pointer items-center pointer-coarse:min-h-10 gap-1.5 rounded-full border border-border bg-background/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground backdrop-blur-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
             }
             disabled={count === 0}
             key={lobe}

@@ -165,11 +165,7 @@ function MemoriesTableCard({
   );
 
   return (
-    <Card
-      aria-labelledby="memory-records-title"
-      className="panel min-w-0 p-3 sm:p-4"
-      role="region"
-    >
+    <section aria-labelledby="memory-records-title" className="panel min-w-0">
       <h2 className="sr-only" id="memory-records-title">
         Memory records
       </h2>
@@ -188,7 +184,7 @@ function MemoriesTableCard({
           typeFilter={search.memoryType ?? "all"}
         />
       )}
-    </Card>
+    </section>
   );
 }
 

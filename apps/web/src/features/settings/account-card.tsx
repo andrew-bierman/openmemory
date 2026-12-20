@@ -22,9 +22,6 @@ import {
   useWorkspaceFeedback,
 } from "../workspace/workspace-context";
 
-const SIGN_IN_LINK_CLASS =
-  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
-
 function useAccountMutation(mutationFn: (name: string) => Promise<unknown>) {
   const { reportError, setError } = useWorkspaceFeedback();
   const { invalidateAccount } = useWorkspaceInvalidation();
@@ -224,9 +221,9 @@ export function AccountCard({
             Sign out
           </Button>
         ) : (
-          <a className={SIGN_IN_LINK_CLASS} href={loginHref}>
-            Sign in
-          </a>
+          <Button asChild size="sm">
+            <a href={loginHref}>Sign in</a>
+          </Button>
         )}
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
