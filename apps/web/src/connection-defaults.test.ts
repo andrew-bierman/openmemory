@@ -1,8 +1,10 @@
 import { describe, expect, test } from "vitest";
+import { buildLoginHref } from "./admin-components";
 import {
   DEFAULT_API_URL,
   getProductionDefaultApiUrl,
   isLocalApiUrl,
+  resolveBrowserApiUrl,
 } from "./connection-defaults";
 
 describe("connection defaults", () => {
@@ -16,15 +18,42 @@ describe("connection defaults", () => {
         protocol: "http:",
       }),
     ).toBeNull();
+    expect(
+      resolveBrowserApiUrl(null, {
+        hostname: "127.0.0.1",
+        origin: "http://127.0.0.1:54152",
+        protocol: "http:",
+      }),
+    ).toBe(DEFAULT_API_URL);
   });
 
-  test("uses same-origin API calls for hosted HTTPS dashboards", () => {
-    expect(
-      getProductionDefaultApiUrl({
-        hostname: "openmemory.biermancollective.com",
-        origin: "https://openmemory.biermancollective.com",
-        protocol: "https:",
-      }),
-    ).toBe("https://openmemory.biermancollective.com");
+  test("uses same-origin API calls for hosted HTTPS dashboards and heals stale loopback values", () => {
+    const hostedLocation = {
+      hostname: "openmemory.biermancollective.com",
+      origin: "https://openmemory.biermancollective.com",
+      protocol: "https:",
+    };
+    expect(getProductionDefaultApiUrl(hostedLocation)).toBe(
+      "https://openmemory.biermancollective.com",
+    );
+    expect(resolveBrowserApiUrl(null, hostedLocation)).toBe(
+      "https://openmemory.biermancollective.com",
+    );
+    expect(resolveBrowserApiUrl("http://127.0.0.1:54150", hostedLocation)).toBe(
+      "https://openmemory.biermancollective.com",
+    );
+    expect(resolveBrowserApiUrl("http://localhost:8787", hostedLocation)).toBe(
+      "https://openmemory.biermancollective.com",
+    );
+  });
+
+  test("buildLoginHref uses relative /login when apiUrl is empty during SSR", () => {
+    expect(buildLoginHref("", "/")).toBe("/login");
+    expect(buildLoginHref("", "/?view=mcp")).toBe(
+      "/login?redirect=%2F%3Fview%3Dmcp",
+    );
+    expect(buildLoginHref("http://127.0.0.1:54150", "/")).toBe(
+      "http://127.0.0.1:54150/login",
+    );
   });
 });

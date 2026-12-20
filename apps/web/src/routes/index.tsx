@@ -61,11 +61,7 @@ import {
   buildLoginHref,
   safeGitHubIssueUrl,
 } from "../admin-components";
-import {
-  DEFAULT_API_URL,
-  getProductionDefaultApiUrl,
-  isLocalApiUrl,
-} from "../connection-defaults";
+import { isLocalApiUrl, resolveBrowserApiUrl } from "../connection-defaults";
 import {
   KnowledgeMap,
   MemoryDataTable,
@@ -173,10 +169,8 @@ function Home() {
   } = hasMounted ? routeSearch : DEFAULT_DASHBOARD_SEARCH;
   const view = parseView(searchView);
   const navigate = Route.useNavigate();
-  const [apiUrl, setApiUrl, hasLoadedApiUrl] = useLocalStorage(
-    "openmemory:apiUrl",
-    DEFAULT_API_URL,
-  );
+  const [apiUrl, setApiUrl] = useState("");
+  const [hasLoadedApiUrl, setHasLoadedApiUrl] = useState(false);
   const [tenantId, setTenantId, hasLoadedTenantId] = useLocalStorage(
     "openmemory:tenantId",
     "local-user",
@@ -230,22 +224,14 @@ function Home() {
     useState<AccountDeletionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const usesLocalTenant = isLocalApiUrl(apiUrl);
-  const productionDefaultApiUrl = getBrowserProductionDefaultApiUrl();
-  const isResolvingProductionApiUrl =
-    hasLoadedApiUrl &&
-    apiUrl === DEFAULT_API_URL &&
-    productionDefaultApiUrl !== null;
   const hasLoadedConnection =
-    hasLoadedApiUrl &&
-    hasLoadedTenantId &&
-    hasLoadedToken &&
-    !isResolvingProductionApiUrl;
+    hasLoadedApiUrl && hasLoadedTenantId && hasLoadedToken;
   const queryClient = useQueryClient();
   const apiBaseUrl = cleanBaseUrl(apiUrl);
 
   const api = useMemo(
     () =>
-      createOpenMemoryClient(apiBaseUrl, {
+      createOpenMemoryClient(apiBaseUrl || "https://openmemory.local", {
         tenantId: usesLocalTenant ? tenantId : undefined,
         token: token || undefined,
         credentials: "include",
@@ -372,19 +358,21 @@ function Home() {
   const profile = profileQuery.data?.summary ?? "";
 
   useEffect(() => {
-    if (
-      !hasLoadedApiUrl ||
-      (apiUrl !== DEFAULT_API_URL &&
-        hasStoredLocalStorageValue("openmemory:apiUrl"))
-    ) {
+    const resolved = resolveBrowserApiUrl(
+      window.localStorage.getItem("openmemory:apiUrl"),
+      window.location,
+    );
+    setApiUrl(resolved);
+    setHasLoadedApiUrl(true);
+  }, []);
+
+  useEffect(() => {
+    if (!hasLoadedApiUrl || !apiUrl) {
       return;
     }
 
-    const productionApiUrl = productionDefaultApiUrl;
-    if (productionApiUrl && apiUrl !== productionApiUrl) {
-      setApiUrl(productionApiUrl);
-    }
-  }, [apiUrl, hasLoadedApiUrl, productionDefaultApiUrl, setApiUrl]);
+    window.localStorage.setItem("openmemory:apiUrl", apiUrl);
+  }, [apiUrl, hasLoadedApiUrl]);
 
   const dashboardMetrics = useMemo(
     () => getDashboardMetrics(memories, graphStats, oauthConnections),
@@ -2728,22 +2716,6 @@ function parseConversationLine(line: string): ConversationMessageInput {
     role: match[1].toLowerCase() as ConversationMessageInput["role"],
     content: match[2].trim(),
   };
-}
-
-function getBrowserProductionDefaultApiUrl() {
-  if (typeof window === "undefined") {
-    return null;
-  }
-
-  return getProductionDefaultApiUrl(window.location);
-}
-
-function hasStoredLocalStorageValue(key: string) {
-  if (typeof window === "undefined") {
-    return false;
-  }
-
-  return window.localStorage.getItem(key) !== null;
 }
 
 function useLocalStorage(key: string, initialValue: string) {
