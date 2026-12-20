@@ -204,7 +204,9 @@ describe("passwordless login page", () => {
   });
 
   // What /api/auth/oauth2/authorize appends when a client arrives signed out.
-  const oauthQuery = (exp = Math.floor(Date.now() / 1000) + 600) =>
+  // Read the clock once: two calls can straddle a second and differ.
+  const liveExp = Math.floor(Date.now() / 1000) + 600;
+  const oauthQuery = (exp = liveExp) =>
     `?response_type=code&client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcb&state=s&exp=${exp}&sig=signed`;
   const resume = "https://memory.example/consent?client_id=abc";
 
