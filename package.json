@@ -52,6 +52,7 @@
     "observability:alerts": "bun scripts/observability-alert-check.ts",
     "observability:alerts:self-test": "bun scripts/observability-alert-check.ts --self-test",
     "mcp:server-manifest:check": "bun scripts/mcp-server-manifest-check.ts",
+    "memory:import": "bun scripts/memory-import.ts",
     "mcp:inspector:live": "bun scripts/mcp-inspector-dogfood.ts",
     "test:mcp:sdk": "bun run build:web-shell && bun scripts/mcp-sdk-smoke.ts",
     "test:integration:local": "bun run --cwd apps/api test:integration",
