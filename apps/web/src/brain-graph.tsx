@@ -720,7 +720,11 @@ export function BrainKnowledgeMap({
           relationshipTypes={relationshipTypes}
         />
         {isTimeTravelActive ? (
-          <div className="brain-timeline-bar" role="region" aria-label="Time-travel scrubber">
+          <div
+            className="brain-timeline-bar"
+            role="region"
+            aria-label="Time-travel scrubber"
+          >
             <div className="brain-timeline-header">
               <span>
                 Time-travel slice paused at {effectiveTimelineStep} of{" "}

@@ -5,12 +5,23 @@ import type { Env } from "../src/env";
 function makeAuthDb(options: {
   pingFails?: boolean;
   tables?: string[];
+  workspaceColumns?: string[];
 }): Env["AUTH_DB"] {
   const tables = options.tables ?? [
     "user",
     "session",
     "passwordless_otp",
     "send_budget",
+    "workspace",
+    "workspace_member",
+  ];
+  const workspaceColumns = options.workspaceColumns ?? [
+    "id",
+    "owner_user_id",
+    "name",
+    "plan",
+    "created_at",
+    "updated_at",
   ];
   return {
     prepare(query: string) {
@@ -28,6 +39,9 @@ function makeAuthDb(options: {
         async all() {
           if (query.includes("sqlite_master")) {
             return { results: tables.map((name) => ({ name })) };
+          }
+          if (query.includes("PRAGMA table_info(workspace)")) {
+            return { results: workspaceColumns.map((name) => ({ name })) };
           }
           return { results: [] };
         },
@@ -64,6 +78,7 @@ describe("checkDeepReadiness", () => {
         authSchema: true,
         emailDelivery: true,
         passwordless: true,
+        socialAuth: false,
         durableObjects: true,
       },
     });
@@ -99,7 +114,27 @@ describe("checkDeepReadiness", () => {
     expect(result.body.checks.authSchema).toBe(false);
   });
 
-  test("returns 503 when EMAIL binding is missing", async () => {
+  test("returns 503 when workspace.plan column from 0009 migration is missing", async () => {
+    const result = await checkDeepReadiness(
+      makeHealthyEnv({
+        AUTH_DB: makeAuthDb({
+          workspaceColumns: [
+            "id",
+            "owner_user_id",
+            "name",
+            "created_at",
+            "updated_at",
+          ],
+        }),
+      }),
+    );
+    expect(result.status).toBe(503);
+    expect(result.body.ok).toBe(false);
+    expect(result.body.checks.authDb).toBe(true);
+    expect(result.body.checks.authSchema).toBe(false);
+  });
+
+  test("returns 503 when EMAIL binding is missing and no social OAuth provider is configured", async () => {
     const result = await checkDeepReadiness(
       makeHealthyEnv({ EMAIL: undefined }),
     );
@@ -107,5 +142,20 @@ describe("checkDeepReadiness", () => {
     expect(result.body.ok).toBe(false);
     expect(result.body.checks.emailDelivery).toBe(false);
     expect(result.body.checks.passwordless).toBe(false);
+    expect(result.body.checks.socialAuth).toBe(false);
+  });
+
+  test("returns 200 in GitHub-OAuth-only mode even without EMAIL binding", async () => {
+    const result = await checkDeepReadiness(
+      makeHealthyEnv({
+        EMAIL: undefined,
+        GITHUB_CLIENT_ID: "gh-client-id",
+        GITHUB_CLIENT_SECRET: "gh-client-secret",
+      }),
+    );
+    expect(result.status).toBe(200);
+    expect(result.body.ok).toBe(true);
+    expect(result.body.checks.emailDelivery).toBe(false);
+    expect(result.body.checks.socialAuth).toBe(true);
   });
 });

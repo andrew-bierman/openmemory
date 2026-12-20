@@ -17,9 +17,15 @@ runtimeEnv.MEMORY_VECTORS = undefined;
 const invited = new Set();
 const proEmails = new Set();
 let allowSignUp = true;
+let failEmailDelivery = false;
 const mailbox = new Map();
 const delivery = {
   async send(message) {
+    if (failEmailDelivery) {
+      throw new Error(
+        "Simulated Cloudflare Email Service sender domain unverified",
+      );
+    }
     const otp = message.text.match(/\b\d{6}\b/)?.[0] ?? "";
     mailbox.set(message.to, otp);
     return { messageId: `<fixture-${Date.now()}@biermancollective.com>` };
@@ -76,6 +82,11 @@ export default {
       else proEmails.delete(normalizedEmail);
       runtimeEnv.OPENMEMORY_PRO_EMAILS = [...proEmails].join(",");
       return Response.json({ success: true, proEmails: [...proEmails] });
+    }
+    if (url.pathname === "/api/__test/email-delivery-mode") {
+      const { fail = false } = await request.json();
+      failEmailDelivery = Boolean(fail);
+      return Response.json({ success: true, fail: failEmailDelivery });
     }
     const fixtureEnv = {
       ...env,
