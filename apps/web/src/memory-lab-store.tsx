@@ -10,6 +10,7 @@ import {
   parseMemoryLabConfig,
 } from "@openmemory/core";
 import { Select } from "@openmemory/ui";
+import { SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 export function useMemoryLabConfig() {
@@ -97,44 +98,42 @@ export function MemoryPresetPill({
   onOpenLab: () => void;
   onSelectPreset: (presetId: NamedMemoryLabPresetId) => void;
 }>) {
-  const presetLabel =
-    config.preset === "custom"
-      ? "Custom"
-      : MEMORY_LAB_PRESETS[config.preset].shortLabel;
-
   return (
-    <div className="preset-pill" aria-label="Active memory preset">
-      <div className="preset-pill-top">
-        <span>Memory preset</span>
-        <button className="preset-lab-link" onClick={onOpenLab} type="button">
-          Configure
-        </button>
-      </div>
-      <div className="preset-pill-row">
-        <strong>{presetLabel}</strong>
-        <Select
-          aria-label="Quick memory preset switcher"
-          className="h-7 w-auto min-w-[126px] text-xs"
-          onChange={(event) => {
-            const value = event.target.value;
-            if (value in MEMORY_LAB_PRESETS) {
-              onSelectPreset(value as NamedMemoryLabPresetId);
-            }
-          }}
-          value={config.preset}
-        >
-          {config.preset === "custom" ? (
-            <option disabled value="custom">
-              Custom
-            </option>
-          ) : null}
-          {MEMORY_LAB_PRESET_LIST.map((preset) => (
-            <option key={preset.id} value={preset.id}>
-              {preset.shortLabel}
-            </option>
-          ))}
-        </Select>
-      </div>
+    <div
+      className="hidden min-w-0 items-center gap-1 sm:inline-flex"
+      aria-label="Active memory preset"
+    >
+      <Select
+        aria-label="Quick memory preset switcher"
+        className="h-8 w-auto min-w-[112px] max-w-[148px] border-zinc-200 bg-white px-2.5 text-xs font-medium"
+        onChange={(event) => {
+          const value = event.target.value;
+          if (value in MEMORY_LAB_PRESETS) {
+            onSelectPreset(value as NamedMemoryLabPresetId);
+          }
+        }}
+        value={config.preset}
+      >
+        {config.preset === "custom" ? (
+          <option disabled value="custom">
+            Custom
+          </option>
+        ) : null}
+        {MEMORY_LAB_PRESET_LIST.map((preset) => (
+          <option key={preset.id} value={preset.id}>
+            {preset.shortLabel}
+          </option>
+        ))}
+      </Select>
+      <button
+        aria-label="Configure memory preset in Memory Lab"
+        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+        onClick={onOpenLab}
+        title="Configure in Memory Lab"
+        type="button"
+      >
+        <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />
+      </button>
     </div>
   );
 }
