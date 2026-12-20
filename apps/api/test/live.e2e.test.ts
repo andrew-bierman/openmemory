@@ -338,6 +338,10 @@ describe.runIf(runLiveE2E)("live production e2e", () => {
         "recall",
         "profile",
         "forget",
+        "shared_workspaces",
+        "shared_list",
+        "shared_read",
+        "shared_search",
       ]);
       expect(readiness.rateLimit.enabled).toBe(true);
       expect(readiness.rateLimit.limitPerMinute).toBeGreaterThan(0);
@@ -494,12 +498,6 @@ describe.runIf(runLiveE2E)("live production e2e", () => {
   }, 180_000);
 });
 
-describe.skipIf(runLiveE2E)("live production e2e", () => {
-  test("set OPENMEMORY_LIVE_E2E=true to run production smoke", () => {
-    expect(runLiveE2E).toBe(false);
-  });
-});
-
 describe.runIf(runLiveBenchmark)("live production graph benchmark", () => {
   test("keeps hosted graph recall bounded on a synthetic tenant", async () => {
     const fixture = approvedFixture("OPENMEMORY_LIVE_BENCHMARK");
@@ -574,12 +572,6 @@ describe.runIf(runLiveBenchmark)("live production graph benchmark", () => {
       }
     }
   }, 180_000);
-});
-
-describe.skipIf(runLiveBenchmark)("live production graph benchmark", () => {
-  test("set OPENMEMORY_LIVE_BENCHMARK=true to run production graph benchmark", () => {
-    expect(runLiveBenchmark).toBe(false);
-  });
 });
 
 describe("live benchmark helpers", () => {

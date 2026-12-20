@@ -3,27 +3,55 @@ import { expect, test } from "@playwright/test";
 const API_URL = "http://127.0.0.1:54150";
 const WEB_URL = "http://127.0.0.1:54152";
 
-test("dashboard renders without console errors and /consent blocks cross-origin framing", async ({
+test("dashboard, /login, and /consent enforce framing security headers and top-level rendering", async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
   const pageErrors: string[] = [];
   page.on("console", (message) => {
-    if (message.type() === "error") consoleErrors.push(message.text());
+    if (
+      message.type() === "error" &&
+      !message.text().includes("401") &&
+      !message.text().includes("Unauthorized")
+    ) {
+      consoleErrors.push(message.text());
+    }
   });
   page.on("pageerror", (error) => pageErrors.push(error.message));
 
-  await page.goto(`${API_URL}/`);
-  await expect(page.locator("#root, body")).toBeVisible();
+  for (const path of ["/", "/login", "/consent"] as const) {
+    const response = await page.goto(`${API_URL}${path}`, {
+      waitUntil: "networkidle",
+    });
+    expect(response, `${path} response`).not.toBeNull();
+    expect(response!.status(), `${path} status`).toBe(200);
+    const headers = response!.headers();
+    expect(headers["x-frame-options"], `${path} x-frame-options`).toBe("DENY");
+    expect(
+      headers["content-security-policy"],
+      `${path} content-security-policy`,
+    ).toContain("frame-ancestors 'none'");
+  }
+
+  // Confirm /consent renders top-level with its authorization controls.
+  await expect(page).toHaveTitle(/OpenMemory Consent/);
+  await expect(page.locator("#approve")).toBeVisible();
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
 
   // Navigate to the separate Vite dev origin and attempt to iframe /consent on API_URL.
-  await page.goto(`${WEB_URL}/`);
+  await page.goto(`${WEB_URL}/`, { waitUntil: "networkidle" });
+  const framedResponse = page.waitForResponse(
+    (response) => response.url() === `${API_URL}/consent`,
+  );
   await page.setContent(
     `<!doctype html><html><body><iframe id="victim" src="${API_URL}/consent"></iframe></body></html>`,
   );
-  await page.waitForTimeout(500);
+  const response = await framedResponse;
+  expect(response.headers()["x-frame-options"]).toBe("DENY");
+  expect(response.headers()["content-security-policy"]).toContain(
+    "frame-ancestors 'none'",
+  );
   const frame = page.frameLocator("#victim");
   await expect(frame.locator("#approve")).toHaveCount(0);
 });

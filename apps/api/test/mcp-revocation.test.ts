@@ -99,13 +99,15 @@ function fixture() {
     OPENMEMORY_AUTH_ALLOWED_EMAILS: "member@example.test",
     AUTH_DB: {
       prepare(sql: string) {
-        if (sql.includes("SELECT email, email_verified")) {
+        if (sql.toLowerCase().includes("email_verified")) {
           return {
             bind: () => ({
               first: async () =>
                 state.userExists
                   ? { email: "member@example.test", email_verified: 1 }
                   : null,
+              raw: async () =>
+                state.userExists ? [["member@example.test", 1]] : [],
             }),
           };
         }
@@ -384,4 +386,177 @@ test("shared workspace discovery requires explicit scope and projects only publi
     { id: "workspace-A", name: "Team A", role: "member" },
   ]);
   expect(listWorkspaces).toHaveBeenCalledExactlyOnceWith(f.env, subject);
+});
+
+test("open-signup MCP grants work without OPENMEMORY_AUTH_ALLOWED_EMAILS", async () => {
+  const f = fixture();
+  delete f.env.OPENMEMORY_AUTH_ALLOWED_EMAILS;
+  expect((await f.request(await token())).status).toBe(200);
+
+  f.env.OPENMEMORY_ALLOW_SIGN_UP = "false";
+  expect((await f.request(await token())).status).toBe(401);
+});
+
+test("MCP rejects bare tokens without Bearer prefix and redacts 401 verification errors", async () => {
+  const f = fixture();
+  const validJwt = await token();
+
+  const bareTokenRes = await createOpenMemoryMcpHandler()(
+    new Request(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        authorization: validJwt,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    }),
+    f.env,
+    {} as ExecutionContext,
+  );
+  expect(bareTokenRes.status).toBe(401);
+  expect(await bareTokenRes.text()).toBe("invalid access token");
+
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const malformedRes = await f.request("not-a-valid-jwt");
+    expect(malformedRes.status).toBe(401);
+    expect(await malformedRes.text()).toBe("invalid access token");
+    expect(errorSpy).toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+test("MCP remember and forget synchronize Vectorize, graph links, and extraction queue", async () => {
+  const f = fixture();
+  const stored = new Map<
+    string,
+    {
+      id: string;
+      content: string;
+      source: string;
+      tags: string[];
+      status: string;
+      isLatest: boolean;
+      entityIds: string[];
+      metadata: Record<string, unknown>;
+      type: string;
+    }
+  >();
+  const vectorUpsert = vi.fn(async () => {});
+  const vectorDeleteByIds = vi.fn(async () => ({ count: 1 }));
+  const queueSend = vi.fn(async () => {});
+  const linkRelatedMemories = vi.fn(async () => []);
+  const graph = {
+    getIngestionGeneration: vi.fn(async () => 3),
+    createMemoryWithQuota: vi.fn(async (input: Record<string, unknown>) => {
+      const memory = {
+        id: "mem_mcp_sync",
+        content: String(input.content),
+        source: String(input.source),
+        tags: (input.tags as string[]) ?? [],
+        status: "active",
+        isLatest: true,
+        entityIds: (input.entityIds as string[]) ?? [],
+        metadata: (input.metadata as Record<string, unknown>) ?? {},
+        type: String(input.type ?? "fact"),
+      };
+      stored.set(memory.id, memory);
+      return { ok: true as const, memory };
+    }),
+    createMemory: vi.fn(),
+    getMemory: vi.fn(async (id: string) => stored.get(id)),
+    linkRelatedMemories,
+    forgetMemory: vi.fn(async (id: string) => {
+      const memory = stored.get(id);
+      if (!memory) return undefined;
+      memory.status = "forgotten";
+      memory.isLatest = false;
+      return memory;
+    }),
+  };
+  f.getGraph.mockReturnValue(graph);
+  f.env.EMBEDDING_MODEL = "@cf/test/embedding";
+  f.env.AI = {
+    run: vi.fn(async () => ({ data: [[0.1, 0.2, 0.3]] })),
+  } as unknown as Env["AI"];
+  f.env.MEMORY_VECTORS = {
+    upsert: vectorUpsert,
+    deleteByIds: vectorDeleteByIds,
+  } as unknown as Env["MEMORY_VECTORS"];
+  f.env.MEMORY_EXTRACTION_QUEUE = {
+    send: queueSend,
+  } as unknown as Env["MEMORY_EXTRACTION_QUEUE"];
+
+  const writeBearer = await token({ scope: "memory:read memory:write" });
+  const rememberRes = await createOpenMemoryMcpHandler()(
+    new Request(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${writeBearer}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "remember",
+          arguments: {
+            content: "Atlas launch moved to Tuesday for OpenMemory.",
+            tags: ["launch"],
+          },
+        },
+      }),
+    }),
+    f.env,
+    {} as ExecutionContext,
+  );
+  expect(rememberRes.status).toBe(200);
+  expect(graph.createMemoryWithQuota).toHaveBeenCalledTimes(1);
+  // Enriched memory input carries extracted signals / entityIds before insert.
+  const insertedInput = graph.createMemoryWithQuota.mock.calls[0]?.[0] as {
+    entityIds?: string[];
+  };
+  expect(insertedInput.entityIds?.length).toBeGreaterThan(0);
+  expect(vectorUpsert).toHaveBeenCalledTimes(1);
+  expect(linkRelatedMemories).toHaveBeenCalledWith("mem_mcp_sync", 3);
+  expect(queueSend).toHaveBeenCalledWith(
+    expect.objectContaining({
+      memoryId: "mem_mcp_sync",
+      tenantId: "user-a",
+      generation: 3,
+      reason: "create",
+    }),
+    { contentType: "json" },
+  );
+
+  const forgetRes = await createOpenMemoryMcpHandler()(
+    new Request(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${writeBearer}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "forget",
+          arguments: {
+            id: "mem_mcp_sync",
+            reason: "obsolete",
+          },
+        },
+      }),
+    }),
+    f.env,
+    {} as ExecutionContext,
+  );
+  expect(forgetRes.status).toBe(200);
+  expect(graph.forgetMemory).toHaveBeenCalledWith("mem_mcp_sync", {
+    reason: "obsolete",
+  });
+  expect(vectorDeleteByIds).toHaveBeenCalledTimes(1);
 });

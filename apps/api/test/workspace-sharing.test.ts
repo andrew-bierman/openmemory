@@ -65,11 +65,19 @@ function fixture() {
       return { revoked: true };
     }),
   };
+  const toRaw = (r: typeof row) => [
+    r.share_id,
+    r.owner_user_id,
+    r.workspace_id,
+    r.memory_id,
+    r.created_at,
+  ];
   const db = {
     prepare: vi.fn((_sql: string) => ({
       bind: vi.fn((...args: unknown[]) => ({
         first: async () => (args.includes("other") ? null : row),
         all: async () => ({ results: [row] }),
+        raw: async () => (args.includes("other") ? [] : [toRaw(row)]),
         run: async () => ({ success: true, meta: { changes: 1 } }),
       })),
     })),
@@ -213,6 +221,14 @@ test("shared search ranks only authorized page entries by matching term frequenc
     bind: vi.fn(() => ({
       first: async () => rows[0],
       all: async () => ({ results: rows }),
+      raw: async () =>
+        rows.map((r) => [
+          r.share_id,
+          r.owner_user_id,
+          r.workspace_id,
+          r.memory_id,
+          r.created_at,
+        ]),
       run: async () => ({ success: true, meta: { changes: 1 } }),
     })),
   }));

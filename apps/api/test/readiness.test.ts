@@ -133,6 +133,16 @@ describe("readiness OAuth provider diagnostics", () => {
     expect(readiness.auth.socialProviders.google.status).toBe("ready");
     expect(JSON.stringify(readiness)).not.toContain("github-client-secret");
     expect(JSON.stringify(readiness)).not.toContain("google-client-secret");
+    expect(readiness.mcp.tools).toEqual([
+      "remember",
+      "recall",
+      "profile",
+      "forget",
+      "shared_workspaces",
+      "shared_list",
+      "shared_read",
+      "shared_search",
+    ]);
   });
 });
 

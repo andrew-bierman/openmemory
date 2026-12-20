@@ -20,16 +20,17 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
     if (
       message.type() === "error" &&
       !message.text().includes("401") &&
-      !message.text().includes("Unauthorized") &&
-      !message.text().includes("Failed to load resource") &&
-      !message.text().includes("has been blocked by CORS policy")
+      !message.text().includes("Unauthorized")
     ) {
       errors.push(message.text());
     }
   });
   page.on("response", (response) => {
     const status = response.status();
-    if (response.url().startsWith(API_URL) && status >= 400 && status !== 401) {
+    if (
+      status >= 500 ||
+      (response.url().startsWith(API_URL) && status >= 400 && status !== 401)
+    ) {
       errors.push(`${status} ${response.url()}`);
     }
   });

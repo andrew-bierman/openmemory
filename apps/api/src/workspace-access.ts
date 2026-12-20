@@ -1,9 +1,31 @@
+import {
+  and,
+  asc,
+  count,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
+import { alias } from "drizzle-orm/sqlite-core";
+import {
+  authUser,
+  workspace,
+  workspaceInvitation,
+  workspaceMember,
+} from "./db/schema";
 import type { Env } from "./env";
 import {
   getPlanLimits,
   PlanQuotaError,
   resolveWorkspaceOwnerPlan,
 } from "./plans";
+import { isLocalHostname } from "./utils";
 
 export type WorkspaceRole = "owner" | "admin" | "member";
 export type WorkspaceAccess = {
@@ -24,22 +46,40 @@ function primary(env: Env) {
   if (!env.AUTH_DB) throw new WorkspaceAccessError(503, "auth_db_unavailable");
   return env.AUTH_DB;
 }
-const accessQuery = `SELECT w.id AS workspaceId,w.owner_user_id AS ownerUserId,m.id AS memberId,
- CASE WHEN w.owner_user_id=m.user_id THEN 'owner' ELSE m.role END AS role
- FROM workspace w JOIN user owner ON owner.id=w.owner_user_id JOIN workspace_member m ON m.workspace_id=w.id JOIN user u ON u.id=m.user_id
- WHERE m.user_id=? AND w.id=? AND m.status='active' AND m.accepted_at IS NOT NULL
- AND (m.user_id=w.owner_user_id OR m.role IN ('admin','member'))`;
+const ownerUser = alias(authUser, "owner");
+
 export async function getWorkspaceAccess(
   env: Env,
   actorId: string,
   workspaceId: string,
 ): Promise<WorkspaceAccess | undefined> {
-  return (
-    (await primary(env)
-      .prepare(accessQuery)
-      .bind(actorId, workspaceId)
-      .first<WorkspaceAccess>()) ?? undefined
-  );
+  const [row] = await drizzle(primary(env))
+    .select({
+      workspaceId: workspace.id,
+      ownerUserId: workspace.ownerUserId,
+      memberId: sql<string>`${workspaceMember.id}`.as("member_id"),
+      role: sql<WorkspaceRole>`CASE WHEN ${workspace.ownerUserId} = ${workspaceMember.userId} THEN 'owner' ELSE ${workspaceMember.role} END`.as(
+        "role",
+      ),
+    })
+    .from(workspace)
+    .innerJoin(ownerUser, eq(ownerUser.id, workspace.ownerUserId))
+    .innerJoin(workspaceMember, eq(workspaceMember.workspaceId, workspace.id))
+    .innerJoin(authUser, eq(authUser.id, workspaceMember.userId))
+    .where(
+      and(
+        eq(workspaceMember.userId, actorId),
+        eq(workspace.id, workspaceId),
+        eq(workspaceMember.status, "active"),
+        isNotNull(workspaceMember.acceptedAt),
+        or(
+          eq(workspaceMember.userId, workspace.ownerUserId),
+          inArray(workspaceMember.role, ["admin", "member"]),
+        ),
+      ),
+    )
+    .limit(1);
+  return row;
 }
 async function requireAccess(env: Env, actorId: string, workspaceId: string) {
   const access = await getWorkspaceAccess(env, actorId, workspaceId);
@@ -54,13 +94,27 @@ function requireRole(role: string): asserts role is "admin" | "member" {
   if (role !== "admin" && role !== "member")
     throw new WorkspaceAccessError(400, "invalid_role");
 }
-export function assertWorkspaceRequestOrigin(env: Env, request: Request) {
+export function assertWorkspaceRequestOrigin(
+  env: Env,
+  request: Request,
+  options: { requireJson?: boolean } = {},
+) {
   const url = new URL(request.url);
   const allowed = new Set([url.origin]);
-  if (env.OPENMEMORY_BASE_URL)
-    allowed.add(new URL(env.OPENMEMORY_BASE_URL).origin);
-  if (env.BETTER_AUTH_URL) allowed.add(new URL(env.BETTER_AUTH_URL).origin);
-  if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+  for (const candidate of [
+    env.OPENMEMORY_BASE_URL,
+    env.BETTER_AUTH_URL,
+    ...(env.OPENMEMORY_CORS_ALLOWED_ORIGINS ?? "").split(","),
+  ]) {
+    const trimmed = candidate?.trim();
+    if (!trimmed) continue;
+    try {
+      allowed.add(new URL(trimmed).origin);
+    } catch {
+      // Ignore malformed configured origin entries.
+    }
+  }
+  if (isLocalHostname(url.hostname)) {
     allowed.add("http://127.0.0.1:54152");
     allowed.add("http://localhost:54152");
   }
@@ -70,7 +124,9 @@ export function assertWorkspaceRequestOrigin(env: Env, request: Request) {
     (origin !== null && !allowed.has(origin))
   )
     throw new WorkspaceAccessError(403, "invalid_origin");
+  const requireJson = options.requireJson ?? true;
   if (
+    requireJson &&
     ["POST", "PATCH"].includes(request.method) &&
     request.headers
       .get("content-type")
@@ -81,22 +137,32 @@ export function assertWorkspaceRequestOrigin(env: Env, request: Request) {
     throw new WorkspaceAccessError(415, "json_required");
 }
 export async function listWorkspaces(env: Env, actorId: string) {
-  const result = await primary(env)
-    .prepare(
-      `SELECT w.id,w.name,w.owner_user_id AS ownerUserId,m.id AS memberId,
- CASE WHEN w.owner_user_id=m.user_id THEN 'owner' ELSE m.role END AS role
- FROM workspace w JOIN user owner ON owner.id=w.owner_user_id JOIN workspace_member m ON m.workspace_id=w.id JOIN user u ON u.id=m.user_id
- WHERE m.user_id=? AND m.status='active' AND m.accepted_at IS NOT NULL AND (m.user_id=w.owner_user_id OR m.role IN ('admin','member')) ORDER BY w.id`,
+  return drizzle(primary(env))
+    .select({
+      id: workspace.id,
+      name: workspace.name,
+      ownerUserId: workspace.ownerUserId,
+      memberId: sql<string>`${workspaceMember.id}`.as("member_id"),
+      role: sql<WorkspaceRole>`CASE WHEN ${workspace.ownerUserId} = ${workspaceMember.userId} THEN 'owner' ELSE ${workspaceMember.role} END`.as(
+        "role",
+      ),
+    })
+    .from(workspace)
+    .innerJoin(ownerUser, eq(ownerUser.id, workspace.ownerUserId))
+    .innerJoin(workspaceMember, eq(workspaceMember.workspaceId, workspace.id))
+    .innerJoin(authUser, eq(authUser.id, workspaceMember.userId))
+    .where(
+      and(
+        eq(workspaceMember.userId, actorId),
+        eq(workspaceMember.status, "active"),
+        isNotNull(workspaceMember.acceptedAt),
+        or(
+          eq(workspaceMember.userId, workspace.ownerUserId),
+          inArray(workspaceMember.role, ["admin", "member"]),
+        ),
+      ),
     )
-    .bind(actorId)
-    .all<{
-      id: string;
-      name: string;
-      ownerUserId: string;
-      memberId: string;
-      role: WorkspaceRole;
-    }>();
-  return result.results;
+    .orderBy(asc(workspace.id));
 }
 export async function listWorkspaceMembers(
   env: Env,
@@ -104,27 +170,59 @@ export async function listWorkspaceMembers(
   workspaceId: string,
 ) {
   const access = await requireAccess(env, actorId, workspaceId);
-  const result = await primary(env)
-    .prepare(
-      `SELECT m.id,m.user_id AS userId,m.email,m.role,m.status,m.accepted_at AS acceptedAt,u.name FROM workspace_member m LEFT JOIN user u ON u.id=m.user_id WHERE m.workspace_id=? ORDER BY m.id`,
-    )
-    .bind(workspaceId)
-    .all<{
-      id: string;
-      userId: string | null;
-      email?: string;
-      role: WorkspaceRole;
-      status: string;
-      acceptedAt: number | null;
-      name: string | null;
-    }>();
+  const rows = await drizzle(primary(env))
+    .select({
+      id: workspaceMember.id,
+      userId: workspaceMember.userId,
+      email: workspaceMember.email,
+      role: workspaceMember.role,
+      status: workspaceMember.status,
+      acceptedAt: workspaceMember.acceptedAt,
+      name: authUser.name,
+    })
+    .from(workspaceMember)
+    .leftJoin(authUser, eq(authUser.id, workspaceMember.userId))
+    .where(eq(workspaceMember.workspaceId, workspaceId))
+    .orderBy(asc(workspaceMember.id));
   const current = await requireAccess(env, actorId, workspaceId);
   if (current.memberId !== access.memberId)
     throw new WorkspaceAccessError(404, "not_found");
-  return result.results.map(({ email, ...member }) => ({
+  return rows.map(({ email, acceptedAt, role, ...member }) => ({
     ...member,
+    role: role as WorkspaceRole,
+    acceptedAt: acceptedAt ? Math.floor(acceptedAt.getTime() / 1000) : null,
     ...(current.role !== "member" ? { email } : {}),
   }));
+}
+async function countWorkspaceSeats(
+  orm: ReturnType<typeof drizzle>,
+  workspaceId: string,
+  nowDate: Date,
+  excludeEmail: string,
+): Promise<number> {
+  const [memberCountRow] = await orm
+    .select({ count: count() })
+    .from(workspaceMember)
+    .where(
+      and(
+        eq(workspaceMember.workspaceId, workspaceId),
+        isNotNull(workspaceMember.acceptedAt),
+      ),
+    );
+  const [pendingCountRow] = await orm
+    .select({ count: count() })
+    .from(workspaceInvitation)
+    .where(
+      and(
+        eq(workspaceInvitation.workspaceId, workspaceId),
+        isNull(workspaceInvitation.acceptedAt),
+        gt(workspaceInvitation.expiresAt, nowDate),
+        ne(sql`lower(${workspaceInvitation.email})`, excludeEmail),
+      ),
+    );
+  return (
+    Number(memberCountRow?.count ?? 0) + Number(pendingCountRow?.count ?? 0)
+  );
 }
 async function digest(token: string) {
   return Array.from(
@@ -152,30 +250,24 @@ export async function createWorkspaceInvitation(
   )
     throw new WorkspaceAccessError(403, "forbidden");
   const db = primary(env);
-  const existing = await db
-    .prepare(
-      "SELECT id FROM workspace_member WHERE workspace_id=? AND lower(email)=? AND accepted_at IS NOT NULL",
+  const orm = drizzle(db);
+  const [existing] = await orm
+    .select({ id: workspaceMember.id })
+    .from(workspaceMember)
+    .where(
+      and(
+        eq(workspaceMember.workspaceId, workspaceId),
+        eq(sql`lower(${workspaceMember.email})`, email),
+        isNotNull(workspaceMember.acceptedAt),
+      ),
     )
-    .bind(workspaceId, email)
-    .first();
+    .limit(1);
   if (existing) throw new WorkspaceAccessError(409, "already_member");
   const now = Math.floor(Date.now() / 1000);
+  const nowDate = new Date(now * 1000);
   const ownerPlan = await resolveWorkspaceOwnerPlan(env, workspaceId);
   const limits = getPlanLimits(ownerPlan);
-  const memberCountRow = await db
-    .prepare(
-      "SELECT count(*) AS count FROM workspace_member WHERE workspace_id=? AND accepted_at IS NOT NULL",
-    )
-    .bind(workspaceId)
-    .first<{ count: number }>();
-  const pendingCountRow = await db
-    .prepare(
-      "SELECT count(*) AS count FROM workspace_invitation WHERE workspace_id=? AND accepted_at IS NULL AND expires_at > ? AND lower(email) <> ?",
-    )
-    .bind(workspaceId, now, email)
-    .first<{ count: number }>();
-  const usedSeats =
-    Number(memberCountRow?.count ?? 0) + Number(pendingCountRow?.count ?? 0);
+  const usedSeats = await countWorkspaceSeats(orm, workspaceId, nowDate, email);
   if (usedSeats >= limits.maxWorkspaceMembers) {
     throw new PlanQuotaError({
       status: 429,
@@ -239,21 +331,12 @@ export async function createWorkspaceInvitation(
       ),
   ]);
   if (!result[1].results.length) {
-    const refreshedMembers = await db
-      .prepare(
-        "SELECT count(*) AS count FROM workspace_member WHERE workspace_id=? AND accepted_at IS NOT NULL",
-      )
-      .bind(workspaceId)
-      .first<{ count: number }>();
-    const refreshedPending = await db
-      .prepare(
-        "SELECT count(*) AS count FROM workspace_invitation WHERE workspace_id=? AND accepted_at IS NULL AND expires_at > ? AND lower(email) <> ?",
-      )
-      .bind(workspaceId, now, email)
-      .first<{ count: number }>();
-    const currentSeats =
-      Number(refreshedMembers?.count ?? 0) +
-      Number(refreshedPending?.count ?? 0);
+    const currentSeats = await countWorkspaceSeats(
+      orm,
+      workspaceId,
+      nowDate,
+      email,
+    );
     if (currentSeats >= limits.maxWorkspaceMembers) {
       throw new PlanQuotaError({
         status: 429,

@@ -26,22 +26,27 @@ name. That keeps casing differences from creating separate graph partitions.
 
 ## D1 Control Plane
 
-Drizzle defines the D1 schema in `apps/api/src/db/schema.ts` and migrations live
-in `apps/api/drizzle/`.
+Drizzle ORM defines the D1 schema in `apps/api/src/db/schema.ts`, and Drizzle Kit generates schema-only migrations in `apps/api/drizzle/` (zero data seeding in migrations; applied to production exclusively through CI migration gates with ordering and D1 Time Travel recovery checks).
 
 | Table | Purpose | Important relationships |
 | --- | --- | --- |
 | `user` | Better Auth user profile and identity root. | Owns `session`, `account`, `workspace`, and OAuth grants. |
 | `session` | Better Auth session cookie records. | `session.user_id -> user.id`. |
-| `account` | Better Auth provider/account credentials. | `account.user_id -> user.id`. |
+| `account` | Better Auth provider/account credentials (GitHub / optional Google OAuth links). | `account.user_id -> user.id`. |
 | `verification` | Better Auth verification state. | Independent auth support table. |
 | `jwks` | OAuth/JWT signing keys used by Better Auth OAuth Provider. | Read by MCP bearer verification. |
 | `oauth_client` | Dynamic and dashboard-managed OAuth client registrations for MCP and other clients. | Optional `user_id -> user.id`; first-party MCP rows are public PKCE clients owned by a user and disabled by client id. |
 | `oauth_access_token` | Issued OAuth access tokens. | Carries user/client/session references and scopes. |
 | `oauth_refresh_token` | Issued refresh tokens and revocation state. | `user_id` is required. |
-| `oauth_consent` | User consent records for OAuth clients/scopes. | `client_id` plus `user_id`. |
-| `workspace` | Session-backed workspace/control-plane tenant. | `owner_user_id -> user.id`. |
-| `workspace_member` | Owner/admin/member rows and invites. | `workspace_id -> workspace.id`, optional `user_id -> user.id`. |
+| `oauth_consent` | User consent records for OAuth clients/scopes and `grant_version` revocation binding. | `client_id` plus `user_id`. |
+| `workspace` | Session-backed workspace/control-plane tenant with `plan` (`free` or `pro`). | `owner_user_id -> user.id`. |
+| `workspace_member` | Owner/admin/member rows with explicit acceptance timestamps. | `workspace_id -> workspace.id`, optional `user_id -> user.id`. |
+| `workspace_invitation` | Single-use hashed capability invitations for team membership. | `workspace_id -> workspace.id`, `inviter_user_id -> user.id`. |
+| `workspace_share_directory` | Directory index of explicitly shared read-only memory versions per workspace. | `workspace_id -> workspace.id`, `owner_user_id -> user.id`. |
+| `workspace_audit` | Audit log of workspace membership, invitation, and share lifecycle actions. | Indexed by `workspace_id`. |
+| `passwordless_otp` | HMAC-hashed 6-digit email OTP records with expiry and attempt counters. | Keyed by normalized `email`. |
+| `passwordless_throttle` | Durable atomic rate-limit counters for OTP sends and verifications. | Keyed by email/IP bucket `key`. |
+| `send_budget` | Atomic staging/run send cap ledger (`0008_send_budget.sql`). | Guards bounded OTP email delivery in staging/qualification runs. |
 
 The product graph is not stored in D1. D1 is the auth/control-plane database;
 Durable Objects hold tenant graph state.
@@ -241,12 +246,17 @@ sequenceDiagram
   Auth-->>Client: Bearer access token with memory scopes
   Client->>API: POST /mcp with Bearer token
   API->>Auth: Verify JWT/JWKS
-  API->>Graph: remember/recall/profile/forget
+  API->>Graph: remember/recall/profile/forget (+ shared_* read-only grants)
   Graph-->>API: Tenant memory result
   API-->>Client: MCP tool response
 ```
 
-MCP tools at launch are `remember`, `recall`, `profile`, and `forget`.
+MCP exposes 8 tools over streamable HTTP:
+
+- Personal graph (`memory:read`, `memory:write`): `remember`, `recall`, `profile`, `forget`
+- Shared workspaces (`memory:shared:read`, OAuth required): `shared_workspaces`, `shared_list`, `shared_read`, `shared_search`
+
+Resources: `openmemory://profile`, `openmemory://recent`. Prompt: `context`.
 
 ## Readiness Snapshot
 
@@ -259,6 +269,7 @@ MCP tools at launch are `remember`, `recall`, `profile`, and `forget`.
 - relationship catalog size and top relationship distribution
 - binding availability booleans
 - auth mode plus GitHub/Google provider readiness without secret values
+- plan (`free`/`pro`), tier limits, current usage snapshot, and optional `limitRequestUrl`
 - MCP endpoint and metadata URLs
 - rate-limit status
 - warning codes for incomplete optional production bindings

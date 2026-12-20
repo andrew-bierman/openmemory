@@ -25,7 +25,6 @@
       "outputs": [],
       "inputs": [
         "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/scripts/staging-qualification.ts",
         "$TURBO_ROOT$/.bun-canary-version",
         "$TURBO_ROOT$/package.json",
         "$TURBO_ROOT$/apps/web/**"
@@ -33,14 +32,15 @@
       "passThroughEnv": ["XDG_CONFIG_HOME", "WRANGLER_SEND_METRICS"]
     },
     "@openmemory/web#test": {
-      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/.bun-canary-version"]
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/.bun-canary-version",
+        "$TURBO_ROOT$/apps/api/src/index.ts"
+      ]
     },
     "@openmemory/api#check-types": {
       "outputs": [],
-      "inputs": [
-        "$TURBO_DEFAULT$",
-        "$TURBO_ROOT$/scripts/staging-qualification.ts"
-      ]
+      "inputs": ["$TURBO_DEFAULT$"]
     }
   }
 }

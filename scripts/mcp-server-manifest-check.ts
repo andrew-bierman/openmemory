@@ -19,29 +19,22 @@ type McpServerManifest = {
   websiteUrl?: string;
 };
 
-type McpProfileConfig = {
-  baseUrl: string;
-  serverPath: string;
-};
-
 const EXPECTED_SCHEMA =
   "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json";
 const EXPECTED_REPOSITORY_URL = "https://github.com/andrew-bierman/openmemory";
+const EXPECTED_BASE_URL = "https://openmemory.biermancollective.com";
+const EXPECTED_SERVER_PATH = "/mcp";
 
 const manifestPath = resolve("server.json");
-const profilesPath = resolve("config/mcp-client-profiles.json");
 
 const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-const profiles = JSON.parse(
-  await readFile(profilesPath, "utf8"),
-) as McpProfileConfig;
 
 assertManifest(manifest);
 
-const expectedBaseUrl = new URL(profiles.baseUrl).origin;
+const expectedBaseUrl = new URL(EXPECTED_BASE_URL).origin;
 const expectedMcpUrl = new URL(
-  profiles.serverPath,
-  profiles.baseUrl,
+  EXPECTED_SERVER_PATH,
+  EXPECTED_BASE_URL,
 ).toString();
 
 assert(
