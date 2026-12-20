@@ -92,7 +92,39 @@ type SimLink = {
   key: string;
   source: string | SimNode;
   target: string | SimNode;
+  weight: number;
 };
+
+/**
+ * Pure module-level linkWidth accessor so its identity never changes across
+ * hover/selection renders (three-forcegraph clears and rebuilds link meshes at
+ * the origin whenever linkWidth's callback identity changes).
+ */
+function computeLinkWidth(rawLink: object): number {
+  return Math.max(0.7, ((rawLink as SimLink).weight || 0.5) * 1.8);
+}
+
+/**
+ * three-forcegraph@1.44.2's d3ReheatSimulation() sets alpha(1) then throws
+ * `state.resetCountdown is not a function` because the method lives on the
+ * ThreeForceGraph scene child (`this.resetCountdown()`). Invoking it directly
+ * resets cooldownTicks and resumes the force engine after layout/slider edits.
+ */
+function reheat3DSimulation(graph: ForceGraphMethods): void {
+  try {
+    graph.d3ReheatSimulation?.();
+  } catch {
+    // Expected in three-forcegraph@1.44.2 after alpha(1) is applied.
+  }
+  const forceGraph = graph
+    .scene?.()
+    ?.children.find(
+      (child): child is typeof child & { resetCountdown: () => void } =>
+        typeof (child as { resetCountdown?: unknown }).resetCountdown ===
+        "function",
+    );
+  forceGraph?.resetCountdown();
+}
 type SimGraph = { links: SimLink[]; nodes: SimNode[] };
 
 const ATLAS_THREE: AtlasThree = {
@@ -146,6 +178,7 @@ function buildSimGraph(
       key: link.key,
       source: link.source,
       target: link.target,
+      weight: link.weight,
     })),
   };
 }
@@ -288,6 +321,7 @@ function useForcePhysics(
 ) {
   const hasFittedRef = useRef(false);
   const hasInitializedPhysicsRef = useRef(false);
+  const lastFitSignalRef = useRef(0);
 
   // Refit after filters/time-travel change the node count or the layout flips.
   useEffect(() => {
@@ -298,14 +332,15 @@ function useForcePhysics(
 
   useEffect(() => {
     let cancelled = false;
-    const shouldReheat = hasInitializedPhysicsRef.current;
-    hasInitializedPhysicsRef.current = true;
 
     const frameId = requestAnimationFrame(() => {
       const graph = fgRef.current;
       if (cancelled || !graph) {
         return;
       }
+
+      const shouldReheat = hasInitializedPhysicsRef.current;
+      hasInitializedPhysicsRef.current = true;
 
       try {
         const chargeForce = graph.d3Force("charge") as
@@ -319,10 +354,10 @@ function useForcePhysics(
 
         graph.d3Force("atlas", isAtlas ? createAtlasForce(atlasTargets) : null);
 
-        // Only reheat after initial mount; three-forcegraph initializes its
-        // countdown engine lazily on its first animation tick and already starts hot.
+        // Only reheat after initial mount; three-forcegraph starts hot on
+        // first mount and needs explicit forceGraph.resetCountdown() after cooldown.
         if (shouldReheat) {
-          graph.d3ReheatSimulation?.();
+          reheat3DSimulation(graph);
         }
       } catch {
         // Ignore transient physics updates before the force engine is ready.
@@ -353,9 +388,10 @@ function useForcePhysics(
   );
 
   useEffect(() => {
-    if (fitSignal === 0) {
+    if (fitSignal === 0 || fitSignal === lastFitSignalRef.current) {
       return;
     }
+    lastFitSignalRef.current = fitSignal;
     fit(450);
   }, [fit, fitSignal]);
 
@@ -392,9 +428,13 @@ function useCortexShell(
       : [];
     const cortex = createBrainCortexGroup(ATLAS_THREE, isDark, atlasRadius);
     cortex.add(createLobeLabels(lobes, atlasRadius, isDark));
+    let cancelled = false;
     let frameId = 0;
     const attach = () => {
-      const scene = fgRef.current?.scene();
+      if (cancelled) {
+        return;
+      }
+      const scene = fgRef.current?.scene?.();
       if (scene) {
         scene.add(cortex);
       } else {
@@ -404,6 +444,7 @@ function useCortexShell(
     attach();
 
     return () => {
+      cancelled = true;
       cancelAnimationFrame(frameId);
       disposeObject3D(cortex);
     };
@@ -515,18 +556,22 @@ function useNodeAccessors({
 }
 
 function useLinkAccessors({
+  activeFocusedLobe,
   hasHighlightFocus,
   highlightedLinkKeys,
   isDark,
   linkByKey,
   linkParticles,
+  lobeById,
   showEdgeLabels,
 }: {
+  activeFocusedLobe: BrainLobe | null;
   hasHighlightFocus: boolean;
   highlightedLinkKeys: ReadonlySet<string>;
   isDark: boolean;
   linkByKey: ReadonlyMap<string, Brain3DLink>;
   linkParticles: boolean;
+  lobeById: ReadonlyMap<string, BrainLobe>;
   showEdgeLabels: boolean;
 }) {
   const reducedMotion = useSyncExternalStore(
@@ -535,10 +580,32 @@ function useLinkAccessors({
     getServerReducedMotion,
   );
 
+  const linkMatchesLobe = useCallback(
+    (key: string) => {
+      if (!activeFocusedLobe) {
+        return true;
+      }
+      const link = linkByKey.get(key);
+      if (!link) {
+        return false;
+      }
+      return (
+        lobeById.get(link.source) === activeFocusedLobe ||
+        lobeById.get(link.target) === activeFocusedLobe
+      );
+    },
+    [activeFocusedLobe, linkByKey, lobeById],
+  );
+
   const linkColor = useCallback(
     (rawLink: object) => {
-      const highlighted = highlightedLinkKeys.has((rawLink as SimLink).key);
-      if (hasHighlightFocus && !highlighted) {
+      const key = (rawLink as SimLink).key;
+      const matchesLobe = linkMatchesLobe(key);
+      const highlighted = highlightedLinkKeys.has(key);
+      if (
+        (activeFocusedLobe && !matchesLobe) ||
+        (hasHighlightFocus && !highlighted)
+      ) {
         return isDark ? "rgba(148, 163, 184, 0.14)" : "rgba(82, 82, 91, 0.12)";
       }
       if (highlighted) {
@@ -546,16 +613,13 @@ function useLinkAccessors({
       }
       return isDark ? "rgba(148, 163, 184, 0.42)" : "rgba(82, 82, 91, 0.36)";
     },
-    [hasHighlightFocus, highlightedLinkKeys, isDark],
-  );
-
-  const linkWidth = useCallback(
-    (rawLink: object) => {
-      const key = (rawLink as SimLink).key;
-      const base = Math.max(0.7, (linkByKey.get(key)?.weight || 0.5) * 1.8);
-      return highlightedLinkKeys.has(key) ? base + 1 : base;
-    },
-    [highlightedLinkKeys, linkByKey],
+    [
+      activeFocusedLobe,
+      hasHighlightFocus,
+      highlightedLinkKeys,
+      isDark,
+      linkMatchesLobe,
+    ],
   );
 
   const linkLabel = useCallback(
@@ -571,6 +635,9 @@ function useLinkAccessors({
   const linkDirectionalParticles = useCallback(
     (rawLink: object) => {
       const key = (rawLink as SimLink).key;
+      if (activeFocusedLobe && !linkMatchesLobe(key)) {
+        return 0;
+      }
       return getSynapticParticleCount({
         enabled: linkParticles,
         hasFocus: hasHighlightFocus,
@@ -580,9 +647,11 @@ function useLinkAccessors({
       });
     },
     [
+      activeFocusedLobe,
       hasHighlightFocus,
       highlightedLinkKeys,
       linkByKey,
+      linkMatchesLobe,
       linkParticles,
       reducedMotion,
     ],
@@ -603,7 +672,7 @@ function useLinkAccessors({
     linkDirectionalParticleSpeed,
     linkDirectionalParticles,
     linkLabel,
-    linkWidth,
+    linkWidth: computeLinkWidth,
   };
 }
 
@@ -619,7 +688,7 @@ function AtlasRegionPills({
   return (
     <div
       aria-label="Brain atlas regions"
-      className="absolute top-2 left-2 flex max-w-[calc(100%-1rem)] flex-wrap gap-1"
+      className="pointer-events-none absolute top-2 left-2 flex max-w-[calc(100%-1rem)] flex-wrap gap-1"
       role="group"
     >
       {BRAIN_LOBES.map((lobe) => {
@@ -630,8 +699,8 @@ function AtlasRegionPills({
             aria-pressed={pressed}
             className={
               pressed
-                ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-primary bg-background px-2 py-0.5 text-[11px] font-semibold text-foreground shadow-xs"
-                : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground backdrop-blur-sm transition-colors hover:text-foreground disabled:cursor-default disabled:opacity-50"
+                ? "pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-primary bg-background px-2 py-0.5 text-[11px] font-semibold text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground backdrop-blur-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
             }
             disabled={count === 0}
             key={lobe}
@@ -712,11 +781,13 @@ export function BrainGraph3D({
     selectedMemoryId,
   });
   const linkAccessors = useLinkAccessors({
+    activeFocusedLobe,
     hasHighlightFocus,
     highlightedLinkKeys,
     isDark,
     linkByKey: model.linkByKey,
     linkParticles,
+    lobeById: model.lobeById,
     showEdgeLabels,
   });
 
