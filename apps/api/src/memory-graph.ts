@@ -30,6 +30,8 @@ import {
   GraphExportPayloadSchema,
   GraphRelationshipCatalog,
   getGraphRelationshipDefinition,
+  GRAPH_NEIGHBOR_DEFAULT_LIMIT,
+  GRAPH_NEIGHBOR_MAX_LIMIT,
   MemoryFeedbackSchema,
   type MemoryRecord,
   type PlanUsageSnapshot,
@@ -60,6 +62,14 @@ import {
   extractMemorySignals,
 } from "./memory-signals";
 import type { RateLimitResult } from "./operational-controls";
+import {
+  type EdgePageRequest,
+  encodeEdgeCursor,
+  encodeMemoryCursor,
+  escapeLikePattern,
+  type MemoryPageRequest,
+  trigramPhrase,
+} from "./memory-pagination";
 import { clampPagination, memoryVisibilityWhere } from "./pagination";
 import { nextUtcMidnightIso, utcDayKey } from "./plans";
 import { isRecord } from "./utils";
@@ -169,9 +179,29 @@ type DurableObjectRuntimeState = ConstructorParameters<
 >[0] &
   SqlState;
 
+const MEMORY_PAGE_SORT_SQL: Record<MemoryPageRequest["sort"], string> = {
+  updated: "m.updated_at",
+  created: "m.created_at",
+  type: "m.type",
+  signals:
+    "(json_array_length(m.tags_json) + json_array_length(m.entity_ids_json))",
+};
+
+const MEMORY_PAGE_STATUS_SQL: Record<MemoryPageRequest["status"], string> = {
+  active: "m.status = 'active' and m.is_latest = 1",
+  superseded:
+    "(m.status = 'superseded' or (m.status = 'active' and m.is_latest = 0))",
+  archived: "m.status = 'archived'",
+  forgotten: "m.status = 'forgotten'",
+  historical: "m.status != 'forgotten'",
+  all: "1 = 1",
+};
+
 export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   declare protected ctx: DurableObjectRuntimeState;
   private fts5Available = false;
+  /** Trigram FTS5 index for substring search in the paginated listing. */
+  private searchIndexAvailable = false;
 
   constructor(ctx: DurableObjectRuntimeState, env: MemoryGraphEnv) {
     super(ctx, env);
@@ -1101,6 +1131,110 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return count;
   }
 
+  /**
+   * Keyset page over memories: filters, substring search and a stable
+   * `(sortKey, id)` order. Never uses OFFSET, so a page costs the same at any
+   * depth and inserts that land before the cursor never shift later pages.
+   */
+  async listMemoriesPage(request: MemoryPageRequest) {
+    const sortExpression = MEMORY_PAGE_SORT_SQL[request.sort];
+    const direction = request.order === "asc" ? "asc" : "desc";
+    const comparator = direction === "asc" ? ">" : "<";
+    const where: string[] = [MEMORY_PAGE_STATUS_SQL[request.status]];
+    const bindings: unknown[] = [];
+
+    if (request.type) {
+      where.push("m.type = ?");
+      bindings.push(request.type);
+    }
+    if (request.tag) {
+      where.push(
+        "exists (select 1 from memory_tags t where t.memory_id = m.id and t.tag = ?)",
+      );
+      bindings.push(request.tag);
+    }
+    if (request.q) {
+      const search = this.memorySearchPredicate(request.q, request.status);
+      where.push(search.sql);
+      bindings.push(...search.bindings);
+    }
+
+    const filterSql = where.join(" and ");
+    const filterBindings = [...bindings];
+
+    if (request.after) {
+      where.push(
+        `(${sortExpression} ${comparator} ? or (${sortExpression} = ? and m.id ${comparator} ?))`,
+      );
+      bindings.push(request.after.key, request.after.key, request.after.id);
+    }
+
+    const rows = this.sqlState.storage.sql
+      .exec<MemoryRow & { page_sort_key: string | number }>(
+        `select m.*, ${sortExpression} as page_sort_key
+         from memories m
+         where ${where.join(" and ")}
+         order by page_sort_key ${direction}, m.id ${direction}
+         limit ?`,
+        ...bindings,
+        request.limit + 1,
+      )
+      .toArray();
+
+    const hasMore = rows.length > request.limit;
+    const pageRows = hasMore ? rows.slice(0, request.limit) : rows;
+    const last = pageRows.at(-1);
+    const nextCursor =
+      hasMore && last
+        ? encodeMemoryCursor(request.fingerprint, {
+            key: last.page_sort_key,
+            id: last.id,
+          })
+        : null;
+
+    let totalEstimate: number | undefined;
+    if (!request.after) {
+      const [{ count = 0 } = { count: 0 }] = this.sqlState.storage.sql
+        .exec<{ count: number }>(
+          `select count(*) as count from memories m where ${filterSql}`,
+          ...filterBindings,
+        )
+        .toArray();
+      totalEstimate = count;
+    }
+
+    return {
+      items: pageRows.map(rowToMemory),
+      nextCursor,
+      ...(totalEstimate === undefined ? {} : { totalEstimate }),
+    };
+  }
+
+  /**
+   * Substring match over content, tags and `metadata.title`. Uses the trigram
+   * index when it covers the requested rows (3+ characters, forgotten rows
+   * excluded); otherwise an escaped LIKE scan with identical semantics.
+   */
+  private memorySearchPredicate(
+    q: string,
+    status: MemoryPageRequest["status"],
+  ): { sql: string; bindings: unknown[] } {
+    const indexCoversStatus = status !== "forgotten" && status !== "all";
+    if (this.searchIndexAvailable && indexCoversStatus && [...q].length >= 3) {
+      return {
+        sql: "m.rowid in (select rowid from memories_search where memories_search match ?)",
+        bindings: [trigramPhrase(q)],
+      };
+    }
+    const pattern = `%${escapeLikePattern(q)}%`;
+    return {
+      sql: `(m.content like ? escape '\\'
+        or coalesce(json_extract(m.metadata_json, '$.title'), '') like ? escape '\\'
+        or exists (select 1 from memory_tags t where t.memory_id = m.id and t.tag like ? escape '\\'))`,
+      bindings: [pattern, pattern, pattern],
+    };
+  }
+
   async listIndexableMemories() {
     const rows = this.sqlState.storage.sql
       .exec<MemoryRow>(
@@ -1479,16 +1613,83 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     };
   }
 
-  async getNeighbors(id: string) {
+  async getNeighbors(id: string, limit = GRAPH_NEIGHBOR_DEFAULT_LIMIT) {
+    return (await this.getNeighborsPage(id, limit)).items;
+  }
+
+  /**
+   * One-hop edges for a memory, newest first. Capped at `limit` (max
+   * {@link GRAPH_NEIGHBOR_MAX_LIMIT}); `truncated` reports when more exist.
+   */
+  async getNeighborsPage(id: string, limit = GRAPH_NEIGHBOR_DEFAULT_LIMIT) {
+    const safeLimit = clampPagination(
+      limit,
+      GRAPH_NEIGHBOR_DEFAULT_LIMIT,
+      1,
+      GRAPH_NEIGHBOR_MAX_LIMIT,
+    );
     const rows = this.sqlState.storage.sql
       .exec<EdgeRow>(
-        `select * from edges where source_id = ? or target_id = ? order by updated_at desc limit 100`,
+        `select * from edges where source_id = ? or target_id = ? order by updated_at desc limit ?`,
         id,
         id,
+        safeLimit + 1,
       )
       .toArray();
 
-    return rows.map(rowToEdge);
+    return {
+      items: rows.slice(0, safeLimit).map(rowToEdge),
+      truncated: rows.length > safeLimit,
+    };
+  }
+
+  /**
+   * Keyset page over visible edges in primary-key order
+   * `(source_id, relationship, target_id)`. The key never changes, so weight
+   * updates during iteration cannot skip or repeat an edge.
+   */
+  async listEdgesPage(request: EdgePageRequest) {
+    const visibility = `${memoryVisibilityWhere(request.includeHistorical, "src")} and ${memoryVisibilityWhere(request.includeHistorical, "dst")}`;
+    const keyset = request.after
+      ? "and (e.source_id, e.relationship, e.target_id) > (?, ?, ?)"
+      : "";
+    const keysetBindings = request.after
+      ? [
+          request.after.sourceId,
+          request.after.relationship,
+          request.after.targetId,
+        ]
+      : [];
+    const rows = this.sqlState.storage.sql
+      .exec<EdgeRow>(
+        `select e.*
+         from edges e
+         join memories src on src.id = e.source_id
+         join memories dst on dst.id = e.target_id
+         where ${visibility} ${keyset}
+         order by e.source_id asc, e.relationship asc, e.target_id asc
+         limit ?`,
+        ...keysetBindings,
+        request.limit + 1,
+      )
+      .toArray();
+    const hasMore = rows.length > request.limit;
+    const pageRows = hasMore ? rows.slice(0, request.limit) : rows;
+    const last = pageRows.at(-1);
+    return {
+      items: pageRows.map(rowToEdge),
+      nextCursor:
+        hasMore && last
+          ? encodeEdgeCursor(request.fingerprint, {
+              sourceId: last.source_id,
+              relationship: last.relationship,
+              targetId: last.target_id,
+            })
+          : null,
+      ...(request.after
+        ? {}
+        : { totalEstimate: await this.countEdges(request.includeHistorical) }),
+    };
   }
 
   async listEdges(limit = 1000, offset = 0, includeHistorical = false) {
@@ -2147,6 +2348,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       create index if not exists memories_superseded_at_idx on memories(superseded_at);
       create index if not exists edges_valid_until_idx on edges(valid_until);
       create index if not exists edges_weight_order_idx on edges(weight desc, created_at desc, source_id asc, relationship asc, target_id asc);
+      create index if not exists memories_updated_order_idx on memories(updated_at, id);
+      create index if not exists memories_created_order_idx on memories(created_at, id);
+      create index if not exists memories_type_order_idx on memories(type, id);
 
       create table if not exists memory_tags (
         memory_id text not null,
@@ -2311,6 +2515,87 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     `);
 
     this.initFts5();
+    this.initSearchIndex();
+  }
+
+  /**
+   * Builds `memories_search`, a trigram FTS5 table over content, tags and
+   * `metadata.title`. A quoted phrase MATCH on it is a case-insensitive
+   * substring match, so `q` stays index-backed on large graphs. It indexes
+   * the same rows as `memories_fts` (everything but forgotten memories) and
+   * rebuilds itself when the row counts drift. Without trigram support the
+   * listing falls back to an escaped LIKE scan.
+   */
+  private initSearchIndex() {
+    try {
+      this.sqlState.storage.sql.exec(`
+        create virtual table if not exists memories_search using fts5(
+          content,
+          tags,
+          title,
+          tokenize='trigram'
+        );
+      `);
+      this.searchIndexAvailable = true;
+      const [{ count: indexed = 0 } = { count: 0 }] = this.sqlState.storage.sql
+        .exec<{ count: number }>(
+          `select count(*) as count from memories_search`,
+        )
+        .toArray();
+      const [{ count: expected = 0 } = { count: 0 }] = this.sqlState.storage.sql
+        .exec<{ count: number }>(
+          `select count(*) as count from memories where status != 'forgotten'`,
+        )
+        .toArray();
+      if (indexed !== expected) {
+        this.sqlState.storage.sql.exec(`delete from memories_search`);
+        this.sqlState.storage.sql.exec(
+          `insert into memories_search (rowid, content, tags, title)
+           select m.rowid, m.content,
+             coalesce((select group_concat(value, ' ') from json_each(m.tags_json)), ''),
+             coalesce(json_extract(m.metadata_json, '$.title'), '')
+           from memories m
+           where m.status != 'forgotten'`,
+        );
+      }
+    } catch {
+      this.searchIndexAvailable = false;
+    }
+  }
+
+  private syncSearchIndex(rowid: number, tags: string[]) {
+    if (!this.searchIndexAvailable) {
+      return;
+    }
+    try {
+      this.sqlState.storage.sql.exec(
+        `delete from memories_search where rowid = ?`,
+        rowid,
+      );
+      this.sqlState.storage.sql.exec(
+        `insert into memories_search (rowid, content, tags, title)
+         select rowid, content, ?, coalesce(json_extract(metadata_json, '$.title'), '')
+         from memories where rowid = ?`,
+        tags.join(" "),
+        rowid,
+      );
+    } catch {
+      this.searchIndexAvailable = false;
+    }
+  }
+
+  private deleteSearchIndexRow(rowid: number | undefined) {
+    if (!this.searchIndexAvailable || rowid === undefined) {
+      return;
+    }
+    try {
+      this.sqlState.storage.sql.exec(
+        `delete from memories_search where rowid = ?`,
+        rowid,
+      );
+    } catch {
+      this.searchIndexAvailable = false;
+    }
   }
 
   private initFts5() {
@@ -2411,6 +2696,12 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     tags: string[],
     rowid?: number,
   ) {
+    if (this.searchIndexAvailable) {
+      const searchRowId = rowid ?? this.getMemoryRowId(memoryId);
+      if (searchRowId !== undefined) {
+        this.syncSearchIndex(searchRowId, tags);
+      }
+    }
     if (!this.fts5Available) {
       return;
     }
@@ -2436,6 +2727,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   private deleteFts5ByRowId(rowid: number) {
+    this.deleteSearchIndexRow(rowid);
     if (!this.fts5Available) {
       return;
     }
@@ -2450,6 +2742,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   private deleteFts5Memory(memoryId: string, rowid?: number) {
+    if (this.searchIndexAvailable) {
+      this.deleteSearchIndexRow(rowid ?? this.getMemoryRowId(memoryId));
+    }
     if (!this.fts5Available) {
       return;
     }
@@ -2468,6 +2763,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   private clearFts5Index() {
+    if (this.searchIndexAvailable) {
+      try {
+        this.sqlState.storage.sql.exec(`delete from memories_search`);
+      } catch {
+        this.searchIndexAvailable = false;
+      }
+    }
     if (!this.fts5Available) {
       return;
     }

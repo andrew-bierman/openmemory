@@ -94,6 +94,14 @@ import {
   logRequest,
   type RateLimitResult,
 } from "./operational-controls";
+import {
+  parseEdgePageQuery,
+  parseMemoryPageQuery,
+  parseNeighborLimit,
+  type RawQuery,
+  wantsEdgePage,
+  wantsMemoryPage,
+} from "./memory-pagination";
 import { parsePaginationParam } from "./pagination";
 import {
   createPluginForTenant,
@@ -472,6 +480,11 @@ type TenantContext = {
   plan: Awaited<ReturnType<typeof resolveTenantPlan>>;
   limits: ReturnType<typeof getPlanLimits>;
 };
+
+/** Cursor scope: the resolved tenant id, which differs inside a sandbox. */
+function tenantScope(tenant: TenantContext["tenant"]) {
+  return "tenantId" in tenant ? tenant.tenantId : "";
+}
 
 async function withTenant(
   requestEnv: Env,
@@ -1281,6 +1294,16 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(errorStatus(tenantError(tenant)), tenant);
       }
 
+      const rawQuery = query as RawQuery;
+      if (wantsMemoryPage(rawQuery)) {
+        const parsed = parseMemoryPageQuery(rawQuery, tenantScope(tenant));
+        if (!parsed.ok) {
+          return status(400, parsed.error);
+        }
+        return graph.listMemoriesPage(parsed.value);
+      }
+
+      // Legacy shape: a bare array with offset paging and count headers.
       const limit = parsePaginationParam(query.limit, 200, 1, 1000);
       const offset = parsePaginationParam(
         query.offset,
@@ -1974,6 +1997,15 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(errorStatus(tenantError(tenant)), tenant);
       }
 
+      const rawQuery = query as RawQuery;
+      if (wantsEdgePage(rawQuery)) {
+        const parsed = parseEdgePageQuery(rawQuery, tenantScope(tenant));
+        if (!parsed.ok) {
+          return status(400, parsed.error);
+        }
+        return graph.listEdgesPage(parsed.value);
+      }
+
       const limit = parsePaginationParam(query.limit, 1000, 1, 5000);
       const offset = parsePaginationParam(
         query.offset,
@@ -2045,13 +2077,20 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .get(
     "/v1/graph/:id/neighbors",
-    async ({ headers, params, request, requestEnv, status }) => {
+    async ({ headers, params, query, request, requestEnv, set, status }) => {
       const { tenant, graph } = await withTenant(requestEnv, request, headers);
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
 
-      return graph.getNeighbors(params.id);
+      const rawQuery = query as RawQuery;
+      const limit = parseNeighborLimit(rawQuery);
+      if (!limit.ok) {
+        return status(400, limit.error);
+      }
+      const page = await graph.getNeighborsPage(params.id, limit.value);
+      set.headers["x-openmemory-truncated"] = String(page.truncated);
+      return rawQuery.format === "page" ? page : page.items;
     },
   )
   .post(
