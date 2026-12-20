@@ -52,6 +52,14 @@ export async function renderWebPage(
   if (!headers.has("cache-control")) {
     headers.set("cache-control", "no-store");
   }
+  if (request.method === "HEAD") {
+    await response.body?.cancel();
+    return new Response(null, {
+      headers,
+      status: response.status,
+      statusText: response.statusText,
+    });
+  }
   return new Response(response.body, {
     headers,
     status: response.status,

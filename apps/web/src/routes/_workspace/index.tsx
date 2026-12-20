@@ -24,6 +24,14 @@ export const Route = createFileRoute("/_workspace/")({
     };
     switch (search.view) {
       case undefined:
+        if (search.memoryId) {
+          throw redirect({
+            params: { memoryId: search.memoryId },
+            replace: true,
+            search: pickMemoriesSearch(search),
+            to: "/memories/$memoryId",
+          });
+        }
         return;
       case "graph":
         if (search.memoryId) {
@@ -46,6 +54,14 @@ export const Route = createFileRoute("/_workspace/")({
       case "admin":
         throw redirect({ replace: true, to: "/settings" });
       case "recall":
+        if (search.memoryId) {
+          throw redirect({
+            params: { memoryId: search.memoryId },
+            replace: true,
+            search: pickMemoriesSearch(search),
+            to: "/memories/$memoryId",
+          });
+        }
         throw redirect({
           replace: true,
           search: pickMemoriesSearch(search),

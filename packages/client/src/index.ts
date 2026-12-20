@@ -1174,10 +1174,13 @@ export function createOpenMemoryClient(
       ),
     analyzeDream: (input?: DreamAnalyzeInput) =>
       unwrap<DreamRun>(client.v1.dream.analyze.post(input ?? {})),
-    listDreamRuns: (limit?: number) =>
+    listDreamRuns: (limit?: number, requestOptions?: RequestOptions) =>
       unwrap<DreamRun[]>(
         client.v1.dream.runs.get(
-          limit !== undefined ? { query: { limit: String(limit) } } : undefined,
+          edenOptions(
+            requestOptions,
+            limit !== undefined ? { limit: String(limit) } : undefined,
+          ),
         ),
       ),
     applyDreamRun: (runId: string, input?: DreamApplyInput) =>

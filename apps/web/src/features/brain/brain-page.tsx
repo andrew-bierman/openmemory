@@ -150,7 +150,7 @@ export function BrainPage({
         onInspect={inspect}
         onUpdateMemoryLabConfig={memoryLab.updateConfig}
         relationshipCatalog={relationships}
-        selectedMemoryId={selectedMemory?.id ?? null}
+        selectedMemoryId={selectedMemory?.id ?? memoryId ?? null}
       />
       <GraphStatsPanel stats={graphStats} />
       <GraphOperationsPanel metrics={metrics} />

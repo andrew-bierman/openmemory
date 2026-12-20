@@ -132,7 +132,7 @@ function TenantFilters({
         <Label htmlFor="operator-plan-reason">Reason (optional)</Label>
         <Input
           id="operator-plan-reason"
-          maxLength={500}
+          maxLength={240}
           onChange={(event) => onReasonChange(event.target.value)}
           placeholder="Recorded in the audit log"
           value={reason}

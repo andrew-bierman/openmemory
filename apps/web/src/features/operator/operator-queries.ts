@@ -22,7 +22,7 @@ export type PlanFilter = OpenMemoryPlan | "all";
  * state only; it is never persisted or placed in a query key.
  */
 export function useOperatorClient(secret: string, revision: number) {
-  const { apiBaseUrl } = useWorkspace();
+  const { apiBaseUrl, hasLoadedConnection } = useWorkspace();
   const client = useMemo(
     () =>
       createOpenMemoryClient(apiBaseUrl || "https://openmemory.local", {
@@ -35,7 +35,8 @@ export function useOperatorClient(secret: string, revision: number) {
     () => [apiBaseUrl, revision],
     [apiBaseUrl, revision],
   );
-  return { client, scope };
+  const ready = hasLoadedConnection && Boolean(apiBaseUrl);
+  return { client, ready, scope };
 }
 
 function isAuthError(error: unknown) {
@@ -48,9 +49,11 @@ function isAuthError(error: unknown) {
 export function useOperatorSessionQuery(
   client: OperatorClient,
   scope: OperatorScope,
+  options: { enabled: boolean; hasSecret: boolean },
 ) {
   const queryClient = useQueryClient();
   return useQuery({
+    enabled: options.enabled,
     queryKey: operatorKeys.session(scope),
     queryFn: async ({ signal }) => {
       try {
@@ -60,7 +63,9 @@ export function useOperatorSessionQuery(
       } catch (error) {
         if (isAuthError(error)) {
           queryClient.setQueryData(operatorKeys.sessionProbe, null);
-          return null;
+          if (!options.hasSecret) {
+            return null;
+          }
         }
         throw error;
       }
