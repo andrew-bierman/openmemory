@@ -1,20 +1,61 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import ForceGraph3D, { type ForceGraphMethods } from "react-force-graph-3d";
+import {
+  CanvasTexture,
+  Group,
+  Mesh,
+  MeshBasicMaterial,
+  SphereGeometry,
+  Sprite,
+  SpriteMaterial,
+} from "three";
+import {
+  type AtlasThree,
+  BRAIN_LOBE_META,
+  BRAIN_LOBES,
+  type BrainLobe,
+  classifyMemoryLobe,
+  computeAtlasTargets,
+  computeFreshness,
+  computeNodeActivation,
+  computeNodeVitality,
+  createAtlasForce,
+  createBrainCortexGroup,
+  disposeObject3D,
+  getAtlasCameraPosition,
+  getAtlasRadius,
+  getLobeAnchor,
+  getSynapticParticleCount,
+  mixHexColor,
+} from "./brain-atlas-geometry";
 import { escapeTooltipHtml } from "./brain-tooltip";
 
+export type BrainLayoutMode = "atlas" | "force";
+
+/** Visual attributes of a memory node. Never carries selection/hover state. */
 export type Brain3DNode = {
+  accessCount?: number;
   color: string;
   degree: number;
   id: string;
-  isSelected: boolean;
+  isLatest: boolean;
   label: string;
   radius: number;
   region: string;
+  status: string;
+  tags: readonly string[];
   title: string;
   type: string;
-  x?: number;
-  y?: number;
-  z?: number;
+  updatedAt: string;
+  utilityQ?: number;
 };
 
 export type Brain3DLink = {
@@ -31,6 +72,8 @@ export type BrainGraph3DProps = {
   height: number;
   highlightedLinkKeys: ReadonlySet<string>;
   highlightedNodeIds: ReadonlySet<string>;
+  isDark: boolean;
+  layoutMode: BrainLayoutMode;
   linkDistance: number;
   linkParticles: boolean;
   links: Brain3DLink[];
@@ -38,75 +81,283 @@ export type BrainGraph3DProps = {
   onHoverNode: (id: string | null) => void;
   onInspect: (id: string) => Promise<void>;
   repulsionStrength: number;
+  selectedMemoryId: string | null;
   showEdgeLabels: boolean;
   width: number;
 };
 
-export function BrainGraph3D({
-  fitSignal,
-  hasHighlightFocus,
-  height,
-  highlightedLinkKeys,
-  highlightedNodeIds,
-  linkDistance,
-  linkParticles,
-  links,
-  nodes,
-  onHoverNode,
-  onInspect,
-  repulsionStrength,
-  showEdgeLabels,
-  width,
-}: Readonly<BrainGraph3DProps>) {
-  const fgRef = useRef<ForceGraphMethods | undefined>(undefined);
+/** Simulation-owned objects; only identity lives here, never visuals. */
+type SimNode = { id: string; x?: number; y?: number; z?: number };
+type SimLink = {
+  key: string;
+  source: string | SimNode;
+  target: string | SimNode;
+  weight: number;
+};
+
+/**
+ * Pure module-level linkWidth accessor so its identity never changes across
+ * hover/selection renders (three-forcegraph clears and rebuilds link meshes at
+ * the origin whenever linkWidth's callback identity changes).
+ */
+function computeLinkWidth(rawLink: object): number {
+  return Math.max(0.7, ((rawLink as SimLink).weight || 0.5) * 1.8);
+}
+
+/**
+ * three-forcegraph@1.44.2's d3ReheatSimulation() sets alpha(1) then throws
+ * `state.resetCountdown is not a function` because the method lives on the
+ * ThreeForceGraph scene child (`this.resetCountdown()`). Invoking it directly
+ * resets cooldownTicks and resumes the force engine after layout/slider edits.
+ */
+function reheat3DSimulation(graph: ForceGraphMethods): void {
+  try {
+    graph.d3ReheatSimulation?.();
+  } catch {
+    // Expected in three-forcegraph@1.44.2 after alpha(1) is applied.
+  }
+  const forceGraph = graph
+    .scene?.()
+    ?.children.find(
+      (child): child is typeof child & { resetCountdown: () => void } =>
+        typeof (child as { resetCountdown?: unknown }).resetCountdown ===
+        "function",
+    );
+  forceGraph?.resetCountdown();
+}
+type SimGraph = { links: SimLink[]; nodes: SimNode[] };
+
+const ATLAS_THREE: AtlasThree = {
+  Group,
+  Mesh,
+  MeshBasicMaterial,
+  SphereGeometry,
+};
+
+const SELECTED_COLOR = "#38bdf8";
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+function subscribeReducedMotion(onChange: () => void) {
+  if (typeof window === "undefined" || !window.matchMedia) {
+    return () => {};
+  }
+  const query = window.matchMedia(REDUCED_MOTION_QUERY);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+
+function getReducedMotion() {
+  return (
+    typeof window !== "undefined" &&
+    Boolean(window.matchMedia?.(REDUCED_MOTION_QUERY).matches)
+  );
+}
+
+function getServerReducedMotion() {
+  return false;
+}
+
+function getTopologyKey(nodes: Brain3DNode[], links: Brain3DLink[]): string {
+  return `${nodes.map((node) => node.id).join("|")}#${links
+    .map((link) => link.key)
+    .join("|")}`;
+}
+
+function buildSimGraph(
+  nodes: Brain3DNode[],
+  links: Brain3DLink[],
+  previous: SimGraph | null,
+): SimGraph {
+  // Reuse simulation objects by id so surviving nodes keep their coordinates.
+  const previousById = new Map(
+    (previous?.nodes ?? []).map((node) => [node.id, node]),
+  );
+  return {
+    nodes: nodes.map((node) => previousById.get(node.id) ?? { id: node.id }),
+    links: links.map((link) => ({
+      key: link.key,
+      source: link.source,
+      target: link.target,
+      weight: link.weight,
+    })),
+  };
+}
+
+/**
+ * Returns graph data whose identity only changes with topology (node ids and
+ * link keys). Colors, sizes, selection and hover flow through accessors, so
+ * they never re-feed graphData or reheat the force simulation.
+ */
+function useStableSimGraph(nodes: Brain3DNode[], links: Brain3DLink[]) {
+  const key = getTopologyKey(nodes, links);
+  const [state, setState] = useState(() => ({
+    data: buildSimGraph(nodes, links, null),
+    key,
+  }));
+  if (state.key !== key) {
+    const next = { data: buildSimGraph(nodes, links, state.data), key };
+    setState(next);
+    return next.data;
+  }
+  return state.data;
+}
+
+function createLobeLabels(
+  lobes: readonly BrainLobe[],
+  radius: number,
+  isDark: boolean,
+): Group {
+  const group = new Group();
+  group.name = "openmemory-brain-lobe-labels";
+  if (typeof document === "undefined") {
+    return group;
+  }
+  for (const lobe of lobes) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 256;
+    canvas.height = 64;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      continue;
+    }
+    context.font = "600 30px ui-sans-serif, system-ui, sans-serif";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = isDark ? "#d4d4d8" : "#3f3f46";
+    context.fillText(BRAIN_LOBE_META[lobe].label, 128, 32);
+    const sprite = new Sprite(
+      new SpriteMaterial({
+        depthWrite: false,
+        map: new CanvasTexture(canvas),
+        opacity: 0.62,
+        transparent: true,
+      }),
+    );
+    const anchor = getLobeAnchor(lobe, radius);
+    sprite.position.set(anchor.x, anchor.y, anchor.z);
+    sprite.scale.set(radius * 0.36, radius * 0.09, 1);
+    group.add(sprite);
+  }
+  return group;
+}
+
+type GraphRef = RefObject<ForceGraphMethods | undefined>;
+
+/** Lobe assignment, atlas targets and lookup tables derived from topology. */
+function useAtlasModel(nodes: Brain3DNode[], links: Brain3DLink[]) {
+  const nodeById = useMemo(
+    () => new Map(nodes.map((node) => [node.id, node])),
+    [nodes],
+  );
+  const linkByKey = useMemo(
+    () => new Map(links.map((link) => [link.key, link])),
+    [links],
+  );
+  const lobeById = useMemo(
+    () => new Map(nodes.map((node) => [node.id, classifyMemoryLobe(node)])),
+    [nodes],
+  );
+  const lobeCounts = useMemo(() => {
+    const counts = new Map<BrainLobe, number>();
+    for (const lobe of lobeById.values()) {
+      counts.set(lobe, (counts.get(lobe) ?? 0) + 1);
+    }
+    return counts;
+  }, [lobeById]);
+  const atlasRadius = getAtlasRadius(nodes.length);
+  const atlasTargets = useMemo(
+    () =>
+      computeAtlasTargets(
+        Array.from(lobeById, ([id, lobe]) => ({ id, lobe })),
+        atlasRadius,
+      ),
+    [atlasRadius, lobeById],
+  );
+  const referenceMs = useMemo(() => {
+    let newest = Number.NEGATIVE_INFINITY;
+    for (const node of nodes) {
+      const updated = Date.parse(node.updatedAt);
+      if (Number.isFinite(updated) && updated > newest) {
+        newest = updated;
+      }
+    }
+    return newest;
+  }, [nodes]);
+
+  return {
+    activeLobesKey: BRAIN_LOBES.filter((lobe) => lobeCounts.has(lobe)).join(
+      ",",
+    ),
+    atlasRadius,
+    atlasTargets,
+    linkByKey,
+    lobeById,
+    lobeCounts,
+    nodeById,
+    referenceMs,
+  };
+}
+
+/** Applies charge/link/atlas forces and auto-fit bookkeeping. */
+function useForcePhysics(
+  fgRef: GraphRef,
+  {
+    atlasRadius,
+    atlasTargets,
+    fitSignal,
+    isAtlas,
+    linkDistance,
+    nodeCount,
+    repulsionStrength,
+  }: {
+    atlasRadius: number;
+    atlasTargets: ReadonlyMap<string, { x: number; y: number; z: number }>;
+    fitSignal: number;
+    isAtlas: boolean;
+    linkDistance: number;
+    nodeCount: number;
+    repulsionStrength: number;
+  },
+) {
   const hasFittedRef = useRef(false);
   const hasInitializedPhysicsRef = useRef(false);
+  const lastFitSignalRef = useRef(0);
 
-  // Memoize topology independently of hover state so hovering never restarts
-  // the 3D force simulation or resets node coordinates.
-  const graphData = useMemo(
-    () => ({
-      nodes: nodes.map((node) => ({ ...node })),
-      links: links.map((link) => ({ ...link })),
-    }),
-    [links, nodes],
-  );
-
-  // Reset initial auto-fit flag when the node count changes (e.g. filter/time-travel).
-  const nodeCount = nodes.length;
+  // Refit after filters/time-travel change the node count or the layout flips.
   useEffect(() => {
-    if (nodeCount >= 0) {
+    if (nodeCount >= 0 || isAtlas) {
       hasFittedRef.current = false;
     }
-  }, [nodeCount]);
+  }, [isAtlas, nodeCount]);
 
   useEffect(() => {
     let cancelled = false;
-    const shouldReheat = hasInitializedPhysicsRef.current;
-    hasInitializedPhysicsRef.current = true;
 
     const frameId = requestAnimationFrame(() => {
-      if (cancelled) {
-        return;
-      }
       const graph = fgRef.current;
-      if (!graph) {
+      if (cancelled || !graph) {
         return;
       }
+
+      const shouldReheat = hasInitializedPhysicsRef.current;
+      hasInitializedPhysicsRef.current = true;
 
       try {
         const chargeForce = graph.d3Force("charge") as
           { strength?: (value: number) => void } | undefined;
-        chargeForce?.strength?.(-repulsionStrength * 1.1);
+        // Atlas anchors do the spreading, so soften repulsion there.
+        chargeForce?.strength?.(-repulsionStrength * (isAtlas ? 0.45 : 1.1));
 
         const linkForce = graph.d3Force("link") as
           { distance?: (value: number) => void } | undefined;
         linkForce?.distance?.(linkDistance);
 
-        // Only reheat after initial mount; three-forcegraph initializes its
-        // countdown engine lazily on its first animation tick and already starts hot.
+        graph.d3Force("atlas", isAtlas ? createAtlasForce(atlasTargets) : null);
+
+        // Only reheat after initial mount; three-forcegraph starts hot on
+        // first mount and needs explicit forceGraph.resetCountdown() after cooldown.
         if (shouldReheat) {
-          graph.d3ReheatSimulation?.();
+          reheat3DSimulation(graph);
         }
       } catch {
         // Ignore transient physics updates before the force engine is ready.
@@ -117,19 +368,432 @@ export function BrainGraph3D({
       cancelled = true;
       cancelAnimationFrame(frameId);
     };
-  }, [linkDistance, repulsionStrength]);
+  }, [atlasTargets, fgRef, isAtlas, linkDistance, repulsionStrength]);
+
+  // Atlas mode frames the whole brain; force mode fits the node cloud.
+  const fit = useCallback(
+    (durationMs: number) => {
+      const graph = fgRef.current;
+      if (!graph) {
+        return;
+      }
+      if (isAtlas) {
+        const { lookAt, position } = getAtlasCameraPosition(atlasRadius);
+        graph.cameraPosition(position, lookAt, durationMs);
+        return;
+      }
+      graph.zoomToFit(durationMs, 48);
+    },
+    [atlasRadius, fgRef, isAtlas],
+  );
 
   useEffect(() => {
-    if (fitSignal === 0) {
+    if (fitSignal === 0 || fitSignal === lastFitSignalRef.current) {
       return;
     }
+    lastFitSignalRef.current = fitSignal;
+    fit(450);
+  }, [fit, fitSignal]);
 
-    fgRef.current?.zoomToFit(450, 48);
-  }, [fitSignal]);
+  return useCallback(() => {
+    if (hasFittedRef.current) {
+      return;
+    }
+    hasFittedRef.current = true;
+    fit(350);
+  }, [fit]);
+}
+
+/** Attaches the translucent cortex shell + lobe labels in atlas mode only. */
+function useCortexShell(
+  fgRef: GraphRef,
+  {
+    activeLobesKey,
+    atlasRadius,
+    isAtlas,
+    isDark,
+  }: {
+    activeLobesKey: string;
+    atlasRadius: number;
+    isAtlas: boolean;
+    isDark: boolean;
+  },
+) {
+  useEffect(() => {
+    if (!isAtlas) {
+      return;
+    }
+    const lobes = activeLobesKey
+      ? (activeLobesKey.split(",") as BrainLobe[])
+      : [];
+    const cortex = createBrainCortexGroup(ATLAS_THREE, isDark, atlasRadius);
+    cortex.add(createLobeLabels(lobes, atlasRadius, isDark));
+    let cancelled = false;
+    let frameId = 0;
+    const attach = () => {
+      if (cancelled) {
+        return;
+      }
+      const scene = fgRef.current?.scene?.();
+      if (scene) {
+        scene.add(cortex);
+      } else {
+        frameId = requestAnimationFrame(attach);
+      }
+    };
+    attach();
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frameId);
+      disposeObject3D(cortex);
+    };
+  }, [activeLobesKey, atlasRadius, fgRef, isAtlas, isDark]);
+}
+
+type NodeAccessorInput = {
+  activeFocusedLobe: BrainLobe | null;
+  background: string;
+  dimColor: string;
+  hasHighlightFocus: boolean;
+  highlightedNodeIds: ReadonlySet<string>;
+  isAtlas: boolean;
+  lobeById: ReadonlyMap<string, BrainLobe>;
+  nodeById: ReadonlyMap<string, Brain3DNode>;
+  referenceMs: number;
+  selectedMemoryId: string | null;
+};
+
+/**
+ * Selection, hover and lobe focus only change accessor identity, which
+ * three-forcegraph re-applies to existing meshes without reheating.
+ */
+function useNodeAccessors({
+  activeFocusedLobe,
+  background,
+  dimColor,
+  hasHighlightFocus,
+  highlightedNodeIds,
+  isAtlas,
+  lobeById,
+  nodeById,
+  referenceMs,
+  selectedMemoryId,
+}: NodeAccessorInput) {
+  const nodeColor = useCallback(
+    (rawNode: object) => {
+      const id = (rawNode as SimNode).id;
+      if (id === selectedMemoryId) {
+        return SELECTED_COLOR;
+      }
+      const node = nodeById.get(id);
+      if (
+        !node ||
+        (activeFocusedLobe && lobeById.get(id) !== activeFocusedLobe) ||
+        (hasHighlightFocus && !highlightedNodeIds.has(id))
+      ) {
+        return dimColor;
+      }
+      if (!isAtlas) {
+        return node.color;
+      }
+      const vitality = computeNodeVitality({
+        freshness: computeFreshness(node.updatedAt, referenceMs),
+        utilityQ: node.utilityQ,
+      });
+      return mixHexColor(node.color, background, vitality);
+    },
+    [
+      activeFocusedLobe,
+      background,
+      dimColor,
+      hasHighlightFocus,
+      highlightedNodeIds,
+      isAtlas,
+      lobeById,
+      nodeById,
+      referenceMs,
+      selectedMemoryId,
+    ],
+  );
+
+  const nodeVal = useCallback(
+    (rawNode: object) => {
+      const id = (rawNode as SimNode).id;
+      const node = nodeById.get(id);
+      if (!node) {
+        return 1.2;
+      }
+      const scale = isAtlas
+        ? computeNodeActivation({
+            accessCount: node.accessCount,
+            degree: node.degree,
+            utilityQ: node.utilityQ,
+          })
+        : Math.max(1.2, node.radius * 0.45);
+      return id === selectedMemoryId ? scale * 1.35 : scale;
+    },
+    [isAtlas, nodeById, selectedMemoryId],
+  );
+
+  const nodeLabel = useCallback(
+    (rawNode: object) => {
+      const id = (rawNode as SimNode).id;
+      const node = nodeById.get(id);
+      if (!node) {
+        return "";
+      }
+      const lobe = lobeById.get(id);
+      const place = isAtlas && lobe ? BRAIN_LOBE_META[lobe].label : node.region;
+      return escapeTooltipHtml(
+        `${node.type.toUpperCase()} (${place}) — ${node.title}`,
+      );
+    },
+    [isAtlas, lobeById, nodeById],
+  );
+
+  return { nodeColor, nodeLabel, nodeVal };
+}
+
+function useLinkAccessors({
+  activeFocusedLobe,
+  hasHighlightFocus,
+  highlightedLinkKeys,
+  isDark,
+  linkByKey,
+  linkParticles,
+  lobeById,
+  showEdgeLabels,
+}: {
+  activeFocusedLobe: BrainLobe | null;
+  hasHighlightFocus: boolean;
+  highlightedLinkKeys: ReadonlySet<string>;
+  isDark: boolean;
+  linkByKey: ReadonlyMap<string, Brain3DLink>;
+  linkParticles: boolean;
+  lobeById: ReadonlyMap<string, BrainLobe>;
+  showEdgeLabels: boolean;
+}) {
+  const reducedMotion = useSyncExternalStore(
+    subscribeReducedMotion,
+    getReducedMotion,
+    getServerReducedMotion,
+  );
+
+  const linkMatchesLobe = useCallback(
+    (key: string) => {
+      if (!activeFocusedLobe) {
+        return true;
+      }
+      const link = linkByKey.get(key);
+      if (!link) {
+        return false;
+      }
+      return (
+        lobeById.get(link.source) === activeFocusedLobe ||
+        lobeById.get(link.target) === activeFocusedLobe
+      );
+    },
+    [activeFocusedLobe, linkByKey, lobeById],
+  );
+
+  const linkColor = useCallback(
+    (rawLink: object) => {
+      const key = (rawLink as SimLink).key;
+      const matchesLobe = linkMatchesLobe(key);
+      const highlighted = highlightedLinkKeys.has(key);
+      if (
+        (activeFocusedLobe && !matchesLobe) ||
+        (hasHighlightFocus && !highlighted)
+      ) {
+        return isDark ? "rgba(148, 163, 184, 0.14)" : "rgba(82, 82, 91, 0.12)";
+      }
+      if (highlighted) {
+        return "rgba(56, 189, 248, 0.85)";
+      }
+      return isDark ? "rgba(148, 163, 184, 0.42)" : "rgba(82, 82, 91, 0.36)";
+    },
+    [
+      activeFocusedLobe,
+      hasHighlightFocus,
+      highlightedLinkKeys,
+      isDark,
+      linkMatchesLobe,
+    ],
+  );
+
+  const linkLabel = useCallback(
+    (rawLink: object) => {
+      const link = showEdgeLabels
+        ? linkByKey.get((rawLink as SimLink).key)
+        : undefined;
+      return link ? escapeTooltipHtml(link.relationship) : "";
+    },
+    [linkByKey, showEdgeLabels],
+  );
+
+  const linkDirectionalParticles = useCallback(
+    (rawLink: object) => {
+      const key = (rawLink as SimLink).key;
+      if (activeFocusedLobe && !linkMatchesLobe(key)) {
+        return 0;
+      }
+      return getSynapticParticleCount({
+        enabled: linkParticles,
+        hasFocus: hasHighlightFocus,
+        highlighted: highlightedLinkKeys.has(key),
+        reducedMotion,
+        weight: linkByKey.get(key)?.weight ?? 0.5,
+      });
+    },
+    [
+      activeFocusedLobe,
+      hasHighlightFocus,
+      highlightedLinkKeys,
+      linkByKey,
+      linkMatchesLobe,
+      linkParticles,
+      reducedMotion,
+    ],
+  );
+
+  const linkDirectionalParticleSpeed = useCallback(
+    (rawLink: object) =>
+      0.003 +
+      Math.min(
+        0.006,
+        (linkByKey.get((rawLink as SimLink).key)?.weight || 0.5) * 0.005,
+      ),
+    [linkByKey],
+  );
+
+  return {
+    linkColor,
+    linkDirectionalParticleSpeed,
+    linkDirectionalParticles,
+    linkLabel,
+    linkWidth: computeLinkWidth,
+  };
+}
+
+function AtlasRegionPills({
+  activeLobe,
+  counts,
+  onToggle,
+}: Readonly<{
+  activeLobe: BrainLobe | null;
+  counts: ReadonlyMap<BrainLobe, number>;
+  onToggle: (lobe: BrainLobe) => void;
+}>) {
+  return (
+    <div
+      aria-label="Brain atlas regions"
+      className="pointer-events-none absolute top-2 left-2 flex max-w-[calc(100%-1rem)] flex-wrap gap-1"
+      role="group"
+    >
+      {BRAIN_LOBES.map((lobe) => {
+        const count = counts.get(lobe) ?? 0;
+        const pressed = activeLobe === lobe;
+        return (
+          <button
+            aria-pressed={pressed}
+            className={
+              pressed
+                ? "pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-primary bg-background px-2 py-0.5 text-[11px] font-semibold text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground backdrop-blur-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"
+            }
+            disabled={count === 0}
+            key={lobe}
+            onClick={() => onToggle(lobe)}
+            title={BRAIN_LOBE_META[lobe].anatomy}
+            type="button"
+          >
+            <i
+              aria-hidden="true"
+              className="inline-block size-2 rounded-full"
+              style={{ backgroundColor: BRAIN_LOBE_META[lobe].color }}
+            />
+            {BRAIN_LOBE_META[lobe].label}
+            <span className="tabular-nums">{count}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function BrainGraph3D({
+  fitSignal,
+  hasHighlightFocus,
+  height,
+  highlightedLinkKeys,
+  highlightedNodeIds,
+  isDark,
+  layoutMode,
+  linkDistance,
+  linkParticles,
+  links,
+  nodes,
+  onHoverNode,
+  onInspect,
+  repulsionStrength,
+  selectedMemoryId,
+  showEdgeLabels,
+  width,
+}: Readonly<BrainGraph3DProps>) {
+  const fgRef = useRef<ForceGraphMethods | undefined>(undefined);
+  const [focusedLobe, setFocusedLobe] = useState<BrainLobe | null>(null);
+  const isAtlas = layoutMode === "atlas";
+  const background = isDark ? "#09090b" : "#fafafa";
+
+  const graphData = useStableSimGraph(nodes, links);
+  const model = useAtlasModel(nodes, links);
+  const activeFocusedLobe =
+    isAtlas && focusedLobe && model.lobeCounts.has(focusedLobe)
+      ? focusedLobe
+      : null;
+
+  const handleEngineStop = useForcePhysics(fgRef, {
+    atlasRadius: model.atlasRadius,
+    atlasTargets: model.atlasTargets,
+    fitSignal,
+    isAtlas,
+    linkDistance,
+    nodeCount: nodes.length,
+    repulsionStrength,
+  });
+  useCortexShell(fgRef, {
+    activeLobesKey: model.activeLobesKey,
+    atlasRadius: model.atlasRadius,
+    isAtlas,
+    isDark,
+  });
+  const nodeAccessors = useNodeAccessors({
+    activeFocusedLobe,
+    background,
+    dimColor: isDark ? "#3f3f46" : "#d4d4d8",
+    hasHighlightFocus,
+    highlightedNodeIds,
+    isAtlas,
+    lobeById: model.lobeById,
+    nodeById: model.nodeById,
+    referenceMs: model.referenceMs,
+    selectedMemoryId,
+  });
+  const linkAccessors = useLinkAccessors({
+    activeFocusedLobe,
+    hasHighlightFocus,
+    highlightedLinkKeys,
+    isDark,
+    linkByKey: model.linkByKey,
+    linkParticles,
+    lobeById: model.lobeById,
+    showEdgeLabels,
+  });
 
   const handleNodeClick = useCallback(
     (rawNode: object) => {
-      const node = rawNode as Brain3DNode;
+      const node = rawNode as SimNode;
       const graph = fgRef.current;
       if (
         graph &&
@@ -156,94 +820,58 @@ export function BrainGraph3D({
     [onInspect],
   );
 
-  const handleEngineStop = useCallback(() => {
-    if (hasFittedRef.current) {
-      return;
-    }
-    hasFittedRef.current = true;
-    fgRef.current?.zoomToFit(350, 48);
+  const handleNodeHover = useCallback(
+    (rawNode: object | null) => {
+      onHoverNode((rawNode as SimNode | null)?.id ?? null);
+    },
+    [onHoverNode],
+  );
+
+  const handleToggleLobe = useCallback((lobe: BrainLobe) => {
+    setFocusedLobe((current) => (current === lobe ? null : lobe));
   }, []);
 
-  return (
-    <ForceGraph3D
-      backgroundColor="#09090b"
-      cooldownTicks={90}
-      enableNodeDrag
-      graphData={graphData}
-      height={height}
-      linkColor={(rawLink) => {
-        const link = rawLink as Brain3DLink;
-        const highlighted = highlightedLinkKeys.has(link.key);
-        if (hasHighlightFocus && !highlighted) {
-          return "rgba(148, 163, 184, 0.14)";
-        }
+  const particleColor = useCallback(() => SELECTED_COLOR, []);
 
-        return highlighted
-          ? "rgba(56, 189, 248, 0.85)"
-          : "rgba(148, 163, 184, 0.42)";
-      }}
-      linkDirectionalParticleColor={() => "#38bdf8"}
-      linkDirectionalParticleSpeed={(rawLink) =>
-        0.003 +
-        Math.min(0.006, ((rawLink as Brain3DLink).weight || 0.5) * 0.005)
-      }
-      linkDirectionalParticleWidth={2.2}
-      linkDirectionalParticles={(rawLink) => {
-        if (!linkParticles) {
-          return 0;
+  return (
+    <div className="relative">
+      <ForceGraph3D
+        backgroundColor={background}
+        cooldownTicks={isAtlas ? 140 : 90}
+        enableNodeDrag
+        graphData={graphData}
+        height={height}
+        linkColor={linkAccessors.linkColor}
+        linkDirectionalParticleColor={particleColor}
+        linkDirectionalParticleSpeed={
+          linkAccessors.linkDirectionalParticleSpeed
         }
-        const link = rawLink as Brain3DLink;
-        const highlighted = highlightedLinkKeys.has(link.key);
-        if (hasHighlightFocus && !highlighted) {
-          return 0;
-        }
-        return highlighted ? 3 : 1;
-      }}
-      linkLabel={(rawLink) =>
-        showEdgeLabels
-          ? escapeTooltipHtml((rawLink as Brain3DLink).relationship)
-          : ""
-      }
-      linkOpacity={0.75}
-      linkWidth={(rawLink) => {
-        const link = rawLink as Brain3DLink;
-        const base = Math.max(0.7, (link.weight || 0.5) * 1.8);
-        return highlightedLinkKeys.has(link.key) ? base + 1 : base;
-      }}
-      nodeColor={(rawNode) => {
-        const node = rawNode as Brain3DNode;
-        if (node.isSelected) {
-          return "#38bdf8";
-        }
-        if (hasHighlightFocus && !highlightedNodeIds.has(node.id)) {
-          return "#3f3f46";
-        }
-        return node.color;
-      }}
-      nodeId="id"
-      nodeLabel={(rawNode) => {
-        const node = rawNode as Brain3DNode;
-        return escapeTooltipHtml(
-          `${node.type.toUpperCase()} (${node.region}) — ${node.title}`,
-        );
-      }}
-      nodeOpacity={0.94}
-      nodeResolution={18}
-      nodeVal={(rawNode) => {
-        const node = rawNode as Brain3DNode;
-        const scale = Math.max(1.2, node.radius * 0.45);
-        return node.isSelected ? scale * 1.35 : scale;
-      }}
-      onEngineStop={handleEngineStop}
-      onNodeClick={handleNodeClick}
-      onNodeHover={(rawNode) => {
-        const node = rawNode as Brain3DNode | null;
-        onHoverNode(node?.id ?? null);
-      }}
-      ref={fgRef}
-      showNavInfo={false}
-      width={width}
-    />
+        linkDirectionalParticleWidth={2.2}
+        linkDirectionalParticles={linkAccessors.linkDirectionalParticles}
+        linkLabel={linkAccessors.linkLabel}
+        linkOpacity={0.75}
+        linkWidth={linkAccessors.linkWidth}
+        nodeColor={nodeAccessors.nodeColor}
+        nodeId="id"
+        nodeLabel={nodeAccessors.nodeLabel}
+        nodeOpacity={0.94}
+        nodeResolution={isAtlas && nodes.length > 600 ? 10 : 16}
+        nodeVal={nodeAccessors.nodeVal}
+        onEngineStop={handleEngineStop}
+        onNodeClick={handleNodeClick}
+        onNodeHover={handleNodeHover}
+        ref={fgRef}
+        showNavInfo={false}
+        width={width}
+      />
+      {isAtlas ? (
+        <AtlasRegionPills
+          activeLobe={activeFocusedLobe}
+          counts={model.lobeCounts}
+          onToggle={handleToggleLobe}
+        />
+      ) : null}
+    </div>
   );
 }
 
