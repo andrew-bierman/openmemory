@@ -39,7 +39,6 @@ import { useEffect, useMemo, useState } from "react";
 const ALL_LAB_MEMORY_TYPES: Array<{
   id: LabMemoryType;
   label: string;
-  preview?: boolean;
 }> = [
   { id: "fact", label: "Fact" },
   { id: "preference", label: "Preference" },
@@ -47,7 +46,7 @@ const ALL_LAB_MEMORY_TYPES: Array<{
   { id: "episode", label: "Episode" },
   { id: "insight", label: "Insight" },
   { id: "profile", label: "Profile" },
-  { id: "procedure", label: "Procedure", preview: true },
+  { id: "procedure", label: "Procedure" },
 ];
 
 const CAPTURABLE_TYPES: CapturableMemoryType[] = [
@@ -57,6 +56,7 @@ const CAPTURABLE_TYPES: CapturableMemoryType[] = [
   "episode",
   "insight",
   "profile",
+  "procedure",
 ];
 
 export function MemoryLabPanel({
@@ -273,9 +273,6 @@ export function MemoryLabPanel({
                     type="button"
                   >
                     <span>{item.label}</span>
-                    {item.preview ? (
-                      <Badge variant="outline">Preview</Badge>
-                    ) : null}
                   </button>
                 );
               })}

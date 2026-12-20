@@ -91,11 +91,46 @@ export type HybridScoreSignals = {
   isAsOfQuery: boolean;
 };
 
+const MAX_TOKEN_LENGTH = 64;
+
+export function parseIsoMs(value: string | undefined): number | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+export function normalizeIsoTimestamp(value: string): string;
+export function normalizeIsoTimestamp(value: undefined): undefined;
+export function normalizeIsoTimestamp(
+  value: string | undefined,
+): string | undefined;
+export function normalizeIsoTimestamp(
+  value: string | undefined,
+): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const ms = parseIsoMs(value);
+  if (ms === undefined) {
+    return undefined;
+  }
+  return new Date(ms).toISOString();
+}
+
 export function tokenize(value: string): string[] {
   return value
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
     .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .map((token) =>
+      token.length > MAX_TOKEN_LENGTH
+        ? token.slice(0, MAX_TOKEN_LENGTH)
+        : token,
+    );
 }
 
 export function extractQueryTerms(query: string): string[] {
@@ -106,7 +141,9 @@ export function extractQueryTerms(query: string): string[] {
 
 export function buildFts5MatchQuery(query: string): string | undefined {
   const terms = extractQueryTerms(query)
-    .map((term) => term.replace(/[^a-z0-9]/g, ""))
+    .map((term) =>
+      term.replace(/[^\p{L}\p{N}]/gu, "").slice(0, MAX_TOKEN_LENGTH),
+    )
     .filter((term) => term.length > 0)
     .slice(0, 24);
   if (terms.length === 0) {
@@ -200,25 +237,30 @@ export function isVisibleAtTime(
     return false;
   }
 
-  if (options.asOf) {
-    const asOf = options.asOf;
-    const effectiveStart = memory.validFrom ?? memory.createdAt;
-    if (effectiveStart > asOf) {
+  if (options.asOf !== undefined) {
+    const asOfMs = parseIsoMs(options.asOf);
+    if (asOfMs === undefined) {
       return false;
     }
-    if (memory.validUntil && memory.validUntil <= asOf) {
+    const effectiveStartMs = parseIsoMs(memory.validFrom ?? memory.createdAt);
+    if (effectiveStartMs === undefined || effectiveStartMs > asOfMs) {
       return false;
+    }
+    if (memory.validUntil !== undefined) {
+      const validUntilMs = parseIsoMs(memory.validUntil);
+      if (validUntilMs === undefined || validUntilMs <= asOfMs) {
+        return false;
+      }
+    }
+    if (memory.validUntil === undefined && memory.supersededAt !== undefined) {
+      const supersededAtMs = parseIsoMs(memory.supersededAt);
+      if (supersededAtMs === undefined || supersededAtMs <= asOfMs) {
+        return false;
+      }
     }
     if (
-      !memory.validUntil &&
-      memory.supersededAt &&
-      memory.supersededAt <= asOf
-    ) {
-      return false;
-    }
-    if (
-      !memory.validUntil &&
-      !memory.supersededAt &&
+      memory.validUntil === undefined &&
+      memory.supersededAt === undefined &&
       !options.includeHistorical &&
       (memory.status !== "active" || !memory.isLatest)
     ) {
@@ -233,26 +275,40 @@ export function isVisibleAtTime(
   ) {
     return false;
   }
-  if (
-    !options.includeHistorical &&
-    memory.validUntil &&
-    memory.validUntil <= options.now
-  ) {
-    return false;
+  if (!options.includeHistorical && memory.validUntil !== undefined) {
+    const nowMs = parseIsoMs(options.now);
+    const validUntilMs = parseIsoMs(memory.validUntil);
+    if (
+      nowMs === undefined ||
+      validUntilMs === undefined ||
+      validUntilMs <= nowMs
+    ) {
+      return false;
+    }
   }
   return true;
 }
 
 export function isEdgeVisibleAtTime(edge: PprEdge, asOf?: string): boolean {
-  if (!asOf) {
+  if (asOf === undefined) {
     return true;
   }
-  const effectiveStart = edge.validFrom ?? edge.createdAt;
-  if (effectiveStart && effectiveStart > asOf) {
+  const asOfMs = parseIsoMs(asOf);
+  if (asOfMs === undefined) {
     return false;
   }
-  if (edge.validUntil && edge.validUntil <= asOf) {
-    return false;
+  const effectiveStartRaw = edge.validFrom ?? edge.createdAt;
+  if (effectiveStartRaw !== undefined) {
+    const effectiveStartMs = parseIsoMs(effectiveStartRaw);
+    if (effectiveStartMs === undefined || effectiveStartMs > asOfMs) {
+      return false;
+    }
+  }
+  if (edge.validUntil !== undefined) {
+    const validUntilMs = parseIsoMs(edge.validUntil);
+    if (validUntilMs === undefined || validUntilMs <= asOfMs) {
+      return false;
+    }
   }
   return true;
 }
@@ -520,7 +576,12 @@ export function formatProceduresMarkdown(procedures: MemoryRecord[]): string {
 }
 
 function computeAgeDays(timestamp: string, now: string): number {
-  const deltaMs = Date.parse(now) - Date.parse(timestamp);
+  const nowMs = parseIsoMs(now);
+  const tsMs = parseIsoMs(timestamp);
+  if (nowMs === undefined || tsMs === undefined) {
+    return 0;
+  }
+  const deltaMs = nowMs - tsMs;
   if (!Number.isFinite(deltaMs) || deltaMs <= 0) {
     return 0;
   }

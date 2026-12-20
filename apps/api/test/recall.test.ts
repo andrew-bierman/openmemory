@@ -176,6 +176,36 @@ describe("recall reranking", () => {
     expect(results.map((result) => result.id)).toEqual(["mem_a", "mem_b"]);
     expect(results[0]?.metadata.rerank).toEqual({ status: "skipped" });
   });
+
+  test("propagates asOf into graph.getProfile(asOf) during buildRecallContext", async () => {
+    const seenAsOf: Array<string | undefined> = [];
+    const asOf = "2026-03-10T00:00:00.000Z";
+    const result = await buildRecallContext(
+      {} as Env,
+      "tenant",
+      {
+        search: async () => makeResults(["mem_a"]),
+        getProfile: async (profileAsOf?: string) => {
+          seenAsOf.push(profileAsOf);
+          return {
+            stable: [],
+            current: [],
+            summary: "- Historical profile fact",
+            generatedAt: asOf,
+          };
+        },
+      },
+      {
+        q: "query",
+        limit: 2,
+        includeProfile: true,
+        includeHistorical: false,
+        asOf,
+      },
+    );
+    expect(seenAsOf).toEqual([asOf]);
+    expect(result.context).toContain("Historical profile fact");
+  });
 });
 
 function makeEnv(options: {

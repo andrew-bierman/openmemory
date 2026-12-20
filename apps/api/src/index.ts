@@ -18,6 +18,7 @@ import {
 } from "@openmemory/core";
 import { Elysia, t } from "elysia";
 import { CloudflareAdapter } from "elysia/adapter/cloudflare-worker";
+import { ZodError } from "zod/v3";
 import {
   deleteAccountControlPlane,
   getAccount,
@@ -424,6 +425,12 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return jsonResponse(planErrorPayload(getRequestEnv(request), error), {
         status: error.status,
         headers: planRateLimitHeaders(error),
+      });
+    }
+    if (error instanceof ZodError) {
+      return status(400, {
+        error: "invalid_request" as const,
+        issues: error.issues,
       });
     }
   })
@@ -1110,17 +1117,31 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   .post(
     "/v1/memories/:id/feedback",
     async ({ body, headers, params, request, requestEnv, status }) => {
-      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
+        request,
+        headers,
+      );
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
 
       const parsed = MemoryFeedbackSchema.parse(body);
-      const memory = await graph.reinforceMemory(params.id, parsed);
-      if (!memory) {
+      const reinforced = await graph.reinforceMemoryWithQuota(
+        params.id,
+        parsed,
+        {
+          maxMemories: limits.maxMemories,
+          dailyWrites: limits.dailyWrites,
+        },
+      );
+      if (!reinforced.ok) {
+        throwWriteQuotaFailure(plan, reinforced.quota);
+      }
+      if (!reinforced.memory) {
         return status(404, { error: "not_found" as const });
       }
-      return memory;
+      return reinforced.memory;
     },
     { body: feedbackBody },
   )

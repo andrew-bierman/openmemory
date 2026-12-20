@@ -4029,7 +4029,7 @@ test("Frontier Memory Phase 1: procedures MCP resource, bi-temporal asOf, 2-hop 
       body: JSON.stringify({
         q: "where does Samir work",
         limit: 5,
-        includeProfile: false,
+        includeProfile: true,
         asOf: tMid,
       }),
     }),
@@ -4058,6 +4058,30 @@ test("Frontier Memory Phase 1: procedures MCP resource, bi-temporal asOf, 2-hop 
   );
   expect(mcpHistoricalRecall.error).toBeUndefined();
   expect(JSON.stringify(mcpHistoricalRecall.result)).toContain("Acme Search");
+  expect(JSON.stringify(mcpHistoricalRecall.result)).not.toContain(
+    "Cloudflare Edge",
+  );
+
+  // Invalid ISO timestamps must return 400 invalid_request (never 500)
+  const invalidAsOfRes = await worker.fetch("/v1/recall", {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({ q: "Samir", asOf: "not-a-timestamp" }),
+  });
+  expect(invalidAsOfRes.status).toBe(400);
+  const invalidAsOfBody = (await invalidAsOfRes.json()) as {
+    error: string;
+    issues: unknown[];
+  };
+  expect(invalidAsOfBody.error).toBe("invalid_request");
+  expect(Array.isArray(invalidAsOfBody.issues)).toBe(true);
+
+  const invalidValidFromRes = await worker.fetch("/v1/memories", {
+    method: "POST",
+    headers: jsonHeaders,
+    body: JSON.stringify({ content: "Bad timestamp", validFrom: "nope" }),
+  });
+  expect(invalidValidFromRes.status).toBe(400);
 
   // 3. 2-Hop PPR associative recall over typed edges
   const hopSeed = await createMemory(worker, tenant, {
@@ -4124,6 +4148,17 @@ test("Frontier Memory Phase 1: procedures MCP resource, bi-temporal asOf, 2-hop 
   expect(afterPositive.accessCount).toBeGreaterThan(
     afterNegative.accessCount ?? 0,
   );
+
+  // Missing memory feedback returns 404
+  const missingFeedbackRes = await worker.fetch(
+    "/v1/memories/mem_missing_feedback/feedback",
+    {
+      method: "POST",
+      headers: jsonHeaders,
+      body: JSON.stringify({ helpful: true }),
+    },
+  );
+  expect(missingFeedbackRes.status).toBe(404);
 }, 45_000);
 
 test("auth helpers keep tenant headers local-only", () => {

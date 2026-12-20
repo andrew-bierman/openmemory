@@ -108,6 +108,7 @@ export function getBrainColorLegend(colorBy: BrainColorBy): Array<{
     { color: TYPE_COLORS.preference, label: "Preference" },
     { color: TYPE_COLORS.episode, label: "Episode" },
     { color: TYPE_COLORS.profile, label: "Profile" },
+    { color: TYPE_COLORS.procedure, label: "Procedure" },
   ];
 }
 

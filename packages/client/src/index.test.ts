@@ -233,6 +233,71 @@ describe("OpenMemory client", () => {
       },
     ]);
   });
+
+  test("exposes Phase 1 asOf search/context, recall, and feedbackMemory RPC methods", async () => {
+    const requests: Array<{ url: string; method: string; body?: unknown }> = [];
+    const api = createOpenMemoryClient("https://api.openmemory.test", {
+      fetch: fakeFetch(async (input, init) => {
+        const request = new Request(input, init);
+        requests.push({
+          url: request.url,
+          method: request.method,
+          body: await request.json(),
+        });
+        if (request.url.endsWith("/v1/context")) {
+          return Response.json({ context: "Profile\n...", memories: [] });
+        }
+        if (request.url.includes("/feedback")) {
+          return Response.json({
+            id: "mem_1",
+            content: "Test",
+            tags: [],
+            entityIds: [],
+            type: "procedure",
+            status: "active",
+            isLatest: true,
+            utilityQ: 0.85,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          });
+        }
+        return Response.json([]);
+      }),
+    });
+
+    const asOf = "2026-03-10T00:00:00.000Z";
+    await api.search("Samir", { asOf, limit: 5 });
+    await api.recall("Samir", { asOf, includeHistorical: true });
+    await api.getContext("Samir", { asOf, includeProfile: true });
+    const reinforced = await api.feedbackMemory("mem_1", {
+      helpful: true,
+      weight: 0.4,
+    });
+    expect(reinforced.utilityQ).toBe(0.85);
+
+    expect(requests).toEqual([
+      {
+        url: "https://api.openmemory.test/v1/search",
+        method: "POST",
+        body: { q: "Samir", limit: 5, asOf },
+      },
+      {
+        url: "https://api.openmemory.test/v1/recall",
+        method: "POST",
+        body: { q: "Samir", limit: 8, includeHistorical: true, asOf },
+      },
+      {
+        url: "https://api.openmemory.test/v1/context",
+        method: "POST",
+        body: { q: "Samir", limit: 8, includeProfile: true, asOf },
+      },
+      {
+        url: "https://api.openmemory.test/v1/memories/mem_1/feedback",
+        method: "POST",
+        body: { helpful: true, weight: 0.4 },
+      },
+    ]);
+  });
 });
 
 function fakeFetch(

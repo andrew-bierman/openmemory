@@ -13,8 +13,15 @@ vi.mock("cloudflare:workers", () => ({
 }));
 
 const { MemoryGraph } = await import("../src/memory-graph");
-const { formatProceduresMarkdown, runBoundedPpr } =
-  await import("../src/frontier-ranking");
+const {
+  formatProceduresMarkdown,
+  isEdgeVisibleAtTime,
+  isVisibleAtTime,
+  normalizeIsoTimestamp,
+  parseIsoMs,
+  runBoundedPpr,
+  tokenize,
+} = await import("../src/frontier-ranking");
 
 type SqlDriver = {
   exec(sql: string): void;
@@ -107,7 +114,20 @@ async function createLocalMemoryGraph(options: { disableFts5?: boolean } = {}) {
       initPromise = fn();
       return initPromise;
     },
-    storage: { sql: sqlApi },
+    storage: {
+      sql: sqlApi,
+      transactionSync<T>(closure: () => T): T {
+        driver.exec("begin immediate");
+        try {
+          const result = closure();
+          driver.exec("commit");
+          return result;
+        } catch (error) {
+          driver.exec("rollback");
+          throw error;
+        }
+      },
+    },
   };
 
   const graph = new MemoryGraph(ctx as never, {});
@@ -469,6 +489,325 @@ describe("Frontier Memory Phase 1 — unit & migration invariants", () => {
     expect(ranks.get("A") ?? 0).toBeGreaterThan(ranks.get("B") ?? 0);
     expect(ranks.get("B") ?? 0).toBeGreaterThan(ranks.get("C") ?? 0);
     expect(ranks.get("C") ?? 0).toBeGreaterThan(0.15);
+  });
+
+  test("memories_fts is keyed by memories.rowid and heals drift cleanly on migrate", async () => {
+    const { graph, sql } = await createLocalMemoryGraph();
+    const first = await graph.createMemory({
+      content: "Rowid keyed full text entry alpha",
+      tags: ["fts"],
+      type: "fact",
+    });
+    const second = await graph.createMemory({
+      content: "Rowid keyed full text entry beta",
+      tags: ["fts"],
+      type: "fact",
+    });
+
+    const joined = sql
+      .exec<{ mem_rowid: number; fts_rowid: number; id: string }>(
+        `select m.rowid as mem_rowid, f.rowid as fts_rowid, m.id as id
+         from memories m
+         join memories_fts f on f.rowid = m.rowid and f.memory_id = m.id
+         order by m.rowid asc`,
+      )
+      .toArray();
+    expect(joined.map((r) => r.id)).toEqual([first.id, second.id]);
+    for (const row of joined) {
+      expect(row.fts_rowid).toBe(row.mem_rowid);
+    }
+
+    // Simulate partial FTS5 drift (1 row missing while ftsCount > 0)
+    sql.exec(`delete from memories_fts where memory_id = ?`, second.id);
+    const driftedCount = sql
+      .exec<{ count: number }>(`select count(*) as count from memories_fts`)
+      .toArray()[0]?.count;
+    expect(driftedCount).toBe(1);
+
+    // Re-running migrate detects ftsCount !== memCount and rebuilds cleanly
+    (graph as unknown as { migrate(): void }).migrate();
+    const healedCount = sql
+      .exec<{ count: number }>(`select count(*) as count from memories_fts`)
+      .toArray()[0]?.count;
+    expect(healedCount).toBe(2);
+
+    const hits = await graph.search({ q: "entry beta", limit: 5 });
+    expect(hits[0]?.id).toBe(second.id);
+  });
+
+  test("asOf context with includeProfile: true excludes future profile and preference facts", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const t1 = "2026-01-10T00:00:00.000Z";
+    const tMid = "2026-03-10T00:00:00.000Z";
+    const t2 = "2026-06-10T00:00:00.000Z";
+
+    const oldPref = await graph.createMemory({
+      content: "Jordan prefers Vim keybindings in every editor.",
+      tags: ["editor"],
+      type: "preference",
+      importance: 0.9,
+      validFrom: t1,
+    });
+    const newPref = await graph.updateMemory(oldPref.id, {
+      content: "Jordan prefers Helix modal editing in every editor.",
+      relationship: "updates",
+      tags: ["editor"],
+      importance: 0.95,
+      validFrom: t2,
+    });
+    expect(newPref?.supersedesId).toBe(oldPref.id);
+
+    await graph.createMemory({
+      content: "Jordan became Principal Architect in Q3.",
+      tags: ["role"],
+      type: "profile",
+      importance: 0.95,
+      validFrom: t2,
+    });
+
+    const historicalCtx = await graph.getContext({
+      q: "editor keybindings",
+      limit: 5,
+      includeProfile: true,
+      asOf: tMid,
+    });
+    expect(historicalCtx.profile?.summary).toContain("Vim keybindings");
+    expect(historicalCtx.profile?.summary).not.toContain("Helix modal");
+    expect(historicalCtx.profile?.summary).not.toContain("Principal Architect");
+    expect(historicalCtx.context).toContain("Vim keybindings");
+    expect(historicalCtx.context).not.toContain("Helix modal");
+    expect(historicalCtx.context).not.toContain("Principal Architect");
+  });
+
+  test("reinforceMemoryWithQuota checks existence before burning quota and respects retired tenants", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const mem = await graph.createMemory({
+      content: "Verify quota accounting on reinforcement feedback.",
+      tags: ["quota"],
+      type: "fact",
+      importance: 0.5,
+    });
+
+    // Missing memory returns undefined and burns 0 daily writes
+    const missing = await graph.reinforceMemoryWithQuota(
+      "mem_does_not_exist",
+      { helpful: true },
+      { maxMemories: 10, dailyWrites: 1 },
+    );
+    expect(missing).toEqual({ ok: true, memory: undefined });
+    expect((await graph.getUsageSnapshot()).dailyWrites).toBe(0);
+
+    // First real reinforcement succeeds and consumes 1 write
+    const first = await graph.reinforceMemoryWithQuota(
+      mem.id,
+      { helpful: true, weight: 0.5 },
+      { maxMemories: 10, dailyWrites: 1 },
+    );
+    expect(first.ok).toBe(true);
+    expect((await graph.getUsageSnapshot()).dailyWrites).toBe(1);
+
+    // Second reinforcement hits daily_write_limit_exceeded
+    const second = await graph.reinforceMemoryWithQuota(
+      mem.id,
+      { helpful: true, weight: 0.5 },
+      { maxMemories: 10, dailyWrites: 1 },
+    );
+    expect(second.ok).toBe(false);
+    if (!second.ok) {
+      expect(second.quota.reason).toBe("daily_write_limit_exceeded");
+    }
+
+    // Retired tenant rejects reinforceMemory
+    await graph.purgeTenantData(true);
+    await expect(
+      graph.reinforceMemory(mem.id, { helpful: true }),
+    ).rejects.toThrow("tenant_deleted");
+  });
+
+  test("temporal comparisons use epoch ms, normalize Z vs .000Z, and fail safe on invalid timestamps", async () => {
+    expect(parseIsoMs("not-a-date")).toBeUndefined();
+    expect(normalizeIsoTimestamp("2026-03-10T00:00:00Z")).toBe(
+      "2026-03-10T00:00:00.000Z",
+    );
+
+    const baseMemory: MemoryRecord = {
+      id: "mem_temporal",
+      content: "Temporal test record",
+      source: "api",
+      tags: [],
+      metadata: {},
+      type: "fact",
+      status: "active",
+      isLatest: true,
+      confidence: 0.8,
+      importance: 0.8,
+      validFrom: "2026-01-10T00:00:00Z",
+      validUntil: "2026-03-10T00:00:00Z",
+      entityIds: [],
+      createdAt: "2026-01-10T00:00:00.000Z",
+      updatedAt: "2026-01-10T00:00:00.000Z",
+    };
+
+    // Equal timestamps formatted differently (Z vs .000Z) must compare equal (excluded at validUntil <= asOf)
+    expect(
+      isVisibleAtTime(baseMemory, {
+        includeHistorical: false,
+        includeForgotten: false,
+        now: "2026-03-10T00:00:00.000Z",
+        asOf: "2026-03-10T00:00:00.000Z",
+      }),
+    ).toBe(false);
+    // 1ms before validUntil is visible
+    expect(
+      isVisibleAtTime(baseMemory, {
+        includeHistorical: false,
+        includeForgotten: false,
+        now: "2026-03-09T23:59:59.999Z",
+        asOf: "2026-03-09T23:59:59.999Z",
+      }),
+    ).toBe(true);
+    // Invalid asOf fails safe
+    expect(
+      isVisibleAtTime(baseMemory, {
+        includeHistorical: false,
+        includeForgotten: false,
+        now: "2026-02-01T00:00:00.000Z",
+        asOf: "invalid-iso",
+      }),
+    ).toBe(false);
+    expect(
+      isEdgeVisibleAtTime(
+        {
+          sourceId: "a",
+          targetId: "b",
+          relationship: "supports",
+          weight: 0.8,
+          validFrom: "2026-01-10T00:00:00Z",
+        },
+        "invalid-iso",
+      ),
+    ).toBe(false);
+
+    // listProcedures excludes a procedure whose validUntil (given without .000) is in the past
+    const { graph } = await createLocalMemoryGraph();
+    await graph.createMemory({
+      content: "Expired temporary deployment checklist",
+      tags: ["ops"],
+      type: "procedure",
+      validUntil: "2020-01-01T00:00:00Z",
+    });
+    const activeProc = await graph.createMemory({
+      content: "Active durable deployment checklist",
+      tags: ["ops"],
+      type: "procedure",
+      validUntil: "2099-01-01T00:00:00Z",
+    });
+    expect(activeProc.validUntil).toBe("2099-01-01T00:00:00.000Z");
+    const procedures = await graph.listProcedures(10);
+    expect(procedures.map((p) => p.id)).toEqual([activeProc.id]);
+  });
+
+  test("live PPR ignores high-weight updates edges so active neighbors are not starved", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    let seed = await graph.createMemory({
+      content: "Sentinel anchor node v0 for Aurora routing.",
+      tags: ["aurora"],
+      type: "fact",
+      importance: 0.8,
+    });
+    // Create 15 superseding updates (each adds a weight=1.0 'updates' edge)
+    for (let i = 1; i <= 15; i += 1) {
+      const next = await graph.updateMemory(seed.id, {
+        content: `Sentinel anchor node v${i} for Aurora routing.`,
+        relationship: "updates",
+        tags: ["aurora"],
+      });
+      if (!next) throw new Error("Expected update");
+      // Also attach historical updates edges pointing directly to the latest seed
+      await graph.addEdge({
+        sourceId: next.id,
+        targetId: seed.id,
+        relationship: "updates",
+        weight: 1,
+        metadata: {},
+      });
+      seed = next;
+    }
+
+    const activeNeighbor = await graph.createMemory({
+      content: "Boreal gateway terminates mTLS certificates on port 8443.",
+      tags: ["network"],
+      type: "decision",
+      importance: 0.85,
+    });
+    await graph.addEdge({
+      sourceId: seed.id,
+      targetId: activeNeighbor.id,
+      relationship: "depends_on",
+      weight: 0.65,
+      metadata: {},
+    });
+
+    const results = await graph.search({
+      q: "Sentinel anchor node v15 Aurora routing",
+      limit: 5,
+    });
+    expect(results.map((r) => r.id)).toContain(activeNeighbor.id);
+  });
+
+  test("tokenize preserves Unicode letters/numbers, folds diacritics, and caps token length at 64", async () => {
+    const longToken = "a".repeat(120);
+    const tokens = tokenize(`Café München Москва 東京 ${longToken}`);
+    expect(tokens).toContain("cafe");
+    expect(tokens).toContain("munchen");
+    expect(tokens).toContain("москва");
+    expect(tokens).toContain("東京");
+    expect(tokens.find((t) => t.startsWith("aaaa"))?.length).toBe(64);
+
+    // Verify FTS5 lexical search finds Unicode / diacritic memories
+    const { graph } = await createLocalMemoryGraph();
+    const unicodeMem = await graph.createMemory({
+      content: "Café meeting in München about 東京 deployment",
+      tags: ["travel"],
+      type: "fact",
+    });
+    const hits = await graph.search({ q: "cafe munchen 東京", limit: 5 });
+    expect(hits[0]?.id).toBe(unicodeMem.id);
+  });
+
+  test("applyParsedMemoryUpdate runs atomically inside transactionSync and rolls back on failure", async () => {
+    const { graph, sql } = await createLocalMemoryGraph();
+    const original = await graph.createMemory({
+      content: "Original atomic memory state.",
+      tags: ["atomic"],
+      type: "fact",
+    });
+
+    // Force an error when inserting into edges to prove transactionSync rolls back both insert and supersession update
+    sql.exec(`
+      create trigger fail_updates_edge
+      before insert on edges
+      when new.relationship = 'updates'
+      begin
+        select raise(abort, 'forced_edge_failure');
+      end;
+    `);
+
+    await expect(
+      graph.updateMemory(original.id, {
+        content: "Replacement that should roll back.",
+        relationship: "updates",
+      }),
+    ).rejects.toThrow("forced_edge_failure");
+
+    const allMemories = sql
+      .exec<{ id: string; status: string; is_latest: number }>(
+        `select id, status, is_latest from memories`,
+      )
+      .toArray();
+    expect(allMemories).toEqual([
+      { id: original.id, status: "active", is_latest: 1 },
+    ]);
   });
 });
 

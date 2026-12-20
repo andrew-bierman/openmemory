@@ -98,7 +98,9 @@ export async function buildRecallContext(
     },
     options,
   );
-  const profile = data.includeProfile ? await graph.getProfile() : undefined;
+  const profile = data.includeProfile
+    ? await graph.getProfile(data.asOf)
+    : undefined;
 
   return {
     query: data.q,

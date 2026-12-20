@@ -30,7 +30,9 @@ import {
   isWeakLexicalDistractor,
   MIN_SEMANTIC_SCORE,
   normalizeFts5Bm25,
+  normalizeIsoTimestamp,
   type PprEdge,
+  parseIsoMs,
   runBoundedPpr,
   updateUtilityQ,
 } from "./frontier-ranking";
@@ -135,6 +137,7 @@ type SqlState = {
         toArray(): T[];
       };
     };
+    transactionSync?: <T>(closure: () => T) => T;
   };
 };
 type DurableObjectRuntimeState = ConstructorParameters<
@@ -725,6 +728,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return this.ctx as unknown as SqlState;
   }
 
+  private runTransactionSync<T>(closure: () => T): T {
+    if (typeof this.sqlState.storage.transactionSync === "function") {
+      return this.sqlState.storage.transactionSync(closure);
+    }
+    return closure();
+  }
+
   async createMemory(input: unknown, generation?: number) {
     this.assertIngestionGeneration(generation);
     const data = CreateMemorySchema.parse(input);
@@ -770,8 +780,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       isLatest: true,
       confidence: data.confidence,
       importance: data.importance,
-      validFrom: data.validFrom,
-      validUntil: data.validUntil,
+      validFrom: normalizeIsoTimestamp(data.validFrom),
+      validUntil: normalizeIsoTimestamp(data.validUntil),
       accessCount: 0,
       utilityQ: data.importance,
       entityIds: data.entityIds,
@@ -828,23 +838,25 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
     return {
       ok: true,
-      memory: await this.applyParsedMemoryUpdate(current, data, generation),
+      memory: this.applyParsedMemoryUpdate(current, data, generation),
     };
   }
 
-  private async applyParsedMemoryUpdate(
+  private applyParsedMemoryUpdate(
     current: MemoryRecord,
     data: ReturnType<typeof UpdateMemorySchema.parse>,
     generation?: number,
   ) {
     const now = new Date().toISOString();
     const isSupersedingUpdate = data.relationship === "updates";
+    const normalizedValidFrom = normalizeIsoTimestamp(data.validFrom);
+    const normalizedValidUntil = normalizeIsoTimestamp(data.validUntil);
     const nextValidFrom = isSupersedingUpdate
-      ? (data.validFrom ?? now)
-      : (data.validFrom ?? current.validFrom);
+      ? (normalizedValidFrom ?? now)
+      : (normalizedValidFrom ?? normalizeIsoTimestamp(current.validFrom));
     const nextValidUntil = isSupersedingUpdate
-      ? data.validUntil
-      : (data.validUntil ?? current.validUntil);
+      ? normalizedValidUntil
+      : (normalizedValidUntil ?? normalizeIsoTimestamp(current.validUntil));
     const next: MemoryRecord = {
       ...current,
       id: createMemoryId(),
@@ -867,41 +879,48 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       updatedAt: now,
     };
 
-    this.insertMemory(next);
-    this.upsertTags(next.id, next.tags);
-    this.upsertEntities(next.id, next.entityIds);
+    this.runTransactionSync(() => {
+      this.insertMemory(next);
+      this.upsertTags(next.id, next.tags);
+      this.upsertEntities(next.id, next.entityIds);
 
-    if (isSupersedingUpdate) {
-      this.invalidateMemoryShares(current.id);
-      const effectiveValidFrom = nextValidFrom ?? now;
-      const supersededValidUntil =
-        current.validUntil && current.validUntil < effectiveValidFrom
-          ? current.validUntil
-          : effectiveValidFrom;
-      this.sqlState.storage.sql.exec(
-        `update memories
-         set status = 'superseded', is_latest = 0, valid_until = ?, superseded_at = ?, updated_at = ?
-         where id = ?`,
-        supersededValidUntil,
-        now,
-        now,
-        current.id,
-      );
-    }
+      if (isSupersedingUpdate) {
+        this.invalidateMemoryShares(current.id);
+        const effectiveValidFrom = nextValidFrom ?? now;
+        const currentValidUntilMs = parseIsoMs(current.validUntil);
+        const effectiveValidFromMs = parseIsoMs(effectiveValidFrom);
+        const supersededValidUntil =
+          current.validUntil &&
+          currentValidUntilMs !== undefined &&
+          effectiveValidFromMs !== undefined &&
+          currentValidUntilMs < effectiveValidFromMs
+            ? (normalizeIsoTimestamp(current.validUntil) ?? current.validUntil)
+            : effectiveValidFrom;
+        this.sqlState.storage.sql.exec(
+          `update memories
+           set status = 'superseded', is_latest = 0, valid_until = ?, superseded_at = ?, updated_at = ?
+           where id = ?`,
+          supersededValidUntil,
+          now,
+          now,
+          current.id,
+        );
+      }
 
-    await this.addEdge(
-      {
-        sourceId: next.id,
-        targetId: current.id,
-        relationship: data.relationship,
-        weight: isSupersedingUpdate ? 1 : 0.8,
-        validFrom: nextValidFrom,
-        metadata: {
-          createdBy: "updateMemory",
+      this.upsertEdgeSync(
+        {
+          sourceId: next.id,
+          targetId: current.id,
+          relationship: data.relationship,
+          weight: isSupersedingUpdate ? 1 : 0.8,
+          validFrom: nextValidFrom,
+          metadata: {
+            createdBy: "updateMemory",
+          },
         },
-      },
-      generation,
-    );
+        generation,
+      );
+    });
 
     return next;
   }
@@ -930,12 +949,52 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   async reinforceMemory(id: string, input: unknown) {
+    this.assertTenantActive();
     const data = MemoryFeedbackSchema.parse(input);
     const current = this.readMemoryRecord(id);
     if (!current || current.status === "forgotten") {
       return undefined;
     }
 
+    return this.applyMemoryReinforcement(current, data);
+  }
+
+  async reinforceMemoryWithQuota(
+    id: string,
+    input: unknown,
+    quota: { maxMemories: number; dailyWrites: number; now?: number },
+  ): Promise<
+    | { ok: true; memory: MemoryRecord | undefined }
+    | { ok: false; quota: WriteQuotaCheckResult }
+  > {
+    this.assertTenantActive();
+    const data = MemoryFeedbackSchema.parse(input);
+    const current = this.readMemoryRecord(id);
+    if (!current || current.status === "forgotten") {
+      return { ok: true, memory: undefined };
+    }
+
+    const check = await this.consumeWriteQuota({
+      maxMemories: quota.maxMemories,
+      dailyWrites: quota.dailyWrites,
+      memoryDelta: 0,
+      writeCost: 1,
+      now: quota.now,
+    });
+    if (!check.allowed) {
+      return { ok: false, quota: check };
+    }
+
+    return {
+      ok: true,
+      memory: this.applyMemoryReinforcement(current, data),
+    };
+  }
+
+  private applyMemoryReinforcement(
+    current: MemoryRecord,
+    data: ReturnType<typeof MemoryFeedbackSchema.parse>,
+  ) {
     const now = new Date().toISOString();
     const currentQ = current.utilityQ ?? current.importance ?? 0.5;
     const nextQ = updateUtilityQ(currentQ, data.helpful, data.weight);
@@ -947,7 +1006,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
          where id = ?`,
         nextQ,
         now,
-        id,
+        current.id,
       );
     } else {
       this.sqlState.storage.sql.exec(
@@ -955,11 +1014,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
          set utility_q = ?
          where id = ?`,
         nextQ,
-        id,
+        current.id,
       );
     }
 
-    return this.readMemoryRecord(id);
+    return this.readMemoryRecord(current.id);
   }
 
   async listProcedures(limit = 25) {
@@ -979,7 +1038,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       )
       .toArray();
 
-    return rows.map(rowToMemory);
+    return rows.map(rowToMemory).filter((memory) =>
+      isVisibleAtTime(memory, {
+        includeHistorical: false,
+        includeForgotten: false,
+        now,
+      }),
+    );
   }
 
   async getMemory(id: string) {
@@ -1048,13 +1113,21 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
   async search(input: SearchWithSemanticIds) {
     const data = SearchSchema.parse(input);
-    const now = data.asOf ?? data.now ?? new Date().toISOString();
-    const isAsOfQuery = Boolean(data.asOf);
+    const effectiveAsOf =
+      data.asOf !== undefined
+        ? (normalizeIsoTimestamp(data.asOf) ?? data.asOf)
+        : undefined;
+    const effectiveNow =
+      data.now !== undefined
+        ? (normalizeIsoTimestamp(data.now) ?? data.now)
+        : undefined;
+    const now = effectiveAsOf ?? effectiveNow ?? new Date().toISOString();
+    const isAsOfQuery = effectiveAsOf !== undefined;
     const visibilityOptions = {
       includeHistorical: data.includeHistorical,
       includeForgotten: data.includeForgotten,
       now,
-      asOf: data.asOf,
+      asOf: effectiveAsOf,
     };
 
     const memoryById = new Map<string, MemoryRecord>();
@@ -1212,6 +1285,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         return b.score - a.score;
       }
       if (b.updatedAt !== a.updatedAt) {
+        const bMs = parseIsoMs(b.updatedAt);
+        const aMs = parseIsoMs(a.updatedAt);
+        if (bMs !== undefined && aMs !== undefined && bMs !== aMs) {
+          return bMs - aMs;
+        }
         return b.updatedAt.localeCompare(a.updatedAt);
       }
       return a.id.localeCompare(b.id);
@@ -1233,20 +1311,49 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return results;
   }
 
-  async getProfile() {
-    const rows: MemoryRecord[] = this.sqlState.storage.sql
-      .exec<MemoryRow>(
-        `select * from memories
-         where status = 'active' and is_latest = 1
-         order by importance desc, updated_at desc
-         limit 200`,
-      )
-      .toArray()
-      .map(rowToMemory);
+  async getProfile(asOf?: string) {
+    const effectiveAsOf =
+      asOf !== undefined ? (normalizeIsoTimestamp(asOf) ?? asOf) : undefined;
+    const now = effectiveAsOf ?? new Date().toISOString();
+    const rows: MemoryRecord[] = effectiveAsOf
+      ? this.sqlState.storage.sql
+          .exec<MemoryRow>(
+            `select * from memories
+             where status != 'forgotten'
+               and type in ('fact', 'preference', 'decision', 'profile', 'episode', 'insight')
+             order by importance desc, updated_at desc
+             limit 500`,
+          )
+          .toArray()
+          .map(rowToMemory)
+          .filter((memory) =>
+            isVisibleAtTime(memory, {
+              includeHistorical: false,
+              includeForgotten: false,
+              now,
+              asOf: effectiveAsOf,
+            }),
+          )
+      : this.sqlState.storage.sql
+          .exec<MemoryRow>(
+            `select * from memories
+             where status = 'active' and is_latest = 1
+             order by importance desc, updated_at desc
+             limit 200`,
+          )
+          .toArray()
+          .map(rowToMemory)
+          .filter((memory) =>
+            isVisibleAtTime(memory, {
+              includeHistorical: false,
+              includeForgotten: false,
+              now,
+            }),
+          );
 
     const stable = rows
       .filter((memory) =>
-        ["fact", "preference", "decision"].includes(memory.type),
+        ["fact", "preference", "decision", "profile"].includes(memory.type),
       )
       .slice(0, 12);
     const current = rows
@@ -1263,14 +1370,20 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
   async getContext(input: unknown) {
     const data = ContextSchema.parse(input);
+    const effectiveAsOf =
+      data.asOf !== undefined
+        ? (normalizeIsoTimestamp(data.asOf) ?? data.asOf)
+        : undefined;
     const memories = await this.search({
       q: data.q,
       limit: data.limit,
       tags: [],
       includeHistorical: data.includeHistorical,
-      asOf: data.asOf,
+      asOf: effectiveAsOf,
     });
-    const profile = data.includeProfile ? await this.getProfile() : undefined;
+    const profile = data.includeProfile
+      ? await this.getProfile(effectiveAsOf)
+      : undefined;
 
     return {
       query: data.q,
@@ -1281,6 +1394,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   async addEdge(input: unknown, generation?: number) {
+    return this.upsertEdgeSync(input, generation);
+  }
+
+  private upsertEdgeSync(input: unknown, generation?: number) {
     this.assertIngestionGeneration(generation);
     const edge = GraphEdgeSchema.parse(input);
     const relationship = getGraphRelationshipDefinition(edge.relationship);
@@ -1297,8 +1414,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           : relationship.direction,
     };
     const now = new Date().toISOString();
-    const validFrom = edge.validFrom ?? now;
-    const validUntil = edge.validUntil;
+    const validFrom = normalizeIsoTimestamp(edge.validFrom) ?? now;
+    const validUntil = normalizeIsoTimestamp(edge.validUntil);
     this.sqlState.storage.sql.exec(
       `insert or replace into edges
        (source_id, target_id, relationship, weight, metadata_json, valid_from, valid_until, created_at, updated_at)
@@ -2050,16 +2167,62 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           `select count(*) as count from memories where status != 'forgotten'`,
         )
         .toArray();
-      if (ftsCount === 0 && memCount > 0) {
-        const rows = this.sqlState.storage.sql
-          .exec<MemoryRow>(`select * from memories where status != 'forgotten'`)
-          .toArray();
-        for (const row of rows) {
-          this.syncFts5Memory(
-            row.id,
-            row.content,
-            parseJson(row.tags_json, []),
-          );
+
+      let needsRebuild = ftsCount !== memCount;
+      if (!needsRebuild && ftsCount > 0) {
+        const sample = this.sqlState.storage.sql
+          .exec<{ memory_id: string; expected_id: string | null }>(
+            `select f.memory_id as memory_id, m.id as expected_id
+             from memories_fts f
+             left join memories m on m.rowid = f.rowid and m.status != 'forgotten'
+             limit 1`,
+          )
+          .toArray()[0];
+        if (!sample || sample.expected_id !== sample.memory_id) {
+          needsRebuild = true;
+        }
+      }
+
+      if (needsRebuild) {
+        this.sqlState.storage.sql.exec(`delete from memories_fts`);
+        if (memCount > 0) {
+          const chunkSize = 500;
+          let lastRowId = 0;
+          while (true) {
+            const rows = this.sqlState.storage.sql
+              .exec<{
+                rowid: number;
+                id: string;
+                content: string;
+                tags_json: string;
+              }>(
+                `select rowid, id, content, tags_json
+                 from memories
+                 where status != 'forgotten' and rowid > ?
+                 order by rowid asc
+                 limit ?`,
+                lastRowId,
+                chunkSize,
+              )
+              .toArray();
+            if (rows.length === 0) {
+              break;
+            }
+            for (const row of rows) {
+              const tags = parseJson<string[]>(row.tags_json, []);
+              this.sqlState.storage.sql.exec(
+                `insert into memories_fts (rowid, memory_id, content, tags) values (?, ?, ?, ?)`,
+                row.rowid,
+                row.id,
+                row.content,
+                tags.join(" "),
+              );
+              lastRowId = row.rowid;
+            }
+            if (rows.length < chunkSize) {
+              break;
+            }
+          }
         }
       }
     } catch {
@@ -2067,17 +2230,37 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
   }
 
-  private syncFts5Memory(memoryId: string, content: string, tags: string[]) {
+  private getMemoryRowId(memoryId: string): number | undefined {
+    const row = this.sqlState.storage.sql
+      .exec<{ rowid: number }>(
+        `select rowid from memories where id = ? limit 1`,
+        memoryId,
+      )
+      .toArray()[0];
+    return typeof row?.rowid === "number" ? row.rowid : undefined;
+  }
+
+  private syncFts5Memory(
+    memoryId: string,
+    content: string,
+    tags: string[],
+    rowid?: number,
+  ) {
     if (!this.fts5Available) {
       return;
     }
     try {
+      const targetRowId = rowid ?? this.getMemoryRowId(memoryId);
+      if (targetRowId === undefined) {
+        return;
+      }
       this.sqlState.storage.sql.exec(
-        `delete from memories_fts where memory_id = ?`,
-        memoryId,
+        `delete from memories_fts where rowid = ?`,
+        targetRowId,
       );
       this.sqlState.storage.sql.exec(
-        `insert into memories_fts (memory_id, content, tags) values (?, ?, ?)`,
+        `insert into memories_fts (rowid, memory_id, content, tags) values (?, ?, ?, ?)`,
+        targetRowId,
         memoryId,
         content,
         tags.join(" "),
@@ -2087,14 +2270,32 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
   }
 
-  private deleteFts5Memory(memoryId: string) {
+  private deleteFts5ByRowId(rowid: number) {
     if (!this.fts5Available) {
       return;
     }
     try {
       this.sqlState.storage.sql.exec(
-        `delete from memories_fts where memory_id = ?`,
-        memoryId,
+        `delete from memories_fts where rowid = ?`,
+        rowid,
+      );
+    } catch {
+      this.fts5Available = false;
+    }
+  }
+
+  private deleteFts5Memory(memoryId: string, rowid?: number) {
+    if (!this.fts5Available) {
+      return;
+    }
+    try {
+      const targetRowId = rowid ?? this.getMemoryRowId(memoryId);
+      if (targetRowId === undefined) {
+        return;
+      }
+      this.sqlState.storage.sql.exec(
+        `delete from memories_fts where rowid = ?`,
+        targetRowId,
       );
     } catch {
       this.fts5Available = false;
@@ -2124,8 +2325,27 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     statement: "insert" | "insert or replace",
     memory: MemoryRecord,
   ) {
-    if (statement === "insert or replace")
+    let previousRowId: number | undefined;
+    if (statement === "insert or replace") {
+      previousRowId = this.getMemoryRowId(memory.id);
       this.invalidateMemoryShares(memory.id);
+    }
+    const normalizedValidFrom =
+      normalizeIsoTimestamp(memory.validFrom) ?? memory.validFrom ?? null;
+    const normalizedValidUntil =
+      normalizeIsoTimestamp(memory.validUntil) ?? memory.validUntil ?? null;
+    const normalizedSupersededAt =
+      normalizeIsoTimestamp(memory.supersededAt) ?? memory.supersededAt ?? null;
+    const normalizedLastAccessedAt =
+      normalizeIsoTimestamp(memory.lastAccessedAt) ??
+      memory.lastAccessedAt ??
+      null;
+    const normalizedForgottenAt =
+      normalizeIsoTimestamp(memory.forgottenAt) ?? memory.forgottenAt ?? null;
+    const normalizedCreatedAt =
+      normalizeIsoTimestamp(memory.createdAt) ?? memory.createdAt;
+    const normalizedUpdatedAt =
+      normalizeIsoTimestamp(memory.updatedAt) ?? memory.updatedAt;
     this.sqlState.storage.sql.exec(
       `${statement} into memories (
         id, content, source, conversation_id, tags_json, metadata_json, type, status,
@@ -2144,21 +2364,26 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       memory.isLatest ? 1 : 0,
       memory.confidence,
       memory.importance,
-      memory.validFrom ?? null,
-      memory.validUntil ?? null,
-      memory.supersededAt ?? null,
+      normalizedValidFrom,
+      normalizedValidUntil,
+      normalizedSupersededAt,
       memory.supersedesId ?? null,
       memory.accessCount ?? 0,
-      memory.lastAccessedAt ?? null,
+      normalizedLastAccessedAt,
       memory.utilityQ ?? memory.importance ?? 0.5,
       JSON.stringify(memory.entityIds),
-      memory.forgottenAt ?? null,
+      normalizedForgottenAt,
       memory.forgetReason ?? null,
-      memory.createdAt,
-      memory.updatedAt,
+      normalizedCreatedAt,
+      normalizedUpdatedAt,
     );
+    if (previousRowId !== undefined) {
+      this.deleteFts5ByRowId(previousRowId);
+    }
     if (memory.status === "forgotten") {
-      this.deleteFts5Memory(memory.id);
+      if (previousRowId === undefined) {
+        this.deleteFts5Memory(memory.id);
+      }
     } else {
       this.syncFts5Memory(memory.id, memory.content, memory.tags);
     }
@@ -2174,10 +2399,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       edge.relationship,
       edge.weight,
       JSON.stringify(edge.metadata),
-      edge.validFrom ?? null,
-      edge.validUntil ?? null,
-      edge.createdAt,
-      edge.updatedAt,
+      normalizeIsoTimestamp(edge.validFrom) ?? edge.validFrom ?? null,
+      normalizeIsoTimestamp(edge.validUntil) ?? edge.validUntil ?? null,
+      normalizeIsoTimestamp(edge.createdAt) ?? edge.createdAt,
+      normalizeIsoTimestamp(edge.updatedAt) ?? edge.updatedAt,
     );
   }
 
@@ -2245,7 +2470,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
             .exec<MemoryRow & { bm25_score: number }>(
               `select m.*, bm25(memories_fts) as bm25_score
                from memories_fts
-               join memories m on m.id = memories_fts.memory_id
+               join memories m on m.rowid = memories_fts.rowid and m.id = memories_fts.memory_id
                where memories_fts match ?
                order by bm25_score asc
                limit 120`,
@@ -2346,25 +2571,38 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
     const edgeByKey = new Map<string, PprEdge>();
     const hop1Frontier = new Map<string, number>();
+    const isLiveQuery =
+      !visibilityOptions.asOf && !visibilityOptions.includeHistorical;
 
     const collectEdgesForNode = (
       nodeId: string,
       limit: number,
       onNeighbor?: (neighborId: string, weight: number) => void,
     ) => {
+      const fetchLimit = Math.max(limit * 3, limit);
       const rows = this.sqlState.storage.sql
         .exec<EdgeRow>(
-          `select * from edges
-           where source_id = ? or target_id = ?
-           order by weight desc, updated_at desc
-           limit ?`,
+          isLiveQuery
+            ? `select * from edges
+               where (source_id = ? or target_id = ?)
+                 and relationship != 'updates'
+               order by weight desc, updated_at desc
+               limit ?`
+            : `select * from edges
+               where source_id = ? or target_id = ?
+               order by weight desc, updated_at desc
+               limit ?`,
           nodeId,
           nodeId,
-          limit,
+          fetchLimit,
         )
         .toArray();
 
+      let collected = 0;
       for (const row of rows) {
+        if (collected >= limit) {
+          break;
+        }
         const edge: PprEdge = {
           sourceId: row.source_id,
           targetId: row.target_id,
@@ -2385,6 +2623,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         }
         const key = `${edge.sourceId}|${edge.relationship}|${edge.targetId}`;
         edgeByKey.set(key, edge);
+        collected += 1;
         if (onNeighbor) {
           onNeighbor(otherId, edge.weight);
         }
@@ -2670,6 +2909,11 @@ function earliestDate(left?: string, right?: string) {
   if (!right) {
     return left;
   }
+  const leftMs = parseIsoMs(left);
+  const rightMs = parseIsoMs(right);
+  if (leftMs !== undefined && rightMs !== undefined) {
+    return leftMs <= rightMs ? left : right;
+  }
   return left <= right ? left : right;
 }
 
@@ -2679,6 +2923,11 @@ function latestDate(left?: string, right?: string) {
   }
   if (!right) {
     return left;
+  }
+  const leftMs = parseIsoMs(left);
+  const rightMs = parseIsoMs(right);
+  if (leftMs !== undefined && rightMs !== undefined) {
+    return leftMs >= rightMs ? left : right;
   }
   return left >= right ? left : right;
 }
