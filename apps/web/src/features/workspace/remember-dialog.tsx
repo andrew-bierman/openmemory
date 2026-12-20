@@ -1,4 +1,9 @@
 import {
+  CreateMemorySchema,
+  type MemoryType,
+  MemoryTypeSchema,
+} from "@openmemory/core";
+import {
   Button,
   Dialog,
   DialogClose,
@@ -9,17 +14,49 @@ import {
   DialogTitle,
   Input,
   Label,
-  NativeSelect,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   Textarea,
 } from "@openmemory/ui";
+import { useForm } from "@tanstack/react-form";
 import { useMutation } from "@tanstack/react-query";
-import { type FormEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 import { formatError, parseTags } from "../../lib/format";
+import { firstFieldError } from "../../lib/form-errors";
 import { useMemoryLabConfig } from "../../memory-lab-store";
 import { ErrorBanner } from "./error-banner";
 import { useWorkspaceInvalidation } from "./queries";
 import { useWorkspace, useWorkspaceFeedback } from "./workspace-context";
+
+const contentSchema = CreateMemorySchema.shape.content;
+const tagsSchema = CreateMemorySchema.shape.tags.removeDefault();
+
+function validateContent(value: string) {
+  if (!value.trim()) {
+    return "Write something to remember.";
+  }
+  const result = contentSchema.safeParse(value);
+  return result.success ? undefined : result.error.issues[0]?.message;
+}
+
+function validateTags(value: string) {
+  const result = tagsSchema.safeParse(parseTags(value));
+  return result.success
+    ? undefined
+    : "Use up to 50 comma-separated tags, 80 characters each.";
+}
+
+function FieldError({ errors }: Readonly<{ errors: readonly unknown[] }>) {
+  const message = firstFieldError(errors);
+  return message ? (
+    <p className="m-0 text-xs text-destructive" role="alert">
+      {message}
+    </p>
+  ) : null;
+}
 
 const MEMORY_TYPES = [
   ["fact", "Fact"],
@@ -57,31 +94,30 @@ export function RememberDialog({
 }: Readonly<{ onOpenChange: (open: boolean) => void; open: boolean }>) {
   const { config } = useMemoryLabConfig();
   const { error } = useWorkspaceFeedback();
-  const [content, setContent] = useState("");
-  const [tags, setTags] = useState("");
-  const [typeOverride, setTypeOverride] = useState<string | null>(null);
-  const type = typeOverride ?? config.capture.defaultType;
-  const inFlight = useRef(false);
-  const createMemory = useCreateMemory(() => {
-    setContent("");
-    setTags("");
-    onOpenChange(false);
+  const createMemory = useCreateMemory(() => onOpenChange(false));
+  const defaultType: MemoryType = config.capture.defaultType;
+  const form = useForm({
+    defaultValues: {
+      content: "",
+      tags: "",
+      type: defaultType,
+    },
+    onSubmit: async ({ formApi, value }) => {
+      if (createMemory.isPending) {
+        return;
+      }
+      try {
+        await createMemory.mutateAsync({
+          content: value.content,
+          tags: parseTags(value.tags),
+          type: value.type,
+        });
+        formApi.reset();
+      } catch {
+        // Reported through onError.
+      }
+    },
   });
-
-  async function remember(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (inFlight.current || createMemory.isPending) {
-      return;
-    }
-    inFlight.current = true;
-    try {
-      await createMemory.mutateAsync({ content, tags: parseTags(tags), type });
-    } catch {
-      // Reported through onError.
-    } finally {
-      inFlight.current = false;
-    }
-  }
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -92,42 +128,83 @@ export function RememberDialog({
             Save a fact, decision, preference, or insight.
           </DialogDescription>
         </DialogHeader>
-        <form className="flex flex-col gap-3.5" onSubmit={remember}>
+        <form
+          className="flex flex-col gap-3.5"
+          noValidate
+          onSubmit={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void form.handleSubmit();
+          }}
+        >
           {error ? <ErrorBanner message={error} /> : null}
-          <div className="grid gap-1.5">
-            <Label htmlFor="content">Memory</Label>
-            <Textarea
-              id="content"
-              onChange={(event) => setContent(event.target.value)}
-              placeholder="Save a fact, preference, decision, episode, or insight."
-              required
-              value={content}
-            />
-          </div>
+          <form.Field
+            name="content"
+            validators={{ onSubmit: ({ value }) => validateContent(value) }}
+          >
+            {(field) => (
+              <div className="grid gap-1.5">
+                <Label htmlFor="content">Memory</Label>
+                <Textarea
+                  aria-invalid={field.state.meta.errors.length > 0}
+                  id="content"
+                  onBlur={field.handleBlur}
+                  onChange={(event) => field.handleChange(event.target.value)}
+                  placeholder="We deploy on Fridays only after the smoke suite passes."
+                  value={field.state.value}
+                />
+                <FieldError errors={field.state.meta.errors} />
+              </div>
+            )}
+          </form.Field>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="grid gap-1.5">
-              <Label htmlFor="type">Type</Label>
-              <NativeSelect
-                id="type"
-                onChange={(event) => setTypeOverride(event.target.value)}
-                value={type}
-              >
-                {MEMORY_TYPES.map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </NativeSelect>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="tags">Tags</Label>
-              <Input
-                id="tags"
-                onChange={(event) => setTags(event.target.value)}
-                placeholder="work, project"
-                value={tags}
-              />
-            </div>
+            <form.Field name="type">
+              {(field) => (
+                <div className="grid gap-1.5">
+                  <Label htmlFor="type">Type</Label>
+                  <Select
+                    onValueChange={(next) => {
+                      const parsed = MemoryTypeSchema.safeParse(next);
+                      if (parsed.success) {
+                        field.handleChange(parsed.data);
+                      }
+                    }}
+                    value={field.state.value}
+                  >
+                    <SelectTrigger className="h-10 sm:h-9" id="type">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {MEMORY_TYPES.map(([value, label]) => (
+                        <SelectItem key={value} value={value}>
+                          {label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            </form.Field>
+            <form.Field
+              name="tags"
+              validators={{ onChange: ({ value }) => validateTags(value) }}
+            >
+              {(field) => (
+                <div className="grid gap-1.5">
+                  <Label htmlFor="tags">Tags</Label>
+                  <Input
+                    aria-invalid={field.state.meta.errors.length > 0}
+                    className="h-10 sm:h-9"
+                    id="tags"
+                    onBlur={field.handleBlur}
+                    onChange={(event) => field.handleChange(event.target.value)}
+                    placeholder="work, project"
+                    value={field.state.value}
+                  />
+                  <FieldError errors={field.state.meta.errors} />
+                </div>
+              )}
+            </form.Field>
           </div>
           <DialogFooter>
             <DialogClose asChild>
@@ -135,12 +212,22 @@ export function RememberDialog({
                 Cancel
               </Button>
             </DialogClose>
-            <Button
-              disabled={createMemory.isPending || !content.trim()}
-              type="submit"
+            <form.Subscribe
+              selector={(state) => [state.values.content, state.isSubmitting]}
             >
-              Save memory
-            </Button>
+              {([content, isSubmitting]) => (
+                <Button
+                  disabled={
+                    Boolean(isSubmitting) ||
+                    createMemory.isPending ||
+                    !String(content).trim()
+                  }
+                  type="submit"
+                >
+                  Save memory
+                </Button>
+              )}
+            </form.Subscribe>
           </DialogFooter>
         </form>
       </DialogContent>

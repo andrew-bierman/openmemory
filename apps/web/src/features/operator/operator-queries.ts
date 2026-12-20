@@ -3,9 +3,11 @@ import {
   OpenMemoryApiError,
   type OpenMemoryPlan,
   type OperatorPlanUpdateInput,
+  type OperatorTenantPage,
 } from "@openmemory/client";
 import {
   keepPreviousData,
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
@@ -74,19 +76,35 @@ export function useOperatorSessionQuery(
   });
 }
 
+export const OPERATOR_TENANT_PAGE_SIZE = 50;
+export const OPERATOR_AUDIT_PAGE_SIZE = 25;
+
+/** Offset-paginated tenant directory; `fetchNextPage` loads the next 50. */
 export function useOperatorTenantsQuery(
   client: OperatorClient,
   scope: OperatorScope,
   filters: { enabled: boolean; plan: PlanFilter; q: string },
 ) {
-  return useQuery({
+  return useInfiniteQuery({
     enabled: filters.enabled,
+    getNextPageParam: (
+      lastPage: OperatorTenantPage,
+      _pages: OperatorTenantPage[],
+      lastOffset: number,
+    ) => {
+      const nextOffset = lastOffset + lastPage.tenants.length;
+      return lastPage.tenants.length > 0 && nextOffset < lastPage.total
+        ? nextOffset
+        : undefined;
+    },
+    initialPageParam: 0,
     placeholderData: keepPreviousData,
     queryKey: operatorKeys.tenants(scope, filters.q, filters.plan),
-    queryFn: ({ signal }) =>
+    queryFn: ({ pageParam, signal }) =>
       client.listOperatorTenants(
         {
-          limit: 50,
+          limit: OPERATOR_TENANT_PAGE_SIZE,
+          offset: pageParam,
           plan: filters.plan === "all" ? undefined : filters.plan,
           q: filters.q || undefined,
         },
@@ -95,16 +113,21 @@ export function useOperatorTenantsQuery(
   });
 }
 
+/**
+ * The audit endpoint only accepts `limit`, so "Show more" grows the limit
+ * (keeping the previous rows visible while the larger page loads).
+ */
 export function useOperatorAuditQuery(
   client: OperatorClient,
   scope: OperatorScope,
-  enabled: boolean,
+  options: { enabled: boolean; limit: number },
 ) {
   return useQuery({
-    enabled,
-    queryKey: operatorKeys.audit(scope),
+    enabled: options.enabled,
+    placeholderData: keepPreviousData,
+    queryKey: [...operatorKeys.audit(scope), options.limit] as const,
     queryFn: ({ signal }) =>
-      client.listOperatorAudit({ limit: 25 }, { signal }),
+      client.listOperatorAudit({ limit: options.limit }, { signal }),
   });
 }
 
