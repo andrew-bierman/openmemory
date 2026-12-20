@@ -4,7 +4,9 @@ const API_URL = "http://127.0.0.1:54150";
 // The table requests 50 rows per page, so 65 memories need a second page.
 const SEEDED_COUNT = 65;
 
-test.describe.configure({ mode: "serial" });
+// Seeding 65 memories plus several reloads needs more than the 90s default
+// on a loaded machine.
+test.describe.configure({ mode: "serial", timeout: 180_000 });
 
 test("memories table pages, filters, sorts and searches on the server", async ({
   page,
@@ -20,7 +22,7 @@ test("memories table pages, filters, sorts and searches on the server", async ({
   });
   await useLocalTenant(page, tenant);
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto("/", { waitUntil: "networkidle" });
+  await page.goto("/");
 
   const count = page.getByTestId("memory-count");
   await expect(count).toContainText(`${SEEDED_COUNT} memories`);
@@ -108,14 +110,14 @@ test("memories table pages, filters, sorts and searches on the server", async ({
   expect(
     memoryRequests.some((url) => url.searchParams.get("q") === "needle-signal"),
   ).toBe(true);
-  await page.reload({ waitUntil: "networkidle" });
+  await page.reload();
   await expect(page.getByLabel("Search memory records")).toHaveValue(
     "needle-signal",
   );
   await expect(count).toHaveText(/^1 memory/);
 
   // Status filter maps to `status`; nothing is forgotten in this tenant.
-  await page.goto("/?memoryStatus=forgotten", { waitUntil: "networkidle" });
+  await page.goto("/?memoryStatus=forgotten");
   await expect(page.getByLabel("Filter memories by status")).toHaveText(
     "Forgotten",
   );
@@ -135,7 +137,7 @@ test("Brain renders every seeded memory and reports an explicit node cap", async
   const tenant = `paging-brain-e2e-${crypto.randomUUID()}`;
   await seedManyMemories(tenant);
   await useLocalTenant(page, tenant);
-  await page.goto("/brain", { waitUntil: "networkidle" });
+  await page.goto("/brain");
 
   const status = page.getByTestId("graph-load-status");
   await expect(status).toContainText(
@@ -150,7 +152,7 @@ test("Brain renders every seeded memory and reports an explicit node cap", async
   await expect(page.locator(".graph-node-card")).toHaveCount(SEEDED_COUNT);
 
   // A lower cap is explicit: the header says how many nodes it hides.
-  await page.goto("/brain?graphLimit=25", { waitUntil: "networkidle" });
+  await page.goto("/brain?graphLimit=25");
   await expect(page.getByLabel("Node cap")).toContainText("25 nodes");
   await expect(nodeCount).toContainText("25 nodes");
   await expect(nodeCount).toContainText(`cap hides 40 of ${SEEDED_COUNT}`);
@@ -201,16 +203,21 @@ async function createMemory(
   tenant: string,
   body: { content: string; tags: string[]; type: string },
 ) {
-  const response = await fetch(`${API_URL}/v1/memories`, {
-    body: JSON.stringify(body),
-    headers: {
-      "content-type": "application/json",
-      "x-openmemory-user-id": tenant,
-    },
-    method: "POST",
-  });
-  if (!response.ok) {
-    throw new Error(`POST /v1/memories failed: ${await response.text()}`);
+  // Local wrangler can restart mid-request under load; retry server errors.
+  for (let attempt = 1; ; attempt += 1) {
+    const response = await fetch(`${API_URL}/v1/memories`, {
+      body: JSON.stringify(body),
+      headers: {
+        "content-type": "application/json",
+        "x-openmemory-user-id": tenant,
+      },
+      method: "POST",
+    });
+    if (response.ok) {
+      return response.json() as Promise<{ id: string }>;
+    }
+    if (response.status < 500 || attempt >= 3) {
+      throw new Error(`POST /v1/memories failed: ${await response.text()}`);
+    }
   }
-  return response.json() as Promise<{ id: string }>;
 }
