@@ -16,7 +16,7 @@ import {
   InfoTooltip,
   Input,
   Label,
-  Select,
+  NativeSelect,
   Slider,
   Switch,
 } from "@openmemory/ui";
@@ -1193,7 +1193,7 @@ export function BrainKnowledgeMap({
             />
             <div className="grid min-w-0 gap-1.5">
               <Label htmlFor="brainNodeSizing">Node sizing</Label>
-              <Select
+              <NativeSelect
                 id="brainNodeSizing"
                 onChange={(event) =>
                   overrideVisualization(
@@ -1205,7 +1205,7 @@ export function BrainKnowledgeMap({
               >
                 <option value="degree">Degree</option>
                 <option value="recency">Recency</option>
-              </Select>
+              </NativeSelect>
             </div>
           </div>
         </div>
@@ -1548,7 +1548,7 @@ function GraphExplorerControls({
         placeholder="Filter memories, tags, or entities"
         value={graphSearch}
       />
-      <Select
+      <NativeSelect
         aria-label="Filter graph by memory type"
         onChange={(event) => onTypeChange(event.target.value)}
         value={graphType}
@@ -1559,8 +1559,8 @@ function GraphExplorerControls({
             {type}
           </option>
         ))}
-      </Select>
-      <Select
+      </NativeSelect>
+      <NativeSelect
         aria-label="Filter graph by relationship"
         onChange={(event) => onRelationshipChange(event.target.value)}
         value={graphRelationship}
@@ -1571,7 +1571,7 @@ function GraphExplorerControls({
             {relationshipLabelById.get(relationship) ?? relationship}
           </option>
         ))}
-      </Select>
+      </NativeSelect>
       <Button onClick={onFit} type="button" variant="outline">
         Fit graph
       </Button>

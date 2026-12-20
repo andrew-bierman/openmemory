@@ -8,7 +8,7 @@ import {
   Badge,
   Button,
   Input,
-  Select,
+  NativeSelect,
   Table,
   TableBody,
   TableCell,
@@ -250,7 +250,7 @@ export function MemoryDataTable({
             placeholder="Filter memories"
             value={globalFilter}
           />
-          <Select
+          <NativeSelect
             aria-label="Filter memories by type"
             onChange={(event) => onTypeFilterChange(event.target.value)}
             value={typeFilter}
@@ -261,7 +261,7 @@ export function MemoryDataTable({
                 {memoryType}
               </option>
             ))}
-          </Select>
+          </NativeSelect>
         </div>
       </div>
       <div className="w-full max-w-full min-w-0 overflow-x-auto">
@@ -313,7 +313,7 @@ export function MemoryDataTable({
       <div className="flex flex-col items-stretch justify-between gap-2.5 border-t border-border px-3.5 py-2.5 text-xs text-muted-foreground sm:flex-row sm:items-center">
         <div className="flex items-center justify-between gap-2 sm:justify-start">
           <span className="whitespace-nowrap">Rows per page</span>
-          <Select
+          <NativeSelect
             aria-label="Rows per page"
             className="h-8 w-[74px]"
             onChange={(event) => table.setPageSize(Number(event.target.value))}
@@ -324,7 +324,7 @@ export function MemoryDataTable({
                 {pageSize}
               </option>
             ))}
-          </Select>
+          </NativeSelect>
         </div>
         <span className="whitespace-nowrap tabular-nums">
           Page {currentPage} of {pageCount}

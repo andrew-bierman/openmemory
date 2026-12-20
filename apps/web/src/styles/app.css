@@ -22,6 +22,13 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--foreground);
+  --color-sidebar-primary: var(--primary);
+  --color-sidebar-primary-foreground: var(--primary-foreground);
+  --color-sidebar-accent: var(--secondary);
+  --color-sidebar-accent-foreground: var(--secondary-foreground);
+  --color-sidebar-border: var(--border);
+  --color-sidebar-ring: var(--ring);
 }
 
 :root {
@@ -66,23 +73,13 @@
   }
   html,
   body {
-    width: 100%;
-    max-width: 100%;
-    margin: 0;
     overflow-x: clip;
     background-color: var(--background);
     color: var(--foreground);
-    font-family:
-      ui-sans-serif,
-      system-ui,
-      -apple-system,
-      sans-serif;
   }
-  button,
   input,
   select,
   textarea {
     min-width: 0;
-    font: inherit;
   }
 }

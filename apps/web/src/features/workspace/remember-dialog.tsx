@@ -9,7 +9,7 @@ import {
   DialogTitle,
   Input,
   Label,
-  Select,
+  NativeSelect,
   Textarea,
 } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
@@ -107,7 +107,7 @@ export function RememberDialog({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="grid gap-1.5">
               <Label htmlFor="type">Type</Label>
-              <Select
+              <NativeSelect
                 id="type"
                 onChange={(event) => setTypeOverride(event.target.value)}
                 value={type}
@@ -117,7 +117,7 @@ export function RememberDialog({
                     {label}
                   </option>
                 ))}
-              </Select>
+              </NativeSelect>
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="tags">Tags</Label>

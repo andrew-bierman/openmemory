@@ -24,7 +24,7 @@ import {
   Input,
   Label,
   SectionCard,
-  Select,
+  NativeSelect,
   Separator,
   Slider,
   Switch,
@@ -305,7 +305,7 @@ export function MemoryLabPanel({
             <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDefaultType">Default capture type</Label>
-                <Select
+                <NativeSelect
                   id="labDefaultType"
                   onChange={(event) =>
                     onUpdateConfig((prev) => ({
@@ -323,7 +323,7 @@ export function MemoryLabPanel({
                       {typeOption}
                     </option>
                   ))}
-                </Select>
+                </NativeSelect>
               </div>
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDefaultTags">Default capture tags</Label>
@@ -405,7 +405,7 @@ export function MemoryLabPanel({
             <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDecayModel">Decay model</Label>
-                <Select
+                <NativeSelect
                   id="labDecayModel"
                   onChange={(event) =>
                     onUpdateConfig((prev) => ({
@@ -421,7 +421,7 @@ export function MemoryLabPanel({
                   <option value="fademem">FadeMem exponential</option>
                   <option value="act_r">ACT-R activation</option>
                   <option value="none">None (pinned)</option>
-                </Select>
+                </NativeSelect>
               </div>
               <Slider
                 disabled={config.evolution.decayModel === "none"}
@@ -622,7 +622,7 @@ export function MemoryLabPanel({
             <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDefaultRenderer">Default renderer</Label>
-                <Select
+                <NativeSelect
                   id="labDefaultRenderer"
                   onChange={(event) =>
                     onUpdateConfig((prev) => ({
@@ -637,11 +637,11 @@ export function MemoryLabPanel({
                 >
                   <option value="2d">2D Canvas</option>
                   <option value="3d">3D Brain (WebGL)</option>
-                </Select>
+                </NativeSelect>
               </div>
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labColorBy">Color nodes by</Label>
-                <Select
+                <NativeSelect
                   id="labColorBy"
                   onChange={(event) =>
                     onUpdateConfig((prev) => ({
@@ -657,11 +657,11 @@ export function MemoryLabPanel({
                   <option value="type">Memory Type</option>
                   <option value="region">Brain Region</option>
                   <option value="lifecycle">Lifecycle</option>
-                </Select>
+                </NativeSelect>
               </div>
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labNodeSizing">Node sizing</Label>
-                <Select
+                <NativeSelect
                   id="labNodeSizing"
                   onChange={(event) =>
                     onUpdateConfig((prev) => ({
@@ -676,7 +676,7 @@ export function MemoryLabPanel({
                 >
                   <option value="degree">Graph degree</option>
                   <option value="recency">Recency</option>
-                </Select>
+                </NativeSelect>
               </div>
             </div>
             <div className="grid gap-2.5">
@@ -788,7 +788,7 @@ export function MemoryLabPanel({
           <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="grid min-w-0 gap-1.5">
               <Label htmlFor="labConsolidationCadence">Cadence</Label>
-              <Select
+              <NativeSelect
                 id="labConsolidationCadence"
                 onChange={(event) =>
                   onUpdateConfig((prev) => ({
@@ -804,11 +804,11 @@ export function MemoryLabPanel({
                 <option value="off">Off (manual)</option>
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
-              </Select>
+              </NativeSelect>
             </div>
             <div className="grid min-w-0 gap-1.5">
               <Label htmlFor="labContradictionPolicy">Contradictions</Label>
-              <Select
+              <NativeSelect
                 id="labContradictionPolicy"
                 onChange={(event) =>
                   onUpdateConfig((prev) => ({
@@ -825,7 +825,7 @@ export function MemoryLabPanel({
                 <option value="supersede">Supersede older</option>
                 <option value="flag">Flag for review</option>
                 <option value="keep_both">Keep both</option>
-              </Select>
+              </NativeSelect>
             </div>
             <Slider
               id="labMinClusterSize"

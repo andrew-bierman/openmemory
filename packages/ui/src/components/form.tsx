@@ -46,7 +46,7 @@ export function Textarea({
   );
 }
 
-export function Select({
+export function NativeSelect({
   className,
   ...props
 }: React.ComponentProps<"select">) {

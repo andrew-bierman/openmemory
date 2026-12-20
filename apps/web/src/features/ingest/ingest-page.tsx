@@ -1,4 +1,4 @@
-import { Button, Card, Input, Label, Select, Textarea } from "@openmemory/ui";
+import { Button, Card, Input, Label, NativeSelect, Textarea } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { type FormEvent, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -96,7 +96,7 @@ export function IngestPage() {
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="grid gap-1.5">
             <Label htmlFor="ingestMode">Mode</Label>
-            <Select
+            <NativeSelect
               id="ingestMode"
               onChange={(event) =>
                 setMode(
@@ -109,7 +109,7 @@ export function IngestPage() {
             >
               <option value="conversation">Conversation</option>
               <option value="document">Document</option>
-            </Select>
+            </NativeSelect>
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="ingestSource">Source</Label>

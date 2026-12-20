@@ -7,7 +7,7 @@ import {
   CardHeader,
   Input,
   Label,
-  Select,
+  NativeSelect,
   Table,
   TableBody,
   TableCell,
@@ -118,7 +118,7 @@ function TenantFilters({
       </div>
       <div className="grid min-w-0 gap-1.5">
         <Label htmlFor="operator-plan-filter">Plan</Label>
-        <Select
+        <NativeSelect
           id="operator-plan-filter"
           onChange={(event) => onPlanChange(event.target.value as PlanFilter)}
           value={plan}
@@ -126,7 +126,7 @@ function TenantFilters({
           <option value="all">All plans</option>
           <option value="free">Free</option>
           <option value="pro">Pro</option>
-        </Select>
+        </NativeSelect>
       </div>
       <div className="grid min-w-0 gap-1.5">
         <Label htmlFor="operator-plan-reason">Reason (optional)</Label>

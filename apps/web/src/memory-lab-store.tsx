@@ -8,7 +8,7 @@ import {
   type NamedMemoryLabPresetId,
   parseMemoryLabConfig,
 } from "@openmemory/core";
-import { Select } from "@openmemory/ui";
+import { NativeSelect } from "@openmemory/ui";
 import { SlidersHorizontal } from "lucide-react";
 import {
   createContext,
@@ -135,7 +135,7 @@ export function MemoryPresetPill({
       className="hidden min-w-0 items-center gap-1 sm:inline-flex"
       aria-label="Active memory preset"
     >
-      <Select
+      <NativeSelect
         aria-label="Quick memory preset switcher"
         className="h-8 w-auto min-w-[112px] max-w-[148px] border-border bg-background px-2.5 text-xs font-medium text-foreground"
         onChange={(event) => {
@@ -156,7 +156,7 @@ export function MemoryPresetPill({
             {preset.shortLabel}
           </option>
         ))}
-      </Select>
+      </NativeSelect>
       <button
         aria-label="Configure memory preset in Memory Lab"
         className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
