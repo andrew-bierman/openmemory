@@ -8,6 +8,12 @@ export type Memory = {
   type: string;
   status: string;
   isLatest: boolean;
+  validFrom?: string;
+  validUntil?: string;
+  supersededAt?: string;
+  accessCount?: number;
+  lastAccessedAt?: string;
+  utilityQ?: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -458,6 +464,21 @@ export type CreateMemoryInput = {
   tags?: string[];
   type?: string;
   source?: string;
+  validFrom?: string;
+  validUntil?: string;
+};
+
+export type MemoryFeedbackInput = {
+  helpful: boolean;
+  weight?: number;
+};
+
+export type SearchOptions = {
+  limit?: number;
+  tags?: string[];
+  includeHistorical?: boolean;
+  includeForgotten?: boolean;
+  asOf?: string;
 };
 
 export type IngestResult = {
@@ -800,6 +821,8 @@ export function createOpenMemoryClient(
       unwrap<Memory>(client.v1.memories.post(input)),
     forgetMemory: (id: string) =>
       unwrap<Memory>(client.v1.memories({ id }).delete({ reason: "web" })),
+    feedbackMemory: (id: string, input: MemoryFeedbackInput) =>
+      unwrap<Memory>(client.v1.memories({ id }).feedback.post(input)),
     getMemory: (id: string) => unwrap<Memory>(client.v1.memories({ id }).get()),
     getNeighbors: (id: string) =>
       unwrap<GraphEdge[]>(client.v1.graph({ id }).neighbors.get()),
@@ -885,6 +908,7 @@ export function createOpenMemoryClient(
         limit?: number;
         includeProfile?: boolean;
         includeHistorical?: boolean;
+        asOf?: string;
       },
     ) =>
       unwrap<ContextResult>(
@@ -895,13 +919,52 @@ export function createOpenMemoryClient(
           ...(contextOptions?.includeHistorical !== undefined
             ? { includeHistorical: contextOptions.includeHistorical }
             : {}),
+          ...(contextOptions?.asOf !== undefined
+            ? { asOf: contextOptions.asOf }
+            : {}),
         }),
       ),
     getProfile: () => unwrap<Profile>(client.v1.profile.get()),
     listMemories,
     listAllMemories,
-    search: (q: string) =>
-      unwrap<SearchResult[]>(client.v1.search.post({ q, limit: 8 })),
+    search: (q: string, searchOptions?: SearchOptions) =>
+      unwrap<SearchResult[]>(
+        client.v1.search.post({
+          q,
+          limit: searchOptions?.limit ?? 8,
+          ...(searchOptions?.tags !== undefined
+            ? { tags: searchOptions.tags }
+            : {}),
+          ...(searchOptions?.includeHistorical !== undefined
+            ? { includeHistorical: searchOptions.includeHistorical }
+            : {}),
+          ...(searchOptions?.includeForgotten !== undefined
+            ? { includeForgotten: searchOptions.includeForgotten }
+            : {}),
+          ...(searchOptions?.asOf !== undefined
+            ? { asOf: searchOptions.asOf }
+            : {}),
+        }),
+      ),
+    recall: (q: string, searchOptions?: SearchOptions) =>
+      unwrap<SearchResult[]>(
+        client.v1.recall.post({
+          q,
+          limit: searchOptions?.limit ?? 8,
+          ...(searchOptions?.tags !== undefined
+            ? { tags: searchOptions.tags }
+            : {}),
+          ...(searchOptions?.includeHistorical !== undefined
+            ? { includeHistorical: searchOptions.includeHistorical }
+            : {}),
+          ...(searchOptions?.includeForgotten !== undefined
+            ? { includeForgotten: searchOptions.includeForgotten }
+            : {}),
+          ...(searchOptions?.asOf !== undefined
+            ? { asOf: searchOptions.asOf }
+            : {}),
+        }),
+      ),
   };
 }
 
@@ -920,6 +983,9 @@ type EdenClient = {
     } & ((params: { id: string }) => {
       get(): EdenResult;
       delete(input?: { reason?: string }): EdenResult;
+      feedback: {
+        post(input: MemoryFeedbackInput): EdenResult;
+      };
     });
     ingest: {
       post(input: CreateMemoryInput): EdenResult;
@@ -936,6 +1002,7 @@ type EdenClient = {
         limit?: number;
         includeProfile?: boolean;
         includeHistorical?: boolean;
+        asOf?: string;
       }): EdenResult;
     };
     profile: {
@@ -1003,7 +1070,24 @@ type EdenClient = {
       };
     };
     search: {
-      post(input: { q: string; limit?: number }): EdenResult;
+      post(input: {
+        q: string;
+        limit?: number;
+        tags?: string[];
+        includeHistorical?: boolean;
+        includeForgotten?: boolean;
+        asOf?: string;
+      }): EdenResult;
+    };
+    recall: {
+      post(input: {
+        q: string;
+        limit?: number;
+        tags?: string[];
+        includeHistorical?: boolean;
+        includeForgotten?: boolean;
+        asOf?: string;
+      }): EdenResult;
     };
     graph: ((params: { id: string }) => {
       neighbors: {
