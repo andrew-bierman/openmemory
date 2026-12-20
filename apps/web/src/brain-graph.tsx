@@ -132,6 +132,30 @@ export function getBrainColorLegend(colorBy: BrainColorBy): Array<{
   ];
 }
 
+/**
+ * Decides whether a 2D node gets a text label. Small graphs label everything;
+ * dense ones label the selected/hovered/focused nodes plus a share of the
+ * best-connected nodes that grows as the user zooms in.
+ */
+export function shouldDrawBrainLabel({
+  globalScale,
+  isEmphasized,
+  nodeCount,
+  rank,
+}: {
+  globalScale: number;
+  isEmphasized: boolean;
+  nodeCount: number;
+  rank: number;
+}): boolean {
+  if (isEmphasized || nodeCount <= 30) {
+    return true;
+  }
+  // ~8% of nodes at the default zoom, all of them by ~4x zoom.
+  const visibleShare = Math.min(1, 0.08 + Math.max(0, globalScale - 1) * 0.31);
+  return rank < Math.ceil(nodeCount * visibleShare);
+}
+
 export function detectWebGLSupport(): boolean {
   if (typeof document === "undefined") {
     return false;
@@ -836,6 +860,15 @@ export function BrainKnowledgeMap({
     [focusNodeId, highlightedLinkKeys, linkParticles],
   );
 
+  // Label priority: the best-connected nodes are named first, so a dense graph
+  // reads as a few landmarks that fill in as you zoom, not a wall of text.
+  const labelRankById = useMemo(() => {
+    const ranked = [...graph.nodes].sort(
+      (a, b) => (degreeById.get(b.id) ?? 0) - (degreeById.get(a.id) ?? 0),
+    );
+    return new Map(ranked.map((node, index) => [node.id, index]));
+  }, [degreeById, graph.nodes]);
+
   const handle2DNodeCanvasObject = useCallback(
     (rawNode: object, ctx: CanvasRenderingContext2D, globalScale: number) => {
       const graphNode = rawNode as KnowledgeNode & {
@@ -874,15 +907,34 @@ export function BrainKnowledgeMap({
       ctx.strokeStyle = graphNode.color;
       ctx.stroke();
 
-      const fontSize = Math.max(9, 11 / globalScale);
-      ctx.font = `700 ${fontSize}px ui-sans-serif, system-ui`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "top";
-      ctx.fillStyle = isDark ? "#e4e4e7" : "#27272a";
-      ctx.fillText(label, x, y + radius + 5 / globalScale);
+      if (
+        shouldDrawBrainLabel({
+          globalScale,
+          isEmphasized:
+            isSelected ||
+            graphNode.id === hoveredNodeId ||
+            Boolean(focusNodeId && isHighlighted),
+          nodeCount: labelRankById.size,
+          rank: labelRankById.get(graphNode.id) ?? Number.MAX_SAFE_INTEGER,
+        })
+      ) {
+        const fontSize = Math.max(9, 11 / globalScale);
+        ctx.font = `700 ${fontSize}px ui-sans-serif, system-ui`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = isDark ? "#e4e4e7" : "#27272a";
+        ctx.fillText(label, x, y + radius + 5 / globalScale);
+      }
       ctx.restore();
     },
-    [focusNodeId, highlightedNodeIds, isDark, selectedMemoryId],
+    [
+      focusNodeId,
+      highlightedNodeIds,
+      hoveredNodeId,
+      isDark,
+      labelRankById,
+      selectedMemoryId,
+    ],
   );
 
   const handle2DNodeVal = useCallback(
