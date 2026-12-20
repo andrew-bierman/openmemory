@@ -1,10 +1,33 @@
-import { Button, Card, Input } from "@openmemory/ui";
-import { Send } from "lucide-react";
+import type { Memory } from "@openmemory/client";
+import {
+  MEMORY_LAB_PRESETS,
+  normalizeRetrievalWeights,
+} from "@openmemory/core";
+import {
+  Button,
+  Card,
+  Input,
+  Reasoning,
+  SignalBadge,
+  SourceChip,
+  Sources,
+  Suggestions,
+} from "@openmemory/ui";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Send, ThumbsDown, ThumbsUp } from "lucide-react";
 import { type FormEvent, useState } from "react";
+import { toast } from "sonner";
+import { formatError } from "../../lib/format";
+import { useMemoryLabConfig } from "../../memory-lab-store";
 import { useContextQuery, useProfileQuery } from "../workspace/queries";
-
-export const CONTEXT_PRE_CLASS =
-  "context m-0 min-w-0 max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/50 px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground";
+import { useWorkspace } from "../workspace/workspace-context";
+import {
+  averageUtility,
+  CONTEXT_PRE_CLASS,
+  DECAY_LABELS,
+  RECALL_SUGGESTIONS,
+  sourceLabel,
+} from "./recall-model";
 
 /**
  * Recall query input. Its parent keys it by the URL `recallQuery`, so a URL
@@ -23,33 +46,228 @@ export function RecallForm({
     onSubmit(draft);
   }
   return (
-    <form
-      className="toolbar grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto]"
-      onSubmit={submit}
+    <div className="flex min-w-0 flex-col gap-2">
+      <form
+        className="toolbar grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto]"
+        onSubmit={submit}
+      >
+        <Input
+          aria-label="Recall query"
+          onChange={(event) => setDraft(event.target.value)}
+          placeholder="Ask for context"
+          value={draft}
+        />
+        <Button disabled={!draft.trim()} type="submit">
+          <Send aria-hidden="true" className="h-3.5 w-3.5" />
+          Recall
+        </Button>
+      </form>
+      {initialQuery ? null : (
+        <Suggestions
+          items={RECALL_SUGGESTIONS}
+          label="Recall suggestions"
+          onSelect={onSubmit}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Retrieval preset and signal breakdown behind the assembled context. */
+function RecallReasoning({
+  memories,
+}: Readonly<{ memories: readonly Memory[] }>) {
+  const { config } = useMemoryLabConfig();
+  const weights = normalizeRetrievalWeights(config.retrieval);
+  const presetLabel =
+    config.preset === "custom"
+      ? "Custom"
+      : MEMORY_LAB_PRESETS[config.preset].label;
+  const utility = averageUtility(memories);
+  const accesses = memories.reduce(
+    (sum, memory) => sum + (memory.accessCount ?? 0),
+    0,
+  );
+  const decay = DECAY_LABELS[config.evolution.decayModel];
+  return (
+    <Reasoning
+      summary={`${presetLabel} · ${memories.length} recalled`}
+      title="Retrieval trace"
     >
-      <Input
-        aria-label="Recall query"
-        onChange={(event) => setDraft(event.target.value)}
-        placeholder="Ask for context"
-        value={draft}
-      />
-      <Button disabled={!draft.trim()} type="submit">
-        <Send aria-hidden="true" className="h-3.5 w-3.5" />
-        Recall
-      </Button>
-    </form>
+      <div className="flex min-w-0 flex-wrap gap-1.5">
+        <SignalBadge label="Vectorize" value={`${weights.semanticPercent}%`} />
+        <SignalBadge label="BM25" value={`${weights.keywordPercent}%`} />
+        <SignalBadge
+          label={`HippoRAG PPR · ${config.retrieval.hopDepth}-hop`}
+          value={`${weights.graphPercent}%`}
+        />
+        <SignalBadge
+          label={decay}
+          value={
+            config.evolution.decayModel === "none"
+              ? "off"
+              : `${config.evolution.decayHalfLifeDays}d`
+          }
+        />
+        <SignalBadge
+          label="AI rerank"
+          value={config.retrieval.aiRerank ? "on" : "off"}
+        />
+        {utility === null ? null : (
+          <SignalBadge label="MemRL Q̄" value={utility.toFixed(2)} />
+        )}
+        {accesses > 0 ? (
+          <SignalBadge label="Accesses" value={String(accesses)} />
+        ) : null}
+      </div>
+    </Reasoning>
+  );
+}
+
+function useMemoryFeedback() {
+  const { api } = useWorkspace();
+  const queryClient = useQueryClient();
+  const [votes, setVotes] = useState<Readonly<Record<string, boolean>>>({});
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const feedback = useMutation({
+    mutationFn: ({ helpful, id }: { helpful: boolean; id: string }) =>
+      api.feedbackMemory(id, { helpful }),
+    onMutate: ({ helpful, id }) => {
+      const previous = votes[id];
+      setVotes((current) => ({ ...current, [id]: helpful }));
+      setPendingIds((current) => new Set(current).add(id));
+      return { previous };
+    },
+    onError: (caught, { id }, context) => {
+      setVotes((current) => {
+        const { [id]: _removed, ...rest } = current;
+        return context?.previous === undefined
+          ? rest
+          : { ...rest, [id]: context.previous };
+      });
+      toast.error(formatError(caught));
+    },
+    // Feedback updates the memory's MemRL utility; refresh memory records
+    // without re-running recall (which would reshuffle the citations).
+    onSettled: (_memory, _error, { id }) => {
+      setPendingIds((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["openmemory", "memories"] }),
+        queryClient.invalidateQueries({ queryKey: ["openmemory", "memory"] }),
+      ]);
+    },
+    onSuccess: (_memory, { helpful }) => {
+      toast.success(helpful ? "Marked helpful" : "Marked not helpful");
+    },
+  });
+  // Feedback reinforcement is not idempotent: ignore repeat votes and
+  // clicks while a vote for the same memory is still in flight.
+  const submit = (input: { helpful: boolean; id: string }) => {
+    if (pendingIds.has(input.id) || votes[input.id] === input.helpful) {
+      return;
+    }
+    feedback.mutate(input);
+  };
+  return { submit, votes };
+}
+
+function FeedbackButtons({
+  memoryId,
+  onVote,
+  vote,
+}: Readonly<{
+  memoryId: string;
+  onVote: (input: { helpful: boolean; id: string }) => void;
+  vote: boolean | undefined;
+}>) {
+  const options = [
+    { helpful: true, Icon: ThumbsUp, label: "Helpful" },
+    { helpful: false, Icon: ThumbsDown, label: "Not helpful" },
+  ] as const;
+  return (
+    <span className="inline-flex shrink-0 items-center">
+      {options.map(({ helpful, Icon, label }) => (
+        <Button
+          aria-label={label}
+          aria-pressed={vote === helpful}
+          className={
+            vote === helpful
+              ? "h-6 w-6 text-primary"
+              : "h-6 w-6 text-muted-foreground"
+          }
+          key={label}
+          onClick={() => onVote({ helpful, id: memoryId })}
+          size="icon"
+          title={label}
+          type="button"
+          variant="ghost"
+        >
+          <Icon
+            aria-hidden="true"
+            className="h-3.5 w-3.5"
+            fill={vote === helpful ? "currentColor" : "none"}
+          />
+        </Button>
+      ))}
+    </span>
+  );
+}
+
+/** Clickable citations for recalled memories, with MemRL feedback. */
+function RecallSources({
+  memories,
+  onInspect,
+  selectedMemoryId,
+}: Readonly<{
+  memories: readonly Memory[];
+  onInspect: (memoryId: string) => void;
+  selectedMemoryId: string | undefined;
+}>) {
+  const { submit, votes } = useMemoryFeedback();
+  return (
+    <Sources count={memories.length} defaultOpen>
+      {memories.map((memory) => (
+        <SourceChip
+          active={memory.id === selectedMemoryId}
+          key={memory.id}
+          label={sourceLabel(memory)}
+          meta={memory.type}
+          onClick={() => onInspect(memory.id)}
+        >
+          <FeedbackButtons
+            memoryId={memory.id}
+            onVote={submit}
+            vote={votes[memory.id]}
+          />
+        </SourceChip>
+      ))}
+    </Sources>
   );
 }
 
 export function ContextAndProfile({
+  onInspect,
   recallQuery,
-}: Readonly<{ recallQuery: string | undefined }>) {
+  selectedMemoryId,
+}: Readonly<{
+  onInspect: (memoryId: string) => void;
+  recallQuery: string | undefined;
+  selectedMemoryId?: string;
+}>) {
   const contextQuery = useContextQuery(recallQuery);
   const profile = useProfileQuery().data?.summary ?? "";
+  const recalled = contextQuery.data?.memories ?? [];
+  const showTrace = !contextQuery.isFetching && recalled.length > 0;
   return (
     <>
-      <Card className="min-w-0 overflow-hidden p-4">
-        <h2 className="mb-2.5 text-sm font-semibold tracking-tight text-foreground">
+      <Card className="flex min-w-0 flex-col gap-2.5 overflow-hidden p-4">
+        <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
           Context
         </h2>
         <pre className={CONTEXT_PRE_CLASS}>
@@ -58,6 +276,17 @@ export function ContextAndProfile({
             : contextQuery.data?.context ||
               "Run recall to assemble graph context."}
         </pre>
+        {showTrace ? (
+          <>
+            <RecallSources
+              key={recallQuery ?? ""}
+              memories={recalled}
+              onInspect={onInspect}
+              selectedMemoryId={selectedMemoryId}
+            />
+            <RecallReasoning memories={recalled} />
+          </>
+        ) : null}
       </Card>
       <Card className="min-w-0 overflow-hidden p-4">
         <h2 className="mb-2.5 text-sm font-semibold tracking-tight text-foreground">

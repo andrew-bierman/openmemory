@@ -5,6 +5,11 @@ import type {
 import {
   Badge,
   Button,
+  CodeBlock,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+  cn,
   InfoTooltip,
   Input,
   Label,
@@ -12,11 +17,12 @@ import {
 } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useState } from "react";
+import { ChevronDown, ShieldCheck, Zap } from "lucide-react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { parseRedirectUris } from "../../lib/format";
 import { cleanBaseUrl } from "../../lib/urls";
 import { useIsClient } from "../../lib/use-is-client";
-import { CONTEXT_PRE_CLASS } from "../memories/recall-panel";
+import { CONTEXT_PRE_CLASS } from "../memories/recall-model";
 import {
   EMPTY_OAUTH_CLIENTS,
   EMPTY_OAUTH_CONNECTIONS,
@@ -31,6 +37,7 @@ import {
   useWorkspaceFeedback,
 } from "../workspace/workspace-context";
 import {
+  DEFAULT_MCP_CLIENT_ID,
   getMcpEndpoints,
   MCP_CLIENT_IDS,
   MCP_CLIENT_PRESETS,
@@ -89,60 +96,74 @@ function EndpointFields({ endpoints }: Readonly<{ endpoints: McpEndpoints }>) {
   );
 }
 
-function ClientSnippets({
+function ClientTabs({ selected }: Readonly<{ selected: McpClientId }>) {
+  return (
+    <nav aria-label="MCP clients" className="flex flex-wrap gap-1.5">
+      {MCP_CLIENT_IDS.map((id) => (
+        <Link
+          className={cn(
+            TAB_CLASS,
+            id === selected
+              ? "border-border bg-background shadow-xs"
+              : "border-transparent text-muted-foreground hover:text-foreground",
+          )}
+          key={id}
+          params={{ client: id }}
+          resetScroll={false}
+          to="/connect/$client"
+        >
+          {MCP_CLIENT_PRESETS[id].label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+function ClientPresetPanel({
   client,
   endpoints,
-}: Readonly<{ client: McpClientId | undefined; endpoints: McpEndpoints }>) {
-  const preset = client ? MCP_CLIENT_PRESETS[client] : null;
+}: Readonly<{ client: McpClientId; endpoints: McpEndpoints }>) {
+  const preset = MCP_CLIENT_PRESETS[client];
+  const deeplink = preset.deeplink?.(endpoints);
   return (
     <section
-      aria-label="Client setup"
+      aria-label={`${preset.label} setup`}
       className="flex min-w-0 flex-col gap-2.5"
+      data-testid="mcp-client-snippet"
     >
-      <nav aria-label="MCP clients" className="flex flex-wrap gap-1.5">
-        <Link
-          activeOptions={{ exact: true }}
-          activeProps={{ className: "border-border bg-background shadow-xs" }}
-          className={TAB_CLASS}
-          inactiveProps={{
-            className: "border-transparent text-muted-foreground",
-          }}
-          resetScroll={false}
-          to="/connect"
-        >
-          Any client
-        </Link>
-        {MCP_CLIENT_IDS.map((id) => (
-          <Link
-            activeProps={{ className: "border-border bg-background shadow-xs" }}
-            className={TAB_CLASS}
-            inactiveProps={{
-              className: "border-transparent text-muted-foreground",
-            }}
-            key={id}
-            params={{ client: id }}
-            resetScroll={false}
-            to="/connect/$client"
-          >
-            {MCP_CLIENT_PRESETS[id].label}
-          </Link>
-        ))}
-      </nav>
-      {preset ? (
-        <div
-          className="flex min-w-0 flex-col gap-1.5"
-          data-testid="mcp-client-snippet"
-        >
-          <p className="m-0 text-xs text-muted-foreground">
-            {preset.description}
-          </p>
-          <pre className={CONTEXT_PRE_CLASS}>{preset.snippet(endpoints)}</pre>
-        </div>
-      ) : (
-        <p className="m-0 text-xs text-muted-foreground">
-          Any Streamable HTTP MCP client can use the configuration above.
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <p className="m-0 text-sm text-foreground">{preset.summary}</p>
+        {deeplink ? (
+          <Button asChild size="sm">
+            <a href={deeplink.href}>
+              <Zap aria-hidden="true" />
+              {deeplink.label}
+            </a>
+          </Button>
+        ) : null}
+      </div>
+      {preset.steps ? (
+        <ol className="m-0 grid list-decimal gap-1 pl-5 text-xs text-muted-foreground">
+          {preset.steps.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ol>
+      ) : null}
+      {preset.snippets(endpoints).map((snippet) => (
+        <CodeBlock
+          code={snippet.code}
+          copyLabel={`Copy ${snippet.filename ?? `${preset.label} command`}`}
+          filename={snippet.filename}
+          key={`${snippet.filename ?? ""}:${snippet.language}`}
+          language={snippet.language}
+        />
+      ))}
+      {preset.note ? (
+        <p className="m-0 flex items-center gap-1.5 text-xs text-muted-foreground">
+          <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          {preset.note}
         </p>
-      )}
+      ) : null}
     </section>
   );
 }
@@ -367,10 +388,39 @@ function SignInToRegister() {
   );
 }
 
+function AdvancedOAuthClients({
+  canManageClients,
+  children,
+  count,
+}: Readonly<{
+  canManageClients: boolean;
+  children: ReactNode;
+  count: number;
+}>) {
+  return (
+    <Collapsible className="min-w-0 overflow-hidden rounded-lg border border-border bg-card">
+      <CollapsibleTrigger className="group flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <span className="flex min-w-0 items-center gap-2">
+          <span>Advanced: Manual OAuth client (non-DCR clients only)</span>
+          {canManageClients ? <Badge variant="secondary">{count}</Badge> : null}
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="flex min-w-0 flex-col gap-3.5 border-t border-border p-3.5">
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 /**
- * MCP Setup: endpoints, client config, per-client snippets, OAuth client
- * registrations, and authorized connections. The parent keys it by session
- * user, so the shared-read opt-in resets for a different identity.
+ * MCP Connect Hub: per-client 1-click presets, authorized connections,
+ * discovery endpoints, and (tucked away) manual OAuth client registration.
+ * The parent keys it by session user, so the shared-read opt-in resets for a
+ * different identity.
  */
 export function McpSetup({
   client,
@@ -383,6 +433,7 @@ export function McpSetup({
     useOAuthClientMutations();
   const [sharedReadAccess, setSharedReadAccess] = useState(false);
   const canManageClients = Boolean(sessionUser);
+  const selected = client ?? DEFAULT_MCP_CLIENT_ID;
   const endpoints = getMcpEndpoints(cleanBaseUrl(apiUrl));
   const scopes = [
     ...BASE_SCOPES,
@@ -403,46 +454,64 @@ export function McpSetup({
           MCP
         </h2>
         <InfoTooltip
-          content="Connect Cursor, Claude, or any Streamable HTTP MCP client via OAuth 2.1 PKCE."
+          content="Connect any MCP client in one step. OAuth 2.1 + PKCE with Dynamic Client Registration handles sign-in."
           label="About MCP setup"
         />
       </div>
-      <EndpointFields endpoints={endpoints} />
-      <pre className={CONTEXT_PRE_CLASS}>
-        {JSON.stringify(clientConfig, null, 2)}
-      </pre>
-      <ClientSnippets client={client} endpoints={endpoints} />
-      <SectionHeading count={clients.length} title="Registrations" />
-      <RegistrationForm
-        canManageClients={canManageClients}
-        isCreating={createClient.isPending}
-        onCreate={({ name, redirectUris }) => {
-          if (!createClient.isPending) {
-            createClient.mutate({ name, redirectUris, scopes });
-          }
-        }}
-        onSharedReadAccessChange={setSharedReadAccess}
-        sharedReadAccess={sharedReadAccess}
-      />
-      {canManageClients ? null : <SignInToRegister />}
-      {canManageClients && clients.length === 0 ? (
-        <p className="m-0 text-xs text-muted-foreground">
-          No registered clients yet.
-        </p>
-      ) : null}
-      {clients.length > 0 ? (
-        <ClientList
-          clients={clients}
-          isDeleting={deleteClient.isPending}
-          onDelete={(clientId) => deleteClient.mutate(clientId)}
-        />
-      ) : null}
+      <ClientTabs selected={selected} />
+      <ClientPresetPanel client={selected} endpoints={endpoints} />
       <SectionHeading count={connections.length} title="Connections" />
       <ConnectionList
         connections={connections}
         isRevoking={revokeConnection.isPending}
         onRevoke={(clientId) => revokeConnection.mutate(clientId)}
       />
+      <div className="flex items-center gap-2">
+        <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+          Endpoints
+        </h2>
+        <InfoTooltip
+          content="Discovery URLs for clients that ask for them explicitly."
+          label="About MCP endpoints"
+        />
+      </div>
+      <EndpointFields endpoints={endpoints} />
+      <CodeBlock
+        code={JSON.stringify(clientConfig, null, 2)}
+        copyLabel="Copy client config"
+        data-testid="mcp-client-config"
+        filename="client-config.json"
+        language="json"
+      />
+      <AdvancedOAuthClients
+        canManageClients={canManageClients}
+        count={clients.length}
+      >
+        <RegistrationForm
+          canManageClients={canManageClients}
+          isCreating={createClient.isPending}
+          onCreate={({ name, redirectUris }) => {
+            if (!createClient.isPending) {
+              createClient.mutate({ name, redirectUris, scopes });
+            }
+          }}
+          onSharedReadAccessChange={setSharedReadAccess}
+          sharedReadAccess={sharedReadAccess}
+        />
+        {canManageClients ? null : <SignInToRegister />}
+        {canManageClients && clients.length === 0 ? (
+          <p className="m-0 text-xs text-muted-foreground">
+            No registered clients yet.
+          </p>
+        ) : null}
+        {clients.length > 0 ? (
+          <ClientList
+            clients={clients}
+            isDeleting={deleteClient.isPending}
+            onDelete={(clientId) => deleteClient.mutate(clientId)}
+          />
+        ) : null}
+      </AdvancedOAuthClients>
     </div>
   );
 }

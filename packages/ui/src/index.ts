@@ -1,3 +1,14 @@
+export {
+  Reasoning,
+  type ReasoningProps,
+  SignalBadge,
+  SourceChip,
+  type SourceChipProps,
+  Sources,
+  type SourcesProps,
+  Suggestions,
+  type SuggestionsProps,
+} from "./components/ai-elements";
 export { Badge, type BadgeProps, badgeVariants } from "./components/badge";
 export { Button, type ButtonProps, buttonVariants } from "./components/button";
 export {
@@ -10,6 +21,7 @@ export {
   SectionCard,
   type SectionCardProps,
 } from "./components/card";
+export { CodeBlock, type CodeBlockProps } from "./components/code-block";
 export {
   Collapsible,
   CollapsibleContent,

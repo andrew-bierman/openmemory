@@ -196,6 +196,28 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
     page.getByRole("group", { name: "Brain layout mode" }),
   ).toHaveCount(0);
 
+  // 4. Dreaming / Graph-Weaver: run an analysis and see it in the journal.
+  const dreaming = page.getByRole("region", {
+    exact: true,
+    name: "Dreaming / Graph-Weaver",
+  });
+  await expect(dreaming).toBeVisible();
+  const journal = dreaming.getByRole("region", {
+    exact: true,
+    name: "Dream Journal",
+  });
+  await expect(journal).toBeVisible();
+  await dreaming
+    .getByRole("button", { name: "Weave & Clean Graph", exact: true })
+    .click();
+  await expect(
+    dreaming
+      .getByRole("button", { name: /^Apply selected/ })
+      .or(dreaming.getByText(/Graph is already tidy/)),
+  ).toBeVisible();
+  await expect(dreaming.getByRole("alert")).toHaveCount(0);
+  await expect(journal.getByRole("listitem").first()).toContainText("proposed");
+
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);
 });

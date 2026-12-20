@@ -254,12 +254,21 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await expect(page.getByLabel("Protected resource metadata")).toHaveValue(
     PROTECTED_RESOURCE_METADATA_URL,
   );
-  await expect(page.locator("pre.context").first()).toContainText(
-    AUTHORIZATION_METADATA_URL,
+  const clientConfig = page.getByTestId("mcp-client-config");
+  await expect(clientConfig).toContainText(AUTHORIZATION_METADATA_URL);
+  await expect(clientConfig).toContainText(PROTECTED_RESOURCE_METADATA_URL);
+  // `/connect` defaults to the universal add-mcp installer.
+  await expect(page.getByTestId("mcp-client-snippet")).toContainText(
+    `npx add-mcp ${MCP_URL}`,
   );
-  await expect(page.locator("pre.context").first()).toContainText(
-    PROTECTED_RESOURCE_METADATA_URL,
-  );
+  // Manual OAuth registration is tucked inside a collapsed disclosure.
+  const advanced = page.getByRole("button", {
+    name: /Advanced: Manual OAuth client/,
+  });
+  await expect(advanced).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByLabel("Client name")).toHaveCount(0);
+  await advanced.click();
+  await expect(advanced).toHaveAttribute("aria-expanded", "true");
   await expect(page.getByLabel("Client name")).toHaveValue(
     "OpenMemory MCP Client",
   );

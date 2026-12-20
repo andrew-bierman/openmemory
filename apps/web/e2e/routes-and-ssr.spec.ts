@@ -75,6 +75,39 @@ test("direct path navigation and deep links render the right route", async ({
     .getByRole("link", { name: "VS Code" })
     .click();
   await expect(page).toHaveURL(/\/connect\/vscode$/);
+  await expect(page.getByTestId("mcp-client-snippet")).toContainText(
+    ".vscode/mcp.json",
+  );
+
+  // Cursor exposes a 1-click deeplink with base64 JSON config.
+  await page
+    .getByRole("navigation", { name: "MCP clients" })
+    .getByRole("link", { name: "Cursor" })
+    .click();
+  await expect(page).toHaveURL(/\/connect\/cursor$/);
+  const deeplink = page.getByRole("link", { name: "Add to Cursor" });
+  await expect(deeplink).toHaveAttribute(
+    "href",
+    /^cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?name=openmemory&config=/,
+  );
+
+  // Claude Code shows a copyable CLI command.
+  await page.goto("/connect/claude-code");
+  const snippet = page.getByTestId("mcp-client-snippet");
+  await expect(snippet).toContainText(
+    "claude mcp add --transport http openmemory",
+  );
+  await page
+    .context()
+    .grantPermissions(["clipboard-read", "clipboard-write"])
+    .catch(() => undefined);
+  await snippet.getByRole("button", { name: /^Copy/ }).first().click();
+  await expect(snippet.getByRole("status").first()).toHaveText(
+    /Copied|Copy failed/,
+  );
+  await expect(
+    page.getByRole("button", { name: /Advanced: Manual OAuth client/ }),
+  ).toHaveAttribute("aria-expanded", "false");
 
   await page.goto("/lab/research", { waitUntil: "networkidle" });
   await expect(title(page)).toHaveText("Memory Lab");

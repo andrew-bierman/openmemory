@@ -22,6 +22,7 @@ import {
   useOAuthConnectionsQuery,
 } from "../workspace/queries";
 import type { BrainSearch } from "./brain-search";
+import { DreamJournalPanel } from "./dream-journal-panel";
 import { GraphImportSection } from "./graph-import-panel";
 import { GraphMaintenanceActions } from "./graph-maintenance";
 import { GraphOperationsPanel, GraphStatsPanel } from "./graph-stats-panel";
@@ -89,7 +90,8 @@ function SelectedMemoryPanel({
 }
 
 /**
- * Brain: the 2D/3D knowledge map above the fold, then graph stats, export /
+ * Brain: the 2D/3D knowledge map above the fold, Dreaming / Graph-Weaver,
+ * then graph stats, export /
  * index repair, graph import/restore, and the selected memory's neighbors.
  */
 export function BrainPage({
@@ -152,6 +154,7 @@ export function BrainPage({
         relationshipCatalog={relationships}
         selectedMemoryId={selectedMemory?.id ?? memoryId ?? null}
       />
+      <DreamJournalPanel />
       <GraphStatsPanel stats={graphStats} />
       <GraphOperationsPanel metrics={metrics} />
       <GraphMaintenanceActions />

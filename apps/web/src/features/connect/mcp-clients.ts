@@ -1,10 +1,17 @@
 export const MCP_CLIENT_IDS = [
+  "add-mcp",
+  "claude-code",
+  "codex",
   "cursor",
-  "claude",
   "vscode",
-  "inspector",
+  "claude-desktop",
+  "chatgpt",
+  "antigravity",
+  "windsurf",
+  "gemini-cli",
 ] as const;
 export type McpClientId = (typeof MCP_CLIENT_IDS)[number];
+export const DEFAULT_MCP_CLIENT_ID: McpClientId = "add-mcp";
 
 export type McpEndpoints = {
   authServerMetadataUrl: string;
@@ -13,11 +20,28 @@ export type McpEndpoints = {
   protectedResourceMetadataUrl: string;
 };
 
-type McpClientPreset = {
-  description: string;
-  label: string;
-  snippet: (endpoints: McpEndpoints) => string;
+export type McpSnippet = {
+  code: string;
+  filename?: string;
+  language: "bash" | "json" | "toml" | "text";
 };
+
+export type McpDeeplink = { href: string; label: string };
+
+export type McpClientPreset = {
+  deeplink?: (endpoints: McpEndpoints) => McpDeeplink;
+  label: string;
+  /** Short note shown under the snippets (e.g. OAuth behavior). */
+  note?: string;
+  snippets: (endpoints: McpEndpoints) => McpSnippet[];
+  /** Ordered UI steps for clients configured through a settings screen. */
+  steps?: readonly string[];
+  summary: string;
+};
+
+const SERVER_NAME = "openmemory";
+const DCR_NOTE =
+  "Sign-in uses OAuth 2.1 with Dynamic Client Registration — no client ID needed.";
 
 export function isMcpClientId(value: string): value is McpClientId {
   return (MCP_CLIENT_IDS as readonly string[]).includes(value);
@@ -36,33 +60,156 @@ export function getMcpEndpoints(baseUrl: string): McpEndpoints {
   };
 }
 
+function json(value: unknown): string {
+  return JSON.stringify(value, null, 2);
+}
+
+function mcpServersJson(entry: Record<string, string>): string {
+  return json({ mcpServers: { [SERVER_NAME]: entry } });
+}
+
+/** UTF-8 safe base64 so non-ASCII hosts never throw inside `btoa`. */
+function toBase64(value: string): string {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary);
+}
+
+/** Cursor's one-click MCP install deeplink (config is base64 JSON). */
+export function getCursorDeeplink(mcpUrl: string): string {
+  const config = toBase64(JSON.stringify({ url: mcpUrl }));
+  return `cursor://anysphere.cursor-deeplink/mcp/install?name=${SERVER_NAME}&config=${encodeURIComponent(config)}`;
+}
+
 export const MCP_CLIENT_PRESETS: Record<McpClientId, McpClientPreset> = {
-  cursor: {
-    description: "Add to .cursor/mcp.json; Cursor runs the OAuth flow.",
-    label: "Cursor",
-    snippet: ({ mcpUrl }) =>
-      JSON.stringify({ mcpServers: { openmemory: { url: mcpUrl } } }, null, 2),
+  "add-mcp": {
+    label: "Any agent",
+    summary: "One command installs OpenMemory into every detected agent.",
+    snippets: ({ mcpUrl }) => [
+      { code: `npx add-mcp ${mcpUrl}`, language: "bash" },
+    ],
+    note: DCR_NOTE,
   },
-  claude: {
-    description: "Register the remote server with Claude Code.",
-    label: "Claude",
-    snippet: ({ mcpUrl }) =>
-      `claude mcp add --transport http openmemory ${mcpUrl}`,
+  "claude-code": {
+    label: "Claude Code",
+    summary: "Register the remote server, then run /mcp to sign in.",
+    snippets: ({ mcpUrl }) => [
+      {
+        code: `claude mcp add --transport http ${SERVER_NAME} ${mcpUrl}`,
+        language: "bash",
+      },
+    ],
+    note: DCR_NOTE,
+  },
+  codex: {
+    label: "Codex",
+    summary: "Add the server, then run codex mcp login openmemory.",
+    snippets: ({ mcpUrl }) => [
+      {
+        code: `codex mcp add ${SERVER_NAME} --url ${mcpUrl}`,
+        language: "bash",
+      },
+      {
+        code: `[mcp_servers.${SERVER_NAME}]\nurl = "${mcpUrl}"`,
+        filename: "~/.codex/config.toml",
+        language: "toml",
+      },
+    ],
+    note: DCR_NOTE,
+  },
+  cursor: {
+    deeplink: ({ mcpUrl }) => ({
+      href: getCursorDeeplink(mcpUrl),
+      label: "Add to Cursor",
+    }),
+    label: "Cursor",
+    summary: "One click, or add the server to .cursor/mcp.json.",
+    snippets: ({ mcpUrl }) => [
+      {
+        code: mcpServersJson({ url: mcpUrl }),
+        filename: ".cursor/mcp.json",
+        language: "json",
+      },
+    ],
+    note: DCR_NOTE,
   },
   vscode: {
-    description: "Add to .vscode/mcp.json for VS Code agent mode.",
     label: "VS Code",
-    snippet: ({ mcpUrl }) =>
-      JSON.stringify(
-        { servers: { openmemory: { type: "http", url: mcpUrl } } },
-        null,
-        2,
-      ),
+    summary: "Add to .vscode/mcp.json for agent mode.",
+    snippets: ({ mcpUrl }) => [
+      {
+        code: json({
+          servers: { [SERVER_NAME]: { type: "http", url: mcpUrl } },
+        }),
+        filename: ".vscode/mcp.json",
+        language: "json",
+      },
+    ],
+    note: DCR_NOTE,
   },
-  inspector: {
-    description: "Open the MCP Inspector and connect via Streamable HTTP.",
-    label: "Inspector",
-    snippet: ({ mcpUrl }) =>
-      `npx @modelcontextprotocol/inspector\n# Transport: Streamable HTTP · URL: ${mcpUrl}`,
+  "claude-desktop": {
+    label: "Claude Desktop",
+    summary: "Add a custom connector with this URL.",
+    steps: [
+      "Settings → Connectors → Add custom connector",
+      "Paste the URL below and click Add",
+      "Click Connect and approve access",
+    ],
+    snippets: ({ mcpUrl }) => [
+      { code: mcpUrl, filename: "Connector URL", language: "text" },
+    ],
+    note: DCR_NOTE,
+  },
+  chatgpt: {
+    label: "ChatGPT",
+    summary: "Create a Developer Mode connector with this URL.",
+    steps: [
+      "Settings → Apps & Connectors → Advanced → enable Developer mode",
+      "Create connector, paste the URL below, choose OAuth",
+      "Enable it from the composer's Developer mode menu",
+    ],
+    snippets: ({ mcpUrl }) => [
+      { code: mcpUrl, filename: "MCP Server URL", language: "text" },
+    ],
+    note: DCR_NOTE,
+  },
+  antigravity: {
+    label: "Antigravity",
+    summary: "Agent panel → MCP Servers → Manage → View raw config.",
+    snippets: ({ mcpUrl }) => [
+      {
+        code: mcpServersJson({ serverUrl: mcpUrl }),
+        filename: "~/.gemini/antigravity/mcp_config.json",
+        language: "json",
+      },
+    ],
+    note: DCR_NOTE,
+  },
+  windsurf: {
+    label: "Windsurf",
+    summary: "Cascade → MCP Servers → View raw config.",
+    snippets: ({ mcpUrl }) => [
+      {
+        code: mcpServersJson({ serverUrl: mcpUrl }),
+        filename: "~/.codeium/windsurf/mcp_config.json",
+        language: "json",
+      },
+    ],
+    note: DCR_NOTE,
+  },
+  "gemini-cli": {
+    label: "Gemini CLI",
+    summary: "Add to settings, then run /mcp auth openmemory.",
+    snippets: ({ mcpUrl }) => [
+      {
+        code: mcpServersJson({ httpUrl: mcpUrl }),
+        filename: "~/.gemini/settings.json",
+        language: "json",
+      },
+    ],
+    note: DCR_NOTE,
   },
 };
