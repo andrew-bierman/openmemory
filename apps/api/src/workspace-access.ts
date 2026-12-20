@@ -94,6 +94,19 @@ function requireRole(role: string): asserts role is "admin" | "member" {
   if (role !== "admin" && role !== "member")
     throw new WorkspaceAccessError(400, "invalid_role");
 }
+function isLocalOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.origin === origin &&
+      isLocalHostname(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function assertWorkspaceRequestOrigin(
   env: Env,
   request: Request,
@@ -114,15 +127,17 @@ export function assertWorkspaceRequestOrigin(
       // Ignore malformed configured origin entries.
     }
   }
-  if (isLocalHostname(url.hostname)) {
+  const isLocalRequest = isLocalHostname(url.hostname);
+  if (isLocalRequest) {
     allowed.add("http://127.0.0.1:54152");
     allowed.add("http://localhost:54152");
   }
   const origin = request.headers.get("origin");
-  if (
-    request.headers.get("sec-fetch-site") === "cross-site" ||
-    (origin !== null && !allowed.has(origin))
-  )
+  const originAllowed =
+    origin === null ||
+    allowed.has(origin) ||
+    (isLocalRequest && isLocalOrigin(origin));
+  if (request.headers.get("sec-fetch-site") === "cross-site" || !originAllowed)
     throw new WorkspaceAccessError(403, "invalid_origin");
   const requireJson = options.requireJson ?? true;
   if (

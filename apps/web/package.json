@@ -1,10 +1,11 @@
 {
   "name": "@openmemory/web",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite dev --host 127.0.0.1 --port 54152",
+    "dev:portless": "portless run vite dev",
     "build": "vite build",
     "check-types": "bun check --no-script",
     "test": "cd ../.. && bunx bun@$(cat .bun-canary-version) test apps/web/src"

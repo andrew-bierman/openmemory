@@ -700,8 +700,35 @@ describe("workspace invitation authority on actual SQLite", () => {
     expect(() =>
       assertWorkspaceRequestOrigin(
         env,
+        new Request(
+          "https://api.my-branch.openmemory.localhost/v1/workspaces",
+          {
+            headers: { origin: "https://web.my-branch.openmemory.localhost" },
+          },
+        ),
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertWorkspaceRequestOrigin(
+        env,
+        new Request("http://127.0.0.1:54150/v1/workspaces", {
+          headers: { origin: "http://my-branch.openmemory.localhost:1355" },
+        }),
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertWorkspaceRequestOrigin(
+        env,
         new Request("https://memory.example/v1/workspaces", {
           headers: { origin: "http://localhost:54152" },
+        }),
+      ),
+    ).toThrow();
+    expect(() =>
+      assertWorkspaceRequestOrigin(
+        env,
+        new Request("https://memory.example/v1/workspaces", {
+          headers: { origin: "https://my-branch.openmemory.localhost" },
         }),
       ),
     ).toThrow();

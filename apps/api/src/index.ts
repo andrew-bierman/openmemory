@@ -2230,7 +2230,11 @@ function isAllowedCorsOrigin(
   if (isLocalDevelopmentRequest(request)) {
     try {
       const parsed = new URL(origin);
-      return parsed.protocol === "http:" && isLocalHostname(parsed.hostname);
+      return (
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        parsed.origin === origin &&
+        isLocalHostname(parsed.hostname)
+      );
     } catch {
       return false;
     }
