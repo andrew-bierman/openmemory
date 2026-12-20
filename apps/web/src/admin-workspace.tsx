@@ -26,7 +26,7 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import {
   type AuthUser,
   buildLoginHref,
@@ -97,7 +97,8 @@ export function AdminWorkspace({
   teamPanel: ReactNode;
 }>) {
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [runtimeOpen, setRuntimeOpen] = useState(usesLocalTenant);
+  const [runtimeOverride, setRuntimeOverride] = useState<boolean | null>(null);
+  const runtimeOpen = runtimeOverride ?? usesLocalTenant;
   const baseUrl = cleanBaseUrl(apiUrl);
   const loginHref = buildLoginHref(apiUrl, loginRedirect);
   const plan = account?.plan ?? "free";
@@ -110,12 +111,6 @@ export function AdminWorkspace({
       account?.user.email.trim().toLowerCase() &&
     deleteConfirmTenantId.trim().toLowerCase() ===
       account?.workspace.tenantId.trim().toLowerCase();
-
-  useEffect(() => {
-    if (usesLocalTenant) {
-      setRuntimeOpen(true);
-    }
-  }, [usesLocalTenant]);
 
   const displayName =
     account?.user.name ??
@@ -342,7 +337,7 @@ export function AdminWorkspace({
       </Card>
 
       <Card className="admin-card min-w-0 overflow-hidden lg:col-span-2">
-        <Collapsible onOpenChange={setRuntimeOpen} open={runtimeOpen}>
+        <Collapsible onOpenChange={setRuntimeOverride} open={runtimeOpen}>
           <CollapsibleTrigger asChild>
             <button
               className="flex min-h-12 w-full items-center justify-between gap-3 px-5 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

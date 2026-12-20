@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Toaster } from "sonner";
-import { THEME_INIT_SCRIPT } from "../lib/theme";
+import { useThemeSync } from "../lib/theme";
 import { QueryProvider } from "../query-provider";
 import "../styles/app.css";
 
@@ -35,18 +35,24 @@ function RootComponent() {
 }
 
 function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
+  const resolvedTheme = useThemeSync();
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
-        {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline theme initializer prevents dark-mode flash */}
-        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        {/* Render-blocking so the stored theme applies before first paint. */}
+        <script src="/theme-init.js" />
       </head>
       <body>
         <TooltipProvider delayDuration={200}>
           <QueryProvider>{children}</QueryProvider>
         </TooltipProvider>
-        <Toaster closeButton position="bottom-right" richColors />
+        <Toaster
+          closeButton
+          position="bottom-right"
+          richColors
+          theme={resolvedTheme}
+        />
         <Scripts />
       </body>
     </html>

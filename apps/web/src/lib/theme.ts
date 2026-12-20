@@ -1,61 +1,109 @@
-import { useAtom } from "jotai";
-import { atomWithStorage } from "jotai/utils";
-import { useCallback, useEffect, useState } from "react";
-import { createSafeEnumStorage } from "./storage";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { safeStringStorage } from "./storage";
 
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
 
+/** Kept in sync with `public/theme-init.js`, which applies it before paint. */
 export const THEME_STORAGE_KEY = "openmemory:theme";
 
-export const themePreferenceAtom = atomWithStorage<ThemePreference>(
-  THEME_STORAGE_KEY,
+const THEME_PREFERENCES: readonly ThemePreference[] = [
   "system",
-  createSafeEnumStorage<ThemePreference>(["system", "light", "dark"]),
-  { getOnInit: false },
-);
+  "light",
+  "dark",
+];
+const DARK_QUERY = "(prefers-color-scheme: dark)";
 
-export const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("${THEME_STORAGE_KEY}");var d=t==="dark"||((!t||t==="system")&&window.matchMedia("(prefers-color-scheme: dark)").matches);if(d){document.documentElement.classList.add("dark");}else{document.documentElement.classList.remove("dark");}}catch(e){}})();`;
+const preferenceListeners = new Set<() => void>();
+
+function isThemePreference(value: string | null): value is ThemePreference {
+  return (
+    value !== null && (THEME_PREFERENCES as readonly string[]).includes(value)
+  );
+}
+
+function getStoredPreference(): ThemePreference {
+  const raw = safeStringStorage.getItem(THEME_STORAGE_KEY);
+  return isThemePreference(raw) ? raw : "system";
+}
+
+/**
+ * `null` means "not read yet" (SSR and the hydration render). Consumers that
+ * mutate the document must wait for a real value so they never strip the
+ * `.dark` class that `theme-init.js` already applied.
+ */
+function getServerPreference(): ThemePreference | null {
+  return null;
+}
+
+function subscribePreference(onChange: () => void) {
+  preferenceListeners.add(onChange);
+  const handleStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === THEME_STORAGE_KEY) {
+      onChange();
+    }
+  };
+  window.addEventListener("storage", handleStorage);
+  return () => {
+    preferenceListeners.delete(onChange);
+    window.removeEventListener("storage", handleStorage);
+  };
+}
+
+function writePreference(preference: ThemePreference) {
+  safeStringStorage.setItem(THEME_STORAGE_KEY, preference);
+  for (const listener of preferenceListeners) {
+    listener();
+  }
+}
 
 function getSystemTheme(): ResolvedTheme {
-  if (
-    typeof window === "undefined" ||
-    typeof window.matchMedia !== "function"
-  ) {
+  if (typeof window.matchMedia !== "function") {
     return "light";
   }
-  return window.matchMedia("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
+  return window.matchMedia(DARK_QUERY).matches ? "dark" : "light";
+}
+
+function getServerSystemTheme(): ResolvedTheme {
+  return "light";
+}
+
+function subscribeSystemTheme(onChange: () => void) {
+  if (typeof window.matchMedia !== "function") {
+    return () => {};
+  }
+  const media = window.matchMedia(DARK_QUERY);
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+function useThemeState() {
+  const storedPreference = useSyncExternalStore(
+    subscribePreference,
+    getStoredPreference,
+    getServerPreference,
+  );
+  const systemTheme = useSyncExternalStore(
+    subscribeSystemTheme,
+    getSystemTheme,
+    getServerSystemTheme,
+  );
+  const preference = storedPreference ?? "system";
+  const resolvedTheme: ResolvedTheme =
+    preference === "system" ? systemTheme : preference;
+  return { isResolved: storedPreference !== null, preference, resolvedTheme };
 }
 
 export function useTheme() {
-  const [preference, setPreference] = useAtom(themePreferenceAtom);
-  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>("light");
+  const { preference, resolvedTheme } = useThemeState();
 
-  useEffect(() => {
-    setSystemTheme(getSystemTheme());
-    if (typeof window.matchMedia !== "function") {
-      return;
-    }
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const handleChange = () => {
-      setSystemTheme(media.matches ? "dark" : "light");
-    };
-    media.addEventListener("change", handleChange);
-    return () => media.removeEventListener("change", handleChange);
+  const setPreference = useCallback((next: ThemePreference) => {
+    writePreference(next);
   }, []);
 
-  const resolvedTheme: ResolvedTheme =
-    preference === "system" ? systemTheme : preference;
-
-  useEffect(() => {
-    document.documentElement.classList.toggle("dark", resolvedTheme === "dark");
-  }, [resolvedTheme]);
-
   const toggleTheme = useCallback(() => {
-    setPreference(resolvedTheme === "dark" ? "light" : "dark");
-  }, [resolvedTheme, setPreference]);
+    writePreference(resolvedTheme === "dark" ? "light" : "dark");
+  }, [resolvedTheme]);
 
   return {
     preference,
@@ -63,4 +111,22 @@ export function useTheme() {
     setPreference,
     toggleTheme,
   };
+}
+
+/**
+ * Mount once at the document root. Keeps `<html class="dark">` in sync with
+ * the stored preference after hydration and returns the resolved theme for
+ * root-level consumers such as the toaster.
+ */
+export function useThemeSync(): ResolvedTheme {
+  const { isResolved, resolvedTheme } = useThemeState();
+
+  useEffect(() => {
+    if (!isResolved) {
+      return;
+    }
+    document.documentElement.classList.toggle("dark", resolvedTheme === "dark");
+  }, [isResolved, resolvedTheme]);
+
+  return resolvedTheme;
 }

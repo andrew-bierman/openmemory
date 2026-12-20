@@ -142,12 +142,41 @@ test("desktop (1440x900) shell, scroll reset vs preserve, theme toggle, and zero
       page.evaluate(() => document.documentElement.classList.contains("dark")),
     )
     .toBe(true);
+  // Record any frame where hydration strips the `.dark` class that
+  // /theme-init.js applied before first paint.
+  await page.addInitScript(() => {
+    const state = window as unknown as { __darkRemovals: number };
+    state.__darkRemovals = 0;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (
+          record.target === document.documentElement &&
+          record.oldValue?.split(/\s+/).includes("dark") &&
+          !document.documentElement.classList.contains("dark")
+        ) {
+          state.__darkRemovals += 1;
+        }
+      }
+    }).observe(document, {
+      attributeFilter: ["class"],
+      attributeOldValue: true,
+      subtree: true,
+    });
+  });
+  const themeInit = await page.request.get("/theme-init.js");
+  expect(themeInit.ok()).toBe(true);
+  expect(await themeInit.text()).toContain("openmemory:theme");
   await page.reload({ waitUntil: "networkidle" });
   await expect
     .poll(() =>
       page.evaluate(() => document.documentElement.classList.contains("dark")),
     )
     .toBe(true);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __darkRemovals: number }).__darkRemovals,
+    ),
+  ).toBe(0);
   await page.getByRole("button", { name: "Toggle theme" }).click();
   await expect
     .poll(() =>

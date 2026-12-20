@@ -101,6 +101,7 @@ import {
   getSourceIngestSummary,
   getTypeDistribution,
 } from "../dashboard-model";
+import { safeStringStorage } from "../lib/storage";
 import { useTheme } from "../lib/theme";
 import { MemoryPresetPill, useMemoryLabConfig } from "../memory-lab-store";
 import { Route as rootRoute } from "./__root";
@@ -243,16 +244,14 @@ function Home() {
   const [graphImportOpen, setGraphImportOpen] = useState(false);
   const setApiUrl = useCallback((nextValue: string) => {
     setApiUrlState(nextValue);
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem("openmemory:apiUrl", nextValue);
-    }
+    safeStringStorage.setItem("openmemory:apiUrl", nextValue);
   }, []);
   useEffect(() => {
-    const stored = window.localStorage.getItem("openmemory:apiUrl");
+    const stored = safeStringStorage.getItem("openmemory:apiUrl");
     const resolved = resolveBrowserApiUrl(stored, window.location);
     setApiUrlState(resolved);
     if (stored !== null && stored !== resolved) {
-      window.localStorage.setItem("openmemory:apiUrl", resolved);
+      safeStringStorage.setItem("openmemory:apiUrl", resolved);
     }
     setHasLoadedApiUrl(true);
   }, []);
@@ -554,6 +553,8 @@ function Home() {
   const selectView = useCallback(
     (nextView: View) => {
       const isViewChange = nextView !== view;
+      // Let the router snapshot the outgoing scroll position first, so
+      // Back/Forward can restore it; only then force the new view to the top.
       void navigate({
         resetScroll: isViewChange,
         to: "/",
@@ -562,17 +563,20 @@ function Home() {
           memoryId: nextView === "graph" ? previous.memoryId : undefined,
           view: nextView,
         }),
+      }).then(() => {
+        if (isViewChange) {
+          window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+        }
       });
-      if (isViewChange && typeof window !== "undefined") {
-        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-      }
     },
     [navigate, view],
   );
   const selectMemory = useCallback(
     (nextMemoryId: string | null) => {
       void navigate({
-        resetScroll: false,
+        // Entering Brain from another view starts at the top; picking nodes
+        // inside Brain keeps the current scroll position.
+        resetScroll: view !== "graph",
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -581,7 +585,7 @@ function Home() {
         }),
       });
     },
-    [navigate],
+    [navigate, view],
   );
   const updateMemorySearch = useCallback(
     (nextSearch: string) => {
@@ -3527,7 +3531,7 @@ function useLocalStorage(key: string, initialValue: string) {
   const [hasLoaded, setHasLoaded] = useState(false);
 
   useEffect(() => {
-    setValue(window.localStorage.getItem(key) ?? initialValue);
+    setValue(safeStringStorage.getItem(key) ?? initialValue);
     setHasLoaded(true);
   }, [initialValue, key]);
 
@@ -3536,7 +3540,7 @@ function useLocalStorage(key: string, initialValue: string) {
       return;
     }
 
-    window.localStorage.setItem(key, value);
+    safeStringStorage.setItem(key, value);
   }, [hasLoaded, key, value]);
 
   return [value, setValue, hasLoaded] as const;

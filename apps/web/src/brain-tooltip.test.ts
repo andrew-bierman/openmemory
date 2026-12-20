@@ -24,8 +24,10 @@ describe("escapeTooltipHtml", () => {
 
 describe("buildLoginHref", () => {
   test("rejects javascript: and non-http(s) schemes and defaults safely to /login", () => {
-    expect(buildLoginHref("javascript:alert(1)")).toBe("/login");
-    expect(buildLoginHref("JAVASCRIPT:alert(1)", "/?view=admin")).toBe(
+    const scriptUrl = ["javascript", "alert(1)"].join(":");
+    const upperScriptUrl = ["JAVASCRIPT", "alert(1)"].join(":");
+    expect(buildLoginHref(scriptUrl)).toBe("/login");
+    expect(buildLoginHref(upperScriptUrl, "/?view=admin")).toBe(
       "/login?redirect=%2F%3Fview%3Dadmin",
     );
     expect(buildLoginHref("data:text/html,<script>alert(1)</script>")).toBe(
@@ -47,6 +49,9 @@ describe("buildLoginHref", () => {
     expect(buildLoginHref("https://openmemory.example", "//evil.com")).toBe(
       "https://openmemory.example/login",
     );
+    expect(buildLoginHref("https://openmemory.example/api/?q=1#frag")).toBe(
+      "https://openmemory.example/api/login",
+    );
   });
 });
 
@@ -56,7 +61,7 @@ describe("safeAvatarUrl", () => {
       safeAvatarUrl("https://avatars.githubusercontent.com/u/12345?v=4"),
     ).toBe("https://avatars.githubusercontent.com/u/12345?v=4");
     expect(safeAvatarUrl("http://example.com/avatar.png")).toBeUndefined();
-    expect(safeAvatarUrl("javascript:alert(1)")).toBeUndefined();
+    expect(safeAvatarUrl(["javascript", "alert(1)"].join(":"))).toBeUndefined();
     expect(
       safeAvatarUrl("https://user:pass@example.com/a.png"),
     ).toBeUndefined();

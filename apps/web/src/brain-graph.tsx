@@ -1128,6 +1128,7 @@ export function BrainKnowledgeMap({
                   : undefined
               }
               linkCanvasObjectMode={showEdgeLabels ? () => "after" : undefined}
+              linkLabel={() => ""}
               linkColor={(rawLink) => {
                 const link = rawLink as {
                   relationship: string;
@@ -1537,6 +1538,7 @@ type ForceGraph2DComponent = ComponentType<{
   linkColor?: (link: object) => string;
   linkDirectionalParticleSpeed?: number;
   linkDirectionalParticles?: number | ((link: object) => number);
+  linkLabel?: (link: object) => string;
   nodeCanvasObject?: (
     node: object,
     ctx: CanvasRenderingContext2D,

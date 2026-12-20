@@ -1,7 +1,7 @@
 import type { Account } from "@openmemory/client";
 import { Badge, Button } from "@openmemory/ui";
 import { LogIn, LogOut, UserRound } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 export function safeGitHubIssueUrl(
   url: string | undefined,
@@ -46,7 +46,7 @@ function getInitials(name?: string, email?: string): string {
   if (source) {
     const parts = source.split(/\s+/).filter(Boolean);
     if (parts.length >= 2) {
-      return `${parts[0][0] ?? ""}${parts[parts.length - 1][0] ?? ""}`.toUpperCase();
+      return `${parts[0][0] ?? ""}${parts.at(-1)?.[0] ?? ""}`.toUpperCase();
     }
     return source.slice(0, 2).toUpperCase();
   }
@@ -76,11 +76,8 @@ export function UserAvatar({
   size?: "sm" | "md" | "lg";
 }>) {
   const safeSrc = safeAvatarUrl(image);
-  const [imgFailed, setImgFailed] = useState(false);
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [safeSrc]);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const imgFailed = safeSrc != null && failedSrc === safeSrc;
 
   const sizeClass =
     size === "lg"
@@ -95,7 +92,7 @@ export function UserAvatar({
       <img
         alt={name || email || "User avatar"}
         className={`${sizeClass} shrink-0 rounded-full border border-border object-cover`}
-        onError={() => setImgFailed(true)}
+        onError={() => setFailedSrc(safeSrc)}
         referrerPolicy="no-referrer"
         src={safeSrc}
       />
@@ -271,7 +268,7 @@ export function buildLoginHref(apiUrl: string, redirectPath?: string) {
       const isHttp =
         parsed.protocol === "http:" || parsed.protocol === "https:";
       if (isHttp && !parsed.username && !parsed.password) {
-        const normalized = cleanBaseUrl(parsed.href);
+        const normalized = `${parsed.origin}${cleanBaseUrl(parsed.pathname)}`;
         base =
           currentOrigin && normalized === currentOrigin
             ? "/login"
