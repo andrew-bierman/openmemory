@@ -63,6 +63,22 @@ export type Env = {
   GITHUB_CLIENT_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  /**
+   * Workers for Platforms dispatch namespace used by `dynamic_worker`
+   * plugins. Optional: without it those plugins report
+   * `dynamic_worker_dispatcher_unconfigured`.
+   */
+  PLUGIN_DISPATCHER?: PluginDispatchNamespace;
+  /** Local development only: lets plugin webhooks target loopback hosts. */
+  OPENMEMORY_PLUGINS_ALLOW_LOCALHOST?: string;
+};
+
+export type PluginDispatchNamespace = {
+  get(
+    name: string,
+    args?: Record<string, unknown>,
+    options?: { limits?: { cpuMs?: number; subRequests?: number } },
+  ): { fetch(request: Request): Promise<Response> };
 };
 
 type MemoryGraphNamespace = {

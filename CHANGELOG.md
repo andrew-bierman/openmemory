@@ -9,6 +9,28 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **Snapshots and sandboxes** ([docs](docs/snapshots-and-sandboxes.md)):
+  - Named snapshots (`/v1/snapshots`) store full graph exports in R2, plus
+    plugin registrations without secrets, and can be previewed and restored
+    through the existing import path. A replace restore also restores plugin
+    config, disables plugins added since, and reports deleted ones in
+    `pluginsNotRestored`. Free plans keep 3, Pro plans keep 50.
+  - Automatic safety snapshots are taken before replace imports, snapshot
+    restores, large or merging dream applies, tenant purges, and sandbox
+    promotes. Dream applies and promotes reuse a snapshot from the last 60
+    seconds only if the graph is unchanged. Each snapshot has a 10-second
+    budget. If R2 is unavailable, slow, or failing, the operation still runs
+    and returns a warning header and body field.
+  - Sandbox forks (`/v1/sandboxes`) copy the graph into an isolated tenant
+    that is targeted with `x-openmemory-sandbox` or `/mcp?sandbox=<id>`.
+    Daily quotas and the rate limit are charged to the owner. Promote merges
+    only what changed since the fork, with a preview mode. Plugin routes are
+    unavailable in a sandbox. Free plans get 1 sandbox, Pro plans get 10.
+  - MCP tools `snapshot_list` and `snapshot_create`.
+  - Client methods `listSnapshots`, `createSnapshot`, `restoreSnapshot`,
+    `deleteSnapshot`, `listSandboxes`, `createSandbox`, `deleteSandbox`, and
+    `promoteSandbox`, plus a `sandbox` client option.
+
 - **1-Click MCP Connect Hub** (`/connect/$client`): presets for `npx add-mcp`
   (default), Claude Code, Codex, Cursor (one-click `cursor://` deeplink), VS
   Code, Claude Desktop, ChatGPT, Antigravity, Windsurf, and Gemini CLI, with

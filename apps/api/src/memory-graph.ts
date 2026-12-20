@@ -10,6 +10,21 @@ import {
   type DreamRun,
   DreamRunSchema,
   ForgetMemorySchema,
+  createPluginId,
+  CreatePluginSchema,
+  generatePluginSigningSecret,
+  PLUGIN_LIMITS,
+  type PluginSnapshotEntry,
+  PluginSnapshotEntrySchema,
+  PLUGIN_SDK_VERSION,
+  PluginConfigSchema,
+  type PluginHook,
+  PluginHookSchema,
+  type PluginOutcomeStatus,
+  PluginOutcomeStatusSchema,
+  type PluginRecord,
+  pluginSecretHint,
+  UpdatePluginSchema,
   GraphEdgeSchema,
   type GraphExportPayload,
   GraphExportPayloadSchema,
@@ -1614,7 +1629,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     };
   }
 
-  async purgeTenantData(retire = false) {
+  async purgeTenantData(
+    retire = false,
+    options: { keepPlugins?: boolean } = {},
+  ) {
     const purgedGeneration = this.currentIngestionGeneration();
     if (retire)
       this.sqlState.storage.sql.exec(
@@ -1648,6 +1666,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     this.sqlState.storage.sql.exec(`delete from memory_share_audit`);
     this.sqlState.storage.sql.exec(`delete from dream_proposals`);
     this.sqlState.storage.sql.exec(`delete from dream_runs`);
+    // Plugin registrations hold signing secrets; a tenant purge removes them.
+    // Graph restore keeps them because it only replaces memory data.
+    if (retire || !options.keepPlugins) {
+      this.sqlState.storage.sql.exec(`delete from memory_plugins`);
+    }
     this.sqlState.storage.sql.exec(`delete from edges`);
     this.sqlState.storage.sql.exec(`delete from memory_tags`);
     this.sqlState.storage.sql.exec(`delete from memory_entities`);
@@ -1656,6 +1679,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     this.clearFts5Index();
     if (retire) {
       this.sqlState.storage.sql.exec(`delete from daily_usage_counters`);
+      // Snapshot and sandbox registries survive a tenant purge or graph
+      // restore (that is what makes them a recovery path) and are cleared
+      // only when the tenant is retired.
+      this.sqlState.storage.sql.exec(`delete from graph_snapshots`);
+      this.sqlState.storage.sql.exec(`delete from graph_sandboxes`);
     }
 
     return {
@@ -1678,7 +1706,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       new Set(graphExport.memories.map((memory) => memory.id)),
     );
 
-    const purged = await this.purgeTenantData();
+    const purged = await this.purgeTenantData(false, { keepPlugins: true });
     this.assertIngestionGeneration(purged.purgedGeneration + 1);
     for (const memory of graphExport.memories) {
       this.insertMemory(memory);
@@ -2235,6 +2263,51 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       );
 
       create index if not exists dream_proposals_run_idx on dream_proposals(run_id, created_at asc);
+
+      create table if not exists memory_plugins (
+        id text primary key,
+        name text not null,
+        description text,
+        runtime text not null,
+        endpoint_url text,
+        worker_script text,
+        hooks_json text not null default '[]',
+        enabled integer not null default 1,
+        signing_secret text not null,
+        timeout_ms integer not null default 2000,
+        last_invoked_at text,
+        last_status text,
+        last_error text,
+        failure_count integer not null default 0,
+        created_at text not null,
+        updated_at text not null
+      );
+
+      create index if not exists memory_plugins_created_at_idx on memory_plugins(created_at asc);
+
+      create table if not exists graph_snapshots (
+        id text primary key,
+        label text,
+        reason text not null,
+        trigger text,
+        r2_key text not null,
+        memory_count integer not null,
+        edge_count integer not null,
+        bytes integer not null,
+        graph_version text,
+        created_at text not null
+      );
+
+      create index if not exists graph_snapshots_reason_created_idx on graph_snapshots(reason, created_at desc);
+
+      create table if not exists graph_sandboxes (
+        id text primary key,
+        name text not null,
+        seeded_memory_count integer not null default 0,
+        seeded_edge_count integer not null default 0,
+        forked_at text,
+        created_at text not null
+      );
     `);
 
     this.initFts5();
@@ -3084,6 +3157,585 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     };
   }
 
+  async recordSnapshot(
+    input: GraphSnapshotRecord,
+    options: { maxManual?: number; autoRetention?: number } = {},
+  ): Promise<
+    | { ok: true; snapshot: GraphSnapshotRecord; pruned: GraphSnapshotRecord[] }
+    | { ok: false; error: "snapshot_limit_exceeded"; used: number }
+  > {
+    this.assertTenantActive();
+    if (input.reason === "manual" && options.maxManual !== undefined) {
+      const used = this.countSnapshotsByReason("manual");
+      if (used >= options.maxManual) {
+        return { ok: false, error: "snapshot_limit_exceeded", used };
+      }
+    }
+    this.sqlState.storage.sql.exec(
+      `insert into graph_snapshots
+        (id, label, reason, trigger, r2_key, memory_count, edge_count, bytes, graph_version, created_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      input.id,
+      input.label ?? null,
+      input.reason,
+      input.trigger ?? null,
+      input.r2Key,
+      input.memoryCount,
+      input.edgeCount,
+      input.bytes,
+      input.graphVersion ?? null,
+      input.createdAt,
+    );
+    let pruned: GraphSnapshotRecord[] = [];
+    if (input.reason === "auto" && options.autoRetention !== undefined) {
+      const keep = Math.max(1, Math.trunc(options.autoRetention));
+      pruned = this.sqlState.storage.sql
+        .exec<GraphSnapshotRow>(
+          `select * from graph_snapshots where reason = 'auto'
+           order by created_at desc, id desc limit -1 offset ?`,
+          keep,
+        )
+        .toArray()
+        .map(rowToGraphSnapshot);
+      for (const row of pruned) {
+        this.sqlState.storage.sql.exec(
+          `delete from graph_snapshots where id = ?`,
+          row.id,
+        );
+      }
+    }
+    return { ok: true, snapshot: input, pruned };
+  }
+
+  async listSnapshots(): Promise<GraphSnapshotRecord[]> {
+    return this.sqlState.storage.sql
+      .exec<GraphSnapshotRow>(
+        `select * from graph_snapshots order by created_at desc, id desc`,
+      )
+      .toArray()
+      .map(rowToGraphSnapshot);
+  }
+
+  async getSnapshot(id: string): Promise<GraphSnapshotRecord | undefined> {
+    const row = this.sqlState.storage.sql
+      .exec<GraphSnapshotRow>(`select * from graph_snapshots where id = ?`, id)
+      .toArray()[0];
+    return row ? rowToGraphSnapshot(row) : undefined;
+  }
+
+  async deleteSnapshotRecord(
+    id: string,
+  ): Promise<GraphSnapshotRecord | undefined> {
+    const existing = await this.getSnapshot(id);
+    if (!existing) return undefined;
+    this.sqlState.storage.sql.exec(
+      `delete from graph_snapshots where id = ?`,
+      id,
+    );
+    return existing;
+  }
+
+  /**
+   * Latest automatic snapshot created at or after `sinceIso` whose recorded
+   * graph version still matches the live graph, if any.
+   */
+  async findRecentAutoSnapshot(
+    sinceIso: string,
+    graphVersion: string,
+  ): Promise<GraphSnapshotRecord | undefined> {
+    const row = this.sqlState.storage.sql
+      .exec<GraphSnapshotRow>(
+        `select * from graph_snapshots
+         where reason = 'auto' and created_at >= ? and graph_version = ?
+         order by created_at desc, id desc limit 1`,
+        sinceIso,
+        graphVersion,
+      )
+      .toArray()[0];
+    return row ? rowToGraphSnapshot(row) : undefined;
+  }
+
+  /**
+   * Cheap fingerprint of snapshot content. Any insert, delete, or update that
+   * touches `updated_at` (every memory, edge, and plugin mutation does), plus
+   * purges and restores (generation bump), changes it.
+   */
+  async getGraphVersion(): Promise<string> {
+    const sql = this.sqlState.storage.sql;
+    const memories = sql
+      .exec<{ count: number; latest: string | null }>(
+        `select count(*) as count, max(updated_at) as latest from memories`,
+      )
+      .toArray()[0];
+    const edges = sql
+      .exec<{ count: number; latest: string | null }>(
+        `select count(*) as count, max(updated_at) as latest from edges`,
+      )
+      .toArray()[0];
+    const tags =
+      sql
+        .exec<{ count: number }>(`select count(*) as count from memory_tags`)
+        .toArray()[0]?.count ?? 0;
+    const entities =
+      sql
+        .exec<{ count: number }>(
+          `select count(*) as count from memory_entities`,
+        )
+        .toArray()[0]?.count ?? 0;
+    const plugins = sql
+      .exec<{ count: number; latest: string | null }>(
+        `select count(*) as count, max(updated_at) as latest from memory_plugins`,
+      )
+      .toArray()[0];
+    return JSON.stringify([
+      this.currentIngestionGeneration(),
+      plugins?.count ?? 0,
+      plugins?.latest ?? null,
+      memories?.count ?? 0,
+      memories?.latest ?? null,
+      edges?.count ?? 0,
+      edges?.latest ?? null,
+      tags,
+      entities,
+    ]);
+  }
+
+  private countSnapshotsByReason(reason: GraphSnapshotRecord["reason"]) {
+    return (
+      this.sqlState.storage.sql
+        .exec<{ count: number }>(
+          `select count(*) as count from graph_snapshots where reason = ?`,
+          reason,
+        )
+        .toArray()[0]?.count ?? 0
+    );
+  }
+
+  async createSandboxRecord(
+    input: { id: string; name: string; createdAt: string },
+    maxSandboxes: number,
+  ): Promise<
+    | { ok: true; sandbox: GraphSandboxRecord }
+    | { ok: false; error: "sandbox_limit_exceeded"; used: number }
+  > {
+    this.assertTenantActive();
+    const used =
+      this.sqlState.storage.sql
+        .exec<{ count: number }>(
+          `select count(*) as count from graph_sandboxes`,
+        )
+        .toArray()[0]?.count ?? 0;
+    if (used >= maxSandboxes) {
+      return { ok: false, error: "sandbox_limit_exceeded", used };
+    }
+    this.sqlState.storage.sql.exec(
+      `insert into graph_sandboxes (id, name, created_at) values (?, ?, ?)`,
+      input.id,
+      input.name,
+      input.createdAt,
+    );
+    return {
+      ok: true,
+      sandbox: {
+        id: input.id,
+        name: input.name,
+        seededMemoryCount: 0,
+        seededEdgeCount: 0,
+        forkedAt: null,
+        createdAt: input.createdAt,
+      },
+    };
+  }
+
+  async updateSandboxSeed(
+    id: string,
+    seeded: { memories: number; edges: number; forkedAt: string },
+  ): Promise<boolean> {
+    const existing = await this.getSandbox(id);
+    if (!existing) return false;
+    this.sqlState.storage.sql.exec(
+      `update graph_sandboxes set seeded_memory_count = ?, seeded_edge_count = ?, forked_at = ? where id = ?`,
+      seeded.memories,
+      seeded.edges,
+      seeded.forkedAt,
+      id,
+    );
+    return true;
+  }
+
+  async listSandboxes(): Promise<GraphSandboxRecord[]> {
+    return this.sqlState.storage.sql
+      .exec<GraphSandboxRow>(
+        `select * from graph_sandboxes order by created_at asc, id asc`,
+      )
+      .toArray()
+      .map(rowToGraphSandbox);
+  }
+
+  async getSandbox(id: string): Promise<GraphSandboxRecord | undefined> {
+    const row = this.sqlState.storage.sql
+      .exec<GraphSandboxRow>(`select * from graph_sandboxes where id = ?`, id)
+      .toArray()[0];
+    return row ? rowToGraphSandbox(row) : undefined;
+  }
+
+  async deleteSandboxRecord(id: string): Promise<boolean> {
+    const existing = await this.getSandbox(id);
+    if (!existing) return false;
+    this.sqlState.storage.sql.exec(
+      `delete from graph_sandboxes where id = ?`,
+      id,
+    );
+    return true;
+  }
+
+  async listPlugins(): Promise<PluginRecord[]> {
+    return this.readPluginRows().map(rowToPluginRecord);
+  }
+
+  async getPlugin(pluginId: string): Promise<PluginRecord | undefined> {
+    const row = this.readPluginRow(pluginId);
+    return row ? rowToPluginRecord(row) : undefined;
+  }
+
+  /** Internal: includes the signing secret. Never return this to clients. */
+  async getPluginForInvocation(
+    pluginId: string,
+  ): Promise<StoredPlugin | undefined> {
+    const row = this.readPluginRow(pluginId);
+    return row ? rowToStoredPlugin(row) : undefined;
+  }
+
+  /**
+   * Internal: enabled plugins subscribed to `hook`, with signing secrets.
+   * Only the oldest `maxPlugins` enabled plugins run, so a plan downgrade
+   * takes effect without deleting registrations. Plugins whose circuit
+   * breaker tripped are skipped.
+   */
+  async listActivePluginsForHook(
+    hook: PluginHook,
+    maxPlugins?: number,
+  ): Promise<StoredPlugin[]> {
+    const parsedHook = PluginHookSchema.parse(hook);
+    const limit =
+      typeof maxPlugins === "number" && Number.isFinite(maxPlugins)
+        ? Math.max(0, Math.trunc(maxPlugins))
+        : Number.POSITIVE_INFINITY;
+    return this.readPluginRows()
+      .map(rowToStoredPlugin)
+      .filter(
+        (plugin) =>
+          plugin.enabled &&
+          plugin.failureCount <= PLUGIN_LIMITS.maxConsecutiveFailures,
+      )
+      .slice(0, limit)
+      .filter((plugin) => plugin.hooks.includes(parsedHook));
+  }
+
+  async createPlugin(
+    input: unknown,
+    maxPlugins: number,
+  ): Promise<
+    | { ok: true; plugin: PluginRecord; signingSecret?: string }
+    | { ok: false; error: "plugin_limit_exceeded"; limit: number; used: number }
+  > {
+    this.assertTenantActive();
+    const parsed = CreatePluginSchema.parse(input);
+    const generatedSecret = parsed.signingSecret
+      ? undefined
+      : generatePluginSigningSecret();
+    const signingSecret = parsed.signingSecret ?? generatedSecret ?? "";
+    const id = createPluginId();
+    const now = new Date().toISOString();
+
+    const result = this.runTransactionSync(() => {
+      const [{ count = 0 } = { count: 0 }] = this.sqlState.storage.sql
+        .exec<{ count: number }>(`select count(*) as count from memory_plugins`)
+        .toArray();
+      if (count >= maxPlugins) {
+        return { ok: false as const, used: count };
+      }
+      this.sqlState.storage.sql.exec(
+        `insert into memory_plugins (
+          id, name, description, runtime, endpoint_url, worker_script,
+          hooks_json, enabled, signing_secret, timeout_ms, failure_count,
+          created_at, updated_at
+        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        id,
+        parsed.name,
+        parsed.description ?? null,
+        parsed.runtime,
+        parsed.runtime === "webhook" ? (parsed.endpointUrl ?? null) : null,
+        parsed.runtime === "dynamic_worker"
+          ? (parsed.workerScript ?? null)
+          : null,
+        JSON.stringify(parsed.hooks),
+        parsed.enabled ? 1 : 0,
+        signingSecret,
+        parsed.timeoutMs,
+        now,
+        now,
+      );
+      return { ok: true as const };
+    });
+
+    if (!result.ok) {
+      return {
+        ok: false,
+        error: "plugin_limit_exceeded",
+        limit: maxPlugins,
+        used: result.used,
+      };
+    }
+    const row = this.readPluginRow(id);
+    if (!row) throw new Error("plugin_create_failed");
+    return {
+      ok: true,
+      plugin: rowToPluginRecord(row),
+      ...(generatedSecret ? { signingSecret: generatedSecret } : {}),
+    };
+  }
+
+  async updatePlugin(
+    pluginId: string,
+    patch: unknown,
+  ): Promise<
+    | { ok: true; plugin: PluginRecord; signingSecret?: string }
+    | { ok: false; error: "not_found" }
+    | { ok: false; error: "invalid_plugin"; message: string }
+  > {
+    this.assertTenantActive();
+    const parsed = UpdatePluginSchema.parse(patch);
+    const existing = this.readPluginRow(pluginId);
+    if (!existing) return { ok: false, error: "not_found" };
+    const current = rowToStoredPlugin(existing);
+
+    const pick = <T>(value: T | null | undefined, fallback: T | undefined) =>
+      value === null ? undefined : value === undefined ? fallback : value;
+    const mergedResult = PluginConfigSchema.safeParse({
+      name: parsed.name ?? current.name,
+      description: pick(parsed.description, current.description),
+      runtime: parsed.runtime ?? current.runtime,
+      endpointUrl: pick(parsed.endpointUrl, current.endpointUrl),
+      workerScript: pick(parsed.workerScript, current.workerScript),
+      hooks: parsed.hooks ?? current.hooks,
+      enabled: parsed.enabled ?? current.enabled,
+      timeoutMs: parsed.timeoutMs ?? current.timeoutMs,
+    });
+    if (!mergedResult.success) {
+      const issue = mergedResult.error.issues[0];
+      return {
+        ok: false,
+        error: "invalid_plugin",
+        message: `${issue?.path.join(".") || "plugin"}: ${issue?.message ?? "invalid"}`,
+      };
+    }
+    const merged = mergedResult.data;
+    const rotatedSecret =
+      parsed.rotateSigningSecret && !parsed.signingSecret
+        ? generatePluginSigningSecret()
+        : undefined;
+    const signingSecret =
+      parsed.signingSecret ?? rotatedSecret ?? current.signingSecret;
+    const reenabled = merged.enabled && !current.enabled;
+
+    this.sqlState.storage.sql.exec(
+      `update memory_plugins set
+         name = ?, description = ?, runtime = ?, endpoint_url = ?,
+         worker_script = ?, hooks_json = ?, enabled = ?, signing_secret = ?,
+         timeout_ms = ?, failure_count = ?, updated_at = ?
+       where id = ?`,
+      merged.name,
+      merged.description ?? null,
+      merged.runtime,
+      merged.runtime === "webhook" ? (merged.endpointUrl ?? null) : null,
+      merged.runtime === "dynamic_worker"
+        ? (merged.workerScript ?? null)
+        : null,
+      JSON.stringify(merged.hooks),
+      merged.enabled ? 1 : 0,
+      signingSecret,
+      merged.timeoutMs,
+      reenabled ? 0 : current.failureCount,
+      new Date().toISOString(),
+      pluginId,
+    );
+    const row = this.readPluginRow(pluginId);
+    if (!row) return { ok: false, error: "not_found" };
+    return {
+      ok: true,
+      plugin: rowToPluginRecord(row),
+      ...(rotatedSecret ? { signingSecret: rotatedSecret } : {}),
+    };
+  }
+
+  async deletePlugin(pluginId: string): Promise<boolean> {
+    this.assertTenantActive();
+    const existing = this.readPluginRow(pluginId);
+    if (!existing) return false;
+    this.sqlState.storage.sql.exec(
+      `delete from memory_plugins where id = ?`,
+      pluginId,
+    );
+    return true;
+  }
+
+  async recordPluginOutcome(
+    pluginId: string,
+    outcome: { status: PluginOutcomeStatus; error?: string; at?: string },
+  ): Promise<void> {
+    const status = PluginOutcomeStatusSchema.parse(outcome.status);
+    const at = outcome.at ?? new Date().toISOString();
+    const error =
+      status === "ok"
+        ? null
+        : (outcome.error ?? status).slice(0, PLUGIN_LIMITS.maxErrorChars);
+    // Consecutive failures reset on success; past the threshold the plugin
+    // is auto-disabled (circuit open) until re-enabled via PATCH.
+    const threshold = PLUGIN_LIMITS.maxConsecutiveFailures;
+    this.sqlState.storage.sql.exec(
+      `update memory_plugins set
+         last_invoked_at = ?, last_status = ?,
+         last_error = case when ? <> 'ok' and failure_count + 1 > ?
+           then 'circuit_open: ' || ? else ? end,
+         enabled = case when ? <> 'ok' and failure_count + 1 > ?
+           then 0 else enabled end,
+         failure_count = case when ? = 'ok' then 0 else failure_count + 1 end
+       where id = ?`,
+      at,
+      status,
+      status,
+      threshold,
+      error ?? "",
+      error,
+      status,
+      threshold,
+      status,
+      pluginId,
+    );
+  }
+
+  /** Plugin registrations for snapshots. Never includes signing secrets. */
+  async exportPluginConfigs(): Promise<PluginSnapshotEntry[]> {
+    return this.readPluginRows().map((row) => {
+      const stored = rowToStoredPlugin(row);
+      return {
+        id: stored.id,
+        name: stored.name,
+        description: stored.description ?? null,
+        runtime: stored.runtime,
+        endpointUrl: stored.endpointUrl ?? null,
+        workerScript: stored.workerScript ?? null,
+        hooks: stored.hooks,
+        enabled: stored.enabled,
+        timeoutMs: stored.timeoutMs,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      };
+    });
+  }
+
+  /**
+   * Makes the plugin set match a snapshot, reversibly: plugins in both get
+   * their snapshot config and enabled state back (current secret kept);
+   * plugins created since are disabled, never deleted; plugins deleted since
+   * cannot be recreated (their secrets are gone) and are reported.
+   * `dryRun` computes the same plan without writing.
+   */
+  async restorePluginConfigs(
+    input: unknown,
+    snapshotId: string,
+    options: { dryRun?: boolean } = {},
+  ): Promise<PluginRestorePlan> {
+    if (!options.dryRun) this.assertTenantActive();
+    const entries = PluginSnapshotEntrySchema.array().parse(input);
+    const snapshotById = new Map(entries.map((entry) => [entry.id, entry]));
+    const current = this.readPluginRows();
+    const currentIds = new Set(current.map((row) => row.id));
+    const now = new Date().toISOString();
+    const plan: PluginRestorePlan = {
+      restored: [],
+      disabled: [],
+      unchanged: [],
+      pluginsNotRestored: entries
+        .filter((entry) => !currentIds.has(entry.id))
+        .map((entry) => ({ id: entry.id, name: entry.name })),
+    };
+    for (const row of current) {
+      const stored = rowToStoredPlugin(row);
+      const target = snapshotById.get(row.id);
+      if (!target) {
+        if (!stored.enabled) {
+          plan.unchanged.push(row.id);
+          continue;
+        }
+        plan.disabled.push(row.id);
+        if (!options.dryRun) {
+          this.sqlState.storage.sql.exec(
+            `update memory_plugins set enabled = 0, last_error = ?, updated_at = ? where id = ?`,
+            `disabled_by_restore:${snapshotId}`.slice(
+              0,
+              PLUGIN_LIMITS.maxErrorChars,
+            ),
+            now,
+            row.id,
+          );
+        }
+        continue;
+      }
+      const same =
+        stored.name === target.name &&
+        (stored.description ?? null) === target.description &&
+        stored.runtime === target.runtime &&
+        (stored.endpointUrl ?? null) === target.endpointUrl &&
+        (stored.workerScript ?? null) === target.workerScript &&
+        JSON.stringify(stored.hooks) === JSON.stringify(target.hooks) &&
+        stored.enabled === target.enabled &&
+        stored.timeoutMs === target.timeoutMs;
+      if (same) {
+        plan.unchanged.push(row.id);
+        continue;
+      }
+      plan.restored.push(row.id);
+      if (!options.dryRun) {
+        this.sqlState.storage.sql.exec(
+          `update memory_plugins
+           set name = ?, description = ?, runtime = ?, endpoint_url = ?, worker_script = ?,
+               hooks_json = ?, enabled = ?, timeout_ms = ?, failure_count = 0, updated_at = ?
+           where id = ?`,
+          target.name,
+          target.description,
+          target.runtime,
+          target.endpointUrl,
+          target.workerScript,
+          JSON.stringify(target.hooks),
+          target.enabled ? 1 : 0,
+          target.timeoutMs,
+          now,
+          row.id,
+        );
+      }
+    }
+    return plan;
+  }
+
+  private readPluginRows(): MemoryPluginRow[] {
+    return this.sqlState.storage.sql
+      .exec<MemoryPluginRow>(
+        `select * from memory_plugins order by created_at asc, id asc`,
+      )
+      .toArray();
+  }
+
+  private readPluginRow(pluginId: string): MemoryPluginRow | undefined {
+    return this.sqlState.storage.sql
+      .exec<MemoryPluginRow>(
+        `select * from memory_plugins where id = ? limit 1`,
+        pluginId,
+      )
+      .toArray()[0];
+  }
+
   private readDreamRunRow(runId: string): DreamRunRow | undefined {
     return this.sqlState.storage.sql
       .exec<DreamRunRow>(`select * from dream_runs where id = ? limit 1`, runId)
@@ -3612,6 +4264,178 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       edgeKey.targetId,
     );
   }
+}
+
+type MemoryPluginRow = {
+  id: string;
+  name: string;
+  description: string | null;
+  runtime: string;
+  endpoint_url: string | null;
+  worker_script: string | null;
+  hooks_json: string;
+  enabled: number;
+  signing_secret: string;
+  timeout_ms: number;
+  last_invoked_at: string | null;
+  last_status: string | null;
+  last_error: string | null;
+  failure_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PluginRestorePlan = {
+  /** Plugins whose config/enabled state was set back to the snapshot. */
+  restored: string[];
+  /** Plugins created after the snapshot, now disabled (not deleted). */
+  disabled: string[];
+  unchanged: string[];
+  /** Snapshot plugins deleted since; not recreated because secrets are gone. */
+  pluginsNotRestored: Array<{ id: string; name: string }>;
+};
+
+export type GraphSnapshotRecord = {
+  id: string;
+  label: string | null;
+  reason: "manual" | "auto";
+  /** Operation that caused an automatic snapshot, e.g. `import_replace`. */
+  trigger: string | null;
+  r2Key: string;
+  memoryCount: number;
+  edgeCount: number;
+  bytes: number;
+  /** Graph fingerprint when the snapshot was taken (debounce guard). */
+  graphVersion?: string | null;
+  createdAt: string;
+};
+
+type GraphSnapshotRow = {
+  id: string;
+  label: string | null;
+  reason: string;
+  trigger: string | null;
+  r2_key: string;
+  memory_count: number;
+  edge_count: number;
+  bytes: number;
+  graph_version: string | null;
+  created_at: string;
+};
+
+function rowToGraphSnapshot(row: GraphSnapshotRow): GraphSnapshotRecord {
+  return {
+    id: row.id,
+    label: row.label,
+    reason: row.reason === "auto" ? "auto" : "manual",
+    trigger: row.trigger,
+    r2Key: row.r2_key,
+    memoryCount: Number(row.memory_count),
+    edgeCount: Number(row.edge_count),
+    bytes: Number(row.bytes),
+    graphVersion: row.graph_version,
+    createdAt: row.created_at,
+  };
+}
+
+export type GraphSandboxRecord = {
+  id: string;
+  name: string;
+  seededMemoryCount: number;
+  seededEdgeCount: number;
+  /** `exportedAt` of the parent graph the sandbox was seeded from. */
+  forkedAt: string | null;
+  createdAt: string;
+};
+
+type GraphSandboxRow = {
+  id: string;
+  name: string;
+  seeded_memory_count: number;
+  seeded_edge_count: number;
+  forked_at: string | null;
+  created_at: string;
+};
+
+function rowToGraphSandbox(row: GraphSandboxRow): GraphSandboxRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    seededMemoryCount: Number(row.seeded_memory_count),
+    seededEdgeCount: Number(row.seeded_edge_count),
+    forkedAt: row.forked_at,
+    createdAt: row.created_at,
+  };
+}
+
+/** Internal plugin shape including the signing secret. */
+export type StoredPlugin = {
+  id: string;
+  name: string;
+  description?: string;
+  runtime: "webhook" | "dynamic_worker";
+  endpointUrl?: string;
+  workerScript?: string;
+  hooks: PluginHook[];
+  enabled: boolean;
+  signingSecret: string;
+  timeoutMs: number;
+  failureCount: number;
+};
+
+function parsePluginHooks(value: string): PluginHook[] {
+  const raw = parseJson<unknown[]>(value, []);
+  return Array.isArray(raw)
+    ? raw.flatMap((hook) => {
+        const parsed = PluginHookSchema.safeParse(hook);
+        return parsed.success ? [parsed.data] : [];
+      })
+    : [];
+}
+
+function rowToStoredPlugin(row: MemoryPluginRow): StoredPlugin {
+  return {
+    id: row.id,
+    name: row.name,
+    ...(row.description ? { description: row.description } : {}),
+    runtime: row.runtime === "dynamic_worker" ? "dynamic_worker" : "webhook",
+    ...(row.endpoint_url ? { endpointUrl: row.endpoint_url } : {}),
+    ...(row.worker_script ? { workerScript: row.worker_script } : {}),
+    hooks: parsePluginHooks(row.hooks_json),
+    enabled: Boolean(row.enabled),
+    signingSecret: row.signing_secret,
+    timeoutMs: Math.min(
+      PLUGIN_LIMITS.maxTimeoutMs,
+      Math.max(PLUGIN_LIMITS.minTimeoutMs, Number(row.timeout_ms)),
+    ),
+    failureCount: Number(row.failure_count ?? 0),
+  };
+}
+
+function rowToPluginRecord(row: MemoryPluginRow): PluginRecord {
+  const stored = rowToStoredPlugin(row);
+  const lastStatus = PluginOutcomeStatusSchema.safeParse(row.last_status);
+  const secretHint = pluginSecretHint(row.signing_secret);
+  return {
+    id: stored.id,
+    name: stored.name,
+    ...(stored.description ? { description: stored.description } : {}),
+    runtime: stored.runtime,
+    ...(stored.endpointUrl ? { endpointUrl: stored.endpointUrl } : {}),
+    ...(stored.workerScript ? { workerScript: stored.workerScript } : {}),
+    hooks: stored.hooks,
+    enabled: stored.enabled,
+    hasSigningSecret: Boolean(row.signing_secret),
+    ...(secretHint ? { secretHint } : {}),
+    timeoutMs: stored.timeoutMs,
+    ...(row.last_invoked_at ? { lastInvokedAt: row.last_invoked_at } : {}),
+    ...(lastStatus.success ? { lastStatus: lastStatus.data } : {}),
+    ...(row.last_error ? { lastError: row.last_error } : {}),
+    failureCount: stored.failureCount,
+    sdkVersion: PLUGIN_SDK_VERSION,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 type DreamRunRow = {

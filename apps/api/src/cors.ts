@@ -12,6 +12,7 @@ const CORS_ALLOW_HEADERS = [
   "authorization",
   "content-type",
   "x-openmemory-user-id",
+  "x-openmemory-sandbox",
   OPERATOR_SECRET_HEADER,
   OPERATOR_LOCAL_EMAIL_HEADER,
   "cf-access-jwt-assertion",
@@ -68,7 +69,10 @@ export function corsHeaders(request: Request, requestEnv: Env) {
       "access-control-allow-methods",
       "GET, POST, PATCH, DELETE, OPTIONS",
     );
-    headers.set("access-control-expose-headers", "x-total-count, x-has-more");
+    headers.set(
+      "access-control-expose-headers",
+      "x-total-count, x-has-more, x-openmemory-safety-snapshot, x-openmemory-safety-snapshot-warning",
+    );
   }
   return headers;
 }

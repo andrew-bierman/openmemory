@@ -39,7 +39,46 @@
 - `POST /v1/imports/preview` (`mode: "replace" | "merge"`, optional `conflictPolicy: "skip" | "overwrite" | "semantic_merge"`)
 - `POST /v1/imports` (`mode: "replace" | "merge"`, optional `conflictPolicy: "skip" | "overwrite" | "semantic_merge"`)
 - `POST /v1/index/repair`
-- `DELETE /v1/tenant`
+- `DELETE /v1/tenant` (takes an automatic safety snapshot first; see below)
+
+### Snapshots & Sandboxes
+Full details: [snapshots and sandboxes](snapshots-and-sandboxes.md).
+- `GET /v1/snapshots` — `{ snapshots, limits, usage, storageConfigured }`
+- `POST /v1/snapshots` — body `{ label? }`; one daily export; `429 snapshot_limit_exceeded` (Free 3, Pro 50 manual snapshots); `503 snapshot_storage_unavailable` without R2
+- `POST /v1/snapshots/:snapshotId/restore` — body `{ confirmTenantId, preview?, mode?: "replace" | "merge", conflictPolicy? }`; same validation and quota path as `POST /v1/imports`
+- `DELETE /v1/snapshots/:snapshotId`
+- `GET /v1/sandboxes` — `{ sandboxes, limits }`
+- `POST /v1/sandboxes` — body `{ name }`; forks the graph into an isolated sandbox tenant; one daily export; `429 sandbox_limit_exceeded` (Free 1, Pro 10)
+- `DELETE /v1/sandboxes/:sandboxId`
+- `POST /v1/sandboxes/:sandboxId/promote` — body `{ preview?, conflictPolicy? }`; merges the sandbox into the main graph through the merge import
+
+Send `x-openmemory-sandbox: <sandbox-id>` with any tenant memory route to read
+and write that sandbox instead of the main graph. Unknown or foreign ids return
+`404 sandbox_not_found`. The management routes above return
+`409 sandbox_context_not_allowed` when the header is present.
+
+Replace imports, overwriting merges, snapshot restores, large or merging dream
+applies, tenant purges, and sandbox promotes take an automatic safety snapshot
+first. Responses carry `safetySnapshot` in the body and either
+`x-openmemory-safety-snapshot: <id>` or
+`x-openmemory-safety-snapshot-warning: <code>`. If R2 is unavailable, the
+operation still runs and the warning is returned.
+
+### Custom Memory Plugins
+Per-tenant plugin registry stored in the tenant's `MemoryGraph` Durable Object
+SQLite (no D1). Free plans allow 2 plugins, Pro allows 20; create, update and
+test each consume one daily write. See [plugins](plugins.md) for the SDK
+contract, signing, and the Cloudflare Dynamic Workers runtime.
+- `GET /v1/plugins` — `{ sdkVersion, plan, limit, dynamicWorkerDispatcher, plugins }`; plugins carry `hasSigningSecret` + `secretHint` (last 4 chars), never the secret
+- `POST /v1/plugins` — body `{ name, runtime: "webhook" | "dynamic_worker", endpointUrl? (public https only), workerScript?, hooks: ("on_remember" | "on_recall" | "on_dream")[], enabled?, timeoutMs? (100-3000), signingSecret? (>= 32 chars) }`; returns `201` with `signingSecret` only when the server generated it; `400 invalid_plugin_endpoint` for blocked URLs; `403 plugin_limit_exceeded` at the plan cap
+- `PATCH /v1/plugins/:pluginId` — partial update; `null` clears `description` / `endpointUrl` / `workerScript`; `rotateSigningSecret: true` returns a new secret once
+- `DELETE /v1/plugins/:pluginId`
+- `POST /v1/plugins/:pluginId/test` — body `{ hook?, sample? }`; sends a dry-run sample payload and returns `{ ok, pluginId, hook, status, latencyMs, httpStatus?, output, truncated?, error }`; `501` with `error: "dynamic_worker_dispatcher_unconfigured"` when a `dynamic_worker` plugin has no `PLUGIN_DISPATCHER` binding
+
+Enabled `on_remember` plugins run on `POST /v1/memories`; enabled `on_recall`
+plugins run on `POST /v1/search` and `POST /v1/recall`. Both fail open: a
+plugin error, timeout, or invalid response is recorded on the plugin row
+(`lastStatus`, `lastError`, `failureCount`) and the request proceeds.
 
 ### Account, Workspaces, & Shared Memories
 - `GET /v1/account`
@@ -82,7 +121,8 @@ See [deployment](deployment.md#operator-admin-access).
 - `GET /v1/operator/audit?limit=50` — recent operator audit entries, newest first
 
 ### MCP Streamable HTTP
-- `POST /mcp` (8 tools: `remember`, `recall`, `profile`, `forget`, `shared_workspaces`, `shared_list`, `shared_read`, `shared_search`; resources: `openmemory://profile`, `openmemory://recent`; prompt: `context`)
+- `POST /mcp` (10 tools: `remember`, `recall`, `profile`, `forget`, `shared_workspaces`, `shared_list`, `shared_read`, `shared_search`, `snapshot_list`, `snapshot_create`; resources: `openmemory://profile`, `openmemory://recent`; prompt: `context`)
+- `POST /mcp?sandbox=<sandbox-id>` (or the `x-openmemory-sandbox` header) points memory tools at a sandbox owned by the authenticated tenant
 
 ## Auth, Rate Limits, Quotas, & Reranking
 

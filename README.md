@@ -129,7 +129,7 @@ Works with **Antigravity (`agy`)**, **ChatGPT**, **VS Code**, **Windsurf**, and 
 | Capability | Status | Details |
 | :--- | :---: | :--- |
 | **1-Click GitHub OAuth + Passwordless Email OTP** | **Live** | Better Auth on D1 + Cloudflare `send_email`; zero passwords stored |
-| **Streamable HTTP MCP + OAuth 2.1 DCR** | **Live** | 8 tools, 3 resources, 1 prompt, PKCE + `grant_version` revocation |
+| **Streamable HTTP MCP + OAuth 2.1 DCR** | **Live** | 10 tools, 3 resources, 1 prompt, PKCE + `grant_version` revocation |
 | **Per-Tenant SQLite DO Graph + Typed Edges** | **Live** | 12 canonical edge types (`updates`, `depends_on`, `supports`, `uses`, `derives`, etc.) |
 | **Bi-Temporal `asOf` Time-Travel** | **Beta** | `validFrom`, `validUntil`, `supersededAt` intervals across search, context, and Brain UI |
 | **DO FTS5 BM25 + 2-Hop HippoRAG PPR** | **Beta** | Sparse Personalized PageRank over typed edges at **0 hot-path LLM tokens** |
@@ -253,7 +253,7 @@ Local requests default to `x-openmemory-user-id: local-user`. Production rejects
 bun run verify                  # Type checks, unit tests, Drizzle migration checks, secret scan, manifest checks
 bun test apps/api/test/frontier-benchmark.test.ts  # 5-slice deterministic frontier memory benchmark
 bun run test:integration:local  # Local Wrangler Durable Object + D1 integration suite
-bun run test:mcp:sdk            # Official MCP TypeScript SDK Streamable HTTP smoke test (all 8 tools)
+bun run test:mcp:sdk            # Official MCP TypeScript SDK Streamable HTTP smoke test (all 10 tools)
 bun run test:e2e:local          # Local Playwright browser E2E suite
 ```
 

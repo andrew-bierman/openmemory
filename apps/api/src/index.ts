@@ -15,7 +15,12 @@ import {
   IngestSourceSchema,
   MemoryFeedbackSchema,
   normalizeTenantId,
+  SANDBOX_HEADER,
+  SandboxCreateSchema,
+  SandboxPromoteSchema,
   SearchSchema,
+  SnapshotCreateSchema,
+  SnapshotRestoreSchema,
   UpdateMemorySchema,
 } from "@openmemory/core";
 import { Elysia, t } from "elysia";
@@ -54,6 +59,12 @@ import {
 import type { Env } from "./env";
 import { deleteTenantExports, tenantExportPrefix } from "./export-storage";
 import {
+  executeGraphImport,
+  prepareGraphImport,
+  previewGraphImport,
+  RouteError,
+} from "./graph-import";
+import {
   enqueueMemoryExtraction,
   MEMORY_EXTRACTION_QUEUE_NAME,
   type MemoryExtractionMessage,
@@ -85,6 +96,14 @@ import {
 } from "./operational-controls";
 import { parsePaginationParam } from "./pagination";
 import {
+  createPluginForTenant,
+  invalidatePluginCache,
+  listPluginsForTenant,
+  stripPluginEnrichment,
+  testPluginForTenant,
+  updatePluginForTenant,
+} from "./plugins";
+import {
   assertAsyncIngestionAllowed,
   assertDreamAiAllowed,
   assertMemoryContentLength,
@@ -101,6 +120,21 @@ import {
   throwWriteQuotaFailure,
 } from "./plans";
 import { getReadinessSnapshot } from "./readiness";
+import {
+  createManualSnapshot,
+  createSandbox,
+  deleteSandbox,
+  deleteSnapshot,
+  deleteTenantSnapshotsAndSandboxes,
+  listSandboxes,
+  promoteSandbox,
+  resolveSandboxTarget,
+  restoreSnapshot,
+  safetySnapshotHeaders,
+  shouldSnapshotDreamApply,
+  takeSafetySnapshot,
+  toPublicSnapshot,
+} from "./snapshots";
 import { buildRecallContext, searchMemories } from "./recall";
 import {
   deleteTenantVectors,
@@ -263,6 +297,32 @@ const graphImportBody = t.Object({
   export: t.Unknown(),
 });
 
+const conflictPolicyBody = t.Union([
+  t.Literal("skip"),
+  t.Literal("overwrite"),
+  t.Literal("semantic_merge"),
+]);
+
+const snapshotCreateBody = t.Object({
+  label: t.Optional(t.String({ minLength: 1, maxLength: 120 })),
+});
+
+const snapshotRestoreBody = t.Object({
+  confirmTenantId: t.String({ minLength: 1, maxLength: 200 }),
+  preview: t.Optional(t.Boolean()),
+  mode: t.Optional(t.Union([t.Literal("replace"), t.Literal("merge")])),
+  conflictPolicy: t.Optional(conflictPolicyBody),
+});
+
+const sandboxCreateBody = t.Object({
+  name: t.String({ minLength: 1, maxLength: 80 }),
+});
+
+const sandboxPromoteBody = t.Object({
+  preview: t.Optional(t.Boolean()),
+  conflictPolicy: t.Optional(conflictPolicyBody),
+});
+
 const edgeBody = t.Object({
   sourceId: t.String({ minLength: 1 }),
   targetId: t.String({ minLength: 1 }),
@@ -348,11 +408,118 @@ const dreamApplyBody = t.Object({
   ),
 });
 
+const pluginHookSchema = t.Union([
+  t.Literal("on_remember"),
+  t.Literal("on_recall"),
+  t.Literal("on_dream"),
+]);
+
+const pluginRuntimeSchema = t.Union([
+  t.Literal("webhook"),
+  t.Literal("dynamic_worker"),
+]);
+
+const pluginCreateBody = t.Object({
+  name: t.String({ minLength: 1, maxLength: 80 }),
+  description: t.Optional(t.String({ maxLength: 500 })),
+  runtime: pluginRuntimeSchema,
+  endpointUrl: t.Optional(t.String({ minLength: 1, maxLength: 2_048 })),
+  workerScript: t.Optional(t.String({ minLength: 1, maxLength: 40 })),
+  hooks: t.Array(pluginHookSchema, { minItems: 1, maxItems: 3 }),
+  enabled: t.Optional(t.Boolean()),
+  timeoutMs: t.Optional(t.Number({ minimum: 100, maximum: 3_000 })),
+  signingSecret: t.Optional(t.String({ minLength: 32, maxLength: 256 })),
+});
+
+const pluginUpdateBody = t.Object({
+  name: t.Optional(t.String({ minLength: 1, maxLength: 80 })),
+  description: t.Optional(t.Union([t.String({ maxLength: 500 }), t.Null()])),
+  runtime: t.Optional(pluginRuntimeSchema),
+  endpointUrl: t.Optional(
+    t.Union([t.String({ minLength: 1, maxLength: 2_048 }), t.Null()]),
+  ),
+  workerScript: t.Optional(
+    t.Union([t.String({ minLength: 1, maxLength: 40 }), t.Null()]),
+  ),
+  hooks: t.Optional(t.Array(pluginHookSchema, { minItems: 1, maxItems: 3 })),
+  enabled: t.Optional(t.Boolean()),
+  timeoutMs: t.Optional(t.Number({ minimum: 100, maximum: 3_000 })),
+  signingSecret: t.Optional(t.String({ minLength: 32, maxLength: 256 })),
+  rotateSigningSecret: t.Optional(t.Boolean()),
+});
+
+const pluginTestBody = t.Object({
+  hook: t.Optional(pluginHookSchema),
+  sample: t.Optional(t.Record(t.String(), t.Unknown())),
+});
+
+type TenantContext = {
+  tenant:
+    | { tenantId: string; parentTenantId?: string; sandboxId?: string }
+    | { error: string; message?: string }
+    | { ok: false; error: "unauthorized"; message: string };
+  graph: MemoryGraph | undefined;
+  /** Parent tenant graph when the request targets a sandbox. */
+  parentGraph?: MemoryGraph;
+  /**
+   * Graph that owns daily counters and the rate limit: the parent for sandbox
+   * requests. The sandbox `graph` is already wrapped so its own quota calls
+   * are charged here; only `maxMemories` is checked on the sandbox.
+   */
+  quotaGraph?: MemoryGraph;
+  sandboxId?: string;
+  sessionTenant: Awaited<ReturnType<typeof resolveSessionTenant>>;
+  plan: Awaited<ReturnType<typeof resolveTenantPlan>>;
+  limits: ReturnType<typeof getPlanLimits>;
+};
+
 async function withTenant(
   requestEnv: Env,
   request: Request,
   headers: HeaderSource,
-) {
+): Promise<TenantContext> {
+  const resolved = await resolveBaseTenant(requestEnv, request, headers);
+  const base = { ...resolved, quotaGraph: resolved.graph };
+  const rawSandbox = readHeader(headers, SANDBOX_HEADER);
+  if (rawSandbox === undefined || !base.graph || !("tenantId" in base.tenant)) {
+    return base;
+  }
+  const target = await resolveSandboxTarget(
+    requestEnv,
+    base.graph,
+    base.tenant.tenantId,
+    rawSandbox,
+  );
+  if (!target.ok) {
+    return {
+      ...base,
+      tenant: {
+        error: target.error,
+        message:
+          "x-openmemory-sandbox must name a sandbox owned by the authenticated tenant.",
+      },
+      graph: undefined,
+    };
+  }
+  return {
+    ...base,
+    tenant: {
+      tenantId: target.tenantId,
+      parentTenantId: base.tenant.tenantId,
+      sandboxId: target.sandbox.id,
+    },
+    graph: target.graph,
+    parentGraph: base.graph,
+    quotaGraph: base.graph,
+    sandboxId: target.sandbox.id,
+  };
+}
+
+async function resolveBaseTenant(
+  requestEnv: Env,
+  request: Request,
+  headers: HeaderSource,
+): Promise<TenantContext> {
   const auth = await resolveAuth(requestEnv, headers);
   if (!auth.ok) {
     return {
@@ -403,7 +570,29 @@ async function withTenant(
   };
 }
 
+function readHeader(headers: HeaderSource, name: string) {
+  if (headers instanceof Headers) return headers.get(name) ?? undefined;
+  return headers[name] ?? headers[name.toLowerCase()];
+}
+
+/** Snapshot and sandbox management only runs against the parent tenant. */
+function assertParentTenantContext(context: TenantContext) {
+  if (context.sandboxId) {
+    throw new RouteError(
+      409,
+      "sandbox_context_not_allowed",
+      "Snapshot and sandbox management run on the parent tenant. Drop the x-openmemory-sandbox header.",
+    );
+  }
+}
+
+/** Accepts the raw tenant id (sandbox ids keep `~`) or its normalized form. */
+function confirmsTenant(raw: string, tenantId: string) {
+  return raw.trim() === tenantId || normalizeTenantId(raw) === tenantId;
+}
+
 function errorStatus(error: string) {
+  if (error === "sandbox_not_found") return 404;
   return error === "missing_tenant" ||
     error === "unauthorized" ||
     error === "header_tenant_disabled"
@@ -445,6 +634,12 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     }
     if (error instanceof WorkspaceAccessError) {
       return status(error.status, { error: error.error });
+    }
+    if (error instanceof RouteError) {
+      return status(error.status, {
+        error: error.code,
+        ...(error.message !== error.code ? { message: error.message } : {}),
+      });
     }
     if (error instanceof PlanQuotaError) {
       return jsonResponse(planErrorPayload(getRequestEnv(request), error), {
@@ -510,13 +705,29 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
       return;
     }
-    const { tenant, graph, sessionTenant, plan, limits } = await withTenant(
+    const {
+      tenant,
+      graph,
+      quotaGraph,
+      sandboxId,
+      sessionTenant,
+      plan,
+      limits,
+    } = await withTenant(
       requestEnv,
       request,
       headers as Record<string, string | undefined>,
     );
     if (!graph) {
       throw new AuthGateError(errorStatus(tenantError(tenant)), tenant);
+    }
+    if (sandboxId && normalizedPath.startsWith("/v1/plugins")) {
+      // Plugins would multiply maxPlugins and outbound webhooks per sandbox.
+      throw new RouteError(
+        409,
+        "sandbox_not_supported",
+        "Plugins are managed on the parent memory graph. Drop the x-openmemory-sandbox header.",
+      );
     }
     if (
       sessionTenant &&
@@ -530,7 +741,14 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           !/^\/v1\/dream\/runs\/[^/]+\/revert$/.test(normalizedPath),
       });
     }
-    await enforceTenantRateLimit(requestEnv, request, graph, plan, limits);
+    // Sandbox traffic shares the parent tenant's per-minute budget.
+    await enforceTenantRateLimit(
+      requestEnv,
+      request,
+      quotaGraph ?? graph,
+      plan,
+      limits,
+    );
   })
   .get(
     "/login",
@@ -585,6 +803,23 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const graph = getGraph(requestEnv, tenantId);
+      // Account deletion removes sandboxes and snapshots; tenant purge keeps them.
+      const recovery = await deleteTenantSnapshotsAndSandboxes(
+        requestEnv,
+        graph,
+        tenantId,
+      );
+      if (recovery.sandboxErrors > 0) {
+        // Abort before touching the owner so no sandbox is orphaned; the
+        // registry rows stay so a retry can finish the cleanup.
+        return status(500, {
+          error: "sandbox_cleanup_failed" as const,
+          message:
+            "Some sandboxes could not be deleted. Nothing else was deleted; retry account deletion.",
+          sandboxErrors: recovery.sandboxErrors,
+          sandboxesDeleted: recovery.sandboxesDeleted,
+        });
+      }
       const purged = await graph.purgeTenantData(true);
       const vectorIndex = await deleteTenantVectors(
         requestEnv,
@@ -612,6 +847,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           ingestionJobsDeleted: purged.ingestionJobsDeleted,
           vectorIndex,
           exports,
+          snapshots: recovery.snapshots,
+          sandboxesDeleted: recovery.sandboxesDeleted,
+          sandboxErrors: recovery.sandboxErrors,
           purgedAt: purged.purgedAt,
         },
       });
@@ -655,8 +893,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .delete(
     "/v1/tenant",
-    async ({ body, headers, request, requestEnv, status }) => {
-      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+    async ({ body, headers, request, requestEnv, set, status }) => {
+      const context = await withTenant(requestEnv, request, headers);
+      const { tenant, graph, limits } = context;
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
@@ -670,6 +909,15 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         });
       }
 
+      const safetySnapshot = await takeSafetySnapshot({
+        env: requestEnv,
+        tenantId,
+        graph,
+        limits,
+        trigger: "tenant_purge",
+        isSandbox: Boolean(context.sandboxId),
+      });
+      Object.assign(set.headers, safetySnapshotHeaders(safetySnapshot));
       const purged = await graph.purgeTenantData();
       const vectorIndex = await deleteTenantVectors(
         requestEnv,
@@ -681,6 +929,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
 
       return {
         tenantId,
+        safetySnapshot,
         memoriesDeleted: purged.memoriesDeleted,
         edgesDeleted: purged.edgesDeleted,
         tagsDeleted: purged.tagsDeleted,
@@ -706,6 +955,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
+      // on_remember plugins run inside createAndIndexMemory and fail open.
       const { memory } = await createAndIndexMemory({
         env: requestEnv,
         tenantId,
@@ -1077,7 +1327,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const parsed = UpdateMemorySchema.parse(
-        enrichMemoryInput({ metadata: {}, ...body }),
+        enrichMemoryInput(stripPluginEnrichment({ metadata: {}, ...body })),
       );
       assertMemoryContentLength(plan, limits, parsed.content);
 
@@ -1198,12 +1448,16 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       });
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
+      // on_recall plugins run inside searchMemories and fail open.
       return searchMemories(
         requestEnv,
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         parsedSearch,
-        { allowAiRerank: limits.allowAiRerank },
+        {
+          allowAiRerank: limits.allowAiRerank,
+          maxPlugins: limits.maxPlugins,
+        },
       );
     },
     { body: searchBody },
@@ -1227,12 +1481,16 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       });
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
+      // on_recall plugins run inside searchMemories and fail open.
       return searchMemories(
         requestEnv,
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         parsedSearch,
-        { allowAiRerank: limits.allowAiRerank },
+        {
+          allowAiRerank: limits.allowAiRerank,
+          maxPlugins: limits.maxPlugins,
+        },
       );
     },
     { body: searchBody },
@@ -1257,7 +1515,10 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         parsedContext,
-        { allowAiRerank: limits.allowAiRerank },
+        {
+          allowAiRerank: limits.allowAiRerank,
+          maxPlugins: limits.maxPlugins,
+        },
       );
     },
     { body: contextBody },
@@ -1372,7 +1633,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
-      if (normalizeTenantId(body.confirmTenantId) !== tenantId) {
+      if (!confirmsTenant(body.confirmTenantId, tenantId)) {
         return status(409, {
           error: "tenant_confirmation_mismatch" as const,
           message:
@@ -1388,40 +1649,30 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         });
       }
 
-      try {
-        const preview = await graph.previewGraphImport(
-          graphExport.data,
-          body.mode,
-          body.conflictPolicy ?? "skip",
-        );
-
-        return {
-          tenantId,
-          ...preview,
-        };
-      } catch (error) {
-        return status(400, {
-          error: "graph_import_failed" as const,
-          message: error instanceof Error ? error.message : "unknown_error",
-        });
-      }
+      const preview = await previewGraphImport({
+        graph,
+        graphExport: graphExport.data,
+        mode: body.mode,
+        conflictPolicy: body.conflictPolicy ?? "skip",
+      });
+      return {
+        tenantId,
+        ...preview,
+      };
     },
     { body: graphImportBody },
   )
   .post(
     "/v1/imports",
-    async ({ body, headers, request, requestEnv, status }) => {
-      const { tenant, graph, plan, limits } = await withTenant(
-        requestEnv,
-        request,
-        headers,
-      );
+    async ({ body, headers, request, requestEnv, set, status }) => {
+      const context = await withTenant(requestEnv, request, headers);
+      const { tenant, graph, plan, limits } = context;
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
 
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
-      if (normalizeTenantId(body.confirmTenantId) !== tenantId) {
+      if (!confirmsTenant(body.confirmTenantId, tenantId)) {
         return status(409, {
           error: "tenant_confirmation_mismatch" as const,
           message:
@@ -1437,151 +1688,221 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         });
       }
 
-      for (const memory of graphExport.data.memories) {
-        assertMemoryContentLength(plan, limits, memory.content);
+      const conflictPolicy = body.conflictPolicy ?? "skip";
+      const importContext = {
+        env: requestEnv,
+        tenantId,
+        graph,
+        plan,
+        limits,
+        graphExport: graphExport.data,
+        mode: body.mode,
+        conflictPolicy,
+      };
+      await prepareGraphImport(importContext);
+      // Replace imports and overwriting merges change existing memories.
+      const safetySnapshot =
+        body.mode === "replace" || conflictPolicy !== "skip"
+          ? await takeSafetySnapshot({
+              env: requestEnv,
+              tenantId,
+              graph,
+              limits,
+              trigger: "import_replace",
+              isSandbox: Boolean(context.sandboxId),
+            })
+          : undefined;
+      const result = await executeGraphImport(importContext);
+      if (safetySnapshot) {
+        Object.assign(set.headers, safetySnapshotHeaders(safetySnapshot));
       }
-      const maxEdges = plan === "pro" ? 50_000 : 2_500;
-      if (graphExport.data.edges.length > maxEdges) {
-        throw new PlanQuotaError({
-          status: 429,
-          code: "memory_limit_exceeded",
-          message: `Graph edge import limit (${maxEdges}) reached for ${plan} plan.`,
-          plan,
-          limit: maxEdges,
-          used: graphExport.data.edges.length,
-        });
-      }
-
-      let preview: Awaited<ReturnType<typeof graph.previewGraphImport>>;
-      try {
-        preview = await graph.previewGraphImport(
-          graphExport.data,
-          body.mode,
-          body.conflictPolicy ?? "skip",
-        );
-      } catch (error) {
-        return status(400, {
-          error: "graph_import_failed" as const,
-          message: error instanceof Error ? error.message : "unknown_error",
-        });
-      }
-
-      const resultingTotalMemories =
-        body.mode === "replace"
-          ? graphExport.data.memories.length
-          : preview.existing.memories + preview.impact.memoriesImported;
-      if (resultingTotalMemories > limits.maxMemories) {
-        throw new PlanQuotaError({
-          status: 429,
-          code: "memory_limit_exceeded",
-          message: `Memory limit (${limits.maxMemories}) reached for ${plan} plan.`,
-          plan,
-          limit: limits.maxMemories,
-          used: resultingTotalMemories,
-        });
-      }
-      const writtenCount =
-        body.mode === "replace"
-          ? graphExport.data.memories.length
-          : preview.impact.memoriesImported +
-            (preview.impact.memoriesOverwritten ?? 0) +
-            (preview.impact.memoriesMerged ?? 0);
-      await enforceWriteQuota(graph, plan, limits, {
-        memoryDelta: 0,
-        writeCost: Math.max(1, writtenCount),
+      return status(201, {
+        ...result,
+        ...(safetySnapshot ? { safetySnapshot } : {}),
       });
-
-      try {
-        if (body.mode === "merge") {
-          const merged = await graph.mergeGraph(
-            graphExport.data,
-            body.conflictPolicy ?? "skip",
-            limits.maxMemoryChars,
-          );
-          const indexedMemoryIds = new Set([
-            ...merged.importedMemoryIds,
-            ...merged.overwrittenMemoryIds,
-            ...merged.mergedMemoryIds,
-          ]);
-          const activeMemories =
-            merged.mergedMemoryIds.length > 0
-              ? (
-                  await Promise.all(
-                    [...indexedMemoryIds].map((id) => graph.getMemory(id)),
-                  )
-                ).filter(
-                  (memory) =>
-                    memory && memory.status === "active" && memory.isLatest,
-                )
-              : graphExport.data.memories.filter(
-                  (memory) =>
-                    indexedMemoryIds.has(memory.id) &&
-                    memory.status === "active" &&
-                    memory.isLatest,
-                );
-          for (const memory of activeMemories) {
-            await indexMemory(requestEnv, tenantId, memory);
-          }
-
-          return status(201, {
-            tenantId,
-            mode: body.mode,
-            version: merged.version,
-            memoriesImported: merged.memoriesImported,
-            memoriesSkipped: merged.memoriesSkipped,
-            memoriesOverwritten: merged.memoriesOverwritten,
-            memoriesMerged: merged.memoriesMerged,
-            edgesImported: merged.edgesImported,
-            activeMemoriesIndexed: activeMemories.length,
-            merged: {
-              memoriesSkipped: merged.memoriesSkipped,
-              memoriesOverwritten: merged.memoriesOverwritten,
-              memoriesMerged: merged.memoriesMerged,
-            },
-            importedAt: merged.importedAt,
-          });
-        }
-
-        const restored = await graph.restoreGraph(graphExport.data);
-        const vectorIndex = await deleteTenantVectors(
-          requestEnv,
-          tenantId,
-          restored.purged.deletedMemoryIds,
-          restored.purged.purgedGeneration,
-        );
-        const activeMemories = graphExport.data.memories.filter(
-          (memory) => memory.status === "active" && memory.isLatest,
-        );
-        for (const memory of activeMemories) {
-          await indexMemory(requestEnv, tenantId, memory);
-        }
-
-        return status(201, {
-          tenantId,
-          mode: body.mode,
-          version: restored.version,
-          memoriesImported: restored.memoriesImported,
-          edgesImported: restored.edgesImported,
-          activeMemoriesIndexed: activeMemories.length,
-          replaced: {
-            memoriesDeleted: restored.purged.memoriesDeleted,
-            edgesDeleted: restored.purged.edgesDeleted,
-            tagsDeleted: restored.purged.tagsDeleted,
-            entitiesDeleted: restored.purged.entitiesDeleted,
-            ingestionJobsDeleted: restored.purged.ingestionJobsDeleted,
-            vectorIndex,
-            purgedAt: restored.purged.purgedAt,
-          },
-          importedAt: restored.importedAt,
-        });
-      } catch (error) {
-        return status(400, {
-          error: "graph_import_failed" as const,
-          message: error instanceof Error ? error.message : "unknown_error",
-        });
-      }
     },
     { body: graphImportBody },
+  )
+  .get("/v1/snapshots", async ({ headers, request, requestEnv, status }) => {
+    const context = await withTenant(requestEnv, request, headers);
+    const { tenant, graph, limits } = context;
+    if (!graph) {
+      return status(errorStatus(tenantError(tenant)), tenant);
+    }
+    assertParentTenantContext(context);
+    const snapshots = (await graph.listSnapshots()).map(toPublicSnapshot);
+    return {
+      snapshots,
+      limits: {
+        maxSnapshots: limits.maxSnapshots,
+        autoSnapshotRetention: limits.autoSnapshotRetention,
+      },
+      usage: {
+        manual: snapshots.filter((row) => row.reason === "manual").length,
+        auto: snapshots.filter((row) => row.reason === "auto").length,
+      },
+      storageConfigured: Boolean(requestEnv.MEMORY_EXPORTS),
+    };
+  })
+  .post(
+    "/v1/snapshots",
+    async ({ body, headers, request, requestEnv, status }) => {
+      const context = await withTenant(requestEnv, request, headers);
+      const { tenant, graph, plan, limits } = context;
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+      assertParentTenantContext(context);
+      const parsed = SnapshotCreateSchema.parse(body ?? {});
+      const snapshot = await createManualSnapshot({
+        env: requestEnv,
+        tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        graph,
+        plan,
+        limits,
+        label: parsed.label,
+        beforeWrite: () => enforceDailyQuota(graph, plan, limits, "exports", 1),
+      });
+      return status(201, snapshot);
+    },
+    { body: t.Optional(snapshotCreateBody) },
+  )
+  .post(
+    "/v1/snapshots/:snapshotId/restore",
+    async ({ body, headers, params, request, requestEnv, set, status }) => {
+      const context = await withTenant(requestEnv, request, headers);
+      const { tenant, graph, plan, limits } = context;
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+      assertParentTenantContext(context);
+      const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
+      const parsed = SnapshotRestoreSchema.parse(body);
+      if (!confirmsTenant(parsed.confirmTenantId, tenantId)) {
+        return status(409, {
+          error: "tenant_confirmation_mismatch" as const,
+          message:
+            "confirmTenantId must match the resolved tenant before data is restored.",
+        });
+      }
+      const restored = await restoreSnapshot({
+        env: requestEnv,
+        tenantId,
+        graph,
+        plan,
+        limits,
+        snapshotId: params.snapshotId,
+        preview: parsed.preview,
+        mode: parsed.mode,
+        conflictPolicy: parsed.conflictPolicy,
+      });
+      if (restored.kind === "preview") return restored.body;
+      if (restored.safetySnapshot) {
+        Object.assign(
+          set.headers,
+          safetySnapshotHeaders(restored.safetySnapshot),
+        );
+      }
+      return status(201, restored.body);
+    },
+    { body: snapshotRestoreBody },
+  )
+  .delete(
+    "/v1/snapshots/:snapshotId",
+    async ({ headers, params, request, requestEnv, status }) => {
+      const context = await withTenant(requestEnv, request, headers);
+      const { tenant, graph } = context;
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+      assertParentTenantContext(context);
+      return deleteSnapshot(requestEnv, graph, params.snapshotId);
+    },
+  )
+  .get("/v1/sandboxes", async ({ headers, request, requestEnv, status }) => {
+    const context = await withTenant(requestEnv, request, headers);
+    const { tenant, graph, limits } = context;
+    if (!graph) {
+      return status(errorStatus(tenantError(tenant)), tenant);
+    }
+    assertParentTenantContext(context);
+    return {
+      sandboxes: await listSandboxes(
+        graph,
+        "tenantId" in tenant ? tenant.tenantId : "",
+      ),
+      limits: { maxSandboxes: limits.maxSandboxes },
+    };
+  })
+  .post(
+    "/v1/sandboxes",
+    async ({ body, headers, request, requestEnv, status }) => {
+      const context = await withTenant(requestEnv, request, headers);
+      const { tenant, graph, plan, limits } = context;
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+      assertParentTenantContext(context);
+      const parsed = SandboxCreateSchema.parse(body);
+      const sandbox = await createSandbox({
+        env: requestEnv,
+        tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        graph,
+        plan,
+        limits,
+        name: parsed.name,
+        // Seeding copies and re-embeds the graph, so it spends an export.
+        beforeSeed: () => enforceDailyQuota(graph, plan, limits, "exports", 1),
+      });
+      return status(201, sandbox);
+    },
+    { body: sandboxCreateBody },
+  )
+  .delete(
+    "/v1/sandboxes/:sandboxId",
+    async ({ headers, params, request, requestEnv, status }) => {
+      const context = await withTenant(requestEnv, request, headers);
+      const { tenant, graph } = context;
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+      assertParentTenantContext(context);
+      return deleteSandbox({
+        env: requestEnv,
+        tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        graph,
+        sandboxId: params.sandboxId,
+      });
+    },
+  )
+  .post(
+    "/v1/sandboxes/:sandboxId/promote",
+    async ({ body, headers, params, request, requestEnv, set, status }) => {
+      const context = await withTenant(requestEnv, request, headers);
+      const { tenant, graph, plan, limits } = context;
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+      assertParentTenantContext(context);
+      const parsed = SandboxPromoteSchema.parse(body ?? {});
+      const promoted = await promoteSandbox({
+        env: requestEnv,
+        tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        graph,
+        plan,
+        limits,
+        sandboxId: params.sandboxId,
+        preview: parsed.preview,
+        conflictPolicy: parsed.conflictPolicy,
+      });
+      if (promoted.kind === "preview") return promoted.body;
+      Object.assign(
+        set.headers,
+        safetySnapshotHeaders(promoted.safetySnapshot),
+      );
+      return status(201, promoted.body);
+    },
+    { body: t.Optional(sandboxPromoteBody) },
   )
   .post(
     "/v1/index/repair",
@@ -1779,12 +2100,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .post(
     "/v1/dream/runs/:runId/apply",
-    async ({ body, headers, params, request, requestEnv, status }) => {
-      const { tenant, graph, plan, limits } = await withTenant(
-        requestEnv,
-        request,
-        headers,
-      );
+    async ({ body, headers, params, request, requestEnv, set, status }) => {
+      const context = await withTenant(requestEnv, request, headers);
+      const { tenant, graph, plan, limits } = context;
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
@@ -1811,6 +2129,22 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         });
       }
 
+      const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
+      const safetySnapshot = shouldSnapshotDreamApply(
+        applyQuota.targetProposals,
+      )
+        ? await takeSafetySnapshot({
+            env: requestEnv,
+            tenantId,
+            graph,
+            limits,
+            trigger: "dream_apply",
+            isSandbox: Boolean(context.sandboxId),
+          })
+        : undefined;
+      if (safetySnapshot) {
+        Object.assign(set.headers, safetySnapshotHeaders(safetySnapshot));
+      }
       const applied = await graph.applyDreamRun(
         params.runId,
         parsed.proposalIds,
@@ -1819,7 +2153,6 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(404, { error: "not_found" as const });
       }
 
-      const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
       await syncDreamVectorChanges({
         env: requestEnv,
         tenantId,
@@ -1828,7 +2161,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         deindexMemoryIds: applied.supersededMemoryIds,
       });
 
-      return applied;
+      return safetySnapshot ? { ...applied, safetySnapshot } : applied;
     },
     { body: t.Optional(dreamApplyBody) },
   )
@@ -1873,6 +2206,120 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
 
       return reverted;
     },
+  )
+  .get("/v1/plugins", async ({ headers, request, requestEnv, status }) => {
+    const { tenant, graph, plan, limits } = await withTenant(
+      requestEnv,
+      request,
+      headers,
+    );
+    if (!graph) {
+      return status(errorStatus(tenantError(tenant)), tenant);
+    }
+
+    return listPluginsForTenant({
+      env: requestEnv,
+      graph,
+      plan,
+      limits,
+      tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+    });
+  })
+  .post(
+    "/v1/plugins",
+    async ({ body, headers, request, requestEnv, status }) => {
+      const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
+        request,
+        headers,
+      );
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const result = await createPluginForTenant(
+        {
+          env: requestEnv,
+          graph,
+          plan,
+          limits,
+          tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        },
+        body,
+      );
+      return status(result.status, result.body);
+    },
+    { body: pluginCreateBody },
+  )
+  .patch(
+    "/v1/plugins/:pluginId",
+    async ({ body, headers, params, request, requestEnv, status }) => {
+      const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
+        request,
+        headers,
+      );
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const result = await updatePluginForTenant(
+        {
+          env: requestEnv,
+          graph,
+          plan,
+          limits,
+          tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        },
+        params.pluginId,
+        body,
+      );
+      return status(result.status, result.body);
+    },
+    { body: pluginUpdateBody },
+  )
+  .delete(
+    "/v1/plugins/:pluginId",
+    async ({ headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const deleted = await graph.deletePlugin(params.pluginId);
+      invalidatePluginCache("tenantId" in tenant ? tenant.tenantId : "");
+      if (!deleted) {
+        return status(404, { error: "not_found" as const });
+      }
+      return { deleted: true as const, id: params.pluginId };
+    },
+  )
+  .post(
+    "/v1/plugins/:pluginId/test",
+    async ({ body, headers, params, request, requestEnv, status }) => {
+      const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
+        request,
+        headers,
+      );
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const result = await testPluginForTenant(
+        {
+          env: requestEnv,
+          graph,
+          plan,
+          limits,
+          tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        },
+        params.pluginId,
+        body,
+      );
+      return status(result.status, result.body);
+    },
+    { body: t.Optional(pluginTestBody) },
   );
 
 export type App = typeof app;

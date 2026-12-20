@@ -12,7 +12,9 @@ OpenMemory is open-source, Cloudflare-native memory infrastructure for AI tools 
 
 ## Next
 
-- **Custom Memory Plugins & Dynamic Workers**: Sandboxed user-defined extractors, rankers, and sync connectors running against a tenant's own graph in isolated V8 sandboxes.
+- **Snapshots & sandboxes UI**: The API, MCP tools, and client for named and automatic snapshots and for sandbox forks have shipped ([docs/snapshots-and-sandboxes.md](docs/snapshots-and-sandboxes.md)). Next: dashboard UI, a bulk-forget endpoint with a safety snapshot, and restore for graphs over 10k memories.
+
+- **Custom Memory Plugins & Dynamic Workers**: The plugin SDK (`2026-06`) has shipped: signed HTTPS webhook plugins on `on_remember` / `on_recall`, a per-tenant registry in Durable Object SQLite, and a `dynamic_worker` runtime contract behind the optional `PLUGIN_DISPATCHER` binding ([docs/plugins.md](docs/plugins.md)). Next: wire `on_dream` operations into Dreaming runs, provision the Workers for Platforms namespace, and add a dashboard UI for plugins.
 - **Capture connectors**: Productized importers and sync adapters for external AI chat histories, coding sessions, markdown vaults, and knowledge bases building on `bun run memory:import`.
 
 ## Later

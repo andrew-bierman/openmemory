@@ -112,6 +112,10 @@ export type PlanLimits = {
   requestsPerMinute: number;
   maxOAuthClients: number;
   maxWorkspaceMembers: number;
+  maxPlugins?: number;
+  maxSnapshots?: number;
+  autoSnapshotRetention?: number;
+  maxSandboxes?: number;
   allowAiRerank: boolean;
   allowAsyncIngestion: boolean;
 };
@@ -708,6 +712,230 @@ export type DreamRevertResult = {
   updatedMemoryIds: string[];
 };
 
+export type PluginHook = "on_remember" | "on_recall" | "on_dream";
+export type PluginRuntime = "webhook" | "dynamic_worker";
+export type PluginOutcomeStatus =
+  "ok" | "error" | "timeout" | "invalid_output" | "blocked" | "unconfigured";
+
+/** Plugin as returned by the API. The signing secret is never included. */
+export type Plugin = {
+  id: string;
+  name: string;
+  description?: string;
+  runtime: PluginRuntime;
+  endpointUrl?: string;
+  workerScript?: string;
+  hooks: PluginHook[];
+  enabled: boolean;
+  hasSigningSecret: boolean;
+  /** Last four characters of the signing secret. */
+  secretHint?: string;
+  timeoutMs: number;
+  lastInvokedAt?: string;
+  lastStatus?: PluginOutcomeStatus;
+  lastError?: string;
+  /** Consecutive failures; past 10 the plugin is auto-disabled. */
+  failureCount: number;
+  sdkVersion: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+/** Returned by create/update; `signingSecret` appears only when generated. */
+export type PluginWithSecret = Plugin & { signingSecret?: string };
+
+export type PluginList = {
+  sdkVersion: string;
+  plan: OpenMemoryPlan;
+  limit: number;
+  dynamicWorkerDispatcher: boolean;
+  /**
+   * Tenant-scoped prefix for `dynamic_worker` scripts. Upload the Worker as
+   * `${workerScriptPrefix}${workerScript}`.
+   */
+  workerScriptPrefix?: string;
+  plugins: Plugin[];
+};
+
+export type CreatePluginInput = {
+  name: string;
+  description?: string;
+  runtime: PluginRuntime;
+  /** Required for `webhook`; must be a public `https:` URL. */
+  endpointUrl?: string;
+  /**
+   * Required for `dynamic_worker`: 1-40 lowercase letters, digits, `-` or
+   * `_`. Dispatched as `${PluginList.workerScriptPrefix}${workerScript}`.
+   */
+  workerScript?: string;
+  hooks: PluginHook[];
+  enabled?: boolean;
+  /** 100-3000 ms; defaults to 2000. */
+  timeoutMs?: number;
+  /** Bring your own secret (>= 32 chars); otherwise one is generated once. */
+  signingSecret?: string;
+};
+
+export type UpdatePluginInput = {
+  name?: string;
+  description?: string | null;
+  runtime?: PluginRuntime;
+  endpointUrl?: string | null;
+  workerScript?: string | null;
+  hooks?: PluginHook[];
+  /** `true` re-enables a plugin (also after the circuit breaker opens) and resets `failureCount`. */
+  enabled?: boolean;
+  timeoutMs?: number;
+  signingSecret?: string;
+  /** Generate a new secret; it is returned once in the response. */
+  rotateSigningSecret?: boolean;
+};
+
+export type TestPluginInput = {
+  hook?: PluginHook;
+  /** Optional overrides, e.g. `{ content, tags }` or `{ query }`. */
+  sample?: Record<string, unknown>;
+};
+
+export type PluginTestResult = {
+  ok: boolean;
+  pluginId: string;
+  hook: PluginHook;
+  status: PluginOutcomeStatus;
+  latencyMs: number;
+  httpStatus?: number;
+  output: Record<string, unknown> | null;
+  truncated?: boolean;
+  error: string | null;
+};
+
+export type PluginDeleteResult = { deleted: true; id: string };
+
+export type SnapshotReason = "manual" | "auto";
+
+export type Snapshot = {
+  id: string;
+  label: string | null;
+  reason: SnapshotReason;
+  /** Operation that triggered an automatic snapshot, e.g. `import_replace`. */
+  trigger: string | null;
+  memoryCount: number;
+  edgeCount: number;
+  bytes: number;
+  createdAt: string;
+};
+
+export type SnapshotList = {
+  snapshots: Snapshot[];
+  limits: { maxSnapshots: number; autoSnapshotRetention: number };
+  usage: { manual: number; auto: number };
+  storageConfigured: boolean;
+};
+
+/** Outcome of the automatic snapshot taken before a destructive operation. */
+export type SafetySnapshotOutcome =
+  | { status: "created" | "reused"; snapshotId: string; createdAt: string }
+  | { status: "skipped"; reason: "sandbox" | "empty_graph" }
+  | {
+      status: "failed";
+      warning:
+        | "snapshot_storage_unavailable"
+        | "snapshot_write_failed"
+        | "snapshot_timeout";
+    };
+
+/**
+ * Plugin changes made (or planned) by a replace restore. `null` for merge
+ * restores and for snapshots taken before plugin config was recorded.
+ */
+export type SnapshotPluginRestorePlan = {
+  restored: string[];
+  /** Plugins registered after the snapshot; disabled, not deleted. */
+  disabled: string[];
+  unchanged: string[];
+  /** Deleted since the snapshot; not recreated because secrets are gone. */
+  pluginsNotRestored: Array<{ id: string; name: string }>;
+} | null;
+
+export type GraphImportConflictPolicy = "skip" | "overwrite" | "semantic_merge";
+
+export type RestoreSnapshotInput = {
+  confirmTenantId: string;
+  /** Return the import preview without changing the graph. */
+  preview?: boolean;
+  mode?: "replace" | "merge";
+  conflictPolicy?: GraphImportConflictPolicy;
+};
+
+export type SnapshotRestorePreview = GraphImportPreviewResult & {
+  snapshot: Snapshot;
+  preview: true;
+  plugins: SnapshotPluginRestorePlan;
+  pluginsNotRestored: Array<{ id: string; name: string }>;
+};
+
+export type SnapshotRestoreResult = GraphImportResult & {
+  snapshot: Snapshot;
+  safetySnapshot?: SafetySnapshotOutcome;
+  plugins: SnapshotPluginRestorePlan;
+  pluginsNotRestored: Array<{ id: string; name: string }>;
+};
+
+export type Sandbox = {
+  id: string;
+  name: string;
+  /** Derived tenant id that owns the sandbox graph. */
+  tenantId: string;
+  seededMemoryCount: number;
+  seededEdgeCount: number;
+  /** Parent graph `exportedAt` the sandbox was seeded from; promote sends only later changes. */
+  forkedAt: string | null;
+  createdAt: string;
+};
+
+export type SandboxList = {
+  sandboxes: Sandbox[];
+  limits: { maxSandboxes: number };
+};
+
+export type CreatedSandbox = Sandbox & {
+  semanticIndex: {
+    indexed: number;
+    pending: number;
+    /** Present when `pending > 0`: run index repair with the sandbox header. */
+    repair?: {
+      method: "POST";
+      path: "/v1/index/repair";
+      headers: Record<string, string>;
+    };
+  };
+};
+
+export type SandboxDeleteResult = {
+  deleted: true;
+  id: string;
+  memoriesDeleted: number;
+  edgesDeleted: number;
+};
+
+export type PromoteSandboxInput = {
+  preview?: boolean;
+  conflictPolicy?: GraphImportConflictPolicy;
+};
+
+export type SandboxPromotePreview = Omit<
+  GraphImportPreviewResult,
+  "tenantId"
+> & {
+  sandbox: Sandbox;
+  preview: true;
+};
+
+export type SandboxPromoteResult = GraphImportResult & {
+  sandbox: Sandbox;
+  safetySnapshot: SafetySnapshotOutcome;
+};
+
 export type OpenMemoryClientOptions = {
   tenantId?: string;
   token?: string;
@@ -715,7 +943,15 @@ export type OpenMemoryClientOptions = {
   credentials?: RequestCredentials;
   /** Break-glass operator secret sent only on `/v1/operator/*` requests. */
   operatorSecret?: string;
+  /**
+   * Sandbox id from `createSandbox`. Every tenant memory request then reads
+   * and writes that sandbox instead of the main graph.
+   */
+  sandbox?: string;
 };
+
+/** Header that routes tenant requests to a sandbox. */
+export const SANDBOX_HEADER = "x-openmemory-sandbox";
 
 /** Per-call options for read requests; `signal` cancels the underlying fetch. */
 export type RequestOptions = {
@@ -763,6 +999,7 @@ export function createOpenMemoryClient(
   const requestHeaders = {
     ...(options.tenantId ? { "x-openmemory-user-id": options.tenantId } : {}),
     ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
+    ...(options.sandbox ? { [SANDBOX_HEADER]: options.sandbox } : {}),
   };
   const credentialedFetch = Object.assign(
     (
@@ -848,6 +1085,32 @@ export function createOpenMemoryClient(
     body?: unknown,
     requestOptions?: RequestOptions,
   ) => teamRequest<T>(path, method, body, operatorHeaders, requestOptions);
+  const pluginPath = (pluginId?: string) =>
+    pluginId ? `/v1/plugins/${encodeURIComponent(pluginId)}` : "/v1/plugins";
+  const pluginRequest = <T>(
+    path: string,
+    method = "GET",
+    body?: unknown,
+    requestOptions?: RequestOptions,
+  ) => teamRequest<T>(path, method, body, requestHeaders, requestOptions);
+  // Snapshot and sandbox management always targets the parent graph, so the
+  // sandbox header is left off these requests.
+  const { [SANDBOX_HEADER]: _sandboxHeader, ...parentHeaders } =
+    requestHeaders as Record<string, string>;
+  const parentRequest = <T>(
+    path: string,
+    method = "GET",
+    body?: unknown,
+    requestOptions?: RequestOptions,
+  ) => teamRequest<T>(path, method, body, parentHeaders, requestOptions);
+  const snapshotPath = (snapshotId?: string) =>
+    snapshotId
+      ? `/v1/snapshots/${encodeURIComponent(snapshotId)}`
+      : "/v1/snapshots";
+  const sandboxPath = (sandboxId?: string) =>
+    sandboxId
+      ? `/v1/sandboxes/${encodeURIComponent(sandboxId)}`
+      : "/v1/sandboxes";
   const teamGet = <T>(path: string, requestOptions?: RequestOptions) =>
     teamRequest<T>(path, "GET", undefined, {}, requestOptions);
   const teamPath = (workspaceId: string) =>
@@ -1189,6 +1452,127 @@ export function createOpenMemoryClient(
       ),
     revertDreamRun: (runId: string) =>
       unwrap<DreamRevertResult>(client.v1.dream.runs({ runId }).revert.post()),
+    listPlugins: (requestOptions?: RequestOptions) =>
+      pluginRequest<PluginList>(pluginPath(), "GET", undefined, requestOptions),
+    createPlugin: (input: CreatePluginInput, requestOptions?: RequestOptions) =>
+      pluginRequest<PluginWithSecret>(
+        pluginPath(),
+        "POST",
+        input,
+        requestOptions,
+      ),
+    updatePlugin: (
+      pluginId: string,
+      patch: UpdatePluginInput,
+      requestOptions?: RequestOptions,
+    ) =>
+      pluginRequest<PluginWithSecret>(
+        pluginPath(pluginId),
+        "PATCH",
+        patch,
+        requestOptions,
+      ),
+    deletePlugin: (pluginId: string, requestOptions?: RequestOptions) =>
+      pluginRequest<PluginDeleteResult>(
+        pluginPath(pluginId),
+        "DELETE",
+        undefined,
+        requestOptions,
+      ),
+    testPlugin: (
+      pluginId: string,
+      input?: TestPluginInput,
+      requestOptions?: RequestOptions,
+    ) =>
+      pluginRequest<PluginTestResult>(
+        `${pluginPath(pluginId)}/test`,
+        "POST",
+        input ?? {},
+        requestOptions,
+      ),
+    listSnapshots: (requestOptions?: RequestOptions) =>
+      parentRequest<SnapshotList>(
+        snapshotPath(),
+        "GET",
+        undefined,
+        requestOptions,
+      ),
+    createSnapshot: (
+      input: { label?: string } = {},
+      requestOptions?: RequestOptions,
+    ) => parentRequest<Snapshot>(snapshotPath(), "POST", input, requestOptions),
+    restoreSnapshot: ((
+      snapshotId: string,
+      input: RestoreSnapshotInput,
+      requestOptions?: RequestOptions,
+    ) =>
+      parentRequest(
+        `${snapshotPath(snapshotId)}/restore`,
+        "POST",
+        input,
+        requestOptions,
+      )) as {
+      (
+        snapshotId: string,
+        input: RestoreSnapshotInput & { preview: true },
+        requestOptions?: RequestOptions,
+      ): Promise<SnapshotRestorePreview>;
+      (
+        snapshotId: string,
+        input: RestoreSnapshotInput & { preview?: false },
+        requestOptions?: RequestOptions,
+      ): Promise<SnapshotRestoreResult>;
+    },
+    deleteSnapshot: (snapshotId: string, requestOptions?: RequestOptions) =>
+      parentRequest<{ deleted: true; id: string }>(
+        snapshotPath(snapshotId),
+        "DELETE",
+        undefined,
+        requestOptions,
+      ),
+    listSandboxes: (requestOptions?: RequestOptions) =>
+      parentRequest<SandboxList>(
+        sandboxPath(),
+        "GET",
+        undefined,
+        requestOptions,
+      ),
+    createSandbox: (input: { name: string }, requestOptions?: RequestOptions) =>
+      parentRequest<CreatedSandbox>(
+        sandboxPath(),
+        "POST",
+        input,
+        requestOptions,
+      ),
+    deleteSandbox: (sandboxId: string, requestOptions?: RequestOptions) =>
+      parentRequest<SandboxDeleteResult>(
+        sandboxPath(sandboxId),
+        "DELETE",
+        undefined,
+        requestOptions,
+      ),
+    promoteSandbox: ((
+      sandboxId: string,
+      input: PromoteSandboxInput = {},
+      requestOptions?: RequestOptions,
+    ) =>
+      parentRequest(
+        `${sandboxPath(sandboxId)}/promote`,
+        "POST",
+        input,
+        requestOptions,
+      )) as {
+      (
+        sandboxId: string,
+        input: PromoteSandboxInput & { preview: true },
+        requestOptions?: RequestOptions,
+      ): Promise<SandboxPromotePreview>;
+      (
+        sandboxId: string,
+        input?: PromoteSandboxInput & { preview?: false },
+        requestOptions?: RequestOptions,
+      ): Promise<SandboxPromoteResult>;
+    },
     getAccount: (requestOptions?: RequestOptions) =>
       unwrap<Account>(client.v1.account.get(edenOptions(requestOptions))),
     deleteAccount: (input: { confirmEmail: string; confirmTenantId: string }) =>

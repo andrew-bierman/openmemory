@@ -478,6 +478,161 @@ describe("OpenMemory client", () => {
       },
     ]);
   });
+
+  test("supports plugin CRUD and test endpoints with auth headers and AbortSignal", async () => {
+    const requests: Array<{
+      url: string;
+      method: string;
+      body?: unknown;
+      authorization?: string | null;
+      signal?: AbortSignal | null;
+    }> = [];
+    const plugin = {
+      id: "plg_1",
+      name: "Tagger",
+      runtime: "webhook",
+      endpointUrl: "https://plugins.example.com/hook",
+      hooks: ["on_remember"],
+      enabled: true,
+      hasSigningSecret: true,
+      secretHint: "beef",
+      timeoutMs: 2000,
+      failureCount: 0,
+      sdkVersion: "2026-06",
+      createdAt: "2026-06-01T00:00:00.000Z",
+      updatedAt: "2026-06-01T00:00:00.000Z",
+    };
+    const api = createOpenMemoryClient("https://api.openmemory.test", {
+      token: "om_test",
+      fetch: fakeFetch(async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = init?.method ?? "GET";
+        const body =
+          typeof init?.body === "string" && init.body.length > 0
+            ? JSON.parse(init.body)
+            : undefined;
+        requests.push({
+          url,
+          method,
+          body,
+          authorization: new Headers(init?.headers).get("authorization"),
+          signal: init?.signal,
+        });
+        if (url.endsWith("/test")) {
+          if (body?.hook === "on_dream") {
+            return Response.json(
+              {
+                ok: false,
+                status: "unconfigured",
+                error: "dynamic_worker_dispatcher_unconfigured",
+              },
+              { status: 501 },
+            );
+          }
+          return Response.json({
+            ok: true,
+            pluginId: "plg_1",
+            hook: "on_remember",
+            status: "ok",
+            latencyMs: 12,
+            output: { tags: ["auto"] },
+            error: null,
+          });
+        }
+        if (method === "DELETE") {
+          return Response.json({ deleted: true, id: "plg_1" });
+        }
+        if (method === "POST") {
+          return Response.json(
+            { ...plugin, signingSecret: "omps_secret_shown_once_beef" },
+            { status: 201 },
+          );
+        }
+        if (method === "PATCH") {
+          return Response.json({ ...plugin, enabled: false });
+        }
+        return Response.json({
+          sdkVersion: "2026-06",
+          plan: "free",
+          limit: 2,
+          dynamicWorkerDispatcher: false,
+          plugins: [plugin],
+        });
+      }),
+    });
+
+    const controller = new AbortController();
+    const listed = await api.listPlugins({ signal: controller.signal });
+    expect(listed.plugins[0]?.secretHint).toBe("beef");
+
+    const created = await api.createPlugin({
+      name: "Tagger",
+      runtime: "webhook",
+      endpointUrl: "https://plugins.example.com/hook",
+      hooks: ["on_remember"],
+    });
+    expect(created.signingSecret).toBe("omps_secret_shown_once_beef");
+
+    const updated = await api.updatePlugin("plg_1", { enabled: false });
+    expect(updated.enabled).toBe(false);
+
+    const tested = await api.testPlugin("plg_1", { hook: "on_remember" });
+    expect(tested.output).toEqual({ tags: ["auto"] });
+
+    await expect(
+      api.testPlugin("plg_1", { hook: "on_dream" }),
+    ).rejects.toMatchObject({
+      status: 501,
+      code: "dynamic_worker_dispatcher_unconfigured",
+    });
+
+    const deleted = await api.deletePlugin("plg_1");
+    expect(deleted).toEqual({ deleted: true, id: "plg_1" });
+
+    expect(
+      requests.map(({ url, method, body }) => ({ url, method, body })),
+    ).toEqual([
+      {
+        url: "https://api.openmemory.test/v1/plugins",
+        method: "GET",
+        body: undefined,
+      },
+      {
+        url: "https://api.openmemory.test/v1/plugins",
+        method: "POST",
+        body: {
+          name: "Tagger",
+          runtime: "webhook",
+          endpointUrl: "https://plugins.example.com/hook",
+          hooks: ["on_remember"],
+        },
+      },
+      {
+        url: "https://api.openmemory.test/v1/plugins/plg_1",
+        method: "PATCH",
+        body: { enabled: false },
+      },
+      {
+        url: "https://api.openmemory.test/v1/plugins/plg_1/test",
+        method: "POST",
+        body: { hook: "on_remember" },
+      },
+      {
+        url: "https://api.openmemory.test/v1/plugins/plg_1/test",
+        method: "POST",
+        body: { hook: "on_dream" },
+      },
+      {
+        url: "https://api.openmemory.test/v1/plugins/plg_1",
+        method: "DELETE",
+        body: undefined,
+      },
+    ]);
+    expect(requests.every((r) => r.authorization === "Bearer om_test")).toBe(
+      true,
+    );
+    expect(requests[0]?.signal).toBe(controller.signal);
+  });
 });
 
 function fakeFetch(
@@ -622,4 +777,93 @@ test("aborting the signal rejects in-flight reads", async () => {
   const pending = api.listTeams({ signal: controller.signal });
   controller.abort();
   await expect(pending).rejects.toThrow(/abort/i);
+});
+
+test("snapshot and sandbox methods hit the parent graph and forward AbortSignal", async () => {
+  const requests: Array<{
+    url: string;
+    method: string;
+    body?: unknown;
+    sandbox: string | null;
+    tenant: string | null;
+    signal?: AbortSignal | null;
+  }> = [];
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "user-a",
+    sandbox: "abcdef123456",
+    fetch: fakeFetch(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      requests.push({
+        url,
+        method: init?.method ?? "GET",
+        body:
+          typeof init?.body === "string" && init.body.length > 0
+            ? JSON.parse(init.body)
+            : undefined,
+        sandbox: headers.get("x-openmemory-sandbox"),
+        tenant: headers.get("x-openmemory-user-id"),
+        signal: init?.signal,
+      });
+      return Response.json({ ok: true });
+    }),
+  });
+  const controller = new AbortController();
+  const options = { signal: controller.signal };
+  await api.listSnapshots(options);
+  await api.createSnapshot({ label: "before refactor" }, options);
+  await api.restoreSnapshot(
+    "snap_1",
+    { confirmTenantId: "user-a", preview: true },
+    options,
+  );
+  await api.deleteSnapshot("snap_1", options);
+  await api.listSandboxes(options);
+  await api.createSandbox({ name: "experiment" }, options);
+  await api.promoteSandbox(
+    "abcdef123456",
+    { preview: true, conflictPolicy: "overwrite" },
+    options,
+  );
+  await api.deleteSandbox("abcdef123456", options);
+
+  expect(requests.map(({ method, url }) => `${method} ${url}`)).toEqual([
+    "GET https://api.openmemory.test/v1/snapshots",
+    "POST https://api.openmemory.test/v1/snapshots",
+    "POST https://api.openmemory.test/v1/snapshots/snap_1/restore",
+    "DELETE https://api.openmemory.test/v1/snapshots/snap_1",
+    "GET https://api.openmemory.test/v1/sandboxes",
+    "POST https://api.openmemory.test/v1/sandboxes",
+    "POST https://api.openmemory.test/v1/sandboxes/abcdef123456/promote",
+    "DELETE https://api.openmemory.test/v1/sandboxes/abcdef123456",
+  ]);
+  expect(requests[1]?.body).toEqual({ label: "before refactor" });
+  expect(requests[2]?.body).toEqual({
+    confirmTenantId: "user-a",
+    preview: true,
+  });
+  expect(requests[6]?.body).toEqual({
+    preview: true,
+    conflictPolicy: "overwrite",
+  });
+  for (const request of requests) {
+    // Management calls never carry the sandbox header.
+    expect(request.sandbox).toBeNull();
+    expect(request.tenant).toBe("user-a");
+    expect(request.signal).toBe(controller.signal);
+  }
+});
+
+test("sandbox option routes tenant memory requests to the sandbox", async () => {
+  const seen: Array<string | null> = [];
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "user-a",
+    sandbox: "abcdef123456",
+    fetch: fakeFetch(async (_input, init) => {
+      seen.push(new Headers(init?.headers).get("x-openmemory-sandbox"));
+      return Response.json([]);
+    }),
+  });
+  await api.listMemories(10);
+  expect(seen).toEqual(["abcdef123456"]);
 });

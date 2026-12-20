@@ -7,10 +7,22 @@ import {
 } from "@openmemory/core";
 import type { Env } from "./env";
 import type { MemoryGraph } from "./memory-graph";
+import { runRecallPlugins } from "./plugins";
 import { semanticSearchMatches } from "./semantic-index";
 import { isRecord, parsePositiveInteger } from "./utils";
 
-type RecallGraph = Pick<MemoryGraph, "getProfile" | "search">;
+type RecallGraph = Pick<MemoryGraph, "getProfile" | "search"> &
+  Partial<
+    Pick<MemoryGraph, "listActivePluginsForHook" | "recordPluginOutcome">
+  >;
+
+export type SearchMemoriesOptions = {
+  allowAiRerank?: boolean;
+  /** Current plan's plugin cap; `on_recall` plugins run on every search. */
+  maxPlugins?: number;
+  /** Test seam for `on_recall` webhook plugins. */
+  pluginFetch?: typeof fetch;
+};
 
 type RecallContext = {
   query: string;
@@ -48,7 +60,7 @@ export async function searchMemories(
   tenantId: string,
   graph: RecallGraph,
   input: Partial<SearchInput> & { q: string },
-  options: { allowAiRerank?: boolean } = {},
+  options: SearchMemoriesOptions = {},
 ) {
   const data = SearchSchema.parse({
     limit: 10,
@@ -74,7 +86,16 @@ export async function searchMemories(
     ...(Object.keys(semanticScores).length > 0 ? { semanticScores } : {}),
   });
 
-  return rerankSearchResults(env, data.q, results, options);
+  const reranked = await rerankSearchResults(env, data.q, results, options);
+  // on_recall plugins fail open and only apply bounded score adjustments.
+  return runRecallPlugins({
+    env,
+    graph,
+    query: data.q,
+    results: reranked,
+    fetchImpl: options.pluginFetch,
+    scope: { tenantId, maxPlugins: options.maxPlugins },
+  });
 }
 
 export async function buildRecallContext(
@@ -82,7 +103,7 @@ export async function buildRecallContext(
   tenantId: string,
   graph: RecallGraph,
   input: ContextInput,
-  options: { allowAiRerank?: boolean } = {},
+  options: SearchMemoriesOptions = {},
 ): Promise<RecallContext> {
   const data = ContextSchema.parse(input);
   const memories = await searchMemories(

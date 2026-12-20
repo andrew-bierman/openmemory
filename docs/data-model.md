@@ -18,8 +18,18 @@ flowchart LR
   Tenant --> DO[MemoryGraph Durable Object]
   Tenant --> Vectorize[Vectorize namespace]
   Tenant --> R2[R2 export prefix]
+  Tenant --> Snapshots[R2 snapshot prefix]
+  Tenant --> Sandbox[sandbox tenant tenant~sbx-id]
+  Sandbox --> SandboxDO[own MemoryGraph Durable Object]
   MCP[MCP OAuth token] --> Tenant
 ```
+
+Sandboxes are derived tenants named `<tenant-id>~sbx-<12 hex>`. The
+`~` character never survives `normalizeTenantId`, so a header, session, or
+OAuth subject can never name a sandbox tenant directly. A sandbox is reachable
+only through the `x-openmemory-sandbox` header (or `?sandbox=` on `/mcp`), and
+only after the id is found in the authenticated owner's `graph_sandboxes`
+registry. See [snapshots and sandboxes](snapshots-and-sandboxes.md).
 
 The effective tenant id is normalized before it is used as the Durable Object
 name. That keeps casing differences from creating separate graph partitions.
@@ -65,6 +75,8 @@ storage.
 | Memory entity | `memory_id`, `entity_id`. | Used for deterministic graph expansion and related-memory links. |
 | Ingestion job | `sourceId`, `status`, `input`, `metadata`, `result`, timestamps. | Async source ingestion state for Queue/Workflow processing. |
 | Profile summary | Derived from current profile/preference/fact memories. | Returned by `/v1/profile` and MCP `profile`. |
+| Graph snapshot | `graph_snapshots`: `id`, `label`, `reason` (`manual`/`auto`), `trigger`, `r2_key`, `memory_count`, `edge_count`, `bytes`, `created_at`. | Metadata for R2 snapshot objects. Survives tenant purge and graph restore; cleared on account deletion. |
+| Sandbox | `graph_sandboxes`: `id`, `name`, `seeded_memory_count`, `seeded_edge_count`, `created_at`. | Registry of sandbox tenants owned by this tenant. Survives tenant purge; cleared on account deletion. |
 
 ```mermaid
 erDiagram
@@ -170,6 +182,16 @@ Export keys use:
 The export payload contains `version`, `exportedAt`, graph `stats`, `memories`,
 and `edges`.
 
+Snapshots use the same payload and are stored at:
+
+```txt
+<tenant-id>/snapshots/<snapshot-id>.json
+```
+
+Tenant purge leaves the `snapshots/` prefix alone, so the safety snapshot taken
+before the purge can still be restored. Account deletion deletes the whole
+prefix and every sandbox tenant.
+
 `POST /v1/imports/preview` validates an OpenMemory graph export against the
 resolved tenant after the caller supplies a matching `confirmTenantId`. It
 returns incoming counts, existing graph counts, bounded duplicate/new memory ID
@@ -251,9 +273,10 @@ sequenceDiagram
   API-->>Client: MCP tool response
 ```
 
-MCP exposes 8 tools over streamable HTTP:
+MCP exposes 10 tools over streamable HTTP:
 
 - Personal graph (`memory:read`, `memory:write`): `remember`, `recall`, `profile`, `forget`
+- Snapshots: `snapshot_list` (`memory:read`), `snapshot_create` (`memory:write`)
 - Shared workspaces (`memory:shared:read`, OAuth required): `shared_workspaces`, `shared_list`, `shared_read`, `shared_search`
 
 Resources: `openmemory://profile`, `openmemory://recent`. Prompt: `context`.
