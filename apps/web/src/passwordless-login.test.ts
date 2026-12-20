@@ -209,13 +209,14 @@ describe("passwordless login page", () => {
   const resume = "https://memory.example/consent?client_id=abc";
 
   test("resumes a pending OAuth authorization after email sign-in", async () => {
+    const query = oauthQuery();
     const page = await loginPage(
       { emailOTP: true, socialProviders: [] },
       "/",
       undefined,
       undefined,
       {
-        search: oauthQuery(),
+        search: query,
         payloads: {
           "/api/auth/sign-in/email-otp": { redirect: true, url: resume },
         },
@@ -231,18 +232,19 @@ describe("passwordless login page", () => {
     expect(JSON.parse(page.fetch.mock.calls[2][1]?.body ?? "null")).toEqual({
       email: "invited@example.com",
       otp: "123456",
-      oauth_query: oauthQuery().slice(1),
+      oauth_query: query.slice(1),
     });
     expect(page.location.href).toBe(resume);
   });
   test("carries a pending OAuth authorization into GitHub sign-in", async () => {
+    const query = oauthQuery();
     const page = await loginPage(
       { emailOTP: false, socialProviders: ["github"] },
       "/",
       undefined,
       undefined,
       {
-        search: oauthQuery(),
+        search: query,
         payloads: {
           "/api/auth/sign-in/social": { url: "https://github.example/start" },
         },
@@ -258,7 +260,7 @@ describe("passwordless login page", () => {
     ).onclick();
     expect(
       JSON.parse(page.fetch.mock.calls[1][1]?.body ?? "null"),
-    ).toMatchObject({ provider: "github", oauth_query: oauthQuery().slice(1) });
+    ).toMatchObject({ provider: "github", oauth_query: query.slice(1) });
     expect(page.location.href).toBe("https://github.example/start");
   });
   test("says an expired OAuth request must be restarted, and still signs in", async () => {
