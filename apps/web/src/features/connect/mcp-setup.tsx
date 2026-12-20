@@ -13,7 +13,11 @@ import {
   InfoTooltip,
   Input,
   Label,
+  Switch,
   Textarea,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -53,7 +57,7 @@ const DEFAULT_REDIRECT_URI = ["http:", "", "127.0.0.1:39123", "callback"].join(
 );
 const BASE_SCOPES = ["openid", "profile", "memory:read", "memory:write"];
 const TAB_CLASS =
-  "inline-flex h-8 items-center rounded-md border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "inline-flex h-10 items-center sm:h-8 rounded-md border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function SectionHeading({
   count,
@@ -159,10 +163,22 @@ function ClientPresetPanel({
         />
       ))}
       {preset.note ? (
-        <p className="m-0 flex items-center gap-1.5 text-xs text-muted-foreground">
-          <ShieldCheck aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-          {preset.note}
-        </p>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Badge
+              className="w-fit cursor-help gap-1"
+              tabIndex={0}
+              variant="outline"
+            >
+              <ShieldCheck
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0"
+              />
+              OAuth 2.1 sign-in
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent>{preset.note}</TooltipContent>
+        </Tooltip>
       ) : null}
     </section>
   );
@@ -217,15 +233,19 @@ function RegistrationForm({
       onSubmit={submit}
     >
       <div className="flex min-w-0 items-center gap-2 sm:col-span-2">
-        <label className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
-          <input
-            checked={sharedReadAccess}
-            className="h-4 w-4 rounded border-input accent-primary"
-            onChange={(event) => onSharedReadAccessChange(event.target.checked)}
-            type="checkbox"
-          />
-          <span>Allow reading accepted teams’ shared memories</span>
-        </label>
+        <Switch
+          aria-labelledby="oauthSharedReadLabel"
+          checked={sharedReadAccess}
+          id="oauthSharedRead"
+          onCheckedChange={onSharedReadAccessChange}
+        />
+        <Label
+          className="min-w-0 text-xs"
+          htmlFor="oauthSharedRead"
+          id="oauthSharedReadLabel"
+        >
+          Allow reading accepted teams’ shared memories
+        </Label>
         <InfoTooltip
           content="Adds optional memory:shared:read scope. Consent and revocation remain enforced."
           label="Shared read scope info"

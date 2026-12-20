@@ -29,6 +29,9 @@ import {
   Slider,
   Switch,
   Textarea,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from "@openmemory/ui";
 import {
   Check,
@@ -221,44 +224,45 @@ export function MemoryLabPanel({
         {MEMORY_LAB_PRESET_LIST.map((preset) => {
           const isActive = config.preset === preset.id;
           return (
-            <button
-              aria-pressed={isActive}
-              className={
-                isActive
-                  ? "flex min-w-0 cursor-pointer flex-col justify-between gap-2.5 rounded-xl border border-primary bg-muted/60 p-3.5 text-left ring-1 ring-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  : "flex min-w-0 cursor-pointer flex-col justify-between gap-2.5 rounded-xl border border-border bg-card p-3.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              }
-              key={preset.id}
-              onClick={() => onSelectPreset(preset.id)}
-              type="button"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <strong className="truncate text-sm font-semibold text-foreground">
-                  {preset.label}
-                </strong>
-                <Badge variant={isActive ? "default" : "secondary"}>
-                  {isActive
-                    ? "Active"
-                    : preset.config.visualization.defaultRenderer.toUpperCase()}
-                </Badge>
-              </div>
-              <p className="m-0 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                {preset.description}
-              </p>
-              <div className="flex flex-wrap gap-1.5 text-[11px] font-medium text-muted-foreground">
-                <span className="rounded-full border border-border bg-secondary px-2 py-0.5 tabular-nums">
-                  {preset.config.retrieval.hopDepth}-hop
-                </span>
-                <span className="rounded-full border border-border bg-secondary px-2 py-0.5 tabular-nums">
-                  Top {preset.config.retrieval.resultLimit}
-                </span>
-                <span className="rounded-full border border-border bg-secondary px-2 py-0.5">
-                  {preset.config.retrieval.aiRerank
-                    ? "AI rerank"
-                    : "Deterministic"}
-                </span>
-              </div>
-            </button>
+            <Tooltip key={preset.id}>
+              <TooltipTrigger asChild>
+                <button
+                  aria-pressed={isActive}
+                  className={
+                    isActive
+                      ? "flex min-w-0 cursor-pointer flex-col justify-between gap-2.5 rounded-xl border border-primary bg-muted/60 p-3.5 text-left ring-1 ring-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      : "flex min-w-0 cursor-pointer flex-col justify-between gap-2.5 rounded-xl border border-border bg-card p-3.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  }
+                  onClick={() => onSelectPreset(preset.id)}
+                  type="button"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="truncate text-sm font-semibold text-foreground">
+                      {preset.label}
+                    </strong>
+                    <Badge variant={isActive ? "default" : "secondary"}>
+                      {isActive
+                        ? "Active"
+                        : preset.config.visualization.defaultRenderer.toUpperCase()}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge className="tabular-nums" variant="outline">
+                      {preset.config.retrieval.hopDepth}-hop
+                    </Badge>
+                    <Badge className="tabular-nums" variant="outline">
+                      Top {preset.config.retrieval.resultLimit}
+                    </Badge>
+                    <Badge variant="outline">
+                      {preset.config.retrieval.aiRerank
+                        ? "AI rerank"
+                        : "Deterministic"}
+                    </Badge>
+                  </div>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>{preset.description}</TooltipContent>
+            </Tooltip>
           );
         })}
       </div>

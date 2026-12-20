@@ -5,6 +5,7 @@ import {
   Card,
   CardContent,
   CardHeader,
+  InfoTooltip,
   Input,
   Label,
 } from "@openmemory/ui";
@@ -68,9 +69,12 @@ export function OperatorAuthCard({
             </strong>
           </p>
         ) : (
-          <p className="m-0 text-sm text-muted-foreground">
-            Use your Cloudflare Access session, or enter the break-glass
-            operator secret. The secret stays in memory for this tab only.
+          <p className="m-0 flex items-center gap-1 text-sm text-muted-foreground">
+            Cloudflare Access or break-glass secret
+            <InfoTooltip
+              content="Use your Cloudflare Access session, or enter the break-glass operator secret. The secret stays in memory for this tab only."
+              label="About operator access"
+            />
           </p>
         )}
         {session?.authMethod === "cloudflare_access" ? null : (
@@ -89,7 +93,12 @@ export function OperatorAuthCard({
                 value={draft}
               />
             </div>
-            <Button disabled={!draft.trim()} size="sm" type="submit">
+            <Button
+              className="h-10 sm:h-8"
+              disabled={!draft.trim()}
+              size="sm"
+              type="submit"
+            >
               Use secret
             </Button>
             {hasSecret ? (

@@ -1,4 +1,5 @@
 import type { GraphStats, ReadinessSnapshot } from "@openmemory/client";
+import { StatusDot } from "@openmemory/ui";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,7 +14,6 @@ import type { getReadinessSummary } from "../../dashboard-model";
 import {
   formatRerankCardValue,
   formatSemanticIndexStatus,
-  statusDotClass,
 } from "./readiness-format";
 
 export type ReadinessSummary = ReturnType<typeof getReadinessSummary>;
@@ -35,7 +35,10 @@ function ReadinessCard({
     <div className="grid min-w-0 gap-1.5 rounded-lg border border-border bg-card p-3 shadow-xs">
       <div className="flex items-center justify-between gap-2 text-muted-foreground">
         {icon}
-        <span aria-hidden="true" className={statusDotClass(good)} />
+        <StatusDot
+          label={good ? "Healthy" : "Needs attention"}
+          tone={good ? "ok" : "warn"}
+        />
       </div>
       <span className="truncate text-xs text-muted-foreground">{label}</span>
       <strong className="break-words text-lg font-bold leading-tight text-foreground tabular-nums">
