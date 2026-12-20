@@ -48,9 +48,12 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await page.reload({ waitUntil: "networkidle" });
   await page.getByRole("button", { name: /refresh/i }).click();
 
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  await expect(page.getByTestId("active-view-title")).toHaveText("Memories");
   await expect(
-    page.getByRole("heading", { name: "Memory Dashboard" }),
+    page.locator("main").getByRole("heading", { name: "Memories" }),
   ).toBeVisible();
+  await page.getByRole("button", { name: /Analytics & graph health/i }).click();
   await expect(page.locator(".recharts-wrapper")).toHaveCount(3);
   await expect(page.getByText("Total captures")).toBeVisible();
   await expect(page.getByText("Leading type")).toBeVisible();
@@ -135,10 +138,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await expect(page.getByText("4 of 4 rows")).toBeVisible();
   await expect(page.locator("tbody tr")).toHaveCount(4);
 
-  await page
-    .locator(".tabs")
-    .getByRole("button", { name: "Knowledge Map", exact: true })
-    .click();
+  await nav.getByRole("button", { name: "Brain", exact: true }).click();
   await expect(page.locator(".graph-controls input")).toBeVisible();
   await expect(page.getByLabel("Graph operations dashboard")).toContainText(
     "Benchmark status",
@@ -187,6 +187,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
     memories: [],
     edges: [],
   };
+  await page.getByRole("button", { name: /Import \/ restore graph/i }).click();
   const importPanel = page.getByRole("region", {
     exact: true,
     name: "Graph import preview",
@@ -212,10 +213,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
     path: `${screenshotDir}/02-knowledge-map-filtered.png`,
   });
 
-  await page
-    .locator(".tabs")
-    .getByRole("button", { name: "Admin", exact: true })
-    .click();
+  await nav.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page).toHaveURL(/view=admin/);
   const adminGrid = page.locator(".admin-grid");
   await expect(adminGrid).toBeVisible();
@@ -246,10 +244,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
     path: `${screenshotDir}/03-admin-local-mode.png`,
   });
 
-  await page
-    .locator(".tabs")
-    .getByRole("button", { name: "MCP", exact: true })
-    .click();
+  await nav.getByRole("button", { name: "MCP Setup", exact: true }).click();
   await expect(page).toHaveURL(/view=mcp/);
   await expect(page.getByLabel("Server URL")).toHaveValue(MCP_URL);
   await expect(page.getByLabel("OAuth issuer")).toHaveValue(OAUTH_ISSUER_URL);
@@ -282,14 +277,13 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
     path: `${screenshotDir}/04-mcp-setup.png`,
   });
 
-  await page
-    .locator(".tabs")
-    .getByRole("button", { name: "Operations", exact: true })
-    .click();
+  await nav.getByRole("button", { name: "Operations", exact: true }).click();
   await expect(page).toHaveURL(/view=operations/);
-  await expect(page.getByLabel("Operations readiness")).toContainText(
-    "Launch readiness",
-  );
+  await expect(
+    page
+      .locator("main")
+      .getByRole("heading", { exact: true, name: "Operations" }),
+  ).toBeVisible();
   await expect(page.getByText("Cloudflare bindings")).toBeVisible();
   await expect(page.getByText("MCP discovery")).toBeVisible();
   await expect(page.getByText("Tenant and auth")).toBeVisible();
@@ -305,16 +299,14 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await page.goto("/?view=admin");
   await expect(page.locator(".admin-grid")).toBeVisible();
   await expect(
-    page.locator(".tabs").getByRole("button", { name: "Admin", exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
+    nav.getByRole("button", { name: "Settings", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
 
   await page.goto("/?view=graph");
   await expect(page.locator(".force-graph-frame canvas")).toHaveCount(1);
   await expect(
-    page
-      .locator(".tabs")
-      .getByRole("button", { name: "Knowledge Map", exact: true }),
-  ).toHaveAttribute("aria-selected", "true");
+    nav.getByRole("button", { name: "Brain", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
 
   await page.goto("/?view=graph&graphSearch=cloudflare&graphType=decision");
   await expect(page.getByLabel("Filter graph memories")).toHaveValue(
@@ -338,12 +330,17 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   );
   await page.reload({ waitUntil: "networkidle" });
   await expect(page.getByText("Start your memory graph")).toBeVisible();
-  await expect(page.getByText("Connect MCP after OAuth sign-in")).toBeVisible();
+  await expect(
+    page.getByText(
+      "Add a memory, ingest a transcript, or connect an MCP client.",
+    ),
+  ).toBeVisible();
   await page.screenshot({
     fullPage: true,
     path: `${screenshotDir}/06-empty-state.png`,
   });
 
+  await page.getByRole("button", { name: /Local connection/i }).click();
   await page.getByLabel("Tenant").fill(tenant);
   await page.getByRole("button", { name: /refresh/i }).click();
   await expect(page.locator("tbody tr")).toHaveCount(4);
@@ -410,10 +407,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
     .toBeGreaterThanOrEqual(2);
   await expect(neighborInspectButtons.first()).toBeVisible();
 
-  await page
-    .locator(".tabs")
-    .getByRole("button", { name: "Ingest", exact: true })
-    .click();
+  await nav.getByRole("button", { name: "Ingest", exact: true }).click();
   await expect(page).toHaveURL(/view=ingest/);
   await expect(page.getByLabel("Source ingest summary")).toContainText(
     "No ingest yet",

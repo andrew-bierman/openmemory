@@ -17,6 +17,9 @@ import {
 import {
   Badge,
   Button,
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
   Input,
   Label,
   SectionCard,
@@ -28,6 +31,7 @@ import {
 } from "@openmemory/ui";
 import {
   Check,
+  ChevronDown,
   Copy,
   Download,
   RotateCcw,
@@ -85,6 +89,7 @@ export function MemoryLabPanel({
     message: string;
   } | null>(null);
   const [copied, setCopied] = useState(false);
+  const [jsonOpen, setJsonOpen] = useState(false);
 
   const canonicalTagsKey = config.capture.defaultTags.join(", ");
   useEffect(() => {
@@ -186,10 +191,7 @@ export function MemoryLabPanel({
   return (
     <section aria-label="Memory Lab" className="memory-lab-stack">
       <div className="panel-title">
-        <div>
-          <p className="eyebrow">Pipeline Configuration</p>
-          <h2>Memory Lab</h2>
-        </div>
+        <h2>Memory Lab</h2>
         <div className="row">
           <Badge variant="outline">
             {config.preset === "custom"
@@ -204,9 +206,7 @@ export function MemoryLabPanel({
       </div>
 
       <p className="muted">
-        Start with a one-click preset or tune each memory pipeline stage. Active
-        retrieval, capture, and Brain visualizer settings apply live and persist
-        locally.
+        Pick a preset or tune retrieval and Brain settings. Changes apply live.
       </p>
 
       <div
@@ -815,65 +815,82 @@ export function MemoryLabPanel({
         </SectionCard>
       </div>
 
-      <SectionCard
-        action={
-          <div className="row">
-            <Button
-              onClick={() => void handleCopyJson()}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              {copied ? (
-                <Check aria-hidden="true" />
-              ) : (
-                <Copy aria-hidden="true" />
-              )}
-              {copied ? "Copied" : "Copy JSON"}
-            </Button>
-            <Button
-              onClick={handleDownloadJson}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              <Download aria-hidden="true" />
-              Export JSON
-            </Button>
-          </div>
-        }
-        description="Share reproducible Memory Lab configurations across research teams or paste a JSON profile to apply it."
-        title="Portable JSON Config"
+      <Collapsible
+        className="overflow-hidden rounded-xl border border-zinc-200/90 bg-white shadow-xs"
+        onOpenChange={setJsonOpen}
+        open={jsonOpen}
       >
-        <div className="stack">
-          <div className="field">
-            <Label htmlFor="memoryLabJson">Memory Lab JSON schema</Label>
-            <Textarea
-              className="font-mono text-xs min-h-40"
-              id="memoryLabJson"
-              onChange={(event) => setJsonDraft(event.target.value)}
-              value={jsonDraft}
+        <CollapsibleTrigger asChild>
+          <button
+            className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+            type="button"
+          >
+            <span>Import / export JSON config</span>
+            <ChevronDown
+              aria-hidden="true"
+              className={
+                jsonOpen
+                  ? "h-4 w-4 shrink-0 rotate-180 text-zinc-600 transition-transform"
+                  : "h-4 w-4 shrink-0 text-zinc-600 transition-transform"
+              }
             />
-          </div>
-          <div className="row">
-            <Button onClick={handleApplyJson} size="sm" type="button">
-              <Upload aria-hidden="true" />
-              Apply JSON config
-            </Button>
-            {jsonStatus ? (
-              <span
-                className={
-                  jsonStatus.tone === "error"
-                    ? "text-xs font-medium text-red-600"
-                    : "text-xs font-medium text-emerald-700"
-                }
+          </button>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="border-t border-zinc-200 p-4">
+          <div className="stack">
+            <div className="row">
+              <Button
+                onClick={() => void handleCopyJson()}
+                size="sm"
+                type="button"
+                variant="outline"
               >
-                {jsonStatus.message}
-              </span>
-            ) : null}
+                {copied ? (
+                  <Check aria-hidden="true" />
+                ) : (
+                  <Copy aria-hidden="true" />
+                )}
+                {copied ? "Copied" : "Copy JSON"}
+              </Button>
+              <Button
+                onClick={handleDownloadJson}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                <Download aria-hidden="true" />
+                Export JSON
+              </Button>
+            </div>
+            <div className="field">
+              <Label htmlFor="memoryLabJson">Memory Lab JSON schema</Label>
+              <Textarea
+                className="font-mono text-xs min-h-40"
+                id="memoryLabJson"
+                onChange={(event) => setJsonDraft(event.target.value)}
+                value={jsonDraft}
+              />
+            </div>
+            <div className="row">
+              <Button onClick={handleApplyJson} size="sm" type="button">
+                <Upload aria-hidden="true" />
+                Apply JSON config
+              </Button>
+              {jsonStatus ? (
+                <span
+                  className={
+                    jsonStatus.tone === "error"
+                      ? "text-xs font-medium text-red-600"
+                      : "text-xs font-medium text-emerald-700"
+                  }
+                >
+                  {jsonStatus.message}
+                </span>
+              ) : null}
+            </div>
           </div>
-        </div>
-      </SectionCard>
+        </CollapsibleContent>
+      </Collapsible>
     </section>
   );
 }

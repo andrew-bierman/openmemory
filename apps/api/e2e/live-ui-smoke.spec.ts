@@ -50,17 +50,15 @@ test("hosted UI shell, navigation, security headers, /login, and /consent load c
   await expect(
     page.getByRole("heading", { name: "OpenMemory", exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Memory Dashboard" }),
-  ).toBeVisible();
+  await expect(page.getByTestId("active-view-title")).toHaveText("Memories");
 
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   for (const label of [
-    "Sources",
-    "Knowledge Map",
+    "Ingest",
+    "Brain",
     "Operations",
-    "Admin",
-    "MCP",
+    "Settings",
+    "MCP Setup",
   ]) {
     await nav.getByRole("button", { name: new RegExp(label, "i") }).click();
   }

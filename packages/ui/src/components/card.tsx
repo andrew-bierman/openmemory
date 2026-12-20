@@ -43,7 +43,7 @@ export function CardDescription({
 }: React.ComponentProps<"p">) {
   return (
     <p
-      className={cn("text-sm text-zinc-500 leading-relaxed", className)}
+      className={cn("text-sm text-zinc-600 leading-relaxed", className)}
       {...props}
     />
   );
