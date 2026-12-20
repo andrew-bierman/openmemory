@@ -3,7 +3,7 @@
   "name": "io.github.andrew-bierman/openmemory",
   "title": "OpenMemory",
   "description": "Per-user graph memory for AI tools and MCP clients over streamable HTTP and OAuth.",
-  "version": "0.1.0-alpha",
+  "version": "0.3.0",
   "websiteUrl": "https://openmemory.biermancollective.com",
   "repository": {
     "url": "https://github.com/andrew-bierman/openmemory",

@@ -36,6 +36,8 @@ import { resolveResourceBaseUrl } from "./utils";
 import { listWorkspaces } from "./workspace-access";
 import { listSharedMemories, readSharedMemory } from "./workspace-sharing";
 
+export const MCP_SERVER_VERSION = "0.3.0";
+
 export function createOpenMemoryMcpHandler() {
   const handler = createAuthenticatedMcpHandler();
   return async (request: Request, env: Env, ctx: ExecutionContext) => {
@@ -161,7 +163,7 @@ async function handleMcpRequest(
   }
   const server = new McpServer({
     name: "openmemory",
-    version: "0.1.0-alpha",
+    version: MCP_SERVER_VERSION,
   });
 
   const workspaceId = z.string().min(1).max(128);

@@ -59,6 +59,7 @@ Shared workspace tools expose only explicitly shared, read-only memory versions 
 
 - `openmemory://profile`: stable and current profile context for the authenticated tenant.
 - `openmemory://recent`: the most recent active memories for the authenticated tenant.
+- `openmemory://procedures`: active procedural playbooks and checklists (`procedure` memories) for session start.
 
 ## Prompts
 
@@ -176,9 +177,14 @@ bun run test:mcp:sdk
 
 That starts local Wrangler and connects with the official MCP TypeScript SDK `StreamableHTTPClientTransport`.
 
-## MCP Registry Metadata
+## MCP Registry & Marketplace Metadata
 
-Official MCP Registry metadata lives in [`server.json`](../server.json) and points to `https://openmemory.biermancollective.com/mcp`. Validate it locally with:
+- Official MCP Registry manifest: [`server.json`](../server.json) (`io.github.andrew-bierman/openmemory` -> `https://openmemory.biermancollective.com/mcp`)
+- Glama ownership manifest: [`glama.json`](../glama.json)
+- Smithery remote HTTP manifest: [`smithery.yaml`](../smithery.yaml)
+- Publishing & release guide: [docs/marketplace.md](marketplace.md)
+
+Validate all marketplace and self-host manifests locally with:
 
 ```sh
 bun run mcp:server-manifest:check
