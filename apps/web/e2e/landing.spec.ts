@@ -25,8 +25,23 @@ test.describe("landing page", () => {
     page,
   }) => {
     const pageErrors: string[] = [];
+    const brainErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error" && message.text().includes("[landing]")) {
+        brainErrors.push(message.text());
+      }
+    });
     await page.goto("/", { waitUntil: "networkidle" });
+
+    // The hero Brain Atlas demo must actually render a WebGL canvas, not the
+    // static logo fallback.
+    await expect(
+      page
+        .getByRole("img", { name: "Interactive Brain Atlas demo" })
+        .locator("canvas"),
+    ).toHaveCount(1, { timeout: 20_000 });
+    expect(brainErrors).toEqual([]);
 
     const landing = page.getByTestId("landing-page");
     await expect(landing).toBeVisible();

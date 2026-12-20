@@ -37,6 +37,18 @@ test("hosted UI shell, navigation, security headers, /login, and /consent load c
   expect(rootResponse).not.toBeNull();
   expect(rootResponse!.status()).toBe(200);
 
+  // Signed-out `/` is the landing page; its Brain Atlas demo loads the same
+  // lazy 3D renderer chunks as /brain, so a broken production chunk shows up
+  // here as a missing canvas (plus a logged "[landing]" console error).
+  const brainDemo = page.getByRole("img", {
+    name: "Interactive Brain Atlas demo",
+  });
+  if ((await brainDemo.count()) > 0) {
+    await expect(brainDemo.locator("canvas")).toHaveCount(1, {
+      timeout: 20_000,
+    });
+  }
+
   const rootHeaders = rootResponse!.headers();
   expect(rootHeaders["x-content-type-options"]).toBe("nosniff");
   expect(rootHeaders["strict-transport-security"]).toBeTruthy();

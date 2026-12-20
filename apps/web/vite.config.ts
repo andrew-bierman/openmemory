@@ -127,44 +127,21 @@ export default defineConfig({
             return "charts-vendor";
           }
 
-          if (id.includes("/d3-")) {
-            return "d3-vendor";
-          }
-
+          // Brain graph stacks: only leaf libraries get their own chunk.
+          // three.js core imports nothing back from the graph code, so it can
+          // never sit in a chunk cycle. Everything else (d3, kapsule,
+          // force-graph, three-forcegraph, addons…) is left to Rollup:
+          // hand-splitting them created circular chunk imports that evaluated
+          // a module before its dependency and broke both Brain renderers in
+          // production only (`TypeError: j is not a function`).
+          // `web:chunks:check` loads every built chunk to guard this.
+          // three.module re-exports three.core, which imports nothing.
           if (id.includes("/three/build/three.core")) {
             return "three-core";
           }
-
-          if (
-            id.includes("/three/examples/") ||
-            id.includes("/three/addons/")
-          ) {
-            return "three-addons";
-          }
-
-          if (id.includes("/three/")) {
+          if (id.includes("/three/build/")) {
             return "three-vendor";
           }
-
-          if (
-            id.includes("/react-force-graph-3d/") ||
-            id.includes("/3d-force-graph/") ||
-            id.includes("/three-forcegraph/") ||
-            id.includes("/three-render-objects/") ||
-            id.includes("/three-spritetext/")
-          ) {
-            return "graph3d-vendor";
-          }
-
-          if (
-            id.includes("/react-force-graph-2d/") ||
-            id.includes("/force-graph/") ||
-            id.includes("/kapsule/") ||
-            id.includes("/lodash-es/")
-          ) {
-            return "graph-vendor";
-          }
-
           return undefined;
         },
       },
