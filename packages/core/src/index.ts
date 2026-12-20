@@ -2,14 +2,17 @@ import * as z from "zod/v3";
 
 export const MemoryMetadataSchema = z.record(z.unknown()).default({});
 
-export const MemoryTypeSchema = z.enum([
+export const MEMORY_TYPES = [
   "fact",
   "preference",
   "decision",
   "episode",
   "insight",
   "profile",
-]);
+  "procedure",
+] as const;
+
+export const MemoryTypeSchema = z.enum(MEMORY_TYPES);
 
 export const MemoryStatusSchema = z.enum([
   "active",
@@ -169,6 +172,7 @@ export const SearchSchema = z.object({
   tags: z.array(z.string().min(1).max(80)).max(50).default([]),
   includeHistorical: z.boolean().default(false),
   includeForgotten: z.boolean().default(false),
+  asOf: z.string().datetime().optional(),
   now: z.string().datetime().optional(),
 });
 
@@ -188,6 +192,8 @@ export const GraphEdgeSchema = z.object({
     .pipe(GraphRelationshipSchema),
   weight: z.number().min(0).max(1).optional(),
   metadata: MemoryMetadataSchema,
+  validFrom: z.string().datetime().optional(),
+  validUntil: z.string().datetime().optional(),
 });
 
 export const MemoryRecordSchema = z.object({
@@ -204,7 +210,11 @@ export const MemoryRecordSchema = z.object({
   importance: z.number().min(0).max(1),
   validFrom: z.string().datetime().optional(),
   validUntil: z.string().datetime().optional(),
+  supersededAt: z.string().datetime().optional(),
   supersedesId: z.string().min(1).max(200).optional(),
+  accessCount: z.number().int().min(0).optional(),
+  lastAccessedAt: z.string().datetime().optional(),
+  utilityQ: z.number().min(0).max(1).optional(),
   entityIds: z.array(z.string().min(1).max(160)).max(50),
   forgottenAt: z.string().datetime().optional(),
   forgetReason: z.string().min(1).max(500).optional(),
@@ -284,11 +294,17 @@ export const ForgetMemorySchema = z.object({
   reason: z.string().min(1).max(500).optional(),
 });
 
+export const MemoryFeedbackSchema = z.object({
+  helpful: z.boolean(),
+  weight: z.number().min(0.05).max(1).optional(),
+});
+
 export const ContextSchema = z.object({
   q: z.string().min(1).max(4_000),
   limit: z.number().int().min(1).max(30).default(8),
   includeProfile: z.boolean().default(true),
   includeHistorical: z.boolean().default(false),
+  asOf: z.string().datetime().optional(),
 });
 
 export const IngestSourceSchema = z.object({
@@ -325,6 +341,7 @@ export type SearchInput = z.infer<typeof SearchSchema>;
 export type GraphEdgeInput = z.infer<typeof GraphEdgeSchema>;
 export type UpdateMemoryInput = z.infer<typeof UpdateMemorySchema>;
 export type ForgetMemoryInput = z.infer<typeof ForgetMemorySchema>;
+export type MemoryFeedbackInput = z.infer<typeof MemoryFeedbackSchema>;
 export type ContextInput = z.infer<typeof ContextSchema>;
 export type IngestSourceInput = z.infer<typeof IngestSourceSchema>;
 export type ConversationMessageInput = z.infer<
@@ -348,7 +365,11 @@ export type MemoryRecord = {
   importance: number;
   validFrom?: string;
   validUntil?: string;
+  supersededAt?: string;
   supersedesId?: string;
+  accessCount?: number;
+  lastAccessedAt?: string;
+  utilityQ?: number;
   entityIds: string[];
   forgottenAt?: string;
   forgetReason?: string;

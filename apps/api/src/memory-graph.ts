@@ -11,6 +11,7 @@ import {
   GraphExportPayloadSchema,
   GraphRelationshipCatalog,
   getGraphRelationshipDefinition,
+  MemoryFeedbackSchema,
   type MemoryRecord,
   type PlanUsageSnapshot,
   type SearchInput,
@@ -18,6 +19,23 @@ import {
   SearchSchema,
   UpdateMemorySchema,
 } from "@openmemory/core";
+import {
+  buildFts5MatchQuery,
+  classifySearchReason,
+  computeHybridScore,
+  computeTermCoverage,
+  extractQueryTerms,
+  isEdgeVisibleAtTime,
+  isVisibleAtTime,
+  isWeakLexicalDistractor,
+  MIN_SEMANTIC_SCORE,
+  normalizeFts5Bm25,
+  normalizeIsoTimestamp,
+  type PprEdge,
+  parseIsoMs,
+  runBoundedPpr,
+  updateUtilityQ,
+} from "./frontier-ranking";
 import type { ExtractedRelationship } from "./memory-signals";
 import type { RateLimitResult } from "./operational-controls";
 import { clampPagination, memoryVisibilityWhere } from "./pagination";
@@ -34,6 +52,7 @@ type ImportMemory = GraphExportPayload["memories"][number];
 type SearchWithSemanticIds = Partial<SearchInput> & {
   q: string;
   semanticIds?: string[];
+  semanticScores?: Record<string, number>;
 };
 
 type RateLimitInput = {
@@ -119,6 +138,7 @@ type SqlState = {
         toArray(): T[];
       };
     };
+    transactionSync?: <T>(closure: () => T) => T;
   };
 };
 type DurableObjectRuntimeState = ConstructorParameters<
@@ -128,6 +148,7 @@ type DurableObjectRuntimeState = ConstructorParameters<
 
 export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   declare protected ctx: DurableObjectRuntimeState;
+  private fts5Available = false;
 
   constructor(ctx: DurableObjectRuntimeState, env: MemoryGraphEnv) {
     super(ctx, env);
@@ -686,6 +707,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     );
     this.upsertTags(id, tags);
     this.upsertEntities(id, entityIds);
+    this.syncFts5Memory(id, memory.content, tags);
 
     const edges = [
       ...(await this.linkRelatedMemories(id, generation)),
@@ -705,6 +727,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
   private get sqlState(): SqlState {
     return this.ctx as unknown as SqlState;
+  }
+
+  private runTransactionSync<T>(closure: () => T): T {
+    if (typeof this.sqlState.storage.transactionSync === "function") {
+      return this.sqlState.storage.transactionSync(closure);
+    }
+    return closure();
   }
 
   async createMemory(input: unknown, generation?: number) {
@@ -752,8 +781,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       isLatest: true,
       confidence: data.confidence,
       importance: data.importance,
-      validFrom: data.validFrom,
-      validUntil: data.validUntil,
+      validFrom: normalizeIsoTimestamp(data.validFrom),
+      validUntil: normalizeIsoTimestamp(data.validUntil),
+      accessCount: 0,
+      utilityQ: data.importance,
       entityIds: data.entityIds,
       createdAt: now,
       updatedAt: now,
@@ -808,16 +839,25 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
     return {
       ok: true,
-      memory: await this.applyParsedMemoryUpdate(current, data, generation),
+      memory: this.applyParsedMemoryUpdate(current, data, generation),
     };
   }
 
-  private async applyParsedMemoryUpdate(
+  private applyParsedMemoryUpdate(
     current: MemoryRecord,
     data: ReturnType<typeof UpdateMemorySchema.parse>,
     generation?: number,
   ) {
     const now = new Date().toISOString();
+    const isSupersedingUpdate = data.relationship === "updates";
+    const normalizedValidFrom = normalizeIsoTimestamp(data.validFrom);
+    const normalizedValidUntil = normalizeIsoTimestamp(data.validUntil);
+    const nextValidFrom = isSupersedingUpdate
+      ? (normalizedValidFrom ?? now)
+      : (normalizedValidFrom ?? normalizeIsoTimestamp(current.validFrom));
+    const nextValidUntil = isSupersedingUpdate
+      ? normalizedValidUntil
+      : (normalizedValidUntil ?? normalizeIsoTimestamp(current.validUntil));
     const next: MemoryRecord = {
       ...current,
       id: createMemoryId(),
@@ -829,38 +869,59 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       isLatest: true,
       confidence: data.confidence ?? current.confidence,
       importance: data.importance ?? current.importance,
-      validFrom: data.validFrom ?? current.validFrom,
-      validUntil: data.validUntil ?? current.validUntil,
-      supersedesId: data.relationship === "updates" ? current.id : undefined,
+      validFrom: nextValidFrom,
+      validUntil: nextValidUntil,
+      supersededAt: undefined,
+      supersedesId: isSupersedingUpdate ? current.id : undefined,
+      accessCount: 0,
+      lastAccessedAt: undefined,
+      utilityQ: data.importance ?? current.utilityQ ?? current.importance,
       createdAt: now,
       updatedAt: now,
     };
 
-    this.insertMemory(next);
-    this.upsertTags(next.id, next.tags);
-    this.upsertEntities(next.id, next.entityIds);
+    this.runTransactionSync(() => {
+      this.insertMemory(next);
+      this.upsertTags(next.id, next.tags);
+      this.upsertEntities(next.id, next.entityIds);
 
-    if (data.relationship === "updates") {
-      this.invalidateMemoryShares(current.id);
-      this.sqlState.storage.sql.exec(
-        `update memories set status = 'superseded', is_latest = 0, updated_at = ? where id = ?`,
-        now,
-        current.id,
-      );
-    }
+      if (isSupersedingUpdate) {
+        this.invalidateMemoryShares(current.id);
+        const effectiveValidFrom = nextValidFrom ?? now;
+        const currentValidUntilMs = parseIsoMs(current.validUntil);
+        const effectiveValidFromMs = parseIsoMs(effectiveValidFrom);
+        const supersededValidUntil =
+          current.validUntil &&
+          currentValidUntilMs !== undefined &&
+          effectiveValidFromMs !== undefined &&
+          currentValidUntilMs < effectiveValidFromMs
+            ? (normalizeIsoTimestamp(current.validUntil) ?? current.validUntil)
+            : effectiveValidFrom;
+        this.sqlState.storage.sql.exec(
+          `update memories
+           set status = 'superseded', is_latest = 0, valid_until = ?, superseded_at = ?, updated_at = ?
+           where id = ?`,
+          supersededValidUntil,
+          now,
+          now,
+          current.id,
+        );
+      }
 
-    await this.addEdge(
-      {
-        sourceId: next.id,
-        targetId: current.id,
-        relationship: data.relationship,
-        weight: data.relationship === "updates" ? 1 : 0.8,
-        metadata: {
-          createdBy: "updateMemory",
+      this.upsertEdgeSync(
+        {
+          sourceId: next.id,
+          targetId: current.id,
+          relationship: data.relationship,
+          weight: isSupersedingUpdate ? 1 : 0.8,
+          validFrom: nextValidFrom,
+          metadata: {
+            createdBy: "updateMemory",
+          },
         },
-      },
-      generation,
-    );
+        generation,
+      );
+    });
 
     return next;
   }
@@ -883,8 +944,108 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       now,
       id,
     );
+    this.deleteFts5Memory(id);
 
     return this.getMemoryById(id);
+  }
+
+  async reinforceMemory(id: string, input: unknown) {
+    this.assertTenantActive();
+    const data = MemoryFeedbackSchema.parse(input);
+    const current = this.readMemoryRecord(id);
+    if (!current || current.status === "forgotten") {
+      return undefined;
+    }
+
+    return this.applyMemoryReinforcement(current, data);
+  }
+
+  async reinforceMemoryWithQuota(
+    id: string,
+    input: unknown,
+    quota: { maxMemories: number; dailyWrites: number; now?: number },
+  ): Promise<
+    | { ok: true; memory: MemoryRecord | undefined }
+    | { ok: false; quota: WriteQuotaCheckResult }
+  > {
+    this.assertTenantActive();
+    const data = MemoryFeedbackSchema.parse(input);
+    const current = this.readMemoryRecord(id);
+    if (!current || current.status === "forgotten") {
+      return { ok: true, memory: undefined };
+    }
+
+    const check = await this.consumeWriteQuota({
+      maxMemories: quota.maxMemories,
+      dailyWrites: quota.dailyWrites,
+      memoryDelta: 0,
+      writeCost: 1,
+      now: quota.now,
+    });
+    if (!check.allowed) {
+      return { ok: false, quota: check };
+    }
+
+    return {
+      ok: true,
+      memory: this.applyMemoryReinforcement(current, data),
+    };
+  }
+
+  private applyMemoryReinforcement(
+    current: MemoryRecord,
+    data: ReturnType<typeof MemoryFeedbackSchema.parse>,
+  ) {
+    const now = new Date().toISOString();
+    const currentQ = current.utilityQ ?? current.importance ?? 0.5;
+    const nextQ = updateUtilityQ(currentQ, data.helpful, data.weight);
+
+    if (data.helpful) {
+      this.sqlState.storage.sql.exec(
+        `update memories
+         set utility_q = ?, access_count = coalesce(access_count, 0) + 1, last_accessed_at = ?
+         where id = ?`,
+        nextQ,
+        now,
+        current.id,
+      );
+    } else {
+      this.sqlState.storage.sql.exec(
+        `update memories
+         set utility_q = ?
+         where id = ?`,
+        nextQ,
+        current.id,
+      );
+    }
+
+    return this.readMemoryRecord(current.id);
+  }
+
+  async listProcedures(limit = 25) {
+    const safeLimit = Math.max(1, Math.min(limit, 100));
+    const now = new Date().toISOString();
+    const rows = this.sqlState.storage.sql
+      .exec<MemoryRow>(
+        `select * from memories
+         where type = 'procedure'
+           and status = 'active'
+           and is_latest = 1
+           and (valid_until is null or valid_until > ?)
+         order by coalesce(utility_q, importance) desc, importance desc, updated_at desc
+         limit ?`,
+        now,
+        safeLimit,
+      )
+      .toArray();
+
+    return rows.map(rowToMemory).filter((memory) =>
+      isVisibleAtTime(memory, {
+        includeHistorical: false,
+        includeForgotten: false,
+        now,
+      }),
+    );
   }
 
   async getMemory(id: string) {
@@ -964,98 +1125,247 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
   async search(input: SearchWithSemanticIds) {
     const data = SearchSchema.parse(input);
+    const effectiveAsOf =
+      data.asOf !== undefined
+        ? (normalizeIsoTimestamp(data.asOf) ?? data.asOf)
+        : undefined;
+    const effectiveNow =
+      data.now !== undefined
+        ? (normalizeIsoTimestamp(data.now) ?? data.now)
+        : undefined;
+    const now = effectiveAsOf ?? effectiveNow ?? new Date().toISOString();
+    const isAsOfQuery = effectiveAsOf !== undefined;
+    const visibilityOptions = {
+      includeHistorical: data.includeHistorical,
+      includeForgotten: data.includeForgotten,
+      now,
+      asOf: effectiveAsOf,
+    };
+
+    const memoryById = new Map<string, MemoryRecord>();
+    const vectorScores = new Map<string, number>();
+    const bm25Scores = new Map<string, number>();
+    const coverageById = new Map<string, number>();
+
     const semanticIds = Array.isArray(input.semanticIds)
       ? input.semanticIds
       : [];
-    const bySemantic = semanticIds
-      .map((id, index) =>
-        this.getMemoryById(id, 1 - index / Math.max(semanticIds.length, 1)),
-      )
-      .filter((memory): memory is SearchResult => Boolean(memory));
+    const explicitScores = input.semanticScores;
+    const hasExplicitScores = Boolean(
+      explicitScores && Object.keys(explicitScores).length > 0,
+    );
 
-    const keywordRows: MemoryRow[] = this.sqlState.storage.sql
-      .exec<MemoryRow>(
-        `select * from memories order by created_at desc limit 1000`,
-      )
-      .toArray();
-
-    const queryTerms = tokenize(data.q);
-    const keywordScores: Array<{ memory: MemoryRecord; score: number }> =
-      keywordRows.map((row) => {
-        const memory = rowToMemory(row);
-        const contentTerms = new Set(tokenize(memory.content));
-        const tagTerms = new Set(memory.tags.flatMap(tokenize));
-        const matches = queryTerms.filter(
-          (term) => contentTerms.has(term) || tagTerms.has(term),
-        );
-        return {
-          memory,
-          score:
-            queryTerms.length === 0 ? 0 : matches.length / queryTerms.length,
-        };
-      });
-
-    const byKeyword: SearchResult[] = keywordScores
-      .filter(({ score }) => score > 0)
-      .sort((a, b) => b.score - a.score)
-      .map(({ memory, score }) => ({
-        ...memory,
-        score: score * 0.5,
-        reason: "keyword",
-      }));
-
-    const now = data.now ?? new Date().toISOString();
-    const seen = new Set<string>();
-    const baseResults = [...bySemantic, ...byKeyword]
-      .filter((memory) => {
-        if (seen.has(memory.id)) {
-          return false;
+    if (hasExplicitScores && explicitScores) {
+      const candidateIds = new Set([
+        ...semanticIds,
+        ...Object.keys(explicitScores),
+      ]);
+      for (const id of candidateIds) {
+        const rawScore = explicitScores[id];
+        if (typeof rawScore === "number" && rawScore >= MIN_SEMANTIC_SCORE) {
+          vectorScores.set(id, Math.min(1, Math.max(0, rawScore)));
         }
-        seen.add(memory.id);
-        return (
-          isVisibleForRecall(memory, {
-            includeHistorical: data.includeHistorical,
-            includeForgotten: data.includeForgotten,
-            now,
-          }) &&
-          (data.tags.length === 0 ||
-            data.tags.some((tag) => memory.tags.includes(tag)))
-        );
-      })
-      .sort((a, b) => rankResult(b, now) - rankResult(a, now));
-
-    const graphResults = this.expandGraphResults(baseResults, now, {
-      includeHistorical: data.includeHistorical,
-      includeForgotten: data.includeForgotten,
-    });
-
-    const bestById = new Map<string, SearchResult>();
-    for (const result of [...baseResults, ...graphResults]) {
-      const existing = bestById.get(result.id);
-      if (!existing || rankResult(result, now) > rankResult(existing, now)) {
-        bestById.set(result.id, result);
+      }
+    } else {
+      for (let index = 0; index < semanticIds.length; index += 1) {
+        const id = semanticIds[index];
+        if (id && !vectorScores.has(id)) {
+          vectorScores.set(id, 1 - index / Math.max(semanticIds.length, 1));
+        }
       }
     }
 
-    return [...bestById.values()]
-      .sort((a, b) => rankResult(b, now) - rankResult(a, now))
-      .slice(0, data.limit);
+    for (const id of vectorScores.keys()) {
+      const memory = this.readMemoryRecord(id);
+      if (memory) {
+        memoryById.set(id, memory);
+      }
+    }
+
+    const queryTerms = extractQueryTerms(data.q);
+    this.collectLexicalCandidates({
+      query: data.q,
+      queryTerms,
+      includeForgotten: data.includeForgotten,
+      memoryById,
+      bm25Scores,
+      coverageById,
+    });
+
+    const directCandidateIds = new Set<string>([
+      ...vectorScores.keys(),
+      ...bm25Scores.keys(),
+    ]);
+
+    const qualifiedDirect = new Map<
+      string,
+      { memory: MemoryRecord; vectorScore: number; bm25Score: number }
+    >();
+    const seedCandidates: Array<{ id: string; score: number }> = [];
+
+    for (const id of directCandidateIds) {
+      const memory = memoryById.get(id);
+      if (!memory || !isVisibleAtTime(memory, visibilityOptions)) {
+        continue;
+      }
+      const vectorScore = vectorScores.get(id) ?? 0;
+      const bm25Score = bm25Scores.get(id) ?? 0;
+      const coverage = coverageById.get(id) ?? 0;
+      if (
+        isWeakLexicalDistractor({
+          queryTermCount: queryTerms.length,
+          coverage,
+          bm25Score,
+          vectorScore,
+          pprScore: 0,
+        })
+      ) {
+        continue;
+      }
+      qualifiedDirect.set(id, { memory, vectorScore, bm25Score });
+      const seedStrength =
+        vectorScore > 0 && bm25Score > 0
+          ? Math.min(1, vectorScore * 0.55 + bm25Score * 0.55 + 0.1)
+          : Math.max(vectorScore, bm25Score);
+      if (seedStrength > 0) {
+        seedCandidates.push({ id, score: seedStrength });
+      }
+    }
+
+    seedCandidates.sort((a, b) => b.score - a.score);
+    const maxSeedScore = seedCandidates[0]?.score ?? 0;
+    const seedWeights = new Map<string, number>();
+    for (const seed of seedCandidates.slice(0, 6)) {
+      if (maxSeedScore > 0 && seed.score >= maxSeedScore * 0.55) {
+        seedWeights.set(seed.id, seed.score * seed.score);
+      }
+    }
+
+    const pprScores = this.computeTwoHopPpr(
+      seedWeights,
+      memoryById,
+      visibilityOptions,
+    );
+
+    const allCandidateIds = new Set<string>(qualifiedDirect.keys());
+    for (const [id, pprScore] of pprScores) {
+      if (pprScore >= 0.08) {
+        allCandidateIds.add(id);
+      }
+    }
+
+    const ranked: SearchResult[] = [];
+    for (const id of allCandidateIds) {
+      const memory = memoryById.get(id) ?? this.readMemoryRecord(id);
+      if (!memory || !isVisibleAtTime(memory, visibilityOptions)) {
+        continue;
+      }
+      if (
+        data.tags.length > 0 &&
+        !data.tags.some((tag) => memory.tags.includes(tag))
+      ) {
+        continue;
+      }
+      const direct = qualifiedDirect.get(id);
+      const vectorScore = direct?.vectorScore ?? 0;
+      const bm25Score = direct?.bm25Score ?? 0;
+      const pprScore = pprScores.get(id) ?? 0;
+      if (vectorScore <= 0 && bm25Score <= 0 && pprScore <= 0) {
+        continue;
+      }
+
+      const reason = classifySearchReason(vectorScore, bm25Score);
+      const score = computeHybridScore({
+        memory,
+        vectorScore,
+        bm25Score,
+        pprScore,
+        hasExplicitSemanticScores: hasExplicitScores,
+        now,
+        isAsOfQuery,
+      });
+
+      ranked.push({
+        ...memory,
+        score,
+        reason,
+      });
+    }
+
+    ranked.sort((a, b) => {
+      if (b.score !== a.score) {
+        return b.score - a.score;
+      }
+      if (b.updatedAt !== a.updatedAt) {
+        const bMs = parseIsoMs(b.updatedAt);
+        const aMs = parseIsoMs(a.updatedAt);
+        if (bMs !== undefined && aMs !== undefined && bMs !== aMs) {
+          return bMs - aMs;
+        }
+        return b.updatedAt.localeCompare(a.updatedAt);
+      }
+      return a.id.localeCompare(b.id);
+    });
+
+    const results = ranked.slice(0, data.limit);
+    if (!isAsOfQuery && results.length > 0) {
+      this.recordRecallAccess(
+        results.map((result) => result.id),
+        now,
+      );
+      return results.map((result) => ({
+        ...result,
+        accessCount: (result.accessCount ?? 0) + 1,
+        lastAccessedAt: now,
+      }));
+    }
+
+    return results;
   }
 
-  async getProfile() {
-    const rows: MemoryRecord[] = this.sqlState.storage.sql
-      .exec<MemoryRow>(
-        `select * from memories
-         where status = 'active' and is_latest = 1
-         order by importance desc, updated_at desc
-         limit 200`,
-      )
-      .toArray()
-      .map(rowToMemory);
+  async getProfile(asOf?: string) {
+    const effectiveAsOf =
+      asOf !== undefined ? (normalizeIsoTimestamp(asOf) ?? asOf) : undefined;
+    const now = effectiveAsOf ?? new Date().toISOString();
+    const rows: MemoryRecord[] = effectiveAsOf
+      ? this.sqlState.storage.sql
+          .exec<MemoryRow>(
+            `select * from memories
+             where status != 'forgotten'
+               and type in ('fact', 'preference', 'decision', 'profile', 'episode', 'insight')
+             order by importance desc, updated_at desc
+             limit 500`,
+          )
+          .toArray()
+          .map(rowToMemory)
+          .filter((memory) =>
+            isVisibleAtTime(memory, {
+              includeHistorical: false,
+              includeForgotten: false,
+              now,
+              asOf: effectiveAsOf,
+            }),
+          )
+      : this.sqlState.storage.sql
+          .exec<MemoryRow>(
+            `select * from memories
+             where status = 'active' and is_latest = 1
+             order by importance desc, updated_at desc
+             limit 200`,
+          )
+          .toArray()
+          .map(rowToMemory)
+          .filter((memory) =>
+            isVisibleAtTime(memory, {
+              includeHistorical: false,
+              includeForgotten: false,
+              now,
+            }),
+          );
 
     const stable = rows
       .filter((memory) =>
-        ["fact", "preference", "decision"].includes(memory.type),
+        ["fact", "preference", "decision", "profile"].includes(memory.type),
       )
       .slice(0, 12);
     const current = rows
@@ -1072,13 +1382,20 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
   async getContext(input: unknown) {
     const data = ContextSchema.parse(input);
+    const effectiveAsOf =
+      data.asOf !== undefined
+        ? (normalizeIsoTimestamp(data.asOf) ?? data.asOf)
+        : undefined;
     const memories = await this.search({
       q: data.q,
       limit: data.limit,
       tags: [],
       includeHistorical: data.includeHistorical,
+      asOf: effectiveAsOf,
     });
-    const profile = data.includeProfile ? await this.getProfile() : undefined;
+    const profile = data.includeProfile
+      ? await this.getProfile(effectiveAsOf)
+      : undefined;
 
     return {
       query: data.q,
@@ -1089,6 +1406,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   async addEdge(input: unknown, generation?: number) {
+    return this.upsertEdgeSync(input, generation);
+  }
+
+  private upsertEdgeSync(input: unknown, generation?: number) {
     this.assertIngestionGeneration(generation);
     const edge = GraphEdgeSchema.parse(input);
     const relationship = getGraphRelationshipDefinition(edge.relationship);
@@ -1105,22 +1426,34 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           : relationship.direction,
     };
     const now = new Date().toISOString();
+    const validFrom = normalizeIsoTimestamp(edge.validFrom) ?? now;
+    const validUntil = normalizeIsoTimestamp(edge.validUntil);
     this.sqlState.storage.sql.exec(
       `insert or replace into edges
-       (source_id, target_id, relationship, weight, metadata_json, created_at, updated_at)
-       values (?, ?, ?, ?, ?, coalesce((select created_at from edges where source_id = ? and relationship = ? and target_id = ?), ?), ?)`,
+       (source_id, target_id, relationship, weight, metadata_json, valid_from, valid_until, created_at, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, coalesce((select created_at from edges where source_id = ? and relationship = ? and target_id = ?), ?), ?)`,
       edge.sourceId,
       edge.targetId,
       edge.relationship,
       weight,
       JSON.stringify(metadata),
+      validFrom,
+      validUntil ?? null,
       edge.sourceId,
       edge.relationship,
       edge.targetId,
       now,
       now,
     );
-    return { ...edge, weight, metadata, createdAt: now, updatedAt: now };
+    return {
+      ...edge,
+      weight,
+      metadata,
+      validFrom,
+      validUntil,
+      createdAt: now,
+      updatedAt: now,
+    };
   }
 
   async getNeighbors(id: string) {
@@ -1310,6 +1643,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     this.sqlState.storage.sql.exec(`delete from memory_entities`);
     this.sqlState.storage.sql.exec(`delete from ingestion_jobs`);
     this.sqlState.storage.sql.exec(`delete from memories`);
+    this.clearFts5Index();
     if (retire) {
       this.sqlState.storage.sql.exec(`delete from daily_usage_counters`);
     }
@@ -1745,7 +2079,16 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     );
     addColumn(this.sqlState, "memories", "valid_from", "text");
     addColumn(this.sqlState, "memories", "valid_until", "text");
+    addColumn(this.sqlState, "memories", "superseded_at", "text");
     addColumn(this.sqlState, "memories", "supersedes_id", "text");
+    addColumn(
+      this.sqlState,
+      "memories",
+      "access_count",
+      "integer not null default 0",
+    );
+    addColumn(this.sqlState, "memories", "last_accessed_at", "text");
+    addColumn(this.sqlState, "memories", "utility_q", "real");
     addColumn(
       this.sqlState,
       "memories",
@@ -1755,11 +2098,16 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     addColumn(this.sqlState, "memories", "forgotten_at", "text");
     addColumn(this.sqlState, "memories", "forget_reason", "text");
 
+    addColumn(this.sqlState, "edges", "valid_from", "text");
+    addColumn(this.sqlState, "edges", "valid_until", "text");
+
     this.sqlState.storage.sql.exec(`
       create index if not exists memories_status_latest_idx on memories(status, is_latest);
       create index if not exists memories_visible_order_idx on memories(status, is_latest, created_at desc, id desc);
       create index if not exists memories_type_idx on memories(type);
       create index if not exists memories_valid_until_idx on memories(valid_until);
+      create index if not exists memories_superseded_at_idx on memories(superseded_at);
+      create index if not exists edges_valid_until_idx on edges(valid_until);
       create index if not exists edges_weight_order_idx on edges(weight desc, created_at desc, source_id asc, relationship asc, target_id asc);
 
       create table if not exists memory_tags (
@@ -1846,6 +2194,173 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         primary key (day_utc, metric)
       );
     `);
+
+    this.initFts5();
+  }
+
+  private initFts5() {
+    try {
+      this.sqlState.storage.sql.exec(`
+        create virtual table if not exists memories_fts using fts5(
+          memory_id unindexed,
+          content,
+          tags,
+          tokenize='porter unicode61'
+        );
+      `);
+      this.fts5Available = true;
+      const [{ count: ftsCount = 0 } = { count: 0 }] = this.sqlState.storage.sql
+        .exec<{ count: number }>(`select count(*) as count from memories_fts`)
+        .toArray();
+      const [{ count: memCount = 0 } = { count: 0 }] = this.sqlState.storage.sql
+        .exec<{ count: number }>(
+          `select count(*) as count from memories where status != 'forgotten'`,
+        )
+        .toArray();
+
+      let needsRebuild = ftsCount !== memCount;
+      if (!needsRebuild && ftsCount > 0) {
+        const sample = this.sqlState.storage.sql
+          .exec<{ memory_id: string; expected_id: string | null }>(
+            `select f.memory_id as memory_id, m.id as expected_id
+             from memories_fts f
+             left join memories m on m.rowid = f.rowid and m.status != 'forgotten'
+             limit 1`,
+          )
+          .toArray()[0];
+        if (!sample || sample.expected_id !== sample.memory_id) {
+          needsRebuild = true;
+        }
+      }
+
+      if (needsRebuild) {
+        this.sqlState.storage.sql.exec(`delete from memories_fts`);
+        if (memCount > 0) {
+          const chunkSize = 500;
+          let lastRowId = 0;
+          while (true) {
+            const rows = this.sqlState.storage.sql
+              .exec<{
+                rowid: number;
+                id: string;
+                content: string;
+                tags_json: string;
+              }>(
+                `select rowid, id, content, tags_json
+                 from memories
+                 where status != 'forgotten' and rowid > ?
+                 order by rowid asc
+                 limit ?`,
+                lastRowId,
+                chunkSize,
+              )
+              .toArray();
+            if (rows.length === 0) {
+              break;
+            }
+            for (const row of rows) {
+              const tags = parseJson<string[]>(row.tags_json, []);
+              this.sqlState.storage.sql.exec(
+                `insert into memories_fts (rowid, memory_id, content, tags) values (?, ?, ?, ?)`,
+                row.rowid,
+                row.id,
+                row.content,
+                tags.join(" "),
+              );
+              lastRowId = row.rowid;
+            }
+            if (rows.length < chunkSize) {
+              break;
+            }
+          }
+        }
+      }
+    } catch {
+      this.fts5Available = false;
+    }
+  }
+
+  private getMemoryRowId(memoryId: string): number | undefined {
+    const row = this.sqlState.storage.sql
+      .exec<{ rowid: number }>(
+        `select rowid from memories where id = ? limit 1`,
+        memoryId,
+      )
+      .toArray()[0];
+    return typeof row?.rowid === "number" ? row.rowid : undefined;
+  }
+
+  private syncFts5Memory(
+    memoryId: string,
+    content: string,
+    tags: string[],
+    rowid?: number,
+  ) {
+    if (!this.fts5Available) {
+      return;
+    }
+    try {
+      const targetRowId = rowid ?? this.getMemoryRowId(memoryId);
+      if (targetRowId === undefined) {
+        return;
+      }
+      this.sqlState.storage.sql.exec(
+        `delete from memories_fts where rowid = ?`,
+        targetRowId,
+      );
+      this.sqlState.storage.sql.exec(
+        `insert into memories_fts (rowid, memory_id, content, tags) values (?, ?, ?, ?)`,
+        targetRowId,
+        memoryId,
+        content,
+        tags.join(" "),
+      );
+    } catch {
+      this.fts5Available = false;
+    }
+  }
+
+  private deleteFts5ByRowId(rowid: number) {
+    if (!this.fts5Available) {
+      return;
+    }
+    try {
+      this.sqlState.storage.sql.exec(
+        `delete from memories_fts where rowid = ?`,
+        rowid,
+      );
+    } catch {
+      this.fts5Available = false;
+    }
+  }
+
+  private deleteFts5Memory(memoryId: string, rowid?: number) {
+    if (!this.fts5Available) {
+      return;
+    }
+    try {
+      const targetRowId = rowid ?? this.getMemoryRowId(memoryId);
+      if (targetRowId === undefined) {
+        return;
+      }
+      this.sqlState.storage.sql.exec(
+        `delete from memories_fts where rowid = ?`,
+        targetRowId,
+      );
+    } catch {
+      this.fts5Available = false;
+    }
+  }
+
+  private clearFts5Index() {
+    if (!this.fts5Available) {
+      return;
+    }
+    try {
+      this.sqlState.storage.sql.exec(`delete from memories_fts`);
+    } catch {
+      this.fts5Available = false;
+    }
   }
 
   private insertMemory(memory: MemoryRecord) {
@@ -1860,14 +2375,34 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     statement: "insert" | "insert or replace",
     memory: MemoryRecord,
   ) {
-    if (statement === "insert or replace")
+    let previousRowId: number | undefined;
+    if (statement === "insert or replace") {
+      previousRowId = this.getMemoryRowId(memory.id);
       this.invalidateMemoryShares(memory.id);
+    }
+    const normalizedValidFrom =
+      normalizeIsoTimestamp(memory.validFrom) ?? memory.validFrom ?? null;
+    const normalizedValidUntil =
+      normalizeIsoTimestamp(memory.validUntil) ?? memory.validUntil ?? null;
+    const normalizedSupersededAt =
+      normalizeIsoTimestamp(memory.supersededAt) ?? memory.supersededAt ?? null;
+    const normalizedLastAccessedAt =
+      normalizeIsoTimestamp(memory.lastAccessedAt) ??
+      memory.lastAccessedAt ??
+      null;
+    const normalizedForgottenAt =
+      normalizeIsoTimestamp(memory.forgottenAt) ?? memory.forgottenAt ?? null;
+    const normalizedCreatedAt =
+      normalizeIsoTimestamp(memory.createdAt) ?? memory.createdAt;
+    const normalizedUpdatedAt =
+      normalizeIsoTimestamp(memory.updatedAt) ?? memory.updatedAt;
     this.sqlState.storage.sql.exec(
       `${statement} into memories (
         id, content, source, conversation_id, tags_json, metadata_json, type, status,
-        is_latest, confidence, importance, valid_from, valid_until, supersedes_id,
+        is_latest, confidence, importance, valid_from, valid_until, superseded_at, supersedes_id,
+        access_count, last_accessed_at, utility_q,
         entity_ids_json, forgotten_at, forget_reason, created_at, updated_at
-      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       memory.id,
       memory.content,
       memory.source,
@@ -1879,29 +2414,45 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       memory.isLatest ? 1 : 0,
       memory.confidence,
       memory.importance,
-      memory.validFrom ?? null,
-      memory.validUntil ?? null,
+      normalizedValidFrom,
+      normalizedValidUntil,
+      normalizedSupersededAt,
       memory.supersedesId ?? null,
+      memory.accessCount ?? 0,
+      normalizedLastAccessedAt,
+      memory.utilityQ ?? memory.importance ?? 0.5,
       JSON.stringify(memory.entityIds),
-      memory.forgottenAt ?? null,
+      normalizedForgottenAt,
       memory.forgetReason ?? null,
-      memory.createdAt,
-      memory.updatedAt,
+      normalizedCreatedAt,
+      normalizedUpdatedAt,
     );
+    if (previousRowId !== undefined) {
+      this.deleteFts5ByRowId(previousRowId);
+    }
+    if (memory.status === "forgotten") {
+      if (previousRowId === undefined) {
+        this.deleteFts5Memory(memory.id);
+      }
+    } else {
+      this.syncFts5Memory(memory.id, memory.content, memory.tags);
+    }
   }
 
   private insertEdge(edge: GraphExportPayload["edges"][number]) {
     this.sqlState.storage.sql.exec(
       `insert or replace into edges
-       (source_id, target_id, relationship, weight, metadata_json, created_at, updated_at)
-       values (?, ?, ?, ?, ?, ?, ?)`,
+       (source_id, target_id, relationship, weight, metadata_json, valid_from, valid_until, created_at, updated_at)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       edge.sourceId,
       edge.targetId,
       edge.relationship,
       edge.weight,
       JSON.stringify(edge.metadata),
-      edge.createdAt,
-      edge.updatedAt,
+      normalizeIsoTimestamp(edge.validFrom) ?? edge.validFrom ?? null,
+      normalizeIsoTimestamp(edge.validUntil) ?? edge.validUntil ?? null,
+      normalizeIsoTimestamp(edge.createdAt) ?? edge.createdAt,
+      normalizeIsoTimestamp(edge.updatedAt) ?? edge.updatedAt,
     );
   }
 
@@ -1933,48 +2484,247 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
   }
 
-  private getMemoryById(id: string, score = 1): SearchResult | undefined {
+  private readMemoryRecord(id: string): MemoryRecord | undefined {
     const row = this.sqlState.storage.sql
       .exec<MemoryRow>(`select * from memories where id = ? limit 1`, id)
       .toArray()[0];
-    if (!row) {
-      return undefined;
-    }
-    return { ...rowToMemory(row), score, reason: "semantic" };
+    return row ? rowToMemory(row) : undefined;
   }
 
-  private expandGraphResults(
-    baseResults: SearchResult[],
-    now: string,
-    options: {
-      includeHistorical: boolean;
-      includeForgotten: boolean;
-    },
-  ) {
-    const graphResults: SearchResult[] = [];
-    for (const result of baseResults.slice(0, 10)) {
-      const edges = this.sqlState.storage.sql
-        .exec<EdgeRow>(
-          `select * from edges where source_id = ? or target_id = ? order by weight desc, updated_at desc limit 12`,
-          result.id,
-          result.id,
-        )
-        .toArray();
+  private getMemoryById(id: string, score = 1): SearchResult | undefined {
+    const memory = this.readMemoryRecord(id);
+    if (!memory) {
+      return undefined;
+    }
+    return { ...memory, score, reason: "semantic" };
+  }
 
-      for (const edge of edges) {
-        const otherId =
-          edge.source_id === result.id ? edge.target_id : edge.source_id;
-        const neighbor = this.getMemoryById(
-          otherId,
-          Math.max(0.05, result.score * edge.weight * 0.65),
-        );
-        if (neighbor && isVisibleForRecall(neighbor, { ...options, now })) {
-          graphResults.push({ ...neighbor, reason: "graph" });
+  private collectLexicalCandidates(options: {
+    query: string;
+    queryTerms: string[];
+    includeForgotten: boolean;
+    memoryById: Map<string, MemoryRecord>;
+    bm25Scores: Map<string, number>;
+    coverageById: Map<string, number>;
+  }) {
+    if (options.queryTerms.length === 0) {
+      return;
+    }
+
+    let usedFts5 = false;
+    if (this.fts5Available) {
+      const ftsQuery = buildFts5MatchQuery(options.query);
+      if (ftsQuery) {
+        try {
+          const rows = this.sqlState.storage.sql
+            .exec<MemoryRow & { bm25_score: number }>(
+              `select m.*, bm25(memories_fts) as bm25_score
+               from memories_fts
+               join memories m on m.rowid = memories_fts.rowid and m.id = memories_fts.memory_id
+               where memories_fts match ?
+               order by bm25_score asc
+               limit 120`,
+              ftsQuery,
+            )
+            .toArray();
+          for (const row of rows) {
+            const memory = rowToMemory(row);
+            const coverage = computeTermCoverage(
+              options.queryTerms,
+              memory.content,
+              memory.tags,
+            );
+            const score = normalizeFts5Bm25(
+              row.bm25_score,
+              coverage,
+              options.queryTerms.length,
+            );
+            options.memoryById.set(memory.id, memory);
+            options.bm25Scores.set(memory.id, score);
+            options.coverageById.set(memory.id, coverage);
+          }
+          usedFts5 = true;
+        } catch {
+          usedFts5 = false;
         }
       }
     }
 
-    return graphResults;
+    if (!usedFts5) {
+      const rows = this.sqlState.storage.sql
+        .exec<MemoryRow>(
+          `select * from memories order by created_at desc limit 1000`,
+        )
+        .toArray();
+      for (const row of rows) {
+        const memory = rowToMemory(row);
+        const coverage = computeTermCoverage(
+          options.queryTerms,
+          memory.content,
+          memory.tags,
+        );
+        if (coverage > 0) {
+          options.memoryById.set(memory.id, memory);
+          options.bm25Scores.set(memory.id, coverage);
+          options.coverageById.set(memory.id, coverage);
+        }
+      }
+      return;
+    }
+
+    if (options.includeForgotten) {
+      const forgottenRows = this.sqlState.storage.sql
+        .exec<MemoryRow>(
+          `select * from memories where status = 'forgotten' order by updated_at desc limit 200`,
+        )
+        .toArray();
+      for (const row of forgottenRows) {
+        const memory = rowToMemory(row);
+        const coverage = computeTermCoverage(
+          options.queryTerms,
+          memory.content,
+          memory.tags,
+        );
+        if (coverage > 0) {
+          options.memoryById.set(memory.id, memory);
+          options.bm25Scores.set(memory.id, coverage);
+          options.coverageById.set(memory.id, coverage);
+        }
+      }
+    }
+  }
+
+  private computeTwoHopPpr(
+    seedWeights: Map<string, number>,
+    memoryById: Map<string, MemoryRecord>,
+    visibilityOptions: {
+      includeHistorical: boolean;
+      includeForgotten: boolean;
+      now: string;
+      asOf?: string;
+    },
+  ): Map<string, number> {
+    if (seedWeights.size === 0) {
+      return new Map();
+    }
+
+    const loadMemory = (id: string) => {
+      let memory = memoryById.get(id);
+      if (!memory) {
+        memory = this.readMemoryRecord(id);
+        if (memory) {
+          memoryById.set(id, memory);
+        }
+      }
+      return memory;
+    };
+
+    const edgeByKey = new Map<string, PprEdge>();
+    const hop1Frontier = new Map<string, number>();
+    const isLiveQuery =
+      !visibilityOptions.asOf && !visibilityOptions.includeHistorical;
+
+    const collectEdgesForNode = (
+      nodeId: string,
+      limit: number,
+      onNeighbor?: (neighborId: string, weight: number) => void,
+    ) => {
+      const fetchLimit = Math.max(limit * 3, limit);
+      const rows = this.sqlState.storage.sql
+        .exec<EdgeRow>(
+          isLiveQuery
+            ? `select * from edges
+               where (source_id = ? or target_id = ?)
+                 and relationship != 'updates'
+               order by weight desc, updated_at desc
+               limit ?`
+            : `select * from edges
+               where source_id = ? or target_id = ?
+               order by weight desc, updated_at desc
+               limit ?`,
+          nodeId,
+          nodeId,
+          fetchLimit,
+        )
+        .toArray();
+
+      let collected = 0;
+      for (const row of rows) {
+        if (collected >= limit) {
+          break;
+        }
+        const edge: PprEdge = {
+          sourceId: row.source_id,
+          targetId: row.target_id,
+          relationship: row.relationship,
+          weight: row.weight,
+          createdAt: row.created_at,
+          validFrom: row.valid_from ?? undefined,
+          validUntil: row.valid_until ?? undefined,
+        };
+        if (!isEdgeVisibleAtTime(edge, visibilityOptions.asOf)) {
+          continue;
+        }
+        const otherId =
+          row.source_id === nodeId ? row.target_id : row.source_id;
+        const otherMemory = loadMemory(otherId);
+        if (!otherMemory || !isVisibleAtTime(otherMemory, visibilityOptions)) {
+          continue;
+        }
+        const key = `${edge.sourceId}|${edge.relationship}|${edge.targetId}`;
+        edgeByKey.set(key, edge);
+        collected += 1;
+        if (onNeighbor) {
+          onNeighbor(otherId, edge.weight);
+        }
+      }
+    };
+
+    // Hop 1: bounded fan-out from top seeds
+    for (const [seedId, seedWeight] of seedWeights) {
+      collectEdgesForNode(seedId, 12, (neighborId, edgeWeight) => {
+        if (!seedWeights.has(neighborId)) {
+          const prev = hop1Frontier.get(neighborId) ?? 0;
+          const nextWeight = seedWeight * edgeWeight;
+          if (nextWeight > prev) {
+            hop1Frontier.set(neighborId, nextWeight);
+          }
+        }
+      });
+    }
+
+    // Hop 2: bounded fan-out from top hop-1 frontier neighbors
+    const topHop1 = [...hop1Frontier.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 24);
+    for (const [hop1Id] of topHop1) {
+      collectEdgesForNode(hop1Id, 10);
+    }
+
+    if (edgeByKey.size === 0) {
+      return new Map();
+    }
+
+    return runBoundedPpr(seedWeights, [...edgeByKey.values()], {
+      damping: 0.85,
+      iterations: 2,
+    });
+  }
+
+  private recordRecallAccess(memoryIds: string[], now: string) {
+    const boundedIds = memoryIds.slice(0, 50);
+    if (boundedIds.length === 0) {
+      return;
+    }
+    const placeholders = boundedIds.map(() => "?").join(",");
+    this.sqlState.storage.sql.exec(
+      `update memories
+       set access_count = coalesce(access_count, 0) + 1,
+           last_accessed_at = ?
+       where id in (${placeholders})`,
+      now,
+      ...boundedIds,
+    );
   }
 }
 
@@ -1992,7 +2742,11 @@ type MemoryRow = {
   importance: number;
   valid_from: string | null;
   valid_until: string | null;
+  superseded_at: string | null;
   supersedes_id: string | null;
+  access_count: number | null;
+  last_accessed_at: string | null;
+  utility_q: number | null;
   entity_ids_json: string;
   forgotten_at: string | null;
   forget_reason: string | null;
@@ -2006,6 +2760,8 @@ type EdgeRow = {
   relationship: string;
   weight: number;
   metadata_json: string;
+  valid_from: string | null;
+  valid_until: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -2043,7 +2799,11 @@ function rowToMemory(row: MemoryRow): MemoryRecord {
     importance: row.importance,
     validFrom: row.valid_from ?? undefined,
     validUntil: row.valid_until ?? undefined,
+    supersededAt: row.superseded_at ?? undefined,
     supersedesId: row.supersedes_id ?? undefined,
+    accessCount: row.access_count ?? 0,
+    lastAccessedAt: row.last_accessed_at ?? undefined,
+    utilityQ: row.utility_q ?? row.importance ?? 0.5,
     entityIds: parseJson(row.entity_ids_json, []),
     forgottenAt: row.forgotten_at ?? undefined,
     forgetReason: row.forget_reason ?? undefined,
@@ -2059,6 +2819,8 @@ function rowToEdge(row: EdgeRow) {
     relationship: row.relationship,
     weight: row.weight,
     metadata: parseJson(row.metadata_json, {}),
+    ...(row.valid_from ? { validFrom: row.valid_from } : {}),
+    ...(row.valid_until ? { validUntil: row.valid_until } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -2197,6 +2959,11 @@ function earliestDate(left?: string, right?: string) {
   if (!right) {
     return left;
   }
+  const leftMs = parseIsoMs(left);
+  const rightMs = parseIsoMs(right);
+  if (leftMs !== undefined && rightMs !== undefined) {
+    return leftMs <= rightMs ? left : right;
+  }
   return left <= right ? left : right;
 }
 
@@ -2206,6 +2973,11 @@ function latestDate(left?: string, right?: string) {
   }
   if (!right) {
     return left;
+  }
+  const leftMs = parseIsoMs(left);
+  const rightMs = parseIsoMs(right);
+  if (leftMs !== undefined && rightMs !== undefined) {
+    return leftMs >= rightMs ? left : right;
   }
   return left >= right ? left : right;
 }
@@ -2278,33 +3050,6 @@ function summarizeIngestionResult(value: unknown) {
   };
 }
 
-function isVisibleForRecall(
-  memory: MemoryRecord,
-  options: {
-    includeHistorical: boolean;
-    includeForgotten: boolean;
-    now: string;
-  },
-) {
-  if (!options.includeForgotten && memory.status === "forgotten") {
-    return false;
-  }
-  if (
-    !options.includeHistorical &&
-    (memory.status !== "active" || !memory.isLatest)
-  ) {
-    return false;
-  }
-  if (
-    !options.includeHistorical &&
-    memory.validUntil &&
-    memory.validUntil < options.now
-  ) {
-    return false;
-  }
-  return true;
-}
-
 function buildProfileSummary(stable: MemoryRecord[], current: MemoryRecord[]) {
   const lines = [
     ...stable.map((memory) => `- ${memory.content}`),
@@ -2336,47 +3081,6 @@ function assembleContext(
   return sections.join("\n\n");
 }
 
-function rankResult(result: SearchResult, now: string) {
-  return (
-    result.score * 0.62 +
-    reasonBoost(result.reason) +
-    result.importance * 0.16 +
-    result.confidence * 0.12 +
-    recencyBoost(result.updatedAt, now) +
-    currentnessBoost(result)
-  );
-}
-
-function reasonBoost(reason: SearchResult["reason"]) {
-  if (reason === "semantic") {
-    return 0.08;
-  }
-  if (reason === "keyword") {
-    return 0.05;
-  }
-  return 0.03;
-}
-
-function recencyBoost(updatedAt: string, now: string) {
-  const ageMs = Date.parse(now) - Date.parse(updatedAt);
-  if (!Number.isFinite(ageMs) || ageMs <= 0) {
-    return 0.05;
-  }
-
-  const ageDays = ageMs / 86_400_000;
-  return Math.max(0, 0.05 * (1 - ageDays / 30));
-}
-
-function currentnessBoost(result: SearchResult) {
-  if (result.status === "active" && result.isLatest) {
-    return 0.04;
-  }
-  if (result.status === "forgotten") {
-    return -0.3;
-  }
-  return -0.08;
-}
-
 function parseMemoryType(value: string): MemoryRecord["type"] {
   if (
     value === "fact" ||
@@ -2384,7 +3088,8 @@ function parseMemoryType(value: string): MemoryRecord["type"] {
     value === "decision" ||
     value === "episode" ||
     value === "insight" ||
-    value === "profile"
+    value === "profile" ||
+    value === "procedure"
   ) {
     return value;
   }
@@ -2431,6 +3136,12 @@ function addColumn(
   column: string,
   definition: string,
 ) {
+  const existing = ctx.storage.sql
+    .exec<{ name: string }>(`pragma table_info(${table})`)
+    .toArray();
+  if (existing.some((col) => col.name === column)) {
+    return;
+  }
   try {
     ctx.storage.sql.exec(
       `alter table ${table} add column ${column} ${definition}`,
@@ -2440,11 +3151,4 @@ function addColumn(
       throw error;
     }
   }
-}
-
-function tokenize(value: string) {
-  return value
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
 }

@@ -19,6 +19,7 @@ export const CapturableMemoryTypeSchema = z.enum([
   "episode",
   "insight",
   "profile",
+  "procedure",
 ]);
 export type CapturableMemoryType = z.infer<typeof CapturableMemoryTypeSchema>;
 

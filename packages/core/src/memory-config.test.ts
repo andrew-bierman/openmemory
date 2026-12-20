@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  CapturableMemoryTypeSchema,
   classifyBrainRegion,
   DEFAULT_MEMORY_LAB_CONFIG,
   getMemoryLabPreset,
@@ -38,6 +39,7 @@ describe("memory lab configuration", () => {
 
     expect(coding.capture.defaultType).toBe("decision");
     expect(coding.capture.enabledTypes).toContain("procedure");
+    expect(CapturableMemoryTypeSchema.parse("procedure")).toBe("procedure");
     expect(coding.retrieval.hopDepth).toBe(1);
 
     expect(research.retrieval.hopDepth).toBe(3);

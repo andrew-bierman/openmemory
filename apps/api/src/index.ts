@@ -11,12 +11,14 @@ import {
   GraphExportPayloadSchema,
   IngestConversationSchema,
   IngestSourceSchema,
+  MemoryFeedbackSchema,
   normalizeTenantId,
   SearchSchema,
   UpdateMemorySchema,
 } from "@openmemory/core";
 import { Elysia, t } from "elysia";
 import { CloudflareAdapter } from "elysia/adapter/cloudflare-worker";
+import { ZodError } from "zod/v3";
 import {
   deleteAccountControlPlane,
   getAccount,
@@ -179,6 +181,7 @@ const memoryBody = t.Object({
       t.Literal("episode"),
       t.Literal("insight"),
       t.Literal("profile"),
+      t.Literal("procedure"),
     ]),
   ),
   confidence: t.Optional(t.Number({ minimum: 0, maximum: 1 })),
@@ -198,6 +201,7 @@ const searchBody = t.Object({
   ),
   includeHistorical: t.Optional(t.Boolean()),
   includeForgotten: t.Optional(t.Boolean()),
+  asOf: t.Optional(t.String()),
 });
 
 const updateBody = t.Object({
@@ -218,6 +222,11 @@ const updateBody = t.Object({
 
 const forgetBody = t.Object({
   reason: t.Optional(t.String({ minLength: 1, maxLength: 500 })),
+});
+
+const feedbackBody = t.Object({
+  helpful: t.Boolean(),
+  weight: t.Optional(t.Number({ minimum: 0.05, maximum: 1 })),
 });
 
 const tenantPurgeBody = t.Object({
@@ -248,6 +257,8 @@ const edgeBody = t.Object({
   relationship: t.String({ minLength: 1, maxLength: 80 }),
   weight: t.Optional(t.Number({ minimum: 0, maximum: 1 })),
   metadata: t.Optional(t.Record(t.String(), t.Unknown())),
+  validFrom: t.Optional(t.String()),
+  validUntil: t.Optional(t.String()),
 });
 
 const contextBody = t.Object({
@@ -255,6 +266,7 @@ const contextBody = t.Object({
   limit: t.Optional(t.Number({ minimum: 1, maximum: 30 })),
   includeProfile: t.Optional(t.Boolean()),
   includeHistorical: t.Optional(t.Boolean()),
+  asOf: t.Optional(t.String()),
 });
 
 const sourceBody = t.Object({
@@ -414,6 +426,12 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return jsonResponse(planErrorPayload(getRequestEnv(request), error), {
         status: error.status,
         headers: planRateLimitHeaders(error),
+      });
+    }
+    if (error instanceof ZodError) {
+      return status(400, {
+        error: "invalid_request" as const,
+        issues: error.issues,
       });
     }
   })
@@ -1106,7 +1124,67 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     { body: t.Optional(forgetBody) },
   )
   .post(
+    "/v1/memories/:id/feedback",
+    async ({ body, headers, params, request, requestEnv, status }) => {
+      const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
+        request,
+        headers,
+      );
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const parsed = MemoryFeedbackSchema.parse(body);
+      const reinforced = await graph.reinforceMemoryWithQuota(
+        params.id,
+        parsed,
+        {
+          maxMemories: limits.maxMemories,
+          dailyWrites: limits.dailyWrites,
+        },
+      );
+      if (!reinforced.ok) {
+        throwWriteQuotaFailure(plan, reinforced.quota);
+      }
+      if (!reinforced.memory) {
+        return status(404, { error: "not_found" as const });
+      }
+      return reinforced.memory;
+    },
+    { body: feedbackBody },
+  )
+  .post(
     "/v1/search",
+    async ({ body, headers, request, requestEnv, status }) => {
+      const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
+        request,
+        headers,
+      );
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const parsedSearch = SearchSchema.parse({
+        limit: 10,
+        tags: [],
+        ...body,
+      });
+      await enforceDailyQuota(graph, plan, limits, "recalls", 1);
+
+      return searchMemories(
+        requestEnv,
+        "tenantId" in tenant ? tenant.tenantId : "",
+        graph,
+        parsedSearch,
+        { allowAiRerank: limits.allowAiRerank },
+      );
+    },
+    { body: searchBody },
+  )
+  .post(
+    "/v1/recall",
     async ({ body, headers, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
         requestEnv,

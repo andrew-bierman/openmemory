@@ -1,6 +1,6 @@
 import type { ExecutionContext } from "@cloudflare/workers-types";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { ContextSchema } from "@openmemory/core";
+import { ContextSchema, MemoryTypeSchema } from "@openmemory/core";
 import { createMcpHandler } from "agents/mcp";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 import type { JSONWebKeySet, JWTPayload } from "jose";
@@ -14,6 +14,7 @@ import {
 } from "./auth";
 import { resolveAuthBaseUrl } from "./better-auth";
 import type { Env } from "./env";
+import { formatProceduresMarkdown } from "./frontier-ranking";
 import { getRequiredMcpScopesForRequest } from "./mcp-scopes";
 import type { MemoryGraph } from "./memory-graph";
 import {
@@ -136,6 +137,7 @@ async function handleMcpRequest(
     | "getProfile"
     | "linkRelatedMemories"
     | "listMemories"
+    | "listProcedures"
     | "search"
   >;
   const plan = await resolveTenantPlan(env, {
@@ -235,16 +237,7 @@ async function handleMcpRequest(
     {
       content: z.string().min(1),
       tags: z.array(z.string()).optional(),
-      type: z
-        .enum([
-          "fact",
-          "preference",
-          "decision",
-          "episode",
-          "insight",
-          "profile",
-        ])
-        .optional(),
+      type: MemoryTypeSchema.optional(),
       metadata: z.record(z.unknown()).optional(),
     },
     async ({ content, tags = [], type = "fact", metadata = {} }) => {
@@ -283,8 +276,9 @@ async function handleMcpRequest(
       query: z.string().min(1),
       limit: z.number().int().min(1).max(30).optional(),
       includeHistorical: z.boolean().optional(),
+      asOf: z.string().datetime().optional(),
     },
-    async ({ query, limit = 8, includeHistorical = false }) => {
+    async ({ query, limit = 8, includeHistorical = false, asOf }) => {
       try {
         if (typeof graph.consumeDailyQuota === "function") {
           await enforceDailyQuota(graph, plan, limits, "recalls", 1);
@@ -307,6 +301,7 @@ async function handleMcpRequest(
           limit,
           includeProfile: true,
           includeHistorical,
+          ...(asOf ? { asOf } : {}),
         }),
         { allowAiRerank: limits.allowAiRerank },
       );
@@ -395,6 +390,30 @@ async function handleMcpRequest(
     },
   );
 
+  server.registerResource(
+    "procedures",
+    "openmemory://procedures",
+    {
+      title: "OpenMemory Procedures",
+      description:
+        "Active procedural memories (playbooks, checklists, and workflows) formatted for session-start injection.",
+      mimeType: "text/markdown",
+      annotations: {
+        audience: ["assistant"],
+        priority: 0.85,
+      },
+    },
+    async (uri) => {
+      const procedures =
+        typeof graph.listProcedures === "function"
+          ? await graph.listProcedures(25)
+          : (await graph.listMemories(50, false)).filter(
+              (memory) => memory.type === "procedure",
+            );
+      return textResource(uri, formatProceduresMarkdown(procedures));
+    },
+  );
+
   server.registerPrompt(
     "context",
     {
@@ -413,9 +432,16 @@ async function handleMcpRequest(
           .string()
           .optional()
           .describe("Maximum recalled memories to include, from 1 to 30."),
+        asOf: z
+          .string()
+          .datetime()
+          .optional()
+          .describe(
+            "Optional ISO-8601 timestamp to reconstruct memory state as of that point in time.",
+          ),
       },
     },
-    async ({ query = "current user context", limit }) => {
+    async ({ query = "current user context", limit, asOf }) => {
       const parsedLimit = normalizePromptLimit(limit);
       try {
         if (typeof graph.consumeDailyQuota === "function") {
@@ -447,6 +473,7 @@ async function handleMcpRequest(
           limit: parsedLimit,
           includeProfile: true,
           includeHistorical: false,
+          ...(asOf ? { asOf } : {}),
         }),
         { allowAiRerank: limits.allowAiRerank },
       );
