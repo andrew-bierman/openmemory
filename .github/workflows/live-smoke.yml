@@ -35,6 +35,10 @@ jobs:
       - name: Run unauthenticated contract checks
         run: bun run --cwd apps/api test:live:contract
 
+      - name: Check the sign-in sender domain
+        if: always()
+        run: bun scripts/check-email-sender-domain.ts
+
   live-ui-smoke:
     name: Production Hosted UI browser smoke
     runs-on: ubuntu-latest

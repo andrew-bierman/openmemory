@@ -113,16 +113,18 @@ export function MemoryDetail({
           {memory.content}
         </p>
         <MemoryMeta memory={memory} />
-        <div>
-          <Button
-            onClick={() => void onForget(memory.id)}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            Forget
-          </Button>
-        </div>
+        {memory.status !== "forgotten" && (
+          <div>
+            <Button
+              onClick={() => void onForget(memory.id)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Forget
+            </Button>
+          </div>
+        )}
       </article>
       <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
         Neighbors

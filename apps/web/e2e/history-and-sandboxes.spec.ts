@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { isAbortedClientEntryImport } from "./page-errors";
 
 const API_URL = "http://127.0.0.1:54150";
 
@@ -50,7 +51,11 @@ async function openWorkspace(page: Page, tenant: string, path = "/") {
 
 function trackErrors(page: Page) {
   const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (error) => {
+    if (!isAbortedClientEntryImport(error.message)) {
+      errors.push(error.message);
+    }
+  });
   page.on("response", (response) => {
     if (response.status() >= 500) {
       errors.push(`${response.status()} ${response.url()}`);

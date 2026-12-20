@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import { isAbortedClientEntryImport } from "./page-errors";
 
 const API_URL = "http://127.0.0.1:54150";
 const MCP_URL = `${API_URL}/mcp`;
@@ -15,7 +16,11 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   const errors: string[] = [];
   await mkdir(screenshotDir, { recursive: true });
 
-  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("pageerror", (error) => {
+    if (!isAbortedClientEntryImport(error.message)) {
+      errors.push(error.message);
+    }
+  });
   page.on("console", (message) => {
     if (
       message.type() === "error" &&

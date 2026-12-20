@@ -68,7 +68,7 @@ test("worker API isolates tenants and supports memory recall plus graph edges", 
     );
   expect(protectedResourceMetadata.resource).toContain("/mcp");
   expect(protectedResourceMetadata.authorization_servers).toContain(
-    `${worker.baseUrl}/.well-known/oauth-authorization-server/api/auth`,
+    `${worker.baseUrl}/api/auth`,
   );
   expect(protectedResourceMetadata.scopes_supported).toContain("memory:write");
   expect(protectedResourceMetadata.bearer_methods_supported).toContain(
@@ -4982,6 +4982,64 @@ test("memory and edge listings page by cursor with filters, isolation and sandbo
   expect(neighbors.headers.get("x-openmemory-truncated")).toBe("true");
   expect(await neighbors.json()).toMatchObject({ truncated: true });
 }, 120_000);
+
+test("forgotten memories disappear from neighbors and graph stats", async () => {
+  const worker = await startWorker();
+  workers.push(worker);
+  const tenant = `tenant-forget-graph-${crypto.randomUUID()}`;
+
+  const kept = await createMemory(worker, tenant, {
+    content: "kept memory about gardening",
+    tags: ["kept-tag"],
+    entityIds: ["kept-entity"],
+  });
+  const gone = await createMemory(worker, tenant, {
+    content: "secret memory to forget",
+    tags: ["gone-tag"],
+    entityIds: ["gone-entity"],
+  });
+  await addEdge(worker, tenant, {
+    sourceId: gone.id,
+    targetId: kept.id,
+    relationship: "supports",
+  });
+  const getStats = async () =>
+    getJson<Record<string, unknown>>(
+      await worker.fetch("/v1/graph/stats", { headers: tenantHeaders(tenant) }),
+    );
+  const before = await getStats();
+  expect(before).toMatchObject({ totalEdges: 1 });
+
+  const forgetRes = await worker.fetch(`/v1/memories/${gone.id}`, {
+    method: "DELETE",
+    headers: {
+      ...tenantHeaders(tenant),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ reason: "test" }),
+  });
+  expect(forgetRes.status).toBe(200);
+
+  for (const id of [kept.id, gone.id]) {
+    const page = await getJson<{ items: unknown[] }>(
+      await worker.fetch(`/v1/graph/${id}/neighbors?format=page`, {
+        headers: tenantHeaders(tenant),
+      }),
+    );
+    expect(page).toMatchObject({ items: [], truncated: false });
+  }
+
+  expect(await getStats()).toMatchObject({
+    totalMemories: 2,
+    forgottenMemories: 1,
+    totalEdges: 0,
+    relationshipCount: 0,
+    relationshipDistribution: [],
+    graphDensity: 0,
+    entityCount: (before.entityCount as number) - 1,
+    tagCount: (before.tagCount as number) - 1,
+  });
+}, 90_000);
 
 async function startWorker(env: Record<string, string> = {}) {
   let lastError: unknown;

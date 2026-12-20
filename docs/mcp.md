@@ -33,6 +33,7 @@ https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mc
 ## OAuth Scopes
 
 - `openid`, `profile`: standard OIDC user identity claims
+- `offline_access`: issues a refresh token; it grants no additional access. A client that registered without it keeps working, without a refresh token, until it registers again. Dashboard-created clients always include it, and are granted only the scopes they registered; an authorization requesting more is narrowed to the registration
 - `memory:read`: read personal memories (`recall`, `profile`, `openmemory://profile`, `openmemory://recent`, `context` prompt)
 - `memory:write`: write or soft-forget personal memories (`remember`, `forget`)
 - `memory:shared:read`: read-only access to explicitly shared memories in accepted workspaces (`shared_workspaces`, `shared_list`, `shared_read`, `shared_search`)
@@ -127,6 +128,7 @@ Use this shape for MCP clients that support streamable HTTP plus OAuth:
   "scopes": [
     "openid",
     "profile",
+    "offline_access",
     "memory:read",
     "memory:write",
     "memory:shared:read"

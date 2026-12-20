@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { trackPageErrors } from "./page-errors";
 
 const API_URL = "http://127.0.0.1:54150";
 
@@ -7,8 +8,7 @@ test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
 test("mobile sidebar opens as a sheet, navigates, and closes without overflow", async ({
   page,
 }) => {
-  const pageErrors: string[] = [];
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const pageErrors = trackPageErrors(page);
   await page.addInitScript(
     ({ api, tenant }) => {
       window.localStorage.setItem("openmemory:apiUrl", api);

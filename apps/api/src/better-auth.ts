@@ -5,7 +5,7 @@ import {
   oauthProviderAuthServerMetadata,
   oauthProviderOpenIdConfigMetadata,
 } from "@better-auth/oauth-provider";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { type BetterAuthOptions, betterAuth } from "better-auth/minimal";
 import { jwt } from "better-auth/plugins";
 import { github, google } from "better-auth/social-providers";
@@ -38,6 +38,7 @@ import {
 import { isLocalHostname, resolveResourceBaseUrl } from "./utils";
 
 const AUTH_BASE_PATH = "/api/auth";
+export const DASHBOARD_CLIENT_SOURCE = "openmemory-dashboard";
 const DEFAULT_LOCAL_AUTH_URL = "http://127.0.0.1:8787";
 const memoryDb: MemoryDB = {};
 let localDevSecret: string | undefined;
@@ -77,6 +78,56 @@ function resolveAuthSecret(env: Env, request: Request, baseURL: string) {
   throw new AuthConfigurationError();
 }
 
+function beforeAuthRequest(env: Env) {
+  const guard = passwordlessGuard(env);
+  return createAuthMiddleware(async (ctx) => {
+    await guard(ctx);
+    // MCP SDK clients request every advertised scope, whatever they registered,
+    // and one unregistered scope fails the whole authorization. Narrow to the
+    // registration for dashboard clients, which choose a subset. Others only
+    // lose offline_access, which they may predate.
+    if (ctx.path !== "/oauth2/authorize") return;
+    const requested: string[] = ctx.query?.scope?.split(" ") ?? [];
+    if (!requested.length) return;
+    const client = await ctx.context.adapter.findOne<{
+      scopes?: string[];
+      metadata?: unknown;
+    }>({
+      model: "oauthClient",
+      where: [{ field: "clientId", value: ctx.query?.client_id }],
+    });
+    const registered = client?.scopes;
+    if (!registered) return;
+    const dashboard = JSON.stringify(client.metadata ?? "").includes(
+      DASHBOARD_CLIENT_SOURCE,
+    );
+    const granted = requested.filter(
+      (value) =>
+        registered.includes(value) ||
+        (!dashboard && value !== "offline_access"),
+    );
+    if (!granted.length || granted.length === requested.length) return;
+    return {
+      context: { query: { ...ctx.query, scope: granted.join(" ") } },
+    };
+  });
+}
+
+// A refresh token can carry more than its client registered, from before the
+// registration was enforced. invalid_grant makes SDK clients drop it and
+// authorize again; they do not recover from invalid_scope.
+const retireOverbroadGrant = createAuthMiddleware(async (ctx) => {
+  if (ctx.path !== "/oauth2/token" || ctx.body?.scope) return;
+  if (ctx.body?.grant_type !== "refresh_token") return;
+  // The provider throws better-call's APIError, not Better Auth's subclass.
+  const returned = ctx.context.returned as { body?: { error?: string } };
+  if (returned?.body?.error === "invalid_scope")
+    throw new APIError("BAD_REQUEST", {
+      error: "invalid_grant",
+      error_description: "OAuth grant exceeds the client registration",
+    });
+});
+
 export function createOpenMemoryAuth(env: Env, request: Request) {
   const baseURL = resolveAuthBaseUrl(env, request);
   const secret = resolveAuthSecret(env, request, baseURL);
@@ -91,7 +142,7 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
     secret,
     database: createAuthDatabase(env),
     trustedOrigins,
-    hooks: { before: passwordlessGuard(env) },
+    hooks: { before: beforeAuthRequest(env), after: retireOverbroadGrant },
     session: { cookieCache: { enabled: false } },
     account: {
       accountLinking: {
@@ -138,6 +189,9 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
       enabled: false,
     },
     socialProviders,
+    // Instead of Better Auth's stock /error page. A sign-in that fails after
+    // its state is read returns to that flow's errorCallbackURL.
+    onAPIError: { errorURL: `${baseURL}/login` },
     advanced: {
       defaultCookieAttributes: {
         sameSite: "lax",
@@ -269,12 +323,14 @@ export function handleOpenMemoryAuthRequest(env: Env, request: Request) {
     return json(
       {
         resource: `${resourceBaseUrl}/mcp`,
-        authorization_servers: [
-          `${authBaseUrl}/.well-known/oauth-authorization-server/api/auth`,
-        ],
+        // RFC 9728: issuer identifiers, not metadata document URLs.
+        authorization_servers: [`${authBaseUrl}${AUTH_BASE_PATH}`],
         scopes_supported: [
           "openid",
           "profile",
+          // MCP SDK clients request exactly these, and get no refresh token
+          // without it.
+          "offline_access",
           "memory:read",
           "memory:write",
           "memory:shared:read",

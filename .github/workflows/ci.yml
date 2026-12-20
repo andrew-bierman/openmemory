@@ -117,6 +117,22 @@ jobs:
       - name: Run local Wrangler integration tests
         run: bun run test:integration:local
 
+  email-sender:
+    name: Sign-in sender domain (production)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'andrew-bierman/openmemory'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Check the sender is on an Email Sending domain
+        run: bun scripts/check-email-sender-domain.ts
+
   d1-migrations:
     name: D1 migrations (production)
     runs-on: ubuntu-latest
