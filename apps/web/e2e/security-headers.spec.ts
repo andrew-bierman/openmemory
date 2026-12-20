@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { trackPageErrors } from "./page-errors";
 
 const API_URL = "http://127.0.0.1:54150";
 const WEB_URL = "http://127.0.0.1:54152";
@@ -7,7 +8,7 @@ test("dashboard, /login, and /consent enforce framing security headers and top-l
   page,
 }) => {
   const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
+  const pageErrors = trackPageErrors(page);
   page.on("console", (message) => {
     if (
       message.type() === "error" &&
@@ -17,8 +18,6 @@ test("dashboard, /login, and /consent enforce framing security headers and top-l
       consoleErrors.push(message.text());
     }
   });
-  page.on("pageerror", (error) => pageErrors.push(error.message));
-
   for (const path of ["/", "/login", "/consent"] as const) {
     const response = await page.goto(`${API_URL}${path}`, {
       waitUntil: "networkidle",

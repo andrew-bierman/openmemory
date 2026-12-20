@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { trackPageErrors } from "./page-errors";
 
 const API_URL = "http://127.0.0.1:54150";
 
@@ -7,8 +8,7 @@ test("sign-in preserves redirect, persists session across reload, runs core dash
 }) => {
   const email = `e2e-signin-${crypto.randomUUID()}@example.com`;
   const memoryText = `Sign-in E2E memory ${crypto.randomUUID()}`;
-  const pageErrors: string[] = [];
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const pageErrors = trackPageErrors(page);
 
   await page.goto(
     `${API_URL}/login?redirect=${encodeURIComponent("/?view=admin")}`,
