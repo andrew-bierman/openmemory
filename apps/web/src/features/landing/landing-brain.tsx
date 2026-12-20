@@ -1,5 +1,11 @@
 import { OpenMemoryLogo, Skeleton } from "@openmemory/ui";
-import { type ComponentType, useEffect, useState } from "react";
+import {
+  Component,
+  type ComponentType,
+  type ReactNode,
+  useEffect,
+  useState,
+} from "react";
 import type { BrainGraph3DProps } from "../../brain-graph-3d";
 import { DEMO_LINKS, DEMO_NODES } from "./demo-graph";
 
@@ -18,6 +24,33 @@ function hasWebGL() {
 
 type Status = "loading" | "ready" | "unavailable";
 
+class WebGLUnavailableError extends Error {
+  constructor() {
+    super("WebGL is unavailable.");
+    this.name = "WebGLUnavailableError";
+  }
+}
+
+/** Keeps a renderer crash from taking down the whole landing page. */
+class DemoErrorBoundary extends Component<
+  { children: ReactNode; fallback: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error("[landing] Brain demo renderer crashed", error);
+  }
+
+  render() {
+    return this.state.failed ? this.props.fallback : this.props.children;
+  }
+}
+
 /** Lazily loads the real 3D Brain renderer for the landing hero (client only). */
 function useBrainRenderer() {
   const [Renderer, setRenderer] =
@@ -27,7 +60,7 @@ function useBrainRenderer() {
     let mounted = true;
     const load = hasWebGL()
       ? import("../../brain-graph-3d")
-      : Promise.reject(new Error("WebGL is unavailable."));
+      : Promise.reject(new WebGLUnavailableError());
     load
       .then((module) => {
         if (mounted) {
@@ -35,7 +68,12 @@ function useBrainRenderer() {
           setStatus("ready");
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        if (!(error instanceof WebGLUnavailableError)) {
+          // A real load failure (e.g. a broken production chunk), not just a
+          // browser without WebGL: surface it instead of hiding it.
+          console.error("[landing] Brain demo renderer failed to load", error);
+        }
         if (mounted) {
           setStatus("unavailable");
         }
@@ -80,25 +118,33 @@ export function LandingBrain() {
       role="img"
     >
       {Renderer && size.width > 0 ? (
-        <Renderer
-          fitSignal={0}
-          hasHighlightFocus={false}
-          height={size.height}
-          highlightedLinkKeys={EMPTY_KEYS}
-          highlightedNodeIds={EMPTY_KEYS}
-          isDark
-          layoutMode="atlas"
-          linkDistance={40}
-          linkParticles
-          links={DEMO_LINKS}
-          nodes={DEMO_NODES}
-          onHoverNode={noopHover}
-          onInspect={noopInspect}
-          repulsionStrength={60}
-          selectedMemoryId={null}
-          showEdgeLabels={false}
-          width={size.width}
-        />
+        <DemoErrorBoundary
+          fallback={
+            <div className="absolute inset-0 grid place-items-center">
+              <OpenMemoryLogo size={72} />
+            </div>
+          }
+        >
+          <Renderer
+            fitSignal={0}
+            hasHighlightFocus={false}
+            height={size.height}
+            highlightedLinkKeys={EMPTY_KEYS}
+            highlightedNodeIds={EMPTY_KEYS}
+            isDark
+            layoutMode="atlas"
+            linkDistance={40}
+            linkParticles
+            links={DEMO_LINKS}
+            nodes={DEMO_NODES}
+            onHoverNode={noopHover}
+            onInspect={noopInspect}
+            repulsionStrength={60}
+            selectedMemoryId={null}
+            showEdgeLabels={false}
+            width={size.width}
+          />
+        </DemoErrorBoundary>
       ) : (
         <div className="absolute inset-0 grid place-items-center">
           {status === "unavailable" ? (

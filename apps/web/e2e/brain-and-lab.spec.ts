@@ -16,8 +16,7 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
       !message.text().includes("401") &&
       !message.text().includes("Unauthorized") &&
       !message.text().includes("Failed to load resource") &&
-      !message.text().includes("has been blocked by CORS policy") &&
-      !message.text().includes("Error creating WebGL context")
+      !message.text().includes("has been blocked by CORS policy")
     ) {
       consoleErrors.push(message.text());
     }
@@ -132,6 +131,10 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
     gl.getExtension("WEBGL_lose_context")?.loseContext();
     return true;
   });
+  // The local config launches Chromium with SwiftShader WebGL, so the real 3D
+  // path must run here. Without this the test could pass on the fallback
+  // alone, which is how a broken 3D renderer shipped unnoticed.
+  expect(hasWebGL, "E2E Chromium must expose WebGL").toBe(true);
 
   // 3D opens in the anatomical Brain Atlas layout by default.
   const layoutGroup = page.getByRole("group", { name: "Brain layout mode" });

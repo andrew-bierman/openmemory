@@ -211,6 +211,7 @@ class WebGLErrorBoundary extends Component<
   }
 
   componentDidCatch(error: Error, _info: ErrorInfo) {
+    console.error("[brain] 3D renderer crashed", error);
     this.props.onError(
       error.message || "3D WebGL renderer failed to initialize.",
     );
@@ -634,7 +635,10 @@ export function BrainKnowledgeMap({
           setGraph2DError(null);
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        // Never swallow renderer failures silently: tests and monitoring
+        // watch console errors.
+        console.error("[brain] 2D renderer failed to load", error);
         if (mounted) {
           setGraph2DError(
             "Unable to load the 2D graph renderer. Try refreshing the page.",
@@ -660,7 +664,8 @@ export function BrainKnowledgeMap({
           setForceGraph3DView(() => module.BrainGraph3D);
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        console.error("[brain] 3D renderer failed to load", error);
         if (mounted) {
           setRuntimeFallbackReason(
             "3D Brain chunk could not initialize — showing 2D Brain fallback.",
