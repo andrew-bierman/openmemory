@@ -778,3 +778,92 @@ test("aborting the signal rejects in-flight reads", async () => {
   controller.abort();
   await expect(pending).rejects.toThrow(/abort/i);
 });
+
+test("snapshot and sandbox methods hit the parent graph and forward AbortSignal", async () => {
+  const requests: Array<{
+    url: string;
+    method: string;
+    body?: unknown;
+    sandbox: string | null;
+    tenant: string | null;
+    signal?: AbortSignal | null;
+  }> = [];
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "user-a",
+    sandbox: "abcdef123456",
+    fetch: fakeFetch(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const headers = new Headers(init?.headers);
+      requests.push({
+        url,
+        method: init?.method ?? "GET",
+        body:
+          typeof init?.body === "string" && init.body.length > 0
+            ? JSON.parse(init.body)
+            : undefined,
+        sandbox: headers.get("x-openmemory-sandbox"),
+        tenant: headers.get("x-openmemory-user-id"),
+        signal: init?.signal,
+      });
+      return Response.json({ ok: true });
+    }),
+  });
+  const controller = new AbortController();
+  const options = { signal: controller.signal };
+  await api.listSnapshots(options);
+  await api.createSnapshot({ label: "before refactor" }, options);
+  await api.restoreSnapshot(
+    "snap_1",
+    { confirmTenantId: "user-a", preview: true },
+    options,
+  );
+  await api.deleteSnapshot("snap_1", options);
+  await api.listSandboxes(options);
+  await api.createSandbox({ name: "experiment" }, options);
+  await api.promoteSandbox(
+    "abcdef123456",
+    { preview: true, conflictPolicy: "overwrite" },
+    options,
+  );
+  await api.deleteSandbox("abcdef123456", options);
+
+  expect(requests.map(({ method, url }) => `${method} ${url}`)).toEqual([
+    "GET https://api.openmemory.test/v1/snapshots",
+    "POST https://api.openmemory.test/v1/snapshots",
+    "POST https://api.openmemory.test/v1/snapshots/snap_1/restore",
+    "DELETE https://api.openmemory.test/v1/snapshots/snap_1",
+    "GET https://api.openmemory.test/v1/sandboxes",
+    "POST https://api.openmemory.test/v1/sandboxes",
+    "POST https://api.openmemory.test/v1/sandboxes/abcdef123456/promote",
+    "DELETE https://api.openmemory.test/v1/sandboxes/abcdef123456",
+  ]);
+  expect(requests[1]?.body).toEqual({ label: "before refactor" });
+  expect(requests[2]?.body).toEqual({
+    confirmTenantId: "user-a",
+    preview: true,
+  });
+  expect(requests[6]?.body).toEqual({
+    preview: true,
+    conflictPolicy: "overwrite",
+  });
+  for (const request of requests) {
+    // Management calls never carry the sandbox header.
+    expect(request.sandbox).toBeNull();
+    expect(request.tenant).toBe("user-a");
+    expect(request.signal).toBe(controller.signal);
+  }
+});
+
+test("sandbox option routes tenant memory requests to the sandbox", async () => {
+  const seen: Array<string | null> = [];
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "user-a",
+    sandbox: "abcdef123456",
+    fetch: fakeFetch(async (_input, init) => {
+      seen.push(new Headers(init?.headers).get("x-openmemory-sandbox"));
+      return Response.json([]);
+    }),
+  });
+  await api.listMemories(10);
+  expect(seen).toEqual(["abcdef123456"]);
+});
