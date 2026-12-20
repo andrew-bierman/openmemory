@@ -219,6 +219,25 @@ Run `preview: true` first to see `impact` and `duplicates`. Applying a promote
 takes a `sandbox_promote` safety snapshot of the main graph. The sandbox is
 not deleted after a promote.
 
+## Dashboard
+
+- **Graph switcher** (sidebar header): Main, each sandbox, "Fork to sandbox…"
+  (shows `used / maxSandboxes`), and Promote/Delete for the active sandbox.
+  The active sandbox lives in the URL as `?sandbox=<id>`; a search middleware
+  on the workspace layout keeps it across navigation, and the workspace API
+  client sends `x-openmemory-sandbox`. Every tenant query key carries the
+  sandbox id, so Main and sandbox caches never mix. A quiet banner under the
+  header marks sandbox mode, and Connect shows `/mcp?sandbox=<id>`.
+- **Promote**: a dialog previews new, changed, and forgotten counts with a
+  conflict-policy select, then applies and shows the safety snapshot result.
+- **History** (`/history`): a timeline of manual and automatic snapshots with
+  reason badges, counts, size, and relative time; "Snapshot now" with an
+  optional label; Restore (preview of memory/edge counts and plugin changes,
+  confirmed by typing the tenant id); Delete. Plan caps show beside the form.
+- **Undo**: replace import, dream apply, promote, and restore show a toast
+  whose "Undo" opens the restore confirm for the returned safety snapshot. A
+  failed safety snapshot shows a warning toast instead.
+
 ## Account deletion
 
 `DELETE /v1/account` purges every sandbox first. If any sandbox cannot be
@@ -248,4 +267,3 @@ and `sandboxErrors: 0`.
   routes. Sandbox creation returns `409 graph_too_large`.
 - There is no bulk-forget endpoint yet. When one is added, it should call
   `takeSafetySnapshot` with its own trigger.
-- The dashboard UI for snapshots and sandboxes ships in a later change.

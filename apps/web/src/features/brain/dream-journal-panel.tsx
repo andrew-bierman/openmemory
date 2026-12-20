@@ -10,6 +10,7 @@ import { Sparkles, Undo2, Wand2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { fromPromise } from "xstate";
+import { useSafetySnapshotNotice } from "../history/snapshot-restore";
 import { EMPTY_DREAM_RUNS, workspaceKeys } from "../workspace/query-keys";
 import {
   useAccountQuery,
@@ -50,6 +51,7 @@ function useDreamMachine() {
   const { api, queryScope } = useWorkspace();
   const queryClient = useQueryClient();
   const { invalidateMemoryGraph } = useWorkspaceInvalidation();
+  const notify = useSafetySnapshotNotice();
   const machine = useMemo(
     () =>
       dreamMachine.provide({
@@ -66,8 +68,9 @@ function useDreamMachine() {
               proposalIds: input.proposalIds,
             });
             await invalidateMemoryGraph();
-            toast.success(
+            notify(
               `Applied ${result.appliedProposalIds.length} graph operations`,
+              result,
             );
             return result;
           }),
@@ -79,7 +82,7 @@ function useDreamMachine() {
           }),
         },
       }),
-    [api, invalidateMemoryGraph, queryClient, queryScope],
+    [api, invalidateMemoryGraph, notify, queryClient, queryScope],
   );
   return useMachine(machine, { input: { useAi: false } });
 }

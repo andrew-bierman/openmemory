@@ -15,15 +15,16 @@ const TeamPanel = lazy(() =>
 );
 
 function SignedInTeamPanel() {
-  const { api, apiBaseUrl, sessionUser } = useWorkspace();
+  const { apiBaseUrl, mainApi, sandboxId, sessionUser } = useWorkspace();
   const memories = useMemoriesQuery().data ?? EMPTY_MEMORIES;
-  if (!sessionUser) {
+  // Sharing grants come from Main only, so teams stay hidden in a sandbox.
+  if (!sessionUser || sandboxId) {
     return null;
   }
   return (
     <Suspense fallback={null}>
       <TeamPanel
-        api={api}
+        api={mainApi}
         key={`${apiBaseUrl}:${sessionUser.id}`}
         memories={memories}
         userId={sessionUser.id}

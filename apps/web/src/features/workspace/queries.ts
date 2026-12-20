@@ -11,6 +11,7 @@ import { useMemoryLabConfig } from "../../memory-lab-store";
 import {
   ACCOUNT_PREFIXES,
   EMPTY_GRAPH_EDGES,
+  HISTORY_PREFIXES,
   MEMORY_GRAPH_PREFIXES,
   OAUTH_PREFIXES,
   workspaceKeys,
@@ -221,6 +222,10 @@ export function useWorkspaceInvalidation() {
     () => prefixInvalidator(queryClient, ["readiness", "graph-stats"]),
     [queryClient],
   );
+  const invalidateHistory = useCallback(
+    () => prefixInvalidator(queryClient, HISTORY_PREFIXES),
+    [queryClient],
+  );
   const invalidateAll = useCallback(
     () => queryClient.invalidateQueries({ queryKey: ["openmemory"] }),
     [queryClient],
@@ -229,6 +234,7 @@ export function useWorkspaceInvalidation() {
     () => ({
       invalidateAccount,
       invalidateAll,
+      invalidateHistory,
       invalidateIndexHealth,
       invalidateMemoryGraph,
       invalidateOAuth,
@@ -236,6 +242,7 @@ export function useWorkspaceInvalidation() {
     [
       invalidateAccount,
       invalidateAll,
+      invalidateHistory,
       invalidateIndexHealth,
       invalidateMemoryGraph,
       invalidateOAuth,

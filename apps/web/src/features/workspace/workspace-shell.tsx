@@ -17,6 +17,10 @@ import { useStoredString } from "../../lib/stored-value";
 import { safeGitHubIssueUrl } from "../../lib/urls";
 import { useMediaQuery } from "../../lib/use-media-query";
 import { MemoryPresetPill, useMemoryLabConfig } from "../../memory-lab-store";
+import {
+  SandboxBanner,
+  SandboxDialogsProvider,
+} from "../sandboxes/sandbox-controls";
 import { AppSidebar } from "./app-sidebar";
 import { ErrorBanner } from "./error-banner";
 import {
@@ -197,6 +201,7 @@ function WorkspaceHeader() {
         </h1>
         <HeaderActions />
       </div>
+      <SandboxBanner />
       <QuotaBanner />
     </header>
   );
@@ -252,15 +257,17 @@ export function WorkspaceShell({
   const [open, setOpen] = useSidebarOpenState();
   return (
     <SidebarProvider onOpenChange={setOpen} open={open}>
-      <AppSidebar />
-      <SidebarInset>
-        <WorkspaceHeader />
-        <main className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-col gap-4 px-3 pt-4 pb-8 sm:px-6 sm:pt-5">
-          <HostedSignInBanner />
-          <WorkspaceErrorBanner />
-          {children}
-        </main>
-      </SidebarInset>
+      <SandboxDialogsProvider>
+        <AppSidebar />
+        <SidebarInset>
+          <WorkspaceHeader />
+          <main className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-col gap-4 px-3 pt-4 pb-8 sm:px-6 sm:pt-5">
+            <HostedSignInBanner />
+            <WorkspaceErrorBanner />
+            {children}
+          </main>
+        </SidebarInset>
+      </SandboxDialogsProvider>
     </SidebarProvider>
   );
 }

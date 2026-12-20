@@ -9,7 +9,13 @@ import type {
 } from "@openmemory/client";
 
 export type OpenMemoryApi = ReturnType<typeof createOpenMemoryClient>;
-export type QueryScope = readonly [{ readonly dashboardScope: string }];
+/**
+ * Identity plus the active sandbox (`null` for Main). Every tenant query key
+ * ends with it, so Main and sandbox caches never mix.
+ */
+export type QueryScope = readonly [
+  { readonly dashboardScope: string; readonly sandbox: string | null },
+];
 
 // Module-level fallbacks keep `query.data ?? EMPTY_*` referentially stable, so
 // memos that depend on them do not recompute on every render.
@@ -60,6 +66,25 @@ export const workspaceKeys = {
   profile: (scope: QueryScope) => ["openmemory", "profile", ...scope] as const,
   readiness: (scope: QueryScope) =>
     ["openmemory", "readiness", ...scope] as const,
+  // Snapshot and sandbox management always targets Main: pass `mainScope`.
+  sandboxes: (scope: QueryScope) =>
+    ["openmemory", "sandboxes", ...scope] as const,
+  snapshots: (scope: QueryScope) =>
+    ["openmemory", "snapshots", ...scope] as const,
+  promotePreview: (
+    scope: QueryScope,
+    sandboxId: string,
+    conflictPolicy: string,
+  ) =>
+    [
+      "openmemory",
+      "promote-preview",
+      sandboxId,
+      conflictPolicy,
+      ...scope,
+    ] as const,
+  restorePreview: (scope: QueryScope, snapshotId: string) =>
+    ["openmemory", "restore-preview", snapshotId, ...scope] as const,
 };
 
 /** Query-key prefixes grouped by the data a mutation can change. */
@@ -75,6 +100,14 @@ export const MEMORY_GRAPH_PREFIXES = [
   "readiness",
   "context",
   "dream-runs",
+  "promote-preview",
+  "restore-preview",
+] as const;
+/** Snapshot history and the sandbox registry. */
+export const HISTORY_PREFIXES = [
+  "snapshots",
+  "sandboxes",
+  "restore-preview",
 ] as const;
 export const OAUTH_PREFIXES = [
   "oauth-connections",

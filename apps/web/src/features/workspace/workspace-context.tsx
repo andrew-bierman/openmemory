@@ -1,6 +1,6 @@
 import { createOpenMemoryClient } from "@openmemory/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLocation } from "@tanstack/react-router";
+import { useLocation, useSearch } from "@tanstack/react-router";
 import {
   createContext,
   type ReactNode,
@@ -16,6 +16,7 @@ import { formatError } from "../../lib/format";
 import { useStoredString } from "../../lib/stored-value";
 import { safeStringStorage } from "../../lib/storage";
 import { buildLoginHref, cleanBaseUrl } from "../../lib/urls";
+import { parseSandboxParam } from "../sandboxes/sandbox-search";
 import {
   type OpenMemoryApi,
   type QueryScope,
@@ -28,6 +29,7 @@ const LEGACY_TOKEN_STORAGE_KEY = "openmemory:token";
 const DEFAULT_TENANT_ID = "local-user";
 
 export type WorkspaceConnection = {
+  /** Client for the active graph: Main, or the sandbox in the URL. */
   api: OpenMemoryApi;
   apiBaseUrl: string;
   apiUrl: string;
@@ -37,8 +39,15 @@ export type WorkspaceConnection = {
   identityScope: string;
   isSessionFetched: boolean;
   loginHref: string;
+  /** Client that always targets Main (account, teams, sharing). */
+  mainApi: OpenMemoryApi;
+  /** Query scope for Main, used by snapshot and sandbox management. */
+  mainScope: QueryScope;
+  /** Scope of the active graph (Main or the sandbox in the URL). */
   queryScope: QueryScope;
   requiresHostedSignIn: boolean;
+  /** Active sandbox id from `?sandbox=`, or `null` for Main. */
+  sandboxId: string | null;
   sessionUser: AuthUser | null;
   setApiUrl: (value: string) => void;
   setTenantId: (value: string) => void;
@@ -140,7 +149,12 @@ function WorkspaceConnectionProvider({
     connection;
   const usesLocalTenant = apiUrl !== "" && isLocalApiUrl(apiUrl);
   const apiBaseUrl = cleanBaseUrl(apiUrl);
-  const api = useMemo(
+  const sandboxId =
+    useSearch({
+      select: (search) => parseSandboxParam(search.sandbox),
+      strict: false,
+    }) ?? null;
+  const mainApi = useMemo(
     () =>
       createOpenMemoryClient(apiBaseUrl || "https://openmemory.local", {
         tenantId: usesLocalTenant ? tenantId : undefined,
@@ -149,10 +163,22 @@ function WorkspaceConnectionProvider({
       }),
     [apiBaseUrl, tenantId, token, usesLocalTenant],
   );
+  const api = useMemo(
+    () =>
+      sandboxId
+        ? createOpenMemoryClient(apiBaseUrl || "https://openmemory.local", {
+            tenantId: usesLocalTenant ? tenantId : undefined,
+            token: token || undefined,
+            credentials: "include",
+            sandbox: sandboxId,
+          })
+        : mainApi,
+    [apiBaseUrl, mainApi, sandboxId, tenantId, token, usesLocalTenant],
+  );
   const sessionQuery = useQuery({
     enabled: hasLoadedConnection,
     queryKey: sessionQueryKey(apiBaseUrl),
-    queryFn: ({ signal }) => api.getSession({ signal }),
+    queryFn: ({ signal }) => mainApi.getSession({ signal }),
   });
   const sessionUser = sessionQuery.data ?? null;
   const currentRedirectPath = useLocation({ select: (state) => state.href });
@@ -163,9 +189,13 @@ function WorkspaceConnectionProvider({
     tokenScope,
   ]);
   useScopeCleanup(identityScope);
-  const queryScope = useMemo(
-    () => [{ dashboardScope: identityScope }] as const,
+  const mainScope = useMemo(
+    () => [{ dashboardScope: identityScope, sandbox: null }] as const,
     [identityScope],
+  );
+  const queryScope = useMemo(
+    () => [{ dashboardScope: identityScope, sandbox: sandboxId }] as const,
+    [identityScope, sandboxId],
   );
 
   const value = useMemo<WorkspaceConnection>(
@@ -179,12 +209,15 @@ function WorkspaceConnectionProvider({
       identityScope,
       isSessionFetched: sessionQuery.isFetched,
       loginHref: buildLoginHref(apiBaseUrl, currentRedirectPath),
+      mainApi,
+      mainScope,
       queryScope,
       requiresHostedSignIn:
         hasLoadedConnection &&
         !usesLocalTenant &&
         sessionQuery.isFetched &&
         !sessionUser,
+      sandboxId,
       sessionUser,
       usesLocalTenant,
     }),
@@ -195,7 +228,10 @@ function WorkspaceConnectionProvider({
       currentRedirectPath,
       hasLoadedConnection,
       identityScope,
+      mainApi,
+      mainScope,
       queryScope,
+      sandboxId,
       sessionQuery.isFetched,
       sessionUser,
       usesLocalTenant,

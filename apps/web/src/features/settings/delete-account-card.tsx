@@ -26,11 +26,11 @@ function matches(input: string, expected: string | undefined) {
 }
 
 function useDeleteAccount(onDeleted: (result: AccountDeletionResult) => void) {
-  const { api, apiBaseUrl, setToken } = useWorkspace();
+  const { apiBaseUrl, mainApi, setToken } = useWorkspace();
   const { reportError, setError } = useWorkspaceFeedback();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: api.deleteAccount,
+    mutationFn: mainApi.deleteAccount,
     onError: reportError,
     onMutate: () => setError(null),
     onSuccess: async (result) => {
