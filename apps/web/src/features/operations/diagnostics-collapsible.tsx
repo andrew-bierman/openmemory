@@ -1,6 +1,7 @@
 import type { ReadinessSnapshot } from "@openmemory/client";
 import {
   Badge,
+  Button,
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
@@ -105,16 +106,17 @@ export function DiagnosticsCollapsible({
   return (
     <Collapsible className="group min-w-0 overflow-hidden rounded-lg border border-border bg-card">
       <CollapsibleTrigger asChild>
-        <button
-          className="flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        <Button
+          className="h-auto min-h-10 w-full justify-between gap-2 rounded-none px-3.5 py-2 text-left whitespace-normal"
           type="button"
+          variant="ghost"
         >
           <span>Index &amp; rerank diagnostics</span>
           <ChevronDown
             aria-hidden="true"
             className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
           />
-        </button>
+        </Button>
       </CollapsibleTrigger>
       <CollapsibleContent className="grid min-w-0 grid-cols-1 gap-3 border-t border-border p-3.5 lg:grid-cols-2">
         <SemanticIndexSection

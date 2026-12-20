@@ -10,19 +10,17 @@ import {
   Label,
   Separator,
 } from "@openmemory/ui";
+import { useForm } from "@tanstack/react-form";
 import { useMutation } from "@tanstack/react-query";
 import { LogOut } from "lucide-react";
-import { type FormEvent, useState } from "react";
 import { UserAvatar } from "../../admin-components";
+import { firstFieldError } from "../../lib/form-errors";
 import { useSignOut } from "../workspace/auth-actions";
 import { useWorkspaceInvalidation } from "../workspace/queries";
 import {
   useWorkspace,
   useWorkspaceFeedback,
 } from "../workspace/workspace-context";
-
-const SIGN_IN_LINK_CLASS =
-  "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
 
 function useAccountMutation(mutationFn: (name: string) => Promise<unknown>) {
   const { reportError, setError } = useWorkspaceFeedback();
@@ -35,9 +33,22 @@ function useAccountMutation(mutationFn: (name: string) => Promise<unknown>) {
   });
 }
 
+/** Matches the API's `t.String({ minLength: 1, maxLength: 120 })` body. */
+const NAME_MAX_LENGTH = 120;
+
+function validateName(value: string) {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return "Enter a name.";
+  }
+  return trimmed.length > NAME_MAX_LENGTH
+    ? `Use ${NAME_MAX_LENGTH} characters or fewer.`
+    : undefined;
+}
+
 /**
- * Single-field name form. The draft stays `null` until the user types, so
- * the input follows the server value without mirroring it into state.
+ * Single-field name form on TanStack Form. The field stays `null` until the
+ * user types, so the input follows the server value without mirroring it.
  */
 function NameForm({
   disabled,
@@ -60,19 +71,30 @@ function NameForm({
   submitLabel: string;
   tooltip?: { content: string; label: string };
 }>) {
-  const [draft, setDraft] = useState<string | null>(null);
   const mutation = useAccountMutation(mutationFn);
-  const value = draft ?? serverValue;
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const nextName = value.trim() || serverValue;
-    if (!nextName || mutation.isPending) {
-      return;
-    }
-    mutation.mutate(nextName, { onSuccess: () => setDraft(null) });
-  }
+  const form = useForm({
+    defaultValues: { name: null as string | null },
+    onSubmit: async ({ formApi, value }) => {
+      const nextName = (value.name ?? serverValue).trim();
+      if (!nextName || mutation.isPending) {
+        return;
+      }
+      try {
+        await mutation.mutateAsync(nextName);
+        formApi.reset();
+      } catch {
+        // Reported through onError.
+      }
+    },
+  });
   return (
-    <form className="flex min-w-0 flex-col gap-2.5" onSubmit={submit}>
+    <form
+      className="flex min-w-0 flex-col gap-2.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void form.handleSubmit();
+      }}
+    >
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-semibold text-muted-foreground">
           {heading}
@@ -81,24 +103,55 @@ function NameForm({
           <InfoTooltip content={tooltip.content} label={tooltip.label} />
         ) : null}
       </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor={id}>{label}</Label>
-        <Input
-          disabled={disabled}
-          id={id}
-          onChange={(event) => setDraft(event.target.value)}
-          value={value}
-        />
-      </div>
-      <Button
-        className="w-fit"
-        disabled={mutation.isPending || disabled || !value.trim()}
-        size="sm"
-        type="submit"
-        variant={primary ? "default" : "outline"}
+      <form.Field
+        name="name"
+        validators={{
+          onChange: ({ value }) =>
+            value === null ? undefined : validateName(value),
+        }}
       >
-        {submitLabel}
-      </Button>
+        {(field) => {
+          const value = field.state.value ?? serverValue;
+          const error = firstFieldError(field.state.meta.errors);
+          return (
+            <>
+              <div className="grid gap-1.5">
+                <Label htmlFor={id}>{label}</Label>
+                <Input
+                  aria-invalid={error ? true : undefined}
+                  className="h-10 sm:h-9"
+                  disabled={disabled}
+                  id={id}
+                  maxLength={NAME_MAX_LENGTH}
+                  name={field.name}
+                  onBlur={field.handleBlur}
+                  onChange={(event) => field.handleChange(event.target.value)}
+                  value={value}
+                />
+                {error ? (
+                  <p className="m-0 text-xs text-destructive" role="alert">
+                    {error}
+                  </p>
+                ) : null}
+              </div>
+              <Button
+                className="h-10 w-fit sm:h-8"
+                disabled={
+                  mutation.isPending ||
+                  disabled ||
+                  Boolean(error) ||
+                  !value.trim()
+                }
+                size="sm"
+                type="submit"
+                variant={primary ? "default" : "outline"}
+              >
+                {submitLabel}
+              </Button>
+            </>
+          );
+        }}
+      </form.Field>
     </form>
   );
 }
@@ -168,9 +221,9 @@ export function AccountCard({
             Sign out
           </Button>
         ) : (
-          <a className={SIGN_IN_LINK_CLASS} href={loginHref}>
-            Sign in
-          </a>
+          <Button asChild size="sm">
+            <a href={loginHref}>Sign in</a>
+          </Button>
         )}
       </CardHeader>
       <CardContent className="flex flex-col gap-4">

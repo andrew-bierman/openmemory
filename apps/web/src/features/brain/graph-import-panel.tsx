@@ -10,7 +10,7 @@ import {
   CollapsibleTrigger,
   Input,
   Label,
-  Select,
+  NativeSelect,
   Textarea,
 } from "@openmemory/ui";
 import { useMachine } from "@xstate/react";
@@ -75,7 +75,7 @@ function GraphImportForm({
       </div>
       <div className="grid min-w-0 gap-1.5">
         <Label htmlFor="importMode">Import mode</Label>
-        <Select
+        <NativeSelect
           disabled={busy}
           id="importMode"
           onChange={(event) =>
@@ -87,11 +87,11 @@ function GraphImportForm({
         >
           <option value="merge">Merge</option>
           <option value="replace">Replace</option>
-        </Select>
+        </NativeSelect>
       </div>
       <div className="grid min-w-0 gap-1.5">
         <Label htmlFor="importConflictPolicy">Conflict policy</Label>
-        <Select
+        <NativeSelect
           disabled={busy || draft.mode === "replace"}
           id="importConflictPolicy"
           onChange={(event) =>
@@ -102,7 +102,7 @@ function GraphImportForm({
           <option value="skip">Skip changed duplicates</option>
           <option value="semantic_merge">Merge changed duplicates</option>
           <option value="overwrite">Overwrite changed duplicates</option>
-        </Select>
+        </NativeSelect>
       </div>
       <div className="grid min-w-0 gap-1.5 md:col-span-3">
         <Label htmlFor="importPayload">Graph export JSON</Label>

@@ -51,6 +51,22 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          // Shell and disclosure primitives only route chunks use. Without
+          // this, the eager `@openmemory/ui` barrel pulls them into the entry.
+          if (
+            /\/packages\/ui\/src\/(?:components\/(?:accordion|avatar|dropdown-menu|hover-card|learn-more|select|sheet|sidebar|skeleton|status-dot)\.tsx|hooks\/)/.test(
+              id,
+            )
+          ) {
+            return "ui-shell";
+          }
+
+          // Rollup pulls a manual chunk's dependencies into it, so the
+          // primitives the entry needs (button, tooltip, cn) get their own.
+          if (id.includes("/packages/ui/src/")) {
+            return "ui-core";
+          }
+
           if (!id.includes("node_modules")) {
             return undefined;
           }
@@ -67,6 +83,16 @@ export default defineConfig({
             id.includes("/scheduler/")
           ) {
             return "react-vendor";
+          }
+
+          // Forms and virtual lists load with the routes that use them, not
+          // with the router in the entry chunk.
+          if (
+            /\/@tanstack\/(?:react-form|form-core|react-virtual|virtual-core)\//.test(
+              id,
+            )
+          ) {
+            return "tanstack-lazy-vendor";
           }
 
           if (id.includes("/@tanstack/") || id.includes("@tanstack+")) {

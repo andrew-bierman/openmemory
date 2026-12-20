@@ -24,11 +24,14 @@ import {
   Input,
   Label,
   SectionCard,
-  Select,
+  NativeSelect,
   Separator,
   Slider,
   Switch,
   Textarea,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from "@openmemory/ui";
 import {
   Check,
@@ -221,44 +224,45 @@ export function MemoryLabPanel({
         {MEMORY_LAB_PRESET_LIST.map((preset) => {
           const isActive = config.preset === preset.id;
           return (
-            <button
-              aria-pressed={isActive}
-              className={
-                isActive
-                  ? "flex min-w-0 cursor-pointer flex-col justify-between gap-2.5 rounded-xl border border-primary bg-muted/60 p-3.5 text-left ring-1 ring-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  : "flex min-w-0 cursor-pointer flex-col justify-between gap-2.5 rounded-xl border border-border bg-card p-3.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              }
-              key={preset.id}
-              onClick={() => onSelectPreset(preset.id)}
-              type="button"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <strong className="truncate text-sm font-semibold text-foreground">
-                  {preset.label}
-                </strong>
-                <Badge variant={isActive ? "default" : "secondary"}>
-                  {isActive
-                    ? "Active"
-                    : preset.config.visualization.defaultRenderer.toUpperCase()}
-                </Badge>
-              </div>
-              <p className="m-0 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                {preset.description}
-              </p>
-              <div className="flex flex-wrap gap-1.5 text-[11px] font-medium text-muted-foreground">
-                <span className="rounded-full border border-border bg-secondary px-2 py-0.5 tabular-nums">
-                  {preset.config.retrieval.hopDepth}-hop
-                </span>
-                <span className="rounded-full border border-border bg-secondary px-2 py-0.5 tabular-nums">
-                  Top {preset.config.retrieval.resultLimit}
-                </span>
-                <span className="rounded-full border border-border bg-secondary px-2 py-0.5">
-                  {preset.config.retrieval.aiRerank
-                    ? "AI rerank"
-                    : "Deterministic"}
-                </span>
-              </div>
-            </button>
+            <Tooltip key={preset.id}>
+              <TooltipTrigger asChild>
+                <button
+                  aria-pressed={isActive}
+                  className={
+                    isActive
+                      ? "flex min-w-0 cursor-pointer flex-col justify-between gap-2.5 rounded-xl border border-primary bg-muted/60 p-3.5 text-left ring-1 ring-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      : "flex min-w-0 cursor-pointer flex-col justify-between gap-2.5 rounded-xl border border-border bg-card p-3.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  }
+                  onClick={() => onSelectPreset(preset.id)}
+                  type="button"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="truncate text-sm font-semibold text-foreground">
+                      {preset.label}
+                    </strong>
+                    <Badge variant={isActive ? "default" : "secondary"}>
+                      {isActive
+                        ? "Active"
+                        : preset.config.visualization.defaultRenderer.toUpperCase()}
+                    </Badge>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <Badge className="tabular-nums" variant="outline">
+                      {preset.config.retrieval.hopDepth}-hop
+                    </Badge>
+                    <Badge className="tabular-nums" variant="outline">
+                      Top {preset.config.retrieval.resultLimit}
+                    </Badge>
+                    <Badge variant="outline">
+                      {preset.config.retrieval.aiRerank
+                        ? "AI rerank"
+                        : "Deterministic"}
+                    </Badge>
+                  </div>
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>{preset.description}</TooltipContent>
+            </Tooltip>
           );
         })}
       </div>
@@ -289,8 +293,8 @@ export function MemoryLabPanel({
                     aria-pressed={enabled}
                     className={
                       enabled
-                        ? "inline-flex cursor-pointer items-center rounded-full border border-primary bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        : "inline-flex cursor-pointer items-center rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        ? "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-full border border-primary bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        : "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     }
                     key={item.id}
                     onClick={() => toggleMemoryType(item.id)}
@@ -305,7 +309,7 @@ export function MemoryLabPanel({
             <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDefaultType">Default capture type</Label>
-                <Select
+                <NativeSelect
                   id="labDefaultType"
                   onChange={(event) =>
                     onUpdateConfig((prev) => ({
@@ -323,7 +327,7 @@ export function MemoryLabPanel({
                       {typeOption}
                     </option>
                   ))}
-                </Select>
+                </NativeSelect>
               </div>
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDefaultTags">Default capture tags</Label>
@@ -405,7 +409,7 @@ export function MemoryLabPanel({
             <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDecayModel">Decay model</Label>
-                <Select
+                <NativeSelect
                   id="labDecayModel"
                   onChange={(event) =>
                     onUpdateConfig((prev) => ({
@@ -421,7 +425,7 @@ export function MemoryLabPanel({
                   <option value="fademem">FadeMem exponential</option>
                   <option value="act_r">ACT-R activation</option>
                   <option value="none">None (pinned)</option>
-                </Select>
+                </NativeSelect>
               </div>
               <Slider
                 disabled={config.evolution.decayModel === "none"}
@@ -622,7 +626,7 @@ export function MemoryLabPanel({
             <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDefaultRenderer">Default renderer</Label>
-                <Select
+                <NativeSelect
                   id="labDefaultRenderer"
                   onChange={(event) =>
                     onUpdateConfig((prev) => ({
@@ -637,11 +641,11 @@ export function MemoryLabPanel({
                 >
                   <option value="2d">2D Canvas</option>
                   <option value="3d">3D Brain (WebGL)</option>
-                </Select>
+                </NativeSelect>
               </div>
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labColorBy">Color nodes by</Label>
-                <Select
+                <NativeSelect
                   id="labColorBy"
                   onChange={(event) =>
                     onUpdateConfig((prev) => ({
@@ -657,11 +661,11 @@ export function MemoryLabPanel({
                   <option value="type">Memory Type</option>
                   <option value="region">Brain Region</option>
                   <option value="lifecycle">Lifecycle</option>
-                </Select>
+                </NativeSelect>
               </div>
               <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labNodeSizing">Node sizing</Label>
-                <Select
+                <NativeSelect
                   id="labNodeSizing"
                   onChange={(event) =>
                     onUpdateConfig((prev) => ({
@@ -676,7 +680,7 @@ export function MemoryLabPanel({
                 >
                   <option value="degree">Graph degree</option>
                   <option value="recency">Recency</option>
-                </Select>
+                </NativeSelect>
               </div>
             </div>
             <div className="grid gap-2.5">
@@ -788,7 +792,7 @@ export function MemoryLabPanel({
           <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="grid min-w-0 gap-1.5">
               <Label htmlFor="labConsolidationCadence">Cadence</Label>
-              <Select
+              <NativeSelect
                 id="labConsolidationCadence"
                 onChange={(event) =>
                   onUpdateConfig((prev) => ({
@@ -804,11 +808,11 @@ export function MemoryLabPanel({
                 <option value="off">Off (manual)</option>
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
-              </Select>
+              </NativeSelect>
             </div>
             <div className="grid min-w-0 gap-1.5">
               <Label htmlFor="labContradictionPolicy">Contradictions</Label>
-              <Select
+              <NativeSelect
                 id="labContradictionPolicy"
                 onChange={(event) =>
                   onUpdateConfig((prev) => ({
@@ -825,7 +829,7 @@ export function MemoryLabPanel({
                 <option value="supersede">Supersede older</option>
                 <option value="flag">Flag for review</option>
                 <option value="keep_both">Keep both</option>
-              </Select>
+              </NativeSelect>
             </div>
             <Slider
               id="labMinClusterSize"

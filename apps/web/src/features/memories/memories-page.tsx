@@ -165,12 +165,10 @@ function MemoriesTableCard({
   );
 
   return (
-    <Card className="panel min-w-0 overflow-hidden p-4 sm:p-5">
-      <div className="mb-3.5 flex items-center justify-between gap-2">
-        <h2 className="text-base font-semibold tracking-tight text-foreground">
-          Memories
-        </h2>
-      </div>
+    <section aria-labelledby="memory-records-title" className="panel min-w-0">
+      <h2 className="sr-only" id="memory-records-title">
+        Memory records
+      </h2>
       {memories.length === 0 ? (
         <OnboardingEmptyState />
       ) : (
@@ -186,7 +184,7 @@ function MemoriesTableCard({
           typeFilter={search.memoryType ?? "all"}
         />
       )}
-    </Card>
+    </section>
   );
 }
 

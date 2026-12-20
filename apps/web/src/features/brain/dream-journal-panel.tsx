@@ -7,12 +7,13 @@ import { Badge, Button, InfoTooltip, Switch } from "@openmemory/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMachine } from "@xstate/react";
 import { Sparkles, Undo2, Wand2 } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { fromPromise } from "xstate";
 import { EMPTY_DREAM_RUNS, workspaceKeys } from "../workspace/query-keys";
 import {
   useAccountQuery,
+  DREAM_JOURNAL_PAGE_SIZE,
   useDreamRunsQuery,
   useWorkspaceInvalidation,
 } from "../workspace/queries";
@@ -210,7 +211,11 @@ function DreamJournal({
   busy,
   onRevert,
 }: Readonly<{ busy: boolean; onRevert: (runId: string) => void }>) {
-  const runs = useDreamRunsQuery().data ?? EMPTY_DREAM_RUNS;
+  const [limit, setLimit] = useState(DREAM_JOURNAL_PAGE_SIZE);
+  const runsQuery = useDreamRunsQuery(limit);
+  const runs = runsQuery.data ?? EMPTY_DREAM_RUNS;
+  // A full page means older runs may exist; grow the limit to show them.
+  const hasMore = runs.length >= limit || runsQuery.isPlaceholderData;
   return (
     <section aria-label="Dream Journal" className="flex min-w-0 flex-col gap-2">
       <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -254,6 +259,20 @@ function DreamJournal({
           ))}
         </ul>
       )}
+      {hasMore ? (
+        <Button
+          className="h-10 w-full sm:h-8 sm:w-fit"
+          disabled={runsQuery.isFetching}
+          onClick={() =>
+            setLimit((current) => current + DREAM_JOURNAL_PAGE_SIZE)
+          }
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {runsQuery.isFetching ? "Loading…" : "Show more runs"}
+        </Button>
+      ) : null}
     </section>
   );
 }

@@ -35,7 +35,7 @@
     "db:check": "bun scripts/check-drizzle-migrations.ts",
     "db:sql-ratchet": "bun scripts/check-d1-sql-ratchet.ts",
     "verify": "bun run tool-versions:check && bun run db:check && bun run db:sql-ratchet && bun run security:secrets && bun run security:secrets:self-test && bun run patterns:check && bun run patterns:self-test && bun run semver:self-test && bun run react-doctor:self-test && bun run observability:alerts:self-test && bun run live-benchmark:workflow:check && bun run mcp:server-manifest:check && bun run benchmark:trend:self-test && turbo run check-types test",
-    "lint": "bunx bun@$(cat .bun-canary-version) lint --no-script --max-warnings 19",
+    "lint": "bunx bun@$(cat .bun-canary-version) lint --no-script --max-warnings 13",
     "patterns:check": "bun scripts/check-repo-patterns.ts",
     "patterns:self-test": "bun scripts/check-repo-patterns.ts --self-test",
     "semver:check": "bun scripts/check-semver.ts",

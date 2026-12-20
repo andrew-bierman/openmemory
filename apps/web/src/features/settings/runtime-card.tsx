@@ -1,11 +1,13 @@
 import {
   Badge,
+  Button,
   Card,
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
   Input,
   Label,
+  StatusDot,
 } from "@openmemory/ui";
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
@@ -29,19 +31,13 @@ export function RuntimeCard() {
     <Card className="admin-card min-w-0 overflow-hidden lg:col-span-2">
       <Collapsible onOpenChange={setOpenOverride} open={isOpen}>
         <CollapsibleTrigger asChild>
-          <button
-            className="group flex min-h-12 w-full items-center justify-between gap-3 px-5 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          <Button
+            className="group h-auto min-h-12 w-full justify-between gap-3 rounded-none px-5 py-3 text-left whitespace-normal"
             type="button"
+            variant="ghost"
           >
             <span className="flex min-w-0 items-center gap-2.5">
-              <span
-                aria-hidden="true"
-                className={
-                  usesLocalTenant
-                    ? "h-2 w-2 shrink-0 rounded-full bg-amber-500"
-                    : "h-2 w-2 shrink-0 rounded-full bg-emerald-500"
-                }
-              />
+              <StatusDot tone={usesLocalTenant ? "warn" : "ok"} />
               <h2 className="text-sm font-semibold tracking-tight text-foreground">
                 Runtime &amp; connection
               </h2>
@@ -53,7 +49,7 @@ export function RuntimeCard() {
               aria-hidden="true"
               className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
             />
-          </button>
+          </Button>
         </CollapsibleTrigger>
         <CollapsibleContent className="border-t border-border px-5 pt-4 pb-5">
           <div className="flex flex-col gap-4">

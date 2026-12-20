@@ -10,6 +10,16 @@ import {
 } from "../../features/memories/memories-search";
 import { validateLegacySearch } from "../../features/workspace/legacy-view";
 
+/** The `/_workspace` loader's server hint for signed-out visitors at `/`. */
+function isLandingLoaderData(data: unknown) {
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    "visitorHint" in data &&
+    data.visitorHint === "landing"
+  );
+}
+
 export const Route = createFileRoute("/_workspace/")({
   validateSearch: (search: Record<string, unknown>) => ({
     ...validateMemoriesSearch(search),
@@ -70,7 +80,23 @@ export const Route = createFileRoute("/_workspace/")({
     }
   },
   component: MemoriesIndexRoute,
-  head: () => ({ meta: [{ title: "Memories · OpenMemory" }] }),
+  head: ({ matches }) => {
+    const isLanding = matches.some((match) =>
+      isLandingLoaderData(match.loaderData),
+    );
+    return isLanding
+      ? {
+          meta: [
+            { title: "OpenMemory · One memory for every AI agent" },
+            {
+              content:
+                "Open-source, MCP-native memory graph shared by Claude, Cursor, ChatGPT, and your own agents.",
+              name: "description",
+            },
+          ],
+        }
+      : { meta: [{ title: "Memories · OpenMemory" }] };
+  },
   staticData: { title: "Memories" },
 });
 

@@ -11,8 +11,18 @@ const root = resolve(import.meta.dirname, "../../..");
 
 // Each HTML route must be server-rendered per request by the Worker (not a
 // static SPA shell) with its route heading, and must never leak loopback URLs.
-const SSR_ROUTES = [
-  { path: "/", heading: "Memories" },
+// Signed-out `/` renders the landing page; loopback dev hosts may render the
+// local workspace instead, so either server-rendered page is accepted there.
+const SSR_ROUTES: Array<{
+  alternate?: RegExp;
+  heading: string;
+  path: string;
+}> = [
+  {
+    path: "/",
+    heading: "Memories",
+    alternate: /data-testid="landing-page"/,
+  },
   { path: "/brain", heading: "Brain" },
   { path: "/settings", heading: "Settings" },
   { path: "/connect", heading: "MCP Setup" },
@@ -38,9 +48,12 @@ test("workerd server-renders web routes with security headers and no loopback le
       );
       expect(response.headers.get("x-frame-options")).toBe("DENY");
       const html = await response.text();
-      expect(html, route.path).toMatch(
-        new RegExp(`data-testid="active-view-title"[^>]*>${route.heading}<`),
+      const heading = new RegExp(
+        `data-testid="active-view-title"[^>]*>${route.heading}<`,
       );
+      const matched =
+        heading.test(html) || (route.alternate?.test(html) ?? false);
+      expect(matched, `${route.path}: ${html.slice(0, 400)}`).toBe(true);
       expect(html, route.path).toContain("/theme-init.js");
       expect(html, route.path).not.toContain("127.0.0.1");
       expect(html, route.path).not.toContain("localhost:");

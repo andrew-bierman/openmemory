@@ -1,10 +1,10 @@
 import type { ReadinessSnapshot } from "@openmemory/client";
+import { StatusDot } from "@openmemory/ui";
 import {
   formatBindingLabel,
   formatWarningLabel,
   PANEL_SECTION_CLASS,
   SECTION_LABEL_CLASS,
-  statusDotClass,
 } from "./readiness-format";
 
 export function BindingsSection({
@@ -29,7 +29,10 @@ export function BindingsSection({
             className="flex min-w-0 items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs font-medium text-foreground"
             key={key}
           >
-            <span aria-hidden="true" className={statusDotClass(configured)} />
+            <StatusDot
+              label={configured ? "Configured" : "Missing"}
+              tone={configured ? "ok" : "warn"}
+            />
             <span className="min-w-0 truncate">{formatBindingLabel(key)}</span>
           </div>
         ))}
@@ -54,7 +57,7 @@ export function WarningsSection({
       </div>
       {warnings.length === 0 ? (
         <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-xs">
-          <span aria-hidden="true" className={statusDotClass(true)} />
+          <StatusDot tone="ok" />
           <span className="font-medium text-foreground">
             No readiness warnings
           </span>
@@ -66,7 +69,7 @@ export function WarningsSection({
               className="flex min-w-0 items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
               key={warning}
             >
-              <span aria-hidden="true" className={statusDotClass(false)} />
+              <StatusDot tone="warn" />
               <span className="break-words">{formatWarningLabel(warning)}</span>
             </li>
           ))}

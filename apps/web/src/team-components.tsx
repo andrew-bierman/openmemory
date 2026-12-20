@@ -13,7 +13,7 @@ import {
   InfoTooltip,
   Input,
   Label,
-  Select,
+  NativeSelect,
   Separator,
 } from "@openmemory/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -108,7 +108,7 @@ export function TeamPanel({
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="grid min-w-0 content-start gap-1.5">
           <Label htmlFor="team-selector">Team</Label>
-          <Select
+          <NativeSelect
             id="team-selector"
             onChange={(event) => setSelected(event.target.value)}
             value={selected}
@@ -119,7 +119,7 @@ export function TeamPanel({
                 {item.name} · {item.role}
               </option>
             ))}
-          </Select>
+          </NativeSelect>
         </div>
 
         <form
@@ -343,7 +343,7 @@ function TeamDetails({
               {team.role === "owner" &&
                 member.role !== "owner" &&
                 member.status === "active" && (
-                  <Select
+                  <NativeSelect
                     aria-label={`Role for ${member.email || member.userId}`}
                     className="h-8 w-full sm:w-28"
                     disabled={busy}
@@ -359,7 +359,7 @@ function TeamDetails({
                   >
                     <option value="member">Member</option>
                     <option value="admin">Admin</option>
-                  </Select>
+                  </NativeSelect>
                 )}
               {member.role !== "owner" &&
                 (team.role === "owner" ||
@@ -421,7 +421,7 @@ function TeamDetails({
             {team.role === "owner" ? (
               <div className="grid gap-1.5">
                 <Label htmlFor="team-member-role">Invitation role</Label>
-                <Select
+                <NativeSelect
                   id="team-member-role"
                   onChange={(event) =>
                     setRole(event.target.value === "admin" ? "admin" : "member")
@@ -430,7 +430,7 @@ function TeamDetails({
                 >
                   <option value="member">Member</option>
                   <option value="admin">Admin</option>
-                </Select>
+                </NativeSelect>
               </div>
             ) : null}
             <Button
@@ -470,7 +470,7 @@ function TeamDetails({
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="share-memory">Your active memory version</Label>
-            <Select
+            <NativeSelect
               disabled={busy}
               id="share-memory"
               onChange={(event) => {
@@ -485,7 +485,7 @@ function TeamDetails({
                   {memory.content.slice(0, 80)} · {memory.id}
                 </option>
               ))}
-            </Select>
+            </NativeSelect>
           </div>
           {selectedMemory ? (
             <div className="rounded-md border border-border bg-muted/50 p-2.5 text-xs">

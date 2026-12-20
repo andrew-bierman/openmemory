@@ -34,15 +34,17 @@ test("self-serve user sees Free tier badge, tucked Usage & tier quotas + GitHub 
   await expect(page.getByText(/writes today/)).toHaveCount(0);
 
   // Sidebar footer shows compact Free badge + subtle upgrade link.
-  const sidebar = page.locator(".sidebar");
-  await expect(sidebar.getByText("Free", { exact: true })).toBeVisible();
-  const sidebarCta = sidebar.getByRole("link", { name: "Upgrade on GitHub" });
+  const navUser = page.getByTestId("nav-user");
+  await expect(navUser.getByText("Free", { exact: true })).toBeVisible();
+  await navUser.click();
+  const sidebarCta = page.getByRole("menuitem", { name: "Upgrade on GitHub" });
   await expect(sidebarCta).toBeVisible();
   await expect(sidebarCta).toHaveAttribute(
     "href",
     /^https:\/\/github\.com\/andrew-bierman\/openmemory\/issues\/new\?/,
   );
   await expect(sidebarCta).toHaveAttribute("target", "_blank");
+  await page.keyboard.press("Escape");
 
   // Settings tab shows the Usage & tier card with Free limits and upgrade CTA.
   await page
@@ -70,7 +72,7 @@ test("self-serve user sees Free tier badge, tucked Usage & tier quotas + GitHub 
   expect(promoted.ok()).toBe(true);
 
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await expect(sidebar.getByText("Pro", { exact: true })).toBeVisible();
+  await expect(navUser.getByText("Pro", { exact: true })).toBeVisible();
   await expect(page.getByText("0 / 25000")).toBeVisible();
   await expect(page.getByText("600 req/min")).toBeVisible();
 });

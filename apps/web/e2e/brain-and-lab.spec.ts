@@ -46,7 +46,7 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
 
   // 2. Open Memory Lab and test preset switching + persistence across reload.
   const nav = page.getByRole("navigation", { name: "Main navigation" });
-  await nav.getByRole("link", { name: "Memory Lab", exact: true }).click();
+  await nav.getByRole("link", { name: "Lab", exact: true }).click();
   await expect(page).toHaveURL(/\/lab$/);
   await expect(
     page.locator("main").getByRole("heading", { name: "Memory Lab" }),

@@ -1,5 +1,6 @@
 import type { Account, GraphEdge } from "@openmemory/client";
 import {
+  keepPreviousData,
   useIsFetching,
   useIsMutating,
   useQuery,
@@ -110,14 +111,18 @@ export function useReadinessQuery() {
   });
 }
 
-export const DREAM_JOURNAL_LIMIT = 10;
+/** Dream runs per "Show more" step; the API only accepts a `limit`. */
+export const DREAM_JOURNAL_PAGE_SIZE = 10;
 
-export function useDreamRunsQuery() {
+export function useDreamRunsQuery(limit: number = DREAM_JOURNAL_PAGE_SIZE) {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useQuery({
     enabled: canQueryTenant,
-    queryKey: workspaceKeys.dreamRuns(queryScope),
-    queryFn: ({ signal }) => api.listDreamRuns(DREAM_JOURNAL_LIMIT, { signal }),
+    placeholderData: keepPreviousData,
+    // The limit sits after the scope, so `["openmemory", "dream-runs"]`
+    // prefix invalidation still covers every page size.
+    queryKey: [...workspaceKeys.dreamRuns(queryScope), limit] as const,
+    queryFn: ({ signal }) => api.listDreamRuns(limit, { signal }),
   });
 }
 

@@ -7,12 +7,6 @@ export const SECTION_LABEL_CLASS =
 export const PANEL_SECTION_CLASS =
   "grid min-w-0 gap-3 rounded-lg border border-border bg-card p-4 shadow-xs";
 
-export function statusDotClass(good: boolean) {
-  return good
-    ? "h-2 w-2 shrink-0 rounded-full bg-emerald-500"
-    : "h-2 w-2 shrink-0 rounded-full bg-amber-500";
-}
-
 export function formatBindingLabel(value: string) {
   return value
     .replace(/([A-Z])/g, " $1")

@@ -16,9 +16,9 @@ const buttonVariants = cva(
         ghost: "text-foreground hover:bg-accent hover:text-accent-foreground",
       },
       size: {
-        default: "h-9 px-3",
-        sm: "h-8 px-2.5",
-        icon: "h-9 w-9 px-0",
+        default: "h-9 px-3 pointer-coarse:h-10",
+        sm: "h-8 px-2.5 pointer-coarse:h-10",
+        icon: "h-9 w-9 px-0 pointer-coarse:size-10",
       },
     },
     defaultVariants: {

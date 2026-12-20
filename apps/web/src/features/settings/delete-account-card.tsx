@@ -119,9 +119,10 @@ export function DeleteAccountCard({
       <Collapsible>
         <div className="flex min-h-12 w-full items-center justify-between gap-2 pr-5">
           <CollapsibleTrigger asChild>
-            <button
-              className="group flex min-h-12 flex-1 items-center gap-2.5 px-5 py-3 text-left transition-colors hover:bg-red-50/40 dark:hover:bg-red-950/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+            <Button
+              className="group h-auto min-h-12 flex-1 justify-start gap-2.5 rounded-none px-5 py-3 text-left whitespace-normal hover:bg-red-50/40 focus-visible:ring-red-600 dark:hover:bg-red-950/30"
               type="button"
+              variant="ghost"
             >
               <Trash2
                 aria-hidden="true"
@@ -134,7 +135,7 @@ export function DeleteAccountCard({
                 aria-hidden="true"
                 className="ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
               />
-            </button>
+            </Button>
           </CollapsibleTrigger>
           <InfoTooltip
             content="Permanently deletes graph data, Vectorize entries, R2 exports, sessions, OAuth grants, and user record."

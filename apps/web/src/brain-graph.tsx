@@ -16,7 +16,7 @@ import {
   InfoTooltip,
   Input,
   Label,
-  Select,
+  NativeSelect,
   Slider,
   Switch,
 } from "@openmemory/ui";
@@ -982,8 +982,8 @@ export function BrainKnowledgeMap({
             aria-pressed={renderer === "2d"}
             className={
               renderer === "2d"
-                ? "inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                : "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                ? "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             }
             onClick={() => handleRendererChange("2d")}
             type="button"
@@ -995,8 +995,8 @@ export function BrainKnowledgeMap({
             aria-pressed={renderer === "3d"}
             className={
               renderer === "3d"
-                ? "inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                : "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                ? "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             }
             onClick={() => handleRendererChange("3d")}
             type="button"
@@ -1016,8 +1016,8 @@ export function BrainKnowledgeMap({
               aria-pressed={layoutMode === "atlas"}
               className={
                 layoutMode === "atlas"
-                  ? "inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  : "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  ? "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  : "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               }
               onClick={() => setLayoutMode("atlas")}
               type="button"
@@ -1029,8 +1029,8 @@ export function BrainKnowledgeMap({
               aria-pressed={layoutMode === "force"}
               className={
                 layoutMode === "force"
-                  ? "inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  : "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  ? "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  : "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               }
               onClick={() => setLayoutMode("force")}
               type="button"
@@ -1050,8 +1050,8 @@ export function BrainKnowledgeMap({
             aria-pressed={colorBy === "type"}
             className={
               colorBy === "type"
-                ? "inline-flex cursor-pointer items-center rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                : "inline-flex cursor-pointer items-center rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                ? "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             }
             onClick={() => handleColorByChange("type")}
             type="button"
@@ -1062,8 +1062,8 @@ export function BrainKnowledgeMap({
             aria-pressed={colorBy === "region"}
             className={
               colorBy === "region"
-                ? "inline-flex cursor-pointer items-center rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                : "inline-flex cursor-pointer items-center rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                ? "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             }
             onClick={() => handleColorByChange("region")}
             type="button"
@@ -1074,8 +1074,8 @@ export function BrainKnowledgeMap({
             aria-pressed={colorBy === "lifecycle"}
             className={
               colorBy === "lifecycle"
-                ? "inline-flex cursor-pointer items-center rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                : "inline-flex cursor-pointer items-center rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                ? "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             }
             onClick={() => handleColorByChange("lifecycle")}
             type="button"
@@ -1193,7 +1193,7 @@ export function BrainKnowledgeMap({
             />
             <div className="grid min-w-0 gap-1.5">
               <Label htmlFor="brainNodeSizing">Node sizing</Label>
-              <Select
+              <NativeSelect
                 id="brainNodeSizing"
                 onChange={(event) =>
                   overrideVisualization(
@@ -1205,7 +1205,7 @@ export function BrainKnowledgeMap({
               >
                 <option value="degree">Degree</option>
                 <option value="recency">Recency</option>
-              </Select>
+              </NativeSelect>
             </div>
           </div>
         </div>
@@ -1548,7 +1548,7 @@ function GraphExplorerControls({
         placeholder="Filter memories, tags, or entities"
         value={graphSearch}
       />
-      <Select
+      <NativeSelect
         aria-label="Filter graph by memory type"
         onChange={(event) => onTypeChange(event.target.value)}
         value={graphType}
@@ -1559,8 +1559,8 @@ function GraphExplorerControls({
             {type}
           </option>
         ))}
-      </Select>
-      <Select
+      </NativeSelect>
+      <NativeSelect
         aria-label="Filter graph by relationship"
         onChange={(event) => onRelationshipChange(event.target.value)}
         value={graphRelationship}
@@ -1571,7 +1571,7 @@ function GraphExplorerControls({
             {relationshipLabelById.get(relationship) ?? relationship}
           </option>
         ))}
-      </Select>
+      </NativeSelect>
       <Button onClick={onFit} type="button" variant="outline">
         Fit graph
       </Button>

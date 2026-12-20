@@ -36,13 +36,13 @@ test("sign-in preserves redirect, persists session across reload, runs core dash
   await page.goto("/");
 
   // Authenticated state is visible immediately and survives a full page reload.
-  await expect(page.locator(".account-summary strong")).toHaveText(email);
+  await expect(page.getByTestId("nav-user-detail")).toHaveText(email);
   await expect(
-    page.locator(".sidebar").getByText("Free", { exact: true }),
+    page.getByTestId("nav-user").getByText("Free", { exact: true }),
   ).toBeVisible();
 
   await page.reload({ waitUntil: "networkidle" });
-  await expect(page.locator(".account-summary strong")).toHaveText(email);
+  await expect(page.getByTestId("nav-user-detail")).toHaveText(email);
 
   // Core dashboard capture (via + Remember dialog) -> recall -> settings usage -> sign-out flow.
   await page.getByRole("button", { name: "Remember", exact: true }).click();
@@ -69,18 +69,12 @@ test("sign-in preserves redirect, persists session across reload, runs core dash
   await expect(page.getByText("1 / 250")).toBeVisible();
   await expect(page.getByText("1 / 50")).toBeVisible();
 
-  await page
-    .locator(".sidebar")
-    .getByRole("button", { name: "Sign out", exact: true })
-    .click();
-  await expect(page.locator(".account-summary strong")).toHaveText(
-    "Not signed in",
-  );
+  await page.getByTestId("nav-user").click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page.getByTestId("nav-user-detail")).toHaveText(/^Tenant /);
 
   await page.reload({ waitUntil: "networkidle" });
-  await expect(page.locator(".account-summary strong")).toHaveText(
-    "Not signed in",
-  );
+  await expect(page.getByTestId("nav-user-detail")).toHaveText(/^Tenant /);
   expect(pageErrors).toEqual([]);
 });
 
@@ -155,9 +149,11 @@ test("hosted dashboard shows prominent sign-in onboarding without firing unautho
     "href",
     `${hostedApi}/login?redirect=${encodeURIComponent("/settings")}`,
   );
-  await expect(page.locator(".sidebar .account-summary strong")).toHaveText(
-    "Not signed in",
-  );
+  await expect(
+    page
+      .locator('[data-slot="sidebar-footer"]')
+      .getByRole("link", { name: "Sign in", exact: true }),
+  ).toHaveAttribute("href", /^https:\/\/openmemory\.example\/login/);
   await expect(page.locator("#apiUrl")).toHaveCount(0);
   await expect(page.locator("#content")).toHaveCount(0);
   expect(unauthorizedV1Calls).toEqual([]);
