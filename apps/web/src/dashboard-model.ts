@@ -35,8 +35,9 @@ export function getDashboardMetrics(
 
 export function getRecentActivity(
   memories: Memory[],
-  now = new Date(),
+  requestedNow = new Date(),
 ): ActivityPoint[] {
+  const now = Number.isNaN(requestedNow.getTime()) ? new Date() : requestedNow;
   const days = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(now);
     date.setDate(now.getDate() - (6 - index));
@@ -52,7 +53,11 @@ export function getRecentActivity(
   const dayByKey = new Map(days.map((day) => [day.key, day]));
 
   for (const memory of memories) {
-    const key = new Date(memory.createdAt).toISOString().slice(0, 10);
+    const createdAt = new Date(memory.createdAt);
+    if (Number.isNaN(createdAt.getTime())) {
+      continue;
+    }
+    const key = createdAt.toISOString().slice(0, 10);
     const day = dayByKey.get(key);
     if (day) {
       day.count += 1;

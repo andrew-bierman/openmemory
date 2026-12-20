@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { buildLoginHref } from "./admin-components";
+import { buildLoginHref } from "./lib/urls";
 import {
   DEFAULT_API_URL,
   getProductionDefaultApiUrl,

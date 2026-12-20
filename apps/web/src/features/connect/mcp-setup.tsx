@@ -1,0 +1,448 @@
+import type {
+  OAuthClientRegistration,
+  OAuthConnection,
+} from "@openmemory/client";
+import {
+  Badge,
+  Button,
+  InfoTooltip,
+  Input,
+  Label,
+  Textarea,
+} from "@openmemory/ui";
+import { useMutation } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { type FormEvent, useState } from "react";
+import { parseRedirectUris } from "../../lib/format";
+import { cleanBaseUrl } from "../../lib/urls";
+import { useIsClient } from "../../lib/use-is-client";
+import { CONTEXT_PRE_CLASS } from "../memories/recall-panel";
+import {
+  EMPTY_OAUTH_CLIENTS,
+  EMPTY_OAUTH_CONNECTIONS,
+} from "../workspace/query-keys";
+import {
+  useOAuthClientsQuery,
+  useOAuthConnectionsQuery,
+  useWorkspaceInvalidation,
+} from "../workspace/queries";
+import {
+  useWorkspace,
+  useWorkspaceFeedback,
+} from "../workspace/workspace-context";
+import {
+  getMcpEndpoints,
+  MCP_CLIENT_IDS,
+  MCP_CLIENT_PRESETS,
+  type McpClientId,
+  type McpEndpoints,
+} from "./mcp-clients";
+
+const DEFAULT_CLIENT_NAME = "OpenMemory MCP Client";
+// Loopback default for native MCP clients; only filled in after hydration so
+// server-rendered HTML never embeds a loopback URL.
+const DEFAULT_REDIRECT_URI = ["http:", "", "127.0.0.1:39123", "callback"].join(
+  "/",
+);
+const BASE_SCOPES = ["openid", "profile", "memory:read", "memory:write"];
+const TAB_CLASS =
+  "inline-flex h-8 items-center rounded-md border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+function SectionHeading({
+  count,
+  title,
+}: Readonly<{ count: number; title: string }>) {
+  return (
+    <div className="flex items-center gap-2">
+      <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+        {title}
+      </h2>
+      <Badge variant="secondary">{count}</Badge>
+    </div>
+  );
+}
+
+function EndpointFields({ endpoints }: Readonly<{ endpoints: McpEndpoints }>) {
+  const fields = [
+    ["mcpUrl", "Server URL", endpoints.mcpUrl],
+    ["issuer", "OAuth issuer", endpoints.issuerUrl],
+    [
+      "authorizationMetadata",
+      "Authorization metadata",
+      endpoints.authServerMetadataUrl,
+    ],
+    [
+      "resourceMetadata",
+      "Protected resource metadata",
+      endpoints.protectedResourceMetadataUrl,
+    ],
+  ] as const;
+  return (
+    <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+      {fields.map(([id, label, value]) => (
+        <div className="grid min-w-0 gap-1.5" key={id}>
+          <Label htmlFor={id}>{label}</Label>
+          <Input id={id} readOnly value={value} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ClientSnippets({
+  client,
+  endpoints,
+}: Readonly<{ client: McpClientId | undefined; endpoints: McpEndpoints }>) {
+  const preset = client ? MCP_CLIENT_PRESETS[client] : null;
+  return (
+    <section
+      aria-label="Client setup"
+      className="flex min-w-0 flex-col gap-2.5"
+    >
+      <nav aria-label="MCP clients" className="flex flex-wrap gap-1.5">
+        <Link
+          activeOptions={{ exact: true }}
+          activeProps={{ className: "border-border bg-background shadow-xs" }}
+          className={TAB_CLASS}
+          inactiveProps={{
+            className: "border-transparent text-muted-foreground",
+          }}
+          resetScroll={false}
+          to="/connect"
+        >
+          Any client
+        </Link>
+        {MCP_CLIENT_IDS.map((id) => (
+          <Link
+            activeProps={{ className: "border-border bg-background shadow-xs" }}
+            className={TAB_CLASS}
+            inactiveProps={{
+              className: "border-transparent text-muted-foreground",
+            }}
+            key={id}
+            params={{ client: id }}
+            resetScroll={false}
+            to="/connect/$client"
+          >
+            {MCP_CLIENT_PRESETS[id].label}
+          </Link>
+        ))}
+      </nav>
+      {preset ? (
+        <div
+          className="flex min-w-0 flex-col gap-1.5"
+          data-testid="mcp-client-snippet"
+        >
+          <p className="m-0 text-xs text-muted-foreground">
+            {preset.description}
+          </p>
+          <pre className={CONTEXT_PRE_CLASS}>{preset.snippet(endpoints)}</pre>
+        </div>
+      ) : (
+        <p className="m-0 text-xs text-muted-foreground">
+          Any Streamable HTTP MCP client can use the configuration above.
+        </p>
+      )}
+    </section>
+  );
+}
+
+function useOAuthClientMutations() {
+  const { api } = useWorkspace();
+  const { reportError, setError } = useWorkspaceFeedback();
+  const { invalidateOAuth } = useWorkspaceInvalidation();
+  const shared = {
+    onError: reportError,
+    onMutate: () => setError(null),
+    onSuccess: invalidateOAuth,
+  };
+  return {
+    createClient: useMutation({ mutationFn: api.createOAuthClient, ...shared }),
+    deleteClient: useMutation({ mutationFn: api.deleteOAuthClient, ...shared }),
+    revokeConnection: useMutation({
+      mutationFn: api.revokeOAuthConnection,
+      ...shared,
+    }),
+  };
+}
+
+function RegistrationForm({
+  canManageClients,
+  isCreating,
+  onCreate,
+  onSharedReadAccessChange,
+  sharedReadAccess,
+}: Readonly<{
+  canManageClients: boolean;
+  isCreating: boolean;
+  onCreate: (input: { name: string; redirectUris: string[] }) => void;
+  onSharedReadAccessChange: (value: boolean) => void;
+  sharedReadAccess: boolean;
+}>) {
+  const isClient = useIsClient();
+  const [clientName, setClientName] = useState(DEFAULT_CLIENT_NAME);
+  const [redirectUris, setRedirectUris] = useState<string | null>(null);
+  const redirectValue = redirectUris ?? (isClient ? DEFAULT_REDIRECT_URI : "");
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    onCreate({
+      name: clientName.trim() || DEFAULT_CLIENT_NAME,
+      redirectUris: parseRedirectUris(redirectValue),
+    });
+  }
+  return (
+    <form
+      className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2"
+      onSubmit={submit}
+    >
+      <div className="flex min-w-0 items-center gap-2 sm:col-span-2">
+        <label className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
+          <input
+            checked={sharedReadAccess}
+            className="h-4 w-4 rounded border-input accent-primary"
+            onChange={(event) => onSharedReadAccessChange(event.target.checked)}
+            type="checkbox"
+          />
+          <span>Allow reading accepted teams’ shared memories</span>
+        </label>
+        <InfoTooltip
+          content="Adds optional memory:shared:read scope. Consent and revocation remain enforced."
+          label="Shared read scope info"
+        />
+      </div>
+      <div className="grid min-w-0 gap-1.5">
+        <Label htmlFor="oauthClientName">Client name</Label>
+        <Input
+          disabled={!canManageClients}
+          id="oauthClientName"
+          onChange={(event) => setClientName(event.target.value)}
+          placeholder="Cursor MCP"
+          value={clientName}
+        />
+      </div>
+      <div className="grid min-w-0 gap-1.5 sm:col-span-2">
+        <Label htmlFor="oauthRedirectUris">Redirect URIs</Label>
+        <Textarea
+          disabled={!canManageClients}
+          id="oauthRedirectUris"
+          onChange={(event) => setRedirectUris(event.target.value)}
+          placeholder="One redirect URI per line"
+          value={redirectValue}
+        />
+      </div>
+      <div className="sm:col-span-2">
+        <Button
+          disabled={!canManageClients || isCreating}
+          size="sm"
+          type="submit"
+        >
+          {isCreating ? "Creating..." : "Create client"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function ClientList({
+  clients,
+  isDeleting,
+  onDelete,
+}: Readonly<{
+  clients: OAuthClientRegistration[];
+  isDeleting: boolean;
+  onDelete: (clientId: string) => void;
+}>) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2.5">
+      {clients.map((client) => (
+        <article
+          className="memory flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
+          key={client.clientId}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className={
+                client.disabled
+                  ? "h-2 w-2 shrink-0 rounded-full bg-zinc-400"
+                  : "h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+              }
+            />
+            <Badge>{client.name}</Badge>
+            <Badge variant="outline">
+              {client.disabled ? "disabled" : "active"}
+            </Badge>
+            {client.scopes.map((scope) => (
+              <Badge key={scope} variant="secondary">
+                {scope}
+              </Badge>
+            ))}
+          </div>
+          <pre className={CONTEXT_PRE_CLASS}>{client.clientId}</pre>
+          <div className="flex flex-wrap gap-1.5">
+            {client.redirectUris.map((uri) => (
+              <Badge className="break-all" key={uri} variant="outline">
+                {uri}
+              </Badge>
+            ))}
+          </div>
+          <div>
+            <Button
+              disabled={client.disabled || isDeleting}
+              onClick={() => onDelete(client.clientId)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              {client.disabled ? "Disabled" : "Disable"}
+            </Button>
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function ConnectionList({
+  connections,
+  isRevoking,
+  onRevoke,
+}: Readonly<{
+  connections: OAuthConnection[];
+  isRevoking: boolean;
+  onRevoke: (clientId: string) => void;
+}>) {
+  if (connections.length === 0) {
+    return (
+      <p className="m-0 text-xs text-muted-foreground">No authorized clients</p>
+    );
+  }
+  return (
+    <div className="flex min-w-0 flex-col gap-2.5">
+      {connections.map((connection) => (
+        <article
+          className="memory flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
+          key={connection.clientId}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+            />
+            <Badge>{connection.name}</Badge>
+            {connection.scopes.map((scope) => (
+              <Badge key={scope} variant="outline">
+                {scope}
+              </Badge>
+            ))}
+          </div>
+          <pre className={CONTEXT_PRE_CLASS}>{connection.clientId}</pre>
+          <div>
+            <Button
+              disabled={isRevoking}
+              onClick={() => onRevoke(connection.clientId)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Revoke
+            </Button>
+          </div>
+        </article>
+      ))}
+    </div>
+  );
+}
+
+function SignInToRegister() {
+  return (
+    <div className="rounded-lg border border-border bg-muted/40 p-4 text-center">
+      <h3 className="m-0 text-sm font-semibold text-foreground">
+        Sign in to register clients
+      </h3>
+      <p className="mt-1 mb-0 text-xs text-muted-foreground">
+        Persistent OAuth clients require a hosted session.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * MCP Setup: endpoints, client config, per-client snippets, OAuth client
+ * registrations, and authorized connections. The parent keys it by session
+ * user, so the shared-read opt-in resets for a different identity.
+ */
+export function McpSetup({
+  client,
+}: Readonly<{ client: McpClientId | undefined }>) {
+  const { apiUrl, sessionUser } = useWorkspace();
+  const clients = useOAuthClientsQuery().data ?? EMPTY_OAUTH_CLIENTS;
+  const connections =
+    useOAuthConnectionsQuery().data ?? EMPTY_OAUTH_CONNECTIONS;
+  const { createClient, deleteClient, revokeConnection } =
+    useOAuthClientMutations();
+  const [sharedReadAccess, setSharedReadAccess] = useState(false);
+  const canManageClients = Boolean(sessionUser);
+  const endpoints = getMcpEndpoints(cleanBaseUrl(apiUrl));
+  const scopes = [
+    ...BASE_SCOPES,
+    ...(sharedReadAccess ? ["memory:shared:read"] : []),
+  ];
+  const clientConfig = {
+    transport: "streamable-http",
+    url: endpoints.mcpUrl,
+    authorizationServer: endpoints.authServerMetadataUrl,
+    protectedResource: endpoints.protectedResourceMetadataUrl,
+    scopes,
+  };
+
+  return (
+    <div className="flex min-w-0 flex-col gap-5">
+      <div className="flex items-center gap-2">
+        <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+          MCP
+        </h2>
+        <InfoTooltip
+          content="Connect Cursor, Claude, or any Streamable HTTP MCP client via OAuth 2.1 PKCE."
+          label="About MCP setup"
+        />
+      </div>
+      <EndpointFields endpoints={endpoints} />
+      <pre className={CONTEXT_PRE_CLASS}>
+        {JSON.stringify(clientConfig, null, 2)}
+      </pre>
+      <ClientSnippets client={client} endpoints={endpoints} />
+      <SectionHeading count={clients.length} title="Registrations" />
+      <RegistrationForm
+        canManageClients={canManageClients}
+        isCreating={createClient.isPending}
+        onCreate={({ name, redirectUris }) => {
+          if (!createClient.isPending) {
+            createClient.mutate({ name, redirectUris, scopes });
+          }
+        }}
+        onSharedReadAccessChange={setSharedReadAccess}
+        sharedReadAccess={sharedReadAccess}
+      />
+      {canManageClients ? null : <SignInToRegister />}
+      {canManageClients && clients.length === 0 ? (
+        <p className="m-0 text-xs text-muted-foreground">
+          No registered clients yet.
+        </p>
+      ) : null}
+      {clients.length > 0 ? (
+        <ClientList
+          clients={clients}
+          isDeleting={deleteClient.isPending}
+          onDelete={(clientId) => deleteClient.mutate(clientId)}
+        />
+      ) : null}
+      <SectionHeading count={connections.length} title="Connections" />
+      <ConnectionList
+        connections={connections}
+        isRevoking={revokeConnection.isPending}
+        onRevoke={(clientId) => revokeConnection.mutate(clientId)}
+      />
+    </div>
+  );
+}

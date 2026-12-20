@@ -1,6 +1,6 @@
 # 003 — Split 3,470-line monolith into real TanStack Start SSR file-based routes
 
-- **Status**: TODO
+- **Status**: DONE (feat/tanstack-start-ssr-routes)
 - **Commit**: fb0f060
 - **Severity**: HIGH
 - **Category**: Maintainability & architecture

@@ -1,6 +1,6 @@
 {
   "description": "Minimum React Doctor score floor and maximum error/warning count ceilings. Ratchet minScore upward toward 90+ and maxErrorCount/maxWarningCount down toward 0 as frontend cleanup plans land.",
-  "minScore": 45,
-  "maxErrorCount": 2,
-  "maxWarningCount": 45
+  "minScore": 67,
+  "maxErrorCount": 0,
+  "maxWarningCount": 19
 }

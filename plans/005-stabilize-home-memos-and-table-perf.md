@@ -1,6 +1,6 @@
 # 005 — Stabilize Home memo dependencies, table callbacks, and MemoryDataTable search performance
 
-- **Status**: TODO
+- **Status**: DONE (feat/tanstack-start-ssr-routes)
 - **Commit**: fb0f060
 - **Severity**: HIGH
 - **Category**: Performance

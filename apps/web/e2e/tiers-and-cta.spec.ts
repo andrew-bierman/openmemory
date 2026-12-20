@@ -47,7 +47,7 @@ test("self-serve user sees Free tier badge, tucked Usage & tier quotas + GitHub 
   // Settings tab shows the Usage & tier card with Free limits and upgrade CTA.
   await page
     .getByRole("navigation", { name: "Main navigation" })
-    .getByRole("button", { name: "Settings", exact: true })
+    .getByRole("link", { name: "Settings", exact: true })
     .click();
   await expect(
     page.getByRole("heading", { name: "Usage & tier" }),

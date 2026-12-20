@@ -27,7 +27,7 @@ test("sign-in preserves redirect, persists session across reload, runs core dash
 
   await page.locator("#otp").fill(captured.otp);
   await page.getByRole("button", { name: "Verify and sign in" }).click();
-  await expect(page).toHaveURL(/\/\?view=admin$/);
+  await expect(page).toHaveURL(/\/settings$/);
 
   await page.addInitScript(
     (api) => window.localStorage.setItem("openmemory:apiUrl", api),
@@ -61,7 +61,7 @@ test("sign-in preserves redirect, persists session across reload, runs core dash
 
   await page
     .getByRole("navigation", { name: "Main navigation" })
-    .getByRole("button", { name: "Settings", exact: true })
+    .getByRole("link", { name: "Settings", exact: true })
     .click();
   await expect(
     page.getByRole("heading", { name: "Usage & tier" }),
@@ -153,7 +153,7 @@ test("hosted dashboard shows prominent sign-in onboarding without firing unautho
     banner.getByRole("link", { name: "Sign in with GitHub or email" }),
   ).toHaveAttribute(
     "href",
-    `${hostedApi}/login?redirect=${encodeURIComponent("/?view=admin")}`,
+    `${hostedApi}/login?redirect=${encodeURIComponent("/settings")}`,
   );
   await expect(page.locator(".sidebar .account-summary strong")).toHaveText(
     "Not signed in",

@@ -3,13 +3,43 @@ import { expect, type Page, test } from "@playwright/test";
 const API_URL = "http://127.0.0.1:54150";
 
 const VIEW_CHECKS = [
-  { view: "recall", navLabel: "Memories", heading: "Memories" },
-  { view: "graph", navLabel: "Brain", heading: "Knowledge Map" },
-  { view: "ingest", navLabel: "Ingest", heading: "Ingest Source" },
-  { view: "lab", navLabel: "Memory Lab", heading: "Memory Lab" },
-  { view: "mcp", navLabel: "MCP Setup", heading: "MCP" },
-  { view: "operations", navLabel: "Operations", heading: "Operations" },
-  { view: "admin", navLabel: "Settings", heading: "Account" },
+  {
+    view: "recall",
+    path: /:\d+\/(?:\?|$)/,
+    navLabel: "Memories",
+    heading: "Memories",
+  },
+  {
+    view: "graph",
+    path: /\/brain$/,
+    navLabel: "Brain",
+    heading: "Knowledge Map",
+  },
+  {
+    view: "ingest",
+    path: /\/ingest$/,
+    navLabel: "Ingest",
+    heading: "Ingest Source",
+  },
+  {
+    view: "lab",
+    path: /\/lab$/,
+    navLabel: "Memory Lab",
+    heading: "Memory Lab",
+  },
+  { view: "mcp", path: /\/connect$/, navLabel: "MCP Setup", heading: "MCP" },
+  {
+    view: "operations",
+    path: /\/operations$/,
+    navLabel: "Operations",
+    heading: "Operations",
+  },
+  {
+    view: "admin",
+    path: /\/settings$/,
+    navLabel: "Settings",
+    heading: "Account",
+  },
 ] as const;
 
 async function assertNoOverflowOrClippedControls(page: Page, context: string) {
@@ -207,23 +237,21 @@ test("desktop (1440x900) shell, scroll reset vs preserve, theme toggle, and zero
 
   // Top-level view switch MUST reset scroll to top (scrollY === 0).
   const nav = page.getByRole("navigation", { name: "Main navigation" });
-  await nav.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(page).toHaveURL(/view=admin/);
+  await nav.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings$/);
   await expect
     .poll(() => page.evaluate(() => Math.round(window.scrollY)))
     .toBe(0);
 
-  await nav.getByRole("button", { name: "Memories", exact: true }).click();
+  await nav.getByRole("link", { name: "Memories", exact: true }).click();
   await page.getByLabel("Search memory records").fill("");
-  await page.getByRole("button", { name: /Analytics & graph health/i }).click();
+  // Returning to the Memories route remounts it with analytics collapsed.
   await expect(page.locator(".recharts-wrapper")).toHaveCount(0);
 
   // Desktop (1440x900): check zero horizontal overflow, no clipped controls, & above-the-fold heading across all views.
   for (const check of VIEW_CHECKS) {
-    await nav
-      .getByRole("button", { name: check.navLabel, exact: true })
-      .click();
-    await expect(page).toHaveURL(new RegExp(`view=${check.view}`));
+    await nav.getByRole("link", { name: check.navLabel, exact: true }).click();
+    await expect(page).toHaveURL(check.path);
     await expect(
       page.getByRole("heading", {
         exact: true,
@@ -245,7 +273,7 @@ test("desktop (1440x900) shell, scroll reset vs preserve, theme toggle, and zero
   }
 
   // + Remember quick-capture dialog works from header and closes cleanly.
-  await nav.getByRole("button", { name: "Memories", exact: true }).click();
+  await nav.getByRole("link", { name: "Memories", exact: true }).click();
   const capturedNote = `Dialog capture ${crypto.randomUUID()}`;
   await page.getByRole("button", { name: "Remember", exact: true }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
@@ -317,10 +345,10 @@ for (const device of [
         const drawer = page.getByRole("dialog");
         await expect(drawer).toBeVisible();
         await drawer
-          .getByRole("button", { name: check.navLabel, exact: true })
+          .getByRole("link", { name: check.navLabel, exact: true })
           .click();
         await expect(drawer).toHaveCount(0);
-        await expect(page).toHaveURL(new RegExp(`view=${check.view}`));
+        await expect(page).toHaveURL(check.path);
 
         await expect(
           page.getByRole("heading", {

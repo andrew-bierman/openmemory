@@ -28,7 +28,7 @@ import {
   useReactTable,
 } from "@tanstack/react-table";
 import { Eye, Trash2 } from "lucide-react";
-import { lazy, Suspense, useMemo } from "react";
+import { lazy, Suspense, useDeferredValue, useMemo } from "react";
 
 const BrainKnowledgeMap = lazy(() =>
   import("./brain-graph")
@@ -84,6 +84,29 @@ export function MemoryDataTable({
 
     return memories.filter((memory) => memory.type === typeFilter);
   }, [memories, typeFilter]);
+  // Lowercased haystack per row, built once per data change instead of on
+  // every keystroke for every row.
+  const searchIndexById = useMemo(() => {
+    const index = new Map<string, string>();
+    for (const memory of filteredMemories) {
+      index.set(
+        memory.id,
+        [
+          memory.content,
+          memory.type,
+          memory.status,
+          ...memory.tags,
+          ...memory.entityIds,
+        ]
+          .join(" ")
+          .toLowerCase(),
+      );
+    }
+    return index;
+  }, [filteredMemories]);
+  // Typing stays responsive: the input reflects every keystroke while the
+  // table filters against a deferred copy of the query.
+  const deferredGlobalFilter = useDeferredValue(globalFilter);
   const columns = useMemo<ColumnDef<Memory>[]>(
     () => [
       {
@@ -179,17 +202,7 @@ export function MemoryDataTable({
         return true;
       }
 
-      const memory = row.original;
-      return [
-        memory.content,
-        memory.type,
-        memory.status,
-        ...memory.tags,
-        ...memory.entityIds,
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(needle);
+      return searchIndexById.get(row.original.id)?.includes(needle) ?? false;
     },
     initialState: {
       pagination: { pageIndex: 0, pageSize: 5 },
@@ -200,7 +213,7 @@ export function MemoryDataTable({
       onGlobalFilterChange(String(nextValue));
     },
     onSortingChange,
-    state: { globalFilter, sorting },
+    state: { globalFilter: deferredGlobalFilter, sorting },
   });
   const filteredRowCount = table.getFilteredRowModel().rows.length;
   const currentPage = table.getState().pagination.pageIndex + 1;

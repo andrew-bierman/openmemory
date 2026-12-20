@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { buildLoginHref, safeAvatarUrl } from "./admin-components";
+import { buildLoginHref, safeAvatarUrl } from "./lib/urls";
 import { escapeTooltipHtml } from "./brain-tooltip";
 
 describe("escapeTooltipHtml", () => {

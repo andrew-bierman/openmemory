@@ -561,3 +561,65 @@ test("operator client sends the operator secret only on operator routes", async 
   expect(requests[2].headers.get("content-type")).toBe("application/json");
   expect(await requests[2].json()).toEqual({ plan: "free", reason: "churn" });
 });
+
+test("forwards AbortSignal to fetch on read methods", async () => {
+  const seen: Array<{ url: string; signal: AbortSignal | null | undefined }> =
+    [];
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "tenant-a",
+    fetch: fakeFetch(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      seen.push({ url, signal: init?.signal });
+      if (url.includes("/api/auth/get-session")) {
+        return Response.json({ user: { id: "u1", email: "a@b.test" } });
+      }
+      if (url.includes("/v1/context")) {
+        return Response.json({ context: "", memories: [] });
+      }
+      if (url.includes("/v1/graph/stats") || url.includes("/v1/readiness")) {
+        return Response.json({});
+      }
+      return Response.json([]);
+    }),
+  });
+  const controller = new AbortController();
+  const { signal } = controller;
+
+  await api.listAllMemories({ signal });
+  await api.listAllGraphEdges({ signal });
+  await api.getMemory("m1", { signal }).catch(() => undefined);
+  await api.getGraphNeighbors("m1", { signal });
+  await api.getStats({ signal });
+  await api.getReadiness({ signal });
+  await api.getContext("q", { signal });
+  await api.recall("q", { signal });
+  await api.listOAuthClients({ signal });
+  await api.listTeams({ signal });
+  await api.listOperatorAudit({}, { signal });
+  expect(await api.getSession({ signal })).toEqual({
+    id: "u1",
+    email: "a@b.test",
+  });
+
+  expect(seen.length).toBe(12);
+  for (const request of seen) {
+    expect(request.signal, request.url).toBe(signal);
+  }
+});
+
+test("aborting the signal rejects in-flight reads", async () => {
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    fetch: fakeFetch(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+        }),
+    ),
+  });
+  const controller = new AbortController();
+  const pending = api.listTeams({ signal: controller.signal });
+  controller.abort();
+  await expect(pending).rejects.toThrow(/abort/i);
+});

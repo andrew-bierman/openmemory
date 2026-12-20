@@ -12,6 +12,8 @@ import type { IngestionQueueMessage } from "./source-ingestion";
 
 export type Env = {
   MEMORY_GRAPHS: MemoryGraphNamespace;
+  /** Static web assets (hashed JS/CSS, icons) built by `apps/web`. */
+  ASSETS?: { fetch(request: Request): Promise<Response> };
   AUTH_DB?: D1Database;
   OPENMEMORY_AUTH_ALLOWED_EMAILS?: string;
   OPENMEMORY_ALLOW_SIGN_UP?: string;

@@ -1,0 +1,81 @@
+import type { OperatorAuditEntry } from "@openmemory/client";
+import {
+  Badge,
+  Card,
+  CardContent,
+  CardHeader,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@openmemory/ui";
+import type { OperatorScope } from "./operator-keys";
+import { type OperatorClient, useOperatorAuditQuery } from "./operator-queries";
+
+const EMPTY_ENTRIES: OperatorAuditEntry[] = [];
+
+function formatPlanChange(entry: OperatorAuditEntry) {
+  if (!entry.fromPlan && !entry.toPlan) {
+    return entry.action;
+  }
+  return `${entry.fromPlan ?? "—"} → ${entry.toPlan ?? "—"}`;
+}
+
+export function AuditCard({
+  client,
+  scope,
+}: Readonly<{ client: OperatorClient; scope: OperatorScope }>) {
+  const auditQuery = useOperatorAuditQuery(client, scope, true);
+  const entries = auditQuery.data?.entries ?? EMPTY_ENTRIES;
+  return (
+    <Card className="min-w-0 overflow-hidden">
+      <CardHeader className="flex-row items-center justify-between gap-2 pb-3">
+        <h2 className="text-base font-semibold tracking-tight text-foreground">
+          Recent audit
+        </h2>
+        <Badge variant="secondary">{entries.length}</Badge>
+      </CardHeader>
+      <CardContent className="min-w-0 overflow-x-auto">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>When (UTC)</TableHead>
+              <TableHead>Workspace</TableHead>
+              <TableHead>Change</TableHead>
+              <TableHead>Actor</TableHead>
+              <TableHead>Reason</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {entries.map((entry) => (
+              <TableRow key={entry.id}>
+                <TableCell className="whitespace-nowrap text-xs tabular-nums">
+                  {entry.createdAt?.replace("T", " ").slice(0, 19) ?? "—"}
+                </TableCell>
+                <TableCell className="text-xs">
+                  {entry.workspaceName ?? entry.workspaceId}
+                </TableCell>
+                <TableCell className="text-xs">
+                  {formatPlanChange(entry)}
+                </TableCell>
+                <TableCell className="text-xs">
+                  {entry.actorEmail ?? "—"}
+                </TableCell>
+                <TableCell className="text-xs text-muted-foreground">
+                  {entry.reason ?? "—"}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        {entries.length === 0 ? (
+          <p className="m-0 py-3 text-sm text-muted-foreground">
+            {auditQuery.isPending ? "Loading audit…" : "No plan changes yet."}
+          </p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}

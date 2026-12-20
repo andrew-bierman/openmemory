@@ -2,12 +2,39 @@ import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import tsconfigPaths from "vite-tsconfig-paths";
 
 const threeWebgpuStub = fileURLToPath(
   new URL("./src/three-webgpu-stub.ts", import.meta.url),
 );
+
+// Browser-only rendering libraries never run during SSR: charts and the
+// knowledge-map canvases mount behind client-only effects and lazy imports.
+// Stubbing them out of the server environment keeps the Worker bundle small.
+const CLIENT_ONLY_MODULE =
+  /^(?:three(?:\/.*)?|react-force-graph-(?:2d|3d)|recharts|three-spritetext)$/;
+const CLIENT_ONLY_STUB_ID = "\0openmemory-client-only-stub";
+
+function clientOnlyModulesInSsr(): Plugin {
+  return {
+    name: "openmemory:client-only-modules-in-ssr",
+    enforce: "pre",
+    applyToEnvironment: (environment) => environment.name !== "client",
+    resolveId(id) {
+      return CLIENT_ONLY_MODULE.test(id) ? CLIENT_ONLY_STUB_ID : undefined;
+    },
+    load(id) {
+      if (id !== CLIENT_ONLY_STUB_ID) {
+        return undefined;
+      }
+      return {
+        code: "const ClientOnly = () => null;\nexport default new Proxy(ClientOnly, { get: (target, key) => key === '__esModule' ? false : target });\n",
+        syntheticNamedExports: true,
+      };
+    },
+  };
+}
 
 export default defineConfig({
   resolve: {
@@ -111,5 +138,13 @@ export default defineConfig({
       },
     },
   },
-  plugins: [tsconfigPaths(), tailwindcss(), tanstackStart(), react()],
+  plugins: [
+    clientOnlyModulesInSsr(),
+    tsconfigPaths(),
+    tailwindcss(),
+    // TanStack Start always splits route components into lazy chunks, so the
+    // router plugin's `autoCodeSplitting` option is not exposed (or needed).
+    tanstackStart(),
+    react(),
+  ],
 });

@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 const assetsDir = join("apps", "web", "dist", "client", "assets");
 const maxChunkBytes = 500 * 1024;
-const maxEntryBytes = 380 * 1024;
+const maxEntryBytes = 300 * 1024;
 
 const files = await readdir(assetsDir);
 const javascriptFiles = files.filter((file) => file.endsWith(".js")).sort();
