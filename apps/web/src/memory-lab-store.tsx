@@ -8,7 +8,17 @@ import {
   type NamedMemoryLabPresetId,
   parseMemoryLabConfig,
 } from "@openmemory/core";
-import { NativeSelect } from "@openmemory/ui";
+import {
+  Button,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@openmemory/ui";
 import { SlidersHorizontal } from "lucide-react";
 import {
   createContext,
@@ -132,40 +142,53 @@ export function MemoryPresetPill({
 }>) {
   return (
     <div
-      className="hidden min-w-0 items-center gap-1 sm:inline-flex"
       aria-label="Active memory preset"
+      className="hidden min-w-0 items-center gap-1 md:inline-flex"
+      role="group"
     >
-      <NativeSelect
-        aria-label="Quick memory preset switcher"
-        className="h-8 w-auto min-w-[112px] max-w-[148px] border-border bg-background px-2.5 text-xs font-medium text-foreground"
-        onChange={(event) => {
-          const value = event.target.value;
+      <Select
+        onValueChange={(value) => {
           if (isMemoryLabPresetId(value)) {
             onSelectPreset(value);
           }
         }}
         value={config.preset}
       >
-        {config.preset === "custom" ? (
-          <option disabled value="custom">
-            Custom
-          </option>
-        ) : null}
-        {MEMORY_LAB_PRESET_LIST.map((preset) => (
-          <option key={preset.id} value={preset.id}>
-            {preset.shortLabel}
-          </option>
-        ))}
-      </NativeSelect>
-      <button
-        aria-label="Configure memory preset in Memory Lab"
-        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        onClick={onOpenLab}
-        title="Configure in Memory Lab"
-        type="button"
-      >
-        <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />
-      </button>
+        <SelectTrigger
+          aria-label="Quick memory preset switcher"
+          className="w-auto min-w-[112px] max-w-[160px] text-xs font-medium"
+          size="sm"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent align="end">
+          {config.preset === "custom" ? (
+            <SelectItem disabled value="custom">
+              Custom
+            </SelectItem>
+          ) : null}
+          {MEMORY_LAB_PRESET_LIST.map((preset) => (
+            <SelectItem key={preset.id} value={preset.id}>
+              {preset.shortLabel}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            aria-label="Configure memory preset in Memory Lab"
+            className="size-8"
+            onClick={onOpenLab}
+            size="icon"
+            type="button"
+            variant="ghost"
+          >
+            <SlidersHorizontal aria-hidden="true" className="size-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>Tune in Memory Lab</TooltipContent>
+      </Tooltip>
     </div>
   );
 }

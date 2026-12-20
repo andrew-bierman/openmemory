@@ -1,163 +1,56 @@
 import type { Account } from "@openmemory/client";
 import {
-  Badge,
   Button,
-  Card,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-  OpenMemoryLogo,
+  Separator,
+  SidebarInset,
+  SidebarProvider,
+  SidebarTrigger,
+  StatusDot,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
 } from "@openmemory/ui";
 import { useMatches, useNavigate } from "@tanstack/react-router";
-import {
-  Menu,
-  Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Plus,
-  RefreshCw,
-  Sun,
-} from "lucide-react";
-import { type ReactNode, useCallback, useState } from "react";
-import { AccountStatus } from "../../admin-components";
-import { useTheme } from "../../lib/theme";
+import { Github, LogIn, Plus, RefreshCw } from "lucide-react";
+import { type ReactNode, useCallback } from "react";
+import { useStoredString } from "../../lib/stored-value";
 import { safeGitHubIssueUrl } from "../../lib/urls";
+import { useMediaQuery } from "../../lib/use-media-query";
 import { MemoryPresetPill, useMemoryLabConfig } from "../../memory-lab-store";
-import { useSignOut } from "./auth-actions";
+import { AppSidebar } from "./app-sidebar";
 import { ErrorBanner } from "./error-banner";
-import { LocalConnectionCollapsible } from "./local-connection";
 import {
   useAccountQuery,
   useWorkspaceBusy,
   useWorkspaceInvalidation,
 } from "./queries";
-import { SidebarNav } from "./sidebar-nav";
 import {
   useWorkspace,
   useWorkspaceFeedback,
   useWorkspaceUi,
 } from "./workspace-context";
 
-const PRIMARY_LINK_CLASS =
-  "inline-flex items-center justify-center rounded-md bg-primary font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
+const SIDEBAR_STORAGE_KEY = "openmemory:sidebar";
+const readSidebarPreference = (stored: string | null) =>
+  stored === "collapsed" || stored === "expanded" ? stored : "";
 
-function BrandMark() {
-  return (
-    <div
-      aria-label="OpenMemory logo"
-      className="brand-mark grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-lg shadow-xs"
-    >
-      <OpenMemoryLogo size={32} />
-    </div>
+/**
+ * Sidebar expanded/collapsed preference persisted through `lib/storage`.
+ * Without a stored choice, laptops and up start expanded and tablets start
+ * collapsed to icons so content keeps its width.
+ */
+function useSidebarOpenState() {
+  const [stored, setStored] = useStoredString(
+    SIDEBAR_STORAGE_KEY,
+    readSidebarPreference,
   );
-}
-
-function SidebarAccount({
-  collapsed,
-  showLocalConnection,
-}: Readonly<{ collapsed?: boolean; showLocalConnection: boolean }>) {
-  const workspace = useWorkspace();
-  const account = useAccountQuery().data ?? null;
-  const { signOut } = useSignOut();
-  return (
-    <div className="mt-auto flex w-full min-w-0 flex-col gap-2 border-t border-border pt-2.5">
-      {workspace.usesLocalTenant && showLocalConnection ? (
-        <LocalConnectionCollapsible />
-      ) : null}
-      <AccountStatus
-        account={account}
-        apiUrl={workspace.apiBaseUrl}
-        collapsed={collapsed}
-        loginRedirect={workspace.currentRedirectPath}
-        onSignOut={signOut}
-        sessionUser={workspace.sessionUser}
-        tenantId={workspace.tenantId}
-        usesLocalTenant={workspace.usesLocalTenant}
-      />
-    </div>
+  const isWide = useMediaQuery("(min-width: 1024px)", true);
+  const open = stored ? stored === "expanded" : isWide;
+  const setOpen = useCallback(
+    (next: boolean) => setStored(next ? "expanded" : "collapsed"),
+    [setStored],
   );
-}
-
-function DesktopSidebar({
-  mobileNavOpen,
-}: Readonly<{ mobileNavOpen: boolean }>) {
-  const [collapsed, setCollapsed] = useState(false);
-  return (
-    <aside
-      aria-label="Workspace sidebar"
-      className={
-        collapsed
-          ? "sidebar hidden shrink-0 flex-col items-center gap-3 overflow-y-auto overflow-x-hidden border-r border-border bg-sidebar px-2.5 py-3 transition-[width] duration-150 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-16"
-          : "sidebar hidden shrink-0 flex-col gap-3 overflow-y-auto overflow-x-hidden border-r border-border bg-sidebar p-3 transition-[width] duration-150 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-60"
-      }
-    >
-      <div
-        className={
-          collapsed
-            ? "flex w-full flex-col items-center gap-1.5"
-            : "flex min-h-9 w-full min-w-0 items-center justify-between gap-2"
-        }
-      >
-        <div className="flex min-w-0 items-center gap-2.5">
-          <BrandMark />
-          {collapsed ? null : (
-            <span className="truncate text-[15px] font-bold tracking-tight text-foreground">
-              OpenMemory
-            </span>
-          )}
-        </div>
-        <Button
-          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
-          onClick={() => setCollapsed((previous) => !previous)}
-          size="icon"
-          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-          type="button"
-          variant="ghost"
-        >
-          {collapsed ? (
-            <PanelLeftOpen aria-hidden="true" className="h-4 w-4" />
-          ) : (
-            <PanelLeftClose aria-hidden="true" className="h-4 w-4" />
-          )}
-        </Button>
-      </div>
-      <SidebarNav collapsed={collapsed} />
-      <SidebarAccount
-        collapsed={collapsed}
-        showLocalConnection={!collapsed && !mobileNavOpen}
-      />
-    </aside>
-  );
-}
-
-function MobileNav({
-  onOpenChange,
-  open,
-}: Readonly<{ onOpenChange: (open: boolean) => void; open: boolean }>) {
-  const close = useCallback(() => onOpenChange(false), [onOpenChange]);
-  return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent
-        className="flex flex-col gap-3 overflow-y-auto p-3.5"
-        side="left"
-      >
-        <DialogTitle className="sr-only">Navigation</DialogTitle>
-        <DialogDescription className="sr-only">
-          Switch OpenMemory workspace views and manage your account.
-        </DialogDescription>
-        <div className="flex min-h-9 items-center gap-2.5 pr-8">
-          <BrandMark />
-          <span className="truncate text-[15px] font-bold tracking-tight text-foreground">
-            OpenMemory
-          </span>
-        </div>
-        <SidebarNav onNavigate={close} />
-        <SidebarAccount showLocalConnection />
-      </DialogContent>
-    </Dialog>
-  );
+  return [open, setOpen] as const;
 }
 
 function useActiveTitle() {
@@ -196,9 +89,13 @@ function QuotaBanner() {
   }
   const upgradeHref = safeGitHubIssueUrl(account.limitRequestUrl);
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200 sm:px-6">
+    <div
+      className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs text-amber-900 sm:px-6 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+      role="status"
+    >
+      <StatusDot tone="warn" />
       <span className="tabular-nums">
-        Approaching {account.plan === "pro" ? "Pro" : "Free"} tier limit ·{" "}
+        {account.plan === "pro" ? "Pro" : "Free"} limit ·{" "}
         {account.usage.activeMemories}/{account.limits.maxMemories} memories ·{" "}
         {account.usage.dailyWrites}/{account.limits.dailyWrites} writes
       </span>
@@ -213,31 +110,6 @@ function QuotaBanner() {
         </a>
       ) : null}
     </div>
-  );
-}
-
-function ThemeToggle() {
-  const { resolvedTheme, toggleTheme } = useTheme();
-  return (
-    <Button
-      aria-label="Toggle theme"
-      className="h-10 w-10 shrink-0 sm:h-8 sm:w-8"
-      onClick={toggleTheme}
-      size="icon"
-      title={
-        resolvedTheme === "dark"
-          ? "Switch to light mode"
-          : "Switch to dark mode"
-      }
-      type="button"
-      variant="ghost"
-    >
-      {resolvedTheme === "dark" ? (
-        <Sun aria-hidden="true" className="h-4 w-4" />
-      ) : (
-        <Moon aria-hidden="true" className="h-4 w-4" />
-      )}
-    </Button>
   );
 }
 
@@ -262,7 +134,7 @@ function HeaderActions() {
   }, [navigate]);
 
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
+    <div className="ml-auto flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
       <MemoryPresetPill
         config={memoryLab.config}
         onOpenLab={openLab}
@@ -275,58 +147,54 @@ function HeaderActions() {
           size="sm"
           type="button"
         >
-          <Plus aria-hidden="true" className="h-4 w-4" />
+          <Plus aria-hidden="true" className="size-4" />
           <span>Remember</span>
         </Button>
       ) : null}
       {requiresHostedSignIn ? (
-        <a
-          className={`${PRIMARY_LINK_CLASS} h-10 px-3 text-xs sm:h-8`}
-          href={loginHref}
-        >
-          Sign in
-        </a>
+        <Button asChild className="h-10 sm:h-8" size="sm">
+          <a href={loginHref}>
+            <LogIn aria-hidden="true" />
+            Sign in
+          </a>
+        </Button>
       ) : null}
-      <Button
-        aria-label="Refresh"
-        className="h-10 w-10 px-0 sm:h-8 sm:w-auto sm:px-2.5"
-        disabled={busy}
-        onClick={() => void refresh()}
-        size="sm"
-        type="button"
-        variant="outline"
-      >
-        <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
-        <span className="sr-only sm:not-sr-only">Refresh</span>
-      </Button>
-      <ThemeToggle />
-    </div>
-  );
-}
-
-function WorkspaceHeader({ onOpenNav }: Readonly<{ onOpenNav: () => void }>) {
-  const title = useActiveTitle();
-  return (
-    <header className="sticky top-0 z-30 w-full min-w-0 border-b border-border bg-background/95 backdrop-blur">
-      <div className="flex min-h-14 min-w-0 items-center justify-between gap-2 px-3 py-2 sm:px-6">
-        <div className="flex min-w-0 items-center gap-2">
+      <Tooltip>
+        <TooltipTrigger asChild>
           <Button
-            aria-label="Open navigation"
-            className="h-10 w-10 shrink-0 lg:hidden"
-            onClick={onOpenNav}
+            aria-label="Refresh"
+            className="size-10 sm:size-8"
+            disabled={busy}
+            onClick={() => void refresh()}
             size="icon"
             type="button"
             variant="ghost"
           >
-            <Menu aria-hidden="true" className="h-5 w-5" />
+            <RefreshCw
+              aria-hidden="true"
+              className={busy ? "size-4 animate-spin" : "size-4"}
+            />
           </Button>
-          <h1
-            className="m-0 truncate text-lg font-semibold tracking-tight text-foreground"
-            data-testid="active-view-title"
-          >
-            {title}
-          </h1>
-        </div>
+        </TooltipTrigger>
+        <TooltipContent>Refresh data</TooltipContent>
+      </Tooltip>
+    </div>
+  );
+}
+
+function WorkspaceHeader() {
+  const title = useActiveTitle();
+  return (
+    <header className="sticky top-0 z-30 w-full min-w-0 border-b border-border bg-background/95 backdrop-blur">
+      <div className="flex h-14 min-w-0 items-center gap-2 px-3 sm:px-4">
+        <SidebarTrigger className="-ml-1" />
+        <Separator className="mr-1 h-4" orientation="vertical" />
+        <h1
+          className="m-0 min-w-0 truncate text-base font-semibold tracking-tight text-foreground"
+          data-testid="active-view-title"
+        >
+          {title}
+        </h1>
         <HeaderActions />
       </div>
       <QuotaBanner />
@@ -340,28 +208,32 @@ function HostedSignInBanner() {
     return null;
   }
   return (
-    <Card
-      className="flex min-w-0 flex-wrap items-center justify-between gap-3 p-4"
+    <section
+      aria-labelledby="hosted-signin-title"
+      className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4 shadow-xs"
       data-testid="hosted-signin-banner"
     >
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-sm font-semibold tracking-tight text-foreground">
+      <div className="flex min-w-0 items-center gap-3">
+        <StatusDot tone="idle" />
+        <div className="grid min-w-0 gap-0.5">
+          <h2
+            className="text-sm font-semibold tracking-tight text-foreground"
+            id="hosted-signin-title"
+          >
             Sign in to OpenMemory
           </h2>
-          <Badge variant="secondary">GitHub or email</Badge>
+          <p className="text-xs text-muted-foreground">
+            Free tier · 250 memories · MCP OAuth
+          </p>
         </div>
-        <p className="text-xs text-muted-foreground">
-          Free tier · 250 memories · MCP OAuth
-        </p>
       </div>
-      <a
-        className={`${PRIMARY_LINK_CLASS} h-9 shrink-0 px-4 text-sm`}
-        href={loginHref}
-      >
-        Sign in with GitHub or email
-      </a>
-    </Card>
+      <Button asChild className="h-10 sm:h-9">
+        <a href={loginHref}>
+          <Github aria-hidden="true" />
+          Sign in with GitHub or email
+        </a>
+      </Button>
+    </section>
   );
 }
 
@@ -370,24 +242,25 @@ function WorkspaceErrorBanner() {
   return error ? <ErrorBanner message={error} /> : null;
 }
 
-/** Sidebar, mobile drawer, sticky header, and the routed page content. */
+/**
+ * shadcn sidebar shell: icon-collapsible sidebar (a Sheet on mobile), sticky
+ * header, and routed content. The document is the only vertical scroller.
+ */
 export function WorkspaceShell({
   children,
 }: Readonly<{ children: ReactNode }>) {
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const openNav = useCallback(() => setMobileNavOpen(true), []);
+  const [open, setOpen] = useSidebarOpenState();
   return (
-    <div className="flex min-h-dvh w-full max-w-full bg-background text-foreground">
-      <DesktopSidebar mobileNavOpen={mobileNavOpen} />
-      <MobileNav onOpenChange={setMobileNavOpen} open={mobileNavOpen} />
-      <div className="flex min-w-0 flex-1 flex-col bg-background">
-        <WorkspaceHeader onOpenNav={openNav} />
-        <main className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-col gap-4 px-3 pt-4 pb-8 sm:px-6 sm:pt-5">
+    <SidebarProvider onOpenChange={setOpen} open={open}>
+      <AppSidebar />
+      <SidebarInset>
+        <WorkspaceHeader />
+        <div className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-col gap-4 px-3 pt-4 pb-8 sm:px-6 sm:pt-5">
           <HostedSignInBanner />
           <WorkspaceErrorBanner />
           {children}
-        </main>
-      </div>
-    </div>
+        </div>
+      </SidebarInset>
+    </SidebarProvider>
   );
 }
