@@ -210,7 +210,7 @@ await db.run(sql\`INSERT INTO x VALUES (1)\`);
   test("passes against the live repository baseline", () => {
     const result = checkD1SqlRatchet({ repoRoot });
     expect(result.violations).toEqual([]);
-    expect(result.total).toBe(15);
+    expect(result.total).toBe(16);
   });
 
   test("enforces ceiling breaches, unlisted files, ratchet tightening, and remote wrangler D1 allowlist", () => {
