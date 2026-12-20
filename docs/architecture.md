@@ -24,3 +24,9 @@ packages/ui     Shared UI primitives
 ## Deployment Shape
 
 The default deployment shape is monolithic: API routes, Better Auth, hosted TanStack dashboard assets, and `/mcp` ship as one Worker. The build renders `apps/web/dist/client/index.html` from the TanStack server bundle, then Worker Assets serves it while API/auth/MCP paths remain Worker-first. MCP uses Cloudflare Agents' `createMcpHandler`; split it into a dedicated `McpAgent` Worker only if session-specific MCP state or separate operational scaling becomes necessary.
+
+## Write and Recall Paths
+
+Write: validate and extract signals deterministically, run `on_remember` plugins (fail open), write the memory in the tenant `MemoryGraph` Durable Object (FTS5 index updated in the same transaction), then embed with Workers AI and upsert into Vectorize.
+
+Recall: embed the query and query Vectorize, run BM25 in the Durable Object, seed a bounded two-hop Personalized PageRank from the top hits over typed edges, score candidates with the hybrid formula in `apps/api/src/frontier-ranking.ts` (relevance, importance, confidence, `utilityQ`, FadeMem-style freshness, ACT-R-style activation), optionally rerank with Workers AI (Pro), and apply `on_recall` plugins. The README has a diagram.
