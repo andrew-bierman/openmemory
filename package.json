@@ -25,7 +25,7 @@
     "dev:web": "bun run --cwd apps/web dev",
     "build": "turbo run build && bun run web:shell && bun run web:bundle:check",
     "build:web-shell": "bun run --cwd apps/web build && bun run web:shell",
-    "deploy": "bash scripts/require-d1-migrations-applied.sh && bun run --cwd apps/api deploy",
+    "deploy": "bash scripts/require-d1-migrations-applied.sh && bun scripts/check-email-sender-domain.ts && bun run --cwd apps/api deploy",
     "setup:cloudflare": "bash scripts/setup-cloudflare.sh",
     "setup:vectorize-metadata": "bash scripts/setup-vectorize-metadata.sh",
     "setup:r2-lifecycle": "bash scripts/apply-r2-lifecycle.sh",
