@@ -843,5 +843,40 @@ export type PlanUsageSnapshot = {
   resetsAt: string;
 };
 
+/** Sort keys accepted by the paginated `GET /v1/memories` listing. */
+export const MEMORY_LIST_SORTS = [
+  "updated",
+  "created",
+  "signals",
+  "type",
+] as const;
+export type MemoryListSort = (typeof MEMORY_LIST_SORTS)[number];
+
+/**
+ * Status filters for the paginated memory listing. `historical` is every
+ * memory except forgotten ones (the legacy `includeHistorical=true` set);
+ * `all` includes forgotten memories too.
+ */
+export const MEMORY_LIST_STATUSES = [
+  "active",
+  "superseded",
+  "archived",
+  "forgotten",
+  "historical",
+  "all",
+] as const;
+export type MemoryListStatus = (typeof MEMORY_LIST_STATUSES)[number];
+
+export const MEMORY_LIST_ORDERS = ["asc", "desc"] as const;
+export type MemoryListOrder = (typeof MEMORY_LIST_ORDERS)[number];
+
+export const MEMORY_PAGE_DEFAULT_LIMIT = 50;
+export const MEMORY_PAGE_MAX_LIMIT = 200;
+export const MEMORY_SEARCH_MAX_CHARS = 500;
+export const GRAPH_EDGE_PAGE_DEFAULT_LIMIT = 1000;
+export const GRAPH_EDGE_PAGE_MAX_LIMIT = 5000;
+export const GRAPH_NEIGHBOR_DEFAULT_LIMIT = 100;
+export const GRAPH_NEIGHBOR_MAX_LIMIT = 500;
+
 export * from "./memory-config";
 export * from "./plugins";

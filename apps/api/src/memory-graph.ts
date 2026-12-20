@@ -30,6 +30,8 @@ import {
   GraphExportPayloadSchema,
   GraphRelationshipCatalog,
   getGraphRelationshipDefinition,
+  GRAPH_NEIGHBOR_DEFAULT_LIMIT,
+  GRAPH_NEIGHBOR_MAX_LIMIT,
   MemoryFeedbackSchema,
   type MemoryRecord,
   type PlanUsageSnapshot,
@@ -60,6 +62,14 @@ import {
   extractMemorySignals,
 } from "./memory-signals";
 import type { RateLimitResult } from "./operational-controls";
+import {
+  type EdgePageRequest,
+  encodeEdgeCursor,
+  encodeMemoryCursor,
+  escapeLikePattern,
+  type MemoryPageRequest,
+  trigramPhrase,
+} from "./memory-pagination";
 import { clampPagination, memoryVisibilityWhere } from "./pagination";
 import { nextUtcMidnightIso, utcDayKey } from "./plans";
 import { isRecord } from "./utils";
@@ -169,9 +179,45 @@ type DurableObjectRuntimeState = ConstructorParameters<
 >[0] &
   SqlState;
 
+const MEMORY_PAGE_SORT_SQL: Record<MemoryPageRequest["sort"], string> = {
+  updated: "m.updated_at",
+  created: "m.created_at",
+  type: "m.type",
+  signals: "m.signals_count",
+};
+
+/** Bump to drop and rebuild `memories_search` on the next start. */
+const SEARCH_INDEX_VERSION = 1;
+/** Rows indexed per backfill batch, and per alarm or listing slice. */
+const SEARCH_BACKFILL_BATCH = 500;
+const SEARCH_BACKFILL_ALARM_ROWS = 5_000;
+const SEARCH_BACKFILL_REQUEST_ROWS = 500;
+/** `totalEstimate` counts at most this many rows. */
+export const MEMORY_PAGE_COUNT_CAP = 10_000;
+
+type SearchIndexState = {
+  version: number;
+  status: "building" | "ready";
+  last_rowid: number;
+};
+
+const MEMORY_PAGE_STATUS_SQL: Record<MemoryPageRequest["status"], string> = {
+  active: "m.status = 'active' and m.is_latest = 1",
+  superseded:
+    "(m.status = 'superseded' or (m.status = 'active' and m.is_latest = 0))",
+  archived: "m.status = 'archived'",
+  forgotten: "m.status = 'forgotten'",
+  historical: "m.status != 'forgotten'",
+  all: "1 = 1",
+};
+
 export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   declare protected ctx: DurableObjectRuntimeState;
   private fts5Available = false;
+  /** `memories_search` exists and write hooks keep it in sync. */
+  private searchIndexWritable = false;
+  /** Backfill finished, so `q` may use the trigram index. */
+  private searchIndexReady = false;
 
   constructor(ctx: DurableObjectRuntimeState, env: MemoryGraphEnv) {
     super(ctx, env);
@@ -1101,6 +1147,156 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return count;
   }
 
+  /**
+   * Keyset page over memories: filters, substring search and a stable
+   * `(sortKey, id)` order. Never uses OFFSET, so a page costs the same at any
+   * depth and inserts that land before the cursor never shift later pages.
+   */
+  async listMemoriesPage(request: MemoryPageRequest) {
+    if (this.searchIndexWritable && !this.searchIndexReady) {
+      // Advance the backfill a little on reads too, so search becomes
+      // index-backed even if an alarm is delayed.
+      this.backfillSearchIndex(SEARCH_BACKFILL_REQUEST_ROWS);
+    }
+    const sortExpression = MEMORY_PAGE_SORT_SQL[request.sort];
+    const direction = request.order === "asc" ? "asc" : "desc";
+    const comparator = direction === "asc" ? ">" : "<";
+    const where: string[] = [MEMORY_PAGE_STATUS_SQL[request.status]];
+    const bindings: unknown[] = [];
+
+    if (request.type) {
+      where.push("m.type = ?");
+      bindings.push(request.type);
+    }
+    if (request.tag) {
+      where.push(
+        "exists (select 1 from memory_tags t where t.memory_id = m.id and t.tag = ?)",
+      );
+      bindings.push(request.tag);
+    }
+    if (request.q) {
+      const search = this.memorySearchPredicate(request.q, request.status);
+      where.push(search.sql);
+      bindings.push(...search.bindings);
+    }
+
+    const filterSql = where.join(" and ");
+    const filterBindings = [...bindings];
+
+    if (request.after) {
+      // Row-value comparison lets SQLite seek the (…, sortKey, id) index.
+      where.push(`(${sortExpression}, m.id) ${comparator} (?, ?)`);
+      bindings.push(request.after.key, request.after.id);
+    }
+
+    const rows = this.sqlState.storage.sql
+      .exec<MemoryRow & { page_sort_key: string | number }>(
+        `select m.*, ${sortExpression} as page_sort_key
+         from memories m
+         where ${where.join(" and ")}
+         order by ${sortExpression} ${direction}, m.id ${direction}
+         limit ?`,
+        ...bindings,
+        request.limit + 1,
+      )
+      .toArray();
+
+    const hasMore = rows.length > request.limit;
+    const pageRows = hasMore ? rows.slice(0, request.limit) : rows;
+    const last = pageRows.at(-1);
+    const nextCursor =
+      hasMore && last
+        ? encodeMemoryCursor(request.fingerprint, {
+            key: last.page_sort_key,
+            id: last.id,
+          })
+        : null;
+
+    let total:
+      { totalEstimate: number; totalIsLowerBound: boolean } | undefined;
+    if (!request.after) {
+      const [{ count = 0 } = { count: 0 }] = this.sqlState.storage.sql
+        .exec<{ count: number }>(
+          `select count(*) as count from (
+             select 1 from memories m where ${filterSql} limit ?
+           )`,
+          ...filterBindings,
+          MEMORY_PAGE_COUNT_CAP + 1,
+        )
+        .toArray();
+      total = cappedTotal(count);
+    }
+
+    return {
+      items: pageRows.map(rowToMemory),
+      nextCursor,
+      ...total,
+    };
+  }
+
+  /**
+   * Case-insensitive (ASCII) substring match on content, the space-joined
+   * tags, or `metadata.title`, each field matched separately. The escaped
+   * LIKE predicate defines the result on every path. When the trigram index
+   * is ready and covers the rows (3+ characters, no forgotten memories), it
+   * narrows candidates first; trigram matching folds case at least as
+   * broadly as LIKE, so it never drops a LIKE match.
+   */
+  private memorySearchPredicate(
+    q: string,
+    status: MemoryPageRequest["status"],
+  ): { sql: string; bindings: unknown[] } {
+    const pattern = `%${escapeLikePattern(q)}%`;
+    const like = `(m.content like ? escape '\\'
+        or coalesce((select group_concat(value, ' ') from json_each(m.tags_json)), '') like ? escape '\\'
+        or coalesce(json_extract(m.metadata_json, '$.title'), '') like ? escape '\\')`;
+    const likeBindings = [pattern, pattern, pattern];
+    const indexCoversStatus = status !== "forgotten" && status !== "all";
+    if (this.searchIndexReady && indexCoversStatus && [...q].length >= 3) {
+      return {
+        sql: `m.rowid in (select rowid from memories_search where memories_search match ?) and ${like}`,
+        bindings: [trigramPhrase(q), ...likeBindings],
+      };
+    }
+    return { sql: like, bindings: likeBindings };
+  }
+
+  /** Test and diagnostics hook: search index state and query plans. */
+  async describeMemoryPageQuery(request: MemoryPageRequest) {
+    const sortExpression = MEMORY_PAGE_SORT_SQL[request.sort];
+    const direction = request.order === "asc" ? "asc" : "desc";
+    const comparator = direction === "asc" ? ">" : "<";
+    const where = [MEMORY_PAGE_STATUS_SQL[request.status]];
+    const bindings: unknown[] = [];
+    if (request.q) {
+      const search = this.memorySearchPredicate(request.q, request.status);
+      where.push(search.sql);
+      bindings.push(...search.bindings);
+    }
+    if (request.after) {
+      where.push(`(${sortExpression}, m.id) ${comparator} (?, ?)`);
+      bindings.push(request.after.key, request.after.id);
+    }
+    const plan = this.sqlState.storage.sql
+      .exec<{ detail: string }>(
+        `explain query plan select m.* from memories m
+         where ${where.join(" and ")}
+         order by ${sortExpression} ${direction}, m.id ${direction}
+         limit ?`,
+        ...bindings,
+        request.limit + 1,
+      )
+      .toArray()
+      .map((row) => row.detail);
+    return {
+      plan,
+      searchIndex: {
+        writable: this.searchIndexWritable,
+        ready: this.searchIndexReady,
+      },
+    };
+  }
+
   async listIndexableMemories() {
     const rows = this.sqlState.storage.sql
       .exec<MemoryRow>(
@@ -1479,16 +1675,106 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     };
   }
 
-  async getNeighbors(id: string) {
+  async getNeighbors(id: string, limit = GRAPH_NEIGHBOR_DEFAULT_LIMIT) {
+    return (await this.getNeighborsPage(id, limit)).items;
+  }
+
+  /**
+   * One-hop edges for a memory, newest first. Capped at `limit` (max
+   * {@link GRAPH_NEIGHBOR_MAX_LIMIT}); `truncated` reports when more exist.
+   */
+  async getNeighborsPage(id: string, limit = GRAPH_NEIGHBOR_DEFAULT_LIMIT) {
+    const safeLimit = clampPagination(
+      limit,
+      GRAPH_NEIGHBOR_DEFAULT_LIMIT,
+      1,
+      GRAPH_NEIGHBOR_MAX_LIMIT,
+    );
     const rows = this.sqlState.storage.sql
       .exec<EdgeRow>(
-        `select * from edges where source_id = ? or target_id = ? order by updated_at desc limit 100`,
+        `select * from edges where source_id = ? or target_id = ? order by updated_at desc limit ?`,
         id,
         id,
+        safeLimit + 1,
       )
       .toArray();
 
-    return rows.map(rowToEdge);
+    return {
+      items: rows.slice(0, safeLimit).map(rowToEdge),
+      truncated: rows.length > safeLimit,
+    };
+  }
+
+  /**
+   * Keyset page over visible edges in primary-key order
+   * `(source_id, relationship, target_id)`. The key never changes, so weight
+   * updates during iteration cannot skip or repeat an edge.
+   */
+  async listEdgesPage(request: EdgePageRequest) {
+    const visibility = `${memoryVisibilityWhere(request.includeHistorical, "src")} and ${memoryVisibilityWhere(request.includeHistorical, "dst")}`;
+    const keyset = request.after
+      ? "and (e.source_id, e.relationship, e.target_id) > (?, ?, ?)"
+      : "";
+    const keysetBindings = request.after
+      ? [
+          request.after.sourceId,
+          request.after.relationship,
+          request.after.targetId,
+        ]
+      : [];
+    const rows = this.sqlState.storage.sql
+      .exec<EdgeRow>(
+        `select e.*
+         from edges e
+         join memories src on src.id = e.source_id
+         join memories dst on dst.id = e.target_id
+         where ${visibility} ${keyset}
+         order by e.source_id asc, e.relationship asc, e.target_id asc
+         limit ?`,
+        ...keysetBindings,
+        request.limit + 1,
+      )
+      .toArray();
+    const hasMore = rows.length > request.limit;
+    const pageRows = hasMore ? rows.slice(0, request.limit) : rows;
+    const last = pageRows.at(-1);
+    return {
+      items: pageRows.map(rowToEdge),
+      nextCursor:
+        hasMore && last
+          ? encodeEdgeCursor(request.fingerprint, {
+              sourceId: last.source_id,
+              relationship: last.relationship,
+              targetId: last.target_id,
+            })
+          : null,
+      ...(request.after
+        ? {}
+        : cappedTotal(
+            this.countVisibleEdges(
+              request.includeHistorical,
+              MEMORY_PAGE_COUNT_CAP + 1,
+            ),
+          )),
+    };
+  }
+
+  private countVisibleEdges(includeHistorical: boolean, cap: number) {
+    const where = `${memoryVisibilityWhere(includeHistorical, "src")} and ${memoryVisibilityWhere(includeHistorical, "dst")}`;
+    const [{ count = 0 } = { count: 0 }] = this.sqlState.storage.sql
+      .exec<{ count: number }>(
+        `select count(*) as count from (
+           select 1
+           from edges e
+           join memories src on src.id = e.source_id
+           join memories dst on dst.id = e.target_id
+           where ${where}
+           limit ?
+         )`,
+        cap,
+      )
+      .toArray();
+    return count;
   }
 
   async listEdges(limit = 1000, offset = 0, includeHistorical = false) {
@@ -2136,17 +2422,34 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     addColumn(this.sqlState, "memories", "forgotten_at", "text");
     addColumn(this.sqlState, "memories", "forget_reason", "text");
 
+    // Virtual generated column: always in sync with the tag and entity JSON,
+    // stored only in the indexes below. Backs `sort=signals`.
+    addColumn(
+      this.sqlState,
+      "memories",
+      "signals_count",
+      "integer generated always as (json_array_length(tags_json) + json_array_length(entity_ids_json)) virtual",
+    );
+
     addColumn(this.sqlState, "edges", "valid_from", "text");
     addColumn(this.sqlState, "edges", "valid_until", "text");
 
     this.sqlState.storage.sql.exec(`
       create index if not exists memories_status_latest_idx on memories(status, is_latest);
-      create index if not exists memories_visible_order_idx on memories(status, is_latest, created_at desc, id desc);
+      drop index if exists memories_visible_order_idx;
       create index if not exists memories_type_idx on memories(type);
       create index if not exists memories_valid_until_idx on memories(valid_until);
       create index if not exists memories_superseded_at_idx on memories(superseded_at);
       create index if not exists edges_valid_until_idx on edges(valid_until);
       create index if not exists edges_weight_order_idx on edges(weight desc, created_at desc, source_id asc, relationship asc, target_id asc);
+      create index if not exists memories_updated_order_idx on memories(updated_at, id);
+      create index if not exists memories_created_order_idx on memories(created_at, id);
+      create index if not exists memories_type_order_idx on memories(type, id);
+      create index if not exists memories_signals_order_idx on memories(signals_count, id);
+      create index if not exists memories_active_updated_idx on memories(status, is_latest, updated_at, id);
+      create index if not exists memories_active_created_idx on memories(status, is_latest, created_at, id);
+      create index if not exists memories_active_type_idx on memories(status, is_latest, type, id);
+      create index if not exists memories_active_signals_idx on memories(status, is_latest, signals_count, id);
 
       create table if not exists memory_tags (
         memory_id text not null,
@@ -2311,6 +2614,198 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     `);
 
     this.initFts5();
+    this.initSearchIndex();
+  }
+
+  /**
+   * `memories_search` is a contentless trigram FTS5 table over content,
+   * space-joined tags and `metadata.title` (no third copy of the text). A
+   * meta row tracks its version and backfill progress, so startup only reads
+   * one row: a new or changed index is filled in rowid batches by a DO alarm
+   * (and small slices on listing reads). Until it is ready, `q` uses the
+   * LIKE path. Write hooks keep the index current during and after backfill.
+   */
+  private initSearchIndex() {
+    try {
+      this.sqlState.storage.sql.exec(`
+        create table if not exists memory_search_index_state (
+          id integer primary key check (id = 1),
+          version integer not null,
+          status text not null,
+          last_rowid integer not null
+        );
+      `);
+      const state = this.readSearchIndexState();
+      if (state?.version !== SEARCH_INDEX_VERSION) {
+        this.sqlState.storage.sql.exec(`drop table if exists memories_search`);
+      }
+      this.sqlState.storage.sql.exec(`
+        create virtual table if not exists memories_search using fts5(
+          content,
+          tags,
+          title,
+          content='',
+          contentless_delete=1,
+          tokenize='trigram'
+        );
+      `);
+      this.searchIndexWritable = true;
+      if (state?.version === SEARCH_INDEX_VERSION && state.status === "ready") {
+        this.searchIndexReady = true;
+        return;
+      }
+      if (state?.version !== SEARCH_INDEX_VERSION) {
+        this.writeSearchIndexState("building", 0);
+      }
+      const hasMemories =
+        this.sqlState.storage.sql
+          .exec<{ one: number }>(`select 1 as one from memories limit 1`)
+          .toArray().length > 0;
+      if (!hasMemories) {
+        this.writeSearchIndexState("ready", 0);
+        this.searchIndexReady = true;
+        return;
+      }
+      this.scheduleSearchBackfill();
+    } catch {
+      this.searchIndexWritable = false;
+      this.searchIndexReady = false;
+    }
+  }
+
+  private readSearchIndexState() {
+    return this.sqlState.storage.sql
+      .exec<SearchIndexState>(
+        `select version, status, last_rowid from memory_search_index_state where id = 1`,
+      )
+      .toArray()[0];
+  }
+
+  private writeSearchIndexState(
+    status: SearchIndexState["status"],
+    lastRowId: number,
+  ) {
+    this.sqlState.storage.sql.exec(
+      `insert into memory_search_index_state (id, version, status, last_rowid)
+       values (1, ?, ?, ?)
+       on conflict(id) do update set version = excluded.version, status = excluded.status, last_rowid = excluded.last_rowid`,
+      SEARCH_INDEX_VERSION,
+      status,
+      lastRowId,
+    );
+  }
+
+  private scheduleSearchBackfill() {
+    const storage = this.ctx.storage as {
+      setAlarm?: (scheduledTime: number) => Promise<void> | void;
+    };
+    if (typeof storage.setAlarm === "function") {
+      void storage.setAlarm(Date.now());
+    }
+  }
+
+  async alarm() {
+    if (!this.backfillSearchIndex(SEARCH_BACKFILL_ALARM_ROWS)) {
+      this.scheduleSearchBackfill();
+    }
+  }
+
+  /**
+   * Indexes up to `maxRows` memories past the saved rowid. Returns true once
+   * the index is ready. Each batch first deletes its rowid range, so rows the
+   * write hooks already indexed are not duplicated.
+   */
+  backfillSearchIndex(maxRows: number) {
+    if (!this.searchIndexWritable) return false;
+    if (this.searchIndexReady) return true;
+    try {
+      let lastRowId = this.readSearchIndexState()?.last_rowid ?? 0;
+      for (let done = 0; done < maxRows; done += SEARCH_BACKFILL_BATCH) {
+        const [{ upper = null } = { upper: null }] = this.sqlState.storage.sql
+          .exec<{ upper: number | null }>(
+            `select max(rowid) as upper from (
+               select rowid from memories where rowid > ? order by rowid limit ?
+             )`,
+            lastRowId,
+            SEARCH_BACKFILL_BATCH,
+          )
+          .toArray();
+        if (upper === null) {
+          this.writeSearchIndexState("ready", lastRowId);
+          this.searchIndexReady = true;
+          return true;
+        }
+        this.sqlState.storage.sql.exec(
+          `delete from memories_search where rowid > ? and rowid <= ?`,
+          lastRowId,
+          upper,
+        );
+        this.sqlState.storage.sql.exec(
+          `insert into memories_search (rowid, content, tags, title)
+           select m.rowid, m.content,
+             coalesce((select group_concat(value, ' ') from json_each(m.tags_json)), ''),
+             coalesce(json_extract(m.metadata_json, '$.title'), '')
+           from memories m
+           where m.rowid > ? and m.rowid <= ? and m.status != 'forgotten'`,
+          lastRowId,
+          upper,
+        );
+        lastRowId = upper;
+        this.writeSearchIndexState("building", lastRowId);
+      }
+      return false;
+    } catch {
+      this.disableSearchIndex();
+      return false;
+    }
+  }
+
+  /** Stops using the index and forces a rebuild on the next start. */
+  private disableSearchIndex() {
+    this.searchIndexWritable = false;
+    this.searchIndexReady = false;
+    try {
+      this.sqlState.storage.sql.exec(
+        `update memory_search_index_state set version = 0 where id = 1`,
+      );
+    } catch {
+      // The next start rebuilds if the meta row is unreadable too.
+    }
+  }
+
+  private syncSearchIndex(rowid: number, tags: string[]) {
+    if (!this.searchIndexWritable) {
+      return;
+    }
+    try {
+      this.sqlState.storage.sql.exec(
+        `delete from memories_search where rowid = ?`,
+        rowid,
+      );
+      this.sqlState.storage.sql.exec(
+        `insert into memories_search (rowid, content, tags, title)
+         select rowid, content, ?, coalesce(json_extract(metadata_json, '$.title'), '')
+         from memories where rowid = ?`,
+        tags.join(" "),
+        rowid,
+      );
+    } catch {
+      this.disableSearchIndex();
+    }
+  }
+
+  private deleteSearchIndexRow(rowid: number | undefined) {
+    if (!this.searchIndexWritable || rowid === undefined) {
+      return;
+    }
+    try {
+      this.sqlState.storage.sql.exec(
+        `delete from memories_search where rowid = ?`,
+        rowid,
+      );
+    } catch {
+      this.disableSearchIndex();
+    }
   }
 
   private initFts5() {
@@ -2411,6 +2906,12 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     tags: string[],
     rowid?: number,
   ) {
+    if (this.searchIndexWritable) {
+      const searchRowId = rowid ?? this.getMemoryRowId(memoryId);
+      if (searchRowId !== undefined) {
+        this.syncSearchIndex(searchRowId, tags);
+      }
+    }
     if (!this.fts5Available) {
       return;
     }
@@ -2436,6 +2937,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   private deleteFts5ByRowId(rowid: number) {
+    this.deleteSearchIndexRow(rowid);
     if (!this.fts5Available) {
       return;
     }
@@ -2450,6 +2952,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   private deleteFts5Memory(memoryId: string, rowid?: number) {
+    if (this.searchIndexWritable) {
+      this.deleteSearchIndexRow(rowid ?? this.getMemoryRowId(memoryId));
+    }
     if (!this.fts5Available) {
       return;
     }
@@ -2468,6 +2973,18 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   private clearFts5Index() {
+    if (this.searchIndexWritable) {
+      try {
+        this.sqlState.storage.sql.exec(
+          `insert into memories_search (memories_search) values ('delete-all')`,
+        );
+        // An empty graph has a complete index.
+        this.writeSearchIndexState("ready", 0);
+        this.searchIndexReady = true;
+      } catch {
+        this.disableSearchIndex();
+      }
+    }
     if (!this.fts5Available) {
       return;
     }
@@ -4969,4 +5486,10 @@ function addColumn(
       throw error;
     }
   }
+}
+
+function cappedTotal(count: number) {
+  return count > MEMORY_PAGE_COUNT_CAP
+    ? { totalEstimate: MEMORY_PAGE_COUNT_CAP, totalIsLowerBound: true }
+    : { totalEstimate: count, totalIsLowerBound: false };
 }

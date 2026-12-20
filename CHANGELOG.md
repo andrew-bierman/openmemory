@@ -9,6 +9,29 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **Server-side memory pagination** ([docs](docs/api.md#listing-memories)):
+  `GET /v1/memories` takes `cursor`, `limit` (default 50, max 200), `q`,
+  `type`, `status`, `sort`, `order` and `tag`, and returns
+  `{ items, nextCursor, totalEstimate? }`. Pages use a keyset on
+  `(sortKey, id)`, never `OFFSET`, and seek new
+  `(status, is_latest, sortKey, id)` indexes. `q` is a substring search over
+  content, tags and `metadata.title`, backed by a new contentless trigram
+  FTS5 index (`memories_search`). Existing graphs are indexed in batches by a
+  Durable Object alarm; search uses an escaped `LIKE` scan with the same
+  results until then. `totalEstimate` counts up to 10,000 and sets
+  `totalIsLowerBound` beyond that. Cursors are bound to the tenant (and sandbox) and
+  the filters; edited or foreign cursors return `400 invalid_cursor`.
+  Requests without the new params keep the legacy array response.
+- **Cursor pagination for graph edges**: `GET /v1/graph/edges?format=page`
+  pages edges in key order. `GET /v1/graph/:id/neighbors` takes `limit`
+  (default 100, max 500) and reports truncation in an
+  `x-openmemory-truncated` header or `{ items, truncated }` with
+  `format=page`.
+- Client methods `listMemoriesPage`, `iterateMemoryPages`, `iterateMemories`,
+  `listGraphEdgesPage`, `iterateGraphEdges` and `getNeighborsPage`.
+  `listAllMemories` and `listAllGraphEdges` now follow cursors to the end
+  instead of stopping after 200 offset pages.
+
 - **Snapshots and sandboxes** ([docs](docs/snapshots-and-sandboxes.md)):
   - Named snapshots (`/v1/snapshots`) store full graph exports in R2, plus
     plugin registrations without secrets, and can be previewed and restored

@@ -4809,6 +4809,180 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
   expect(deleted.status).toBe(200);
 }, 120_000);
 
+test("memory and edge listings page by cursor with filters, isolation and sandboxes", async () => {
+  const worker = await startWorker();
+  workers.push(worker);
+  const tenant = `page-a-${crypto.randomUUID()}`;
+  const other = `page-b-${crypto.randomUUID()}`;
+  type Page = {
+    items: Array<{ id: string; content: string; type: string }>;
+    nextCursor: string | null;
+    totalEstimate?: number;
+    totalIsLowerBound?: boolean;
+  };
+  const list = (tenantId: string, query: string, extra = {}) =>
+    worker.fetch(`/v1/memories?${query}`, {
+      headers: { ...tenantHeaders(tenantId), ...extra },
+    });
+
+  const created: string[] = [];
+  for (const [index, content] of [
+    "Deploy reached 100% done",
+    "Deploy reached 100 percent",
+    "Rename to snake_case",
+    "Rename to snakeXcase",
+    "Decision: adopt keyset pagination",
+    "Prefers dark mode",
+  ].entries()) {
+    const memory = await createMemory(worker, tenant, {
+      content,
+      type: index === 4 ? "decision" : index === 5 ? "preference" : "fact",
+      tags: index % 2 === 0 ? ["even"] : ["odd"],
+    });
+    created.push(memory.id);
+  }
+  await createMemory(worker, other, { content: "Other tenant 100% private" });
+
+  // Legacy callers keep the bare array and count headers.
+  const legacy = await list(tenant, "limit=2&offset=0");
+  expect(legacy.status).toBe(200);
+  expect(Array.isArray(await legacy.json())).toBe(true);
+  expect(legacy.headers.get("x-total-count")).toBe("6");
+
+  // Cursor pages cover every memory exactly once.
+  const seen: string[] = [];
+  let cursor: string | null = null;
+  let first: Page | undefined;
+  do {
+    const response = await list(
+      tenant,
+      `format=page&limit=4&sort=created&order=asc${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+    );
+    const page = await getJson<Page>(response);
+    first ??= page;
+    seen.push(...page.items.map((item) => item.id));
+    cursor = page.nextCursor;
+  } while (cursor);
+  expect(new Set(seen).size).toBe(seen.length);
+  expect([...seen].sort()).toEqual([...created].sort());
+  expect(first?.totalEstimate).toBe(6);
+  expect(first?.totalIsLowerBound).toBe(false);
+
+  // Filters and escaped search.
+  const percent = await getJson<Page>(await list(tenant, "q=100%25"));
+  expect(percent.items.map((item) => item.content)).toEqual([
+    "Deploy reached 100% done",
+  ]);
+  const underscore = await getJson<Page>(await list(tenant, "q=e_c"));
+  expect(underscore.items.map((item) => item.content)).toEqual([
+    "Rename to snake_case",
+  ]);
+  const decisions = await getJson<Page>(await list(tenant, "type=decision"));
+  expect(decisions.items.map((item) => item.type)).toEqual(["decision"]);
+  const even = await getJson<Page>(await list(tenant, "tag=even&limit=200"));
+  expect(even.items).toHaveLength(3);
+
+  // Tenant isolation: search never crosses tenants, cursors are tenant-bound.
+  const otherSearch = await getJson<Page>(await list(other, "q=100%25"));
+  expect(otherSearch.items.map((item) => item.content)).toEqual([
+    "Other tenant 100% private",
+  ]);
+  const firstPage = await getJson<Page>(
+    await list(tenant, "format=page&limit=2"),
+  );
+  const tenantCursor = encodeURIComponent(firstPage.nextCursor ?? "");
+  const foreignCursor = await list(other, `limit=2&cursor=${tenantCursor}`);
+  expect(foreignCursor.status).toBe(400);
+  expect(await foreignCursor.json()).toMatchObject({ error: "invalid_cursor" });
+
+  // Tampered cursors and invalid params are 400s.
+  const tampered = await list(tenant, `limit=2&cursor=${tenantCursor}x`);
+  expect(tampered.status).toBe(400);
+  expect(await tampered.json()).toMatchObject({ error: "invalid_cursor" });
+  const withOffset = await list(tenant, "format=page&offset=10");
+  expect(withOffset.status).toBe(400);
+  expect(await withOffset.json()).toMatchObject({
+    error: "invalid_memory_query",
+  });
+  expect((await list(tenant, "sort=bogus")).status).toBe(400);
+  const clamped = await getJson<Page>(
+    await list(tenant, "format=page&limit=999"),
+  );
+  expect(clamped.items).toHaveLength(6);
+
+  // Sandboxes: the new params run against the sandbox graph.
+  const sandbox = await getJson<{ id: string }>(
+    await worker.fetch("/v1/sandboxes", {
+      method: "POST",
+      headers: { ...tenantHeaders(tenant), "content-type": "application/json" },
+      body: JSON.stringify({ name: "pagination" }),
+    }),
+  );
+  const sandboxed = { "x-openmemory-sandbox": sandbox.id };
+  const sandboxWrite = await worker.fetch("/v1/memories", {
+    method: "POST",
+    headers: {
+      ...tenantHeaders(tenant),
+      ...sandboxed,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ content: "Sandbox-only 100% experiment" }),
+  });
+  expect(sandboxWrite.status).toBe(201);
+  const sandboxSearch = await getJson<Page>(
+    await list(tenant, "q=100%25&sort=created&order=asc", sandboxed),
+  );
+  expect(sandboxSearch.items.map((item) => item.content)).toEqual([
+    "Deploy reached 100% done",
+    "Sandbox-only 100% experiment",
+  ]);
+  const parentSearch = await getJson<Page>(await list(tenant, "q=experiment"));
+  expect(parentSearch.items).toHaveLength(0);
+  // A parent cursor does not position a scan in the sandbox.
+  const parentCursorInSandbox = await list(
+    tenant,
+    `limit=2&cursor=${tenantCursor}`,
+    sandboxed,
+  );
+  expect(parentCursorInSandbox.status).toBe(400);
+
+  // Edge listing pages by cursor too; neighbors report truncation.
+  for (const targetId of created.slice(1)) {
+    await addEdge(worker, tenant, {
+      sourceId: created[0],
+      targetId,
+      relationship: "relates_to",
+    });
+  }
+  type EdgePage = {
+    items: Array<{ sourceId: string; targetId: string }>;
+    nextCursor: string | null;
+  };
+  const edgeKeys = new Set<string>();
+  let edgeCursor: string | null = null;
+  do {
+    const page: EdgePage = await getJson<EdgePage>(
+      await worker.fetch(
+        `/v1/graph/edges?format=page&limit=2${edgeCursor ? `&cursor=${encodeURIComponent(edgeCursor)}` : ""}`,
+        { headers: tenantHeaders(tenant) },
+      ),
+    );
+    for (const edge of page.items) {
+      edgeKeys.add(`${edge.sourceId}>${edge.targetId}`);
+    }
+    edgeCursor = page.nextCursor;
+  } while (edgeCursor);
+  for (const targetId of created.slice(1)) {
+    expect(edgeKeys.has(`${created[0]}>${targetId}`)).toBe(true);
+  }
+  const neighbors = await worker.fetch(
+    `/v1/graph/${created[0]}/neighbors?format=page&limit=2`,
+    { headers: tenantHeaders(tenant) },
+  );
+  expect(neighbors.headers.get("x-openmemory-truncated")).toBe("true");
+  expect(await neighbors.json()).toMatchObject({ truncated: true });
+}, 120_000);
+
 async function startWorker(env: Record<string, string> = {}) {
   let lastError: unknown;
   for (let attempt = 1; attempt <= 3; attempt += 1) {

@@ -71,7 +71,7 @@ export function corsHeaders(request: Request, requestEnv: Env) {
     );
     headers.set(
       "access-control-expose-headers",
-      "x-total-count, x-has-more, x-openmemory-safety-snapshot, x-openmemory-safety-snapshot-warning",
+      "x-total-count, x-has-more, x-openmemory-truncated, x-openmemory-safety-snapshot, x-openmemory-safety-snapshot-warning",
     );
   }
   return headers;

@@ -66,7 +66,8 @@ export async function createLocalMemoryGraph<G>(
         bindings.length === 0 &&
         !lower.startsWith("select") &&
         !lower.startsWith("pragma") &&
-        !lower.startsWith("with")
+        !lower.startsWith("with") &&
+        !lower.startsWith("explain")
       ) {
         driver.exec(trimmed);
         return { toArray: () => [] as T[] };
@@ -74,7 +75,8 @@ export async function createLocalMemoryGraph<G>(
       if (
         lower.startsWith("select") ||
         lower.startsWith("pragma") ||
-        lower.startsWith("with")
+        lower.startsWith("with") ||
+        lower.startsWith("explain")
       ) {
         const rows = driver.all<T>(trimmed, bindings);
         return { toArray: () => rows };

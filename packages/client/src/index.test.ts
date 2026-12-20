@@ -103,21 +103,126 @@ describe("OpenMemory client", () => {
     expect(requestedUrls[2]).toContain("limit=10");
     expect(requestedUrls[2]).toContain("offset=20");
     expect(requestedUrls[2]).toContain("includeHistorical=false");
+  });
+
+  test("follows memory cursors for listMemoriesPage, iterators and listAllMemories", async () => {
+    const requestedUrls: string[] = [];
+    const dataset = Array.from({ length: 5 }, (_, index) => ({
+      id: `mem_${index + 1}`,
+      content: `Memory ${index + 1}`,
+      tags: [],
+      entityIds: [],
+      type: "fact",
+      status: "active",
+      isLatest: true,
+      createdAt: `2026-07-01T00:0${index}:00.000Z`,
+      updatedAt: `2026-07-01T00:0${index}:00.000Z`,
+    }));
+    const api = createOpenMemoryClient("https://api.openmemory.test", {
+      fetch: fakeFetch(async (input, init) => {
+        const request = new Request(input, init);
+        requestedUrls.push(request.url);
+        const url = new URL(request.url);
+        const limit = Number(url.searchParams.get("limit") ?? 50);
+        const start = Number(url.searchParams.get("cursor") ?? 0);
+        const items = dataset.slice(start, start + limit);
+        const next = start + limit;
+        return Response.json({
+          items,
+          nextCursor: next < dataset.length ? String(next) : null,
+          ...(start === 0 ? { totalEstimate: dataset.length } : {}),
+        });
+      }),
+    });
+
+    const page = await api.listMemoriesPage({
+      limit: 2,
+      q: "100%",
+      type: "fact",
+      status: "all",
+      sort: "signals",
+      order: "asc",
+      tag: "alpha",
+    });
+    expect(page.items.map((memory) => memory.id)).toEqual(["mem_1", "mem_2"]);
+    expect(page.nextCursor).toBe("2");
+    expect(page.totalEstimate).toBe(5);
+    const firstUrl = new URL(requestedUrls[0] ?? "");
+    expect(Object.fromEntries(firstUrl.searchParams)).toEqual({
+      format: "page",
+      limit: "2",
+      q: "100%",
+      type: "fact",
+      status: "all",
+      sort: "signals",
+      order: "asc",
+      tag: "alpha",
+    });
+
+    const pageSizes: number[] = [];
+    for await (const memoryPage of api.iterateMemoryPages({ limit: 2 })) {
+      pageSizes.push(memoryPage.items.length);
+    }
+    expect(pageSizes).toEqual([2, 2, 1]);
+
+    const iterated: string[] = [];
+    for await (const memory of api.iterateMemories({ limit: 3 })) {
+      iterated.push(memory.id);
+    }
+    expect(iterated).toEqual(dataset.map((memory) => memory.id));
 
     requestedUrls.length = 0;
     const all = await api.listAllMemories({ pageSize: 2 });
-    expect(all.map((memory) => memory.id)).toEqual([
-      "mem_1",
-      "mem_2",
-      "mem_3",
-      "mem_4",
-      "mem_5",
-    ]);
+    expect(all.map((memory) => memory.id)).toEqual(
+      dataset.map((memory) => memory.id),
+    );
     expect(requestedUrls).toHaveLength(3);
-    expect(requestedUrls[0]).toContain("limit=2");
-    expect(requestedUrls[0]).toContain("offset=0");
-    expect(requestedUrls[1]).toContain("offset=2");
-    expect(requestedUrls[2]).toContain("offset=4");
+    for (const url of requestedUrls) {
+      const params = new URL(url).searchParams;
+      expect(params.get("status")).toBe("historical");
+      expect(params.get("sort")).toBe("created");
+      expect(params.get("order")).toBe("desc");
+      expect(params.has("offset")).toBe(false);
+    }
+    expect(new URL(requestedUrls[1] ?? "").searchParams.get("cursor")).toBe(
+      "2",
+    );
+
+    const activeOnly = await api.listAllMemories({
+      includeHistorical: false,
+      pageSize: 500,
+    });
+    expect(activeOnly).toHaveLength(5);
+    const lastUrl = new URL(requestedUrls.at(-1) ?? "");
+    expect(lastUrl.searchParams.get("status")).toBe("active");
+    expect(lastUrl.searchParams.get("limit")).toBe("200");
+  });
+
+  test("treats a legacy array response as a single final page", async () => {
+    const api = createOpenMemoryClient("https://api.openmemory.test", {
+      fetch: fakeFetch(async () => Response.json([{ id: "mem_1" }])),
+    });
+    expect(await api.listMemoriesPage()).toEqual({
+      items: [{ id: "mem_1" }],
+      nextCursor: null,
+    });
+    expect(await api.listAllMemories()).toHaveLength(1);
+  });
+
+  test("stops iterating when the server repeats a cursor", async () => {
+    let calls = 0;
+    const api = createOpenMemoryClient("https://api.openmemory.test", {
+      fetch: fakeFetch(async () => {
+        calls += 1;
+        return Response.json({
+          items: [{ id: `mem_${calls}` }],
+          nextCursor: "stuck",
+        });
+      }),
+    });
+    const all = await api.listAllMemories();
+    expect(all.map((memory) => memory.id)).toEqual(["mem_1", "mem_2"]);
+    expect(calls).toBe(2);
   });
 
   test("lists and paginates all real graph edges via /v1/graph/edges", async () => {
@@ -151,15 +256,77 @@ describe("OpenMemory client", () => {
     expect(requestedUrls[0]).toContain("limit=2");
     expect(requestedUrls[0]).toContain("offset=1");
     expect(requestedUrls[0]).toContain("includeHistorical=false");
+  });
+
+  test("pages graph edges by cursor and keeps strongest-first order", async () => {
+    const requestedUrls: string[] = [];
+    const dataset = Array.from({ length: 5 }, (_, index) => ({
+      sourceId: `mem_${index}`,
+      targetId: `mem_${index + 1}`,
+      relationship: "supports",
+      weight: [0.2, 0.9, 0.5, 0.9, 0.1][index] ?? 0,
+      metadata: {},
+      createdAt: `2026-07-01T00:0${index}:00.000Z`,
+    }));
+    const api = createOpenMemoryClient("https://api.openmemory.test", {
+      fetch: fakeFetch(async (input, init) => {
+        const request = new Request(input, init);
+        requestedUrls.push(request.url);
+        const url = new URL(request.url);
+        const limit = Number(url.searchParams.get("limit") ?? 1000);
+        const start = Number(url.searchParams.get("cursor") ?? 0);
+        const next = start + limit;
+        return Response.json({
+          items: dataset.slice(start, next),
+          nextCursor: next < dataset.length ? String(next) : null,
+        });
+      }),
+    });
+
+    const page = await api.listGraphEdgesPage({
+      limit: 2,
+      includeHistorical: false,
+    });
+    expect(page.items).toHaveLength(2);
+    expect(page.nextCursor).toBe("2");
+    const firstUrl = new URL(requestedUrls[0] ?? "");
+    expect(firstUrl.searchParams.get("format")).toBe("page");
+    expect(firstUrl.searchParams.get("includeHistorical")).toBe("false");
+
+    const iterated: string[] = [];
+    for await (const edge of api.iterateGraphEdges({ limit: 2 })) {
+      iterated.push(edge.sourceId);
+    }
+    expect(iterated).toEqual(dataset.map((edge) => edge.sourceId));
 
     requestedUrls.length = 0;
     const allEdges = await api.listAllGraphEdges({ pageSize: 2 });
-    expect(allEdges).toHaveLength(4);
-    // 2 full pages of 2 + 1 empty trailing page confirming end-of-list
     expect(requestedUrls).toHaveLength(3);
-    expect(requestedUrls[0]).toContain("offset=0");
-    expect(requestedUrls[1]).toContain("offset=2");
-    expect(requestedUrls[2]).toContain("offset=4");
+    expect(allEdges.map((edge) => edge.sourceId)).toEqual([
+      "mem_3",
+      "mem_1",
+      "mem_2",
+      "mem_0",
+      "mem_4",
+    ]);
+  });
+
+  test("requests capped neighbor pages with a truncation flag", async () => {
+    const requestedUrls: string[] = [];
+    const api = createOpenMemoryClient("https://api.openmemory.test", {
+      fetch: fakeFetch(async (input, init) => {
+        requestedUrls.push(new Request(input, init).url);
+        return Response.json({ items: [], truncated: true });
+      }),
+    });
+    expect(await api.getNeighborsPage("mem_1", { limit: 250 })).toEqual({
+      items: [],
+      truncated: true,
+    });
+    const url = new URL(requestedUrls[0] ?? "");
+    expect(url.pathname).toBe("/v1/graph/mem_1/neighbors");
+    expect(url.searchParams.get("format")).toBe("page");
+    expect(url.searchParams.get("limit")).toBe("250");
   });
 
   test("updates account profile through the typed RPC surface", async () => {
