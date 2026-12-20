@@ -48,6 +48,8 @@ jobs:
 
       - name: Test migration order guard
         run: bash scripts/test-d1-migration-order.sh
+      - name: Test pending-migration deploy guard
+        run: bash scripts/test-d1-no-pending.sh
       - name: Test D1 recovery receipt
         run: bash scripts/test-d1-recovery-receipt.sh
       - name: Install dependencies
