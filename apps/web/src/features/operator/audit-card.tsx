@@ -1,6 +1,7 @@
 import type { OperatorAuditEntry } from "@openmemory/client";
 import {
   Badge,
+  Button,
   Card,
   CardContent,
   CardHeader,
@@ -11,8 +12,13 @@ import {
   TableHeader,
   TableRow,
 } from "@openmemory/ui";
+import { useState } from "react";
 import type { OperatorScope } from "./operator-keys";
-import { type OperatorClient, useOperatorAuditQuery } from "./operator-queries";
+import {
+  OPERATOR_AUDIT_PAGE_SIZE,
+  type OperatorClient,
+  useOperatorAuditQuery,
+} from "./operator-queries";
 
 const EMPTY_ENTRIES: OperatorAuditEntry[] = [];
 
@@ -27,8 +33,14 @@ export function AuditCard({
   client,
   scope,
 }: Readonly<{ client: OperatorClient; scope: OperatorScope }>) {
-  const auditQuery = useOperatorAuditQuery(client, scope, true);
+  const [limit, setLimit] = useState(OPERATOR_AUDIT_PAGE_SIZE);
+  const auditQuery = useOperatorAuditQuery(client, scope, {
+    enabled: true,
+    limit,
+  });
   const entries = auditQuery.data?.entries ?? EMPTY_ENTRIES;
+  // A full page means the server may hold older entries.
+  const hasMore = entries.length >= limit && !auditQuery.isPlaceholderData;
   return (
     <Card className="min-w-0 overflow-hidden">
       <CardHeader className="flex-row items-center justify-between gap-2 pb-3">
@@ -74,6 +86,20 @@ export function AuditCard({
           <p className="m-0 py-3 text-sm text-muted-foreground">
             {auditQuery.isPending ? "Loading audit…" : "No plan changes yet."}
           </p>
+        ) : null}
+        {hasMore || auditQuery.isPlaceholderData ? (
+          <Button
+            className="mt-3 h-10 w-full sm:h-8 sm:w-auto"
+            disabled={auditQuery.isFetching}
+            onClick={() =>
+              setLimit((current) => current + OPERATOR_AUDIT_PAGE_SIZE)
+            }
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            {auditQuery.isFetching ? "Loading…" : "Show more"}
+          </Button>
         ) : null}
       </CardContent>
     </Card>
