@@ -2,7 +2,7 @@ import { Avatar, AvatarFallback, AvatarImage, cn } from "@openmemory/ui";
 import { UserRound } from "lucide-react";
 import { safeAvatarUrl } from "./lib/urls";
 
-export function getInitials(name?: string, email?: string): string {
+function getInitials(name?: string, email?: string): string {
   const source = (name || "").trim();
   if (source) {
     const parts = source.split(/\s+/).filter(Boolean);

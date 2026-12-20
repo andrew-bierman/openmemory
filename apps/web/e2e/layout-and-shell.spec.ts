@@ -2,6 +2,12 @@ import { expect, type Page, test } from "@playwright/test";
 
 const API_URL = "http://127.0.0.1:54150";
 
+async function chooseTheme(page: Page, theme: "Dark" | "Light") {
+  await page.getByTestId("nav-user").click();
+  await page.getByRole("menuitemradio", { name: theme }).click();
+  await page.keyboard.press("Escape");
+}
+
 const VIEW_CHECKS = [
   {
     view: "recall",
@@ -24,10 +30,10 @@ const VIEW_CHECKS = [
   {
     view: "lab",
     path: /\/lab$/,
-    navLabel: "Memory Lab",
+    navLabel: "Lab",
     heading: "Memory Lab",
   },
-  { view: "mcp", path: /\/connect$/, navLabel: "MCP Setup", heading: "MCP" },
+  { view: "mcp", path: /\/connect$/, navLabel: "Connect", heading: "MCP" },
   {
     view: "operations",
     path: /\/operations$/,
@@ -121,44 +127,34 @@ test("desktop (1440x900) shell, scroll reset vs preserve, theme toggle, and zero
   await expect(page.locator(".eyebrow")).toHaveCount(0);
 
   // Desktop sidebar must NOT vertically double-scroll at 1440x900.
+  const sidebarWidth = () =>
+    page.evaluate(() =>
+      Math.round(
+        document
+          .querySelector('[data-slot="sidebar-container"]')
+          ?.getBoundingClientRect().width ?? 0,
+      ),
+    );
   const sidebarMetrics = await page.evaluate(() => {
-    const aside = document.querySelector("aside.sidebar");
-    if (!aside) return null;
+    const content = document.querySelector('[data-slot="sidebar-content"]');
+    if (!content) return null;
     return {
-      clientHeight: aside.clientHeight,
-      scrollHeight: aside.scrollHeight,
-      width: Math.round(aside.getBoundingClientRect().width),
+      clientHeight: content.clientHeight,
+      scrollHeight: content.scrollHeight,
     };
   });
   expect(sidebarMetrics).not.toBeNull();
-  expect(sidebarMetrics!.width).toBe(240);
+  expect(await sidebarWidth()).toBe(256);
   expect(sidebarMetrics!.scrollHeight).toBeLessThanOrEqual(
     sidebarMetrics!.clientHeight + 2,
   );
 
-  // Desktop collapse/expand toggle transitions cleanly to 64px rail and back.
-  await page.getByRole("button", { name: "Collapse sidebar" }).click();
-  await expect
-    .poll(() =>
-      page.evaluate(() =>
-        Math.round(
-          document.querySelector("aside.sidebar")?.getBoundingClientRect()
-            .width ?? 0,
-        ),
-      ),
-    )
-    .toBe(64);
-  await page.getByRole("button", { name: "Expand sidebar" }).click();
-  await expect
-    .poll(() =>
-      page.evaluate(() =>
-        Math.round(
-          document.querySelector("aside.sidebar")?.getBoundingClientRect()
-            .width ?? 0,
-        ),
-      ),
-    )
-    .toBe(240);
+  // Desktop collapse/expand toggle transitions cleanly to the icon rail and back.
+  const sidebarTrigger = page.locator('[data-slot="sidebar-trigger"]');
+  await sidebarTrigger.click();
+  await expect.poll(sidebarWidth).toBe(56);
+  await sidebarTrigger.click();
+  await expect.poll(sidebarWidth).toBe(256);
 
   // Theme toggle switches .dark class and persists across reload.
   await expect
@@ -166,7 +162,7 @@ test("desktop (1440x900) shell, scroll reset vs preserve, theme toggle, and zero
       page.evaluate(() => document.documentElement.classList.contains("dark")),
     )
     .toBe(false);
-  await page.getByRole("button", { name: "Toggle theme" }).click();
+  await chooseTheme(page, "Dark");
   await expect
     .poll(() =>
       page.evaluate(() => document.documentElement.classList.contains("dark")),
@@ -207,7 +203,7 @@ test("desktop (1440x900) shell, scroll reset vs preserve, theme toggle, and zero
       () => (window as unknown as { __darkRemovals: number }).__darkRemovals,
     ),
   ).toBe(0);
-  await page.getByRole("button", { name: "Toggle theme" }).click();
+  await chooseTheme(page, "Light");
   await expect
     .poll(() =>
       page.evaluate(() => document.documentElement.classList.contains("dark")),
@@ -296,7 +292,7 @@ for (const device of [
   { name: "tablet", width: 768, height: 1024 },
   { name: "mobile", width: 390, height: 844 },
 ] as const) {
-  test(`${device.name} (${device.width}x${device.height}, touch) drawer nav, all views, signed-in Settings + TeamPanel, and /login have zero overflow`, async ({
+  test(`${device.name} (${device.width}x${device.height}, touch) sidebar nav, all views, signed-in Settings + TeamPanel, and /login have zero overflow`, async ({
     browser,
   }) => {
     const context = await browser.newContext({
@@ -334,20 +330,36 @@ for (const device of [
       }, API_URL);
       await page.goto("/", { waitUntil: "networkidle" });
 
-      await expect(page.locator("aside.sidebar")).toBeHidden();
-      const menuBtn = page.getByRole("button", { name: "Open navigation" });
+      const isMobile = device.width < 768;
+      const menuBtn = page.locator('[data-slot="sidebar-trigger"]');
       const menuBox = await menuBtn.boundingBox();
       expect(menuBox?.width ?? 0).toBeGreaterThanOrEqual(40);
       expect(menuBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+      if (isMobile) {
+        // Phones get an off-canvas Sheet; the desktop rail is not rendered.
+        await expect(
+          page.locator('[data-slot="sidebar-container"]'),
+        ).toHaveCount(0);
+      }
 
       for (const check of VIEW_CHECKS) {
-        await menuBtn.click();
-        const drawer = page.getByRole("dialog");
-        await expect(drawer).toBeVisible();
-        await drawer
-          .getByRole("link", { name: check.navLabel, exact: true })
-          .click();
-        await expect(drawer).toHaveCount(0);
+        if (isMobile) {
+          await menuBtn.click();
+          const drawer = page.getByRole("dialog");
+          await expect(drawer).toBeVisible();
+          await drawer
+            .getByRole("link", { name: check.navLabel, exact: true })
+            .click();
+          await expect(drawer).toHaveCount(0);
+        } else {
+          // Tablets keep the collapsed icon rail; every icon is a 40px link.
+          const link = page
+            .getByRole("navigation", { name: "Main navigation" })
+            .getByRole("link", { name: check.navLabel, exact: true });
+          const linkBox = await link.boundingBox();
+          expect(linkBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+          await link.click();
+        }
         await expect(page).toHaveURL(check.path);
 
         await expect(

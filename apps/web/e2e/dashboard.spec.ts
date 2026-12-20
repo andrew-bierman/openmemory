@@ -74,10 +74,6 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   );
   await expect(page.locator("tbody tr")).toHaveCount(4);
   await expect(page.getByText("4 of 4 rows")).toBeVisible();
-  await expect(page.getByLabel("Rows per page")).toHaveValue("5");
-  await expect(page.getByText("Page 1 of 1")).toBeVisible();
-  await page.getByLabel("Rows per page").selectOption("10");
-  await expect(page.getByLabel("Rows per page")).toHaveValue("10");
   await page.screenshot({
     fullPage: true,
     path: `${screenshotDir}/01-recall-dashboard.png`,
@@ -111,25 +107,26 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await expect(page.locator("tbody tr")).toHaveCount(3);
 
   await page.getByLabel("Search memory records").fill("");
-  await page.getByLabel("Filter memories by type").selectOption("decision");
+  await page.getByLabel("Filter memories by type").click();
+  await page.getByRole("option", { name: "decision" }).click();
   await expect(page).toHaveURL(/memoryType=decision/);
   await expect(page.locator("tbody tr")).toHaveCount(1);
   await expect(page.getByText("1 of 4 rows")).toBeVisible();
   await page.getByRole("button", { name: /Updated/ }).click();
   await expect(page).toHaveURL(/memorySort=updatedAt\.asc/);
   await page.reload({ waitUntil: "networkidle" });
-  await expect(page.getByLabel("Filter memories by type")).toHaveValue(
+  await expect(page.getByLabel("Filter memories by type")).toHaveText(
     "decision",
   );
-  await expect(page.getByRole("button", { name: /Updated/ })).toContainText(
-    "↑",
-  );
+  await expect(
+    page.getByRole("columnheader", { name: /Updated/ }),
+  ).toHaveAttribute("aria-sort", "ascending");
 
   await page.goto("/?memorySearch=graph&memoryType=insight", {
     waitUntil: "networkidle",
   });
   await expect(page.getByLabel("Search memory records")).toHaveValue("graph");
-  await expect(page.getByLabel("Filter memories by type")).toHaveValue(
+  await expect(page.getByLabel("Filter memories by type")).toHaveText(
     "insight",
   );
   await expect(page.locator("tbody tr")).toHaveCount(1);
@@ -140,6 +137,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
 
   await nav.getByRole("link", { name: "Brain", exact: true }).click();
   await expect(page.locator(".graph-controls input")).toBeVisible();
+  await page.getByRole("button", { name: "Graph stats" }).click();
   await expect(page.getByLabel("Graph operations dashboard")).toContainText(
     "Benchmark status",
   );
@@ -244,7 +242,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
     path: `${screenshotDir}/03-admin-local-mode.png`,
   });
 
-  await nav.getByRole("link", { name: "MCP Setup", exact: true }).click();
+  await nav.getByRole("link", { name: "Connect", exact: true }).click();
   await expect(page).toHaveURL(/\/connect$/);
   await expect(page.getByLabel("Server URL")).toHaveValue(MCP_URL);
   await expect(page.getByLabel("OAuth issuer")).toHaveValue(OAUTH_ISSUER_URL);
@@ -353,8 +351,10 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
     path: `${screenshotDir}/06-empty-state.png`,
   });
 
-  await page.getByRole("button", { name: /Local connection/i }).click();
+  await page.getByTestId("nav-user").click();
+  await page.getByRole("menuitem", { name: "Local connection" }).click();
   await page.getByLabel("Tenant").fill(tenant);
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: /refresh/i }).click();
   await expect(page.locator("tbody tr")).toHaveCount(4);
   await page

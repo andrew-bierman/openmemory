@@ -1,11 +1,5 @@
 import { OpenMemoryLogo, Skeleton } from "@openmemory/ui";
-import {
-  type ComponentType,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ComponentType, useEffect, useState } from "react";
 import type { BrainGraph3DProps } from "../../brain-graph-3d";
 import { DEMO_LINKS, DEMO_NODES } from "./demo-graph";
 
@@ -55,10 +49,8 @@ function useBrainRenderer() {
 
 function useElementSize() {
   const [size, setSize] = useState({ height: 0, width: 0 });
-  const observer = useRef<ResizeObserver | null>(null);
-  const ref = useCallback((element: HTMLDivElement | null) => {
-    observer.current?.disconnect();
-    observer.current = null;
+  const [element, ref] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
     if (!element) {
       return;
     }
@@ -71,8 +63,8 @@ function useElementSize() {
       }
     });
     resize.observe(element);
-    observer.current = resize;
-  }, []);
+    return () => resize.disconnect();
+  }, [element]);
   return [ref, size] as const;
 }
 

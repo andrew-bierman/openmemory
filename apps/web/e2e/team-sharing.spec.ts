@@ -200,7 +200,7 @@ test("accepted teammates see only explicitly shared versions and lose revoked ac
         .getByRole("button", { name: "Refresh", exact: true })
         .click();
       await expect.poll(() => memoryRequested).toBe(true);
-      await expect(owner.page.locator(".account-summary")).toContainText(
+      await expect(owner.page.getByTestId("nav-user")).toContainText(
         member.email.toLowerCase(),
       );
       await expect(owner.page.getByLabel("Team sharing")).toBeVisible();
