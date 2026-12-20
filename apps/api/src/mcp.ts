@@ -1,6 +1,11 @@
 import type { ExecutionContext } from "@cloudflare/workers-types";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { ContextSchema, MemoryTypeSchema } from "@openmemory/core";
+import {
+  ContextSchema,
+  MemoryTypeSchema,
+  SANDBOX_HEADER,
+  SANDBOX_QUERY_PARAM,
+} from "@openmemory/core";
 import { createMcpHandler } from "agents/mcp";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 import type { JSONWebKeySet, JWTPayload } from "jose";
@@ -15,6 +20,7 @@ import {
 import { resolveAuthBaseUrl } from "./better-auth";
 import type { Env } from "./env";
 import { formatProceduresMarkdown } from "./frontier-ranking";
+import { RouteError } from "./graph-import";
 import { getRequiredMcpScopesForRequest } from "./mcp-scopes";
 import type { MemoryGraph } from "./memory-graph";
 import {
@@ -32,6 +38,11 @@ import {
   resolveTenantPlan,
 } from "./plans";
 import { buildRecallContext } from "./recall";
+import {
+  createManualSnapshot,
+  resolveSandboxTarget,
+  toPublicSnapshot,
+} from "./snapshots";
 import { resolveResourceBaseUrl } from "./utils";
 import { listWorkspaces } from "./workspace-access";
 import { listSharedMemories, readSharedMemory } from "./workspace-sharing";
@@ -127,7 +138,7 @@ async function handleMcpRequest(
     return json(tenant, 401);
   }
 
-  const graph = getGraph(env, tenant.tenantId) as unknown as Pick<
+  type McpGraph = Pick<
     MemoryGraph,
     | "checkRateLimit"
     | "consumeDailyQuota"
@@ -142,14 +153,46 @@ async function handleMcpRequest(
     | "listProcedures"
     | "search"
   >;
+  const parentGraph = getGraph(env, tenant.tenantId);
+  let graph = parentGraph as unknown as McpGraph;
+  // Agents can be pointed at a sandbox with `/mcp?sandbox=<id>` or the
+  // x-openmemory-sandbox header. The id resolves only against the
+  // authenticated tenant's own sandbox registry.
+  const rawSandbox =
+    request.headers.get(SANDBOX_HEADER) ??
+    new URL(request.url).searchParams.get(SANDBOX_QUERY_PARAM);
+  let effectiveTenantId = tenant.tenantId;
+  let sandboxId: string | undefined;
+  if (rawSandbox !== null) {
+    const target = await resolveSandboxTarget(
+      env,
+      parentGraph,
+      tenant.tenantId,
+      rawSandbox,
+    );
+    if (!target.ok) {
+      return json(
+        {
+          error: target.error,
+          message:
+            "The sandbox must belong to the authenticated tenant. List sandboxes with GET /v1/sandboxes.",
+        },
+        target.error === "sandbox_not_found" ? 404 : 400,
+      );
+    }
+    graph = target.graph as unknown as McpGraph;
+    effectiveTenantId = target.tenantId;
+    sandboxId = target.sandbox.id;
+  }
   const plan = await resolveTenantPlan(env, {
     userId: options.authenticatedUserId,
     isLocalHeader: !options.authenticatedUserId,
   });
   const limits = getPlanLimits(plan);
-  if (typeof graph.checkRateLimit === "function") {
+  const rateLimitGraph = parentGraph as unknown as McpGraph;
+  if (typeof rateLimitGraph.checkRateLimit === "function") {
     try {
-      await enforceTenantRateLimit(env, request, graph, plan, limits);
+      await enforceTenantRateLimit(env, request, rateLimitGraph, plan, limits);
     } catch (error) {
       if (error instanceof PlanQuotaError) {
         return json(
@@ -233,6 +276,58 @@ async function handleMcpRequest(
       ),
   );
 
+  async function snapshotResult(run: () => Promise<unknown>) {
+    if (sandboxId) {
+      return {
+        ...textTool(
+          "Snapshots are managed on the parent memory graph. Reconnect without the sandbox parameter.",
+        ),
+        isError: true,
+      };
+    }
+    try {
+      return textTool(JSON.stringify(await run()));
+    } catch (error) {
+      if (error instanceof PlanQuotaError) {
+        return {
+          ...textTool(planErrorPayload(env, error).message),
+          isError: true,
+        };
+      }
+      if (error instanceof RouteError) {
+        return { ...textTool(error.message), isError: true };
+      }
+      throw error;
+    }
+  }
+  server.tool(
+    "snapshot_list",
+    "List saved snapshots of this memory graph (manual and automatic safety snapshots). Restore from the dashboard or POST /v1/snapshots/:id/restore.",
+    {},
+    async () =>
+      snapshotResult(async () =>
+        (await parentGraph.listSnapshots()).map(toPublicSnapshot),
+      ),
+  );
+  server.tool(
+    "snapshot_create",
+    "Save a named snapshot of the whole memory graph before experimenting. Counts against the plan snapshot limit and daily export quota.",
+    { label: z.string().trim().min(1).max(120).optional() },
+    async ({ label }) =>
+      snapshotResult(() =>
+        createManualSnapshot({
+          env,
+          tenantId: tenant.tenantId,
+          graph: parentGraph,
+          plan,
+          limits,
+          label,
+          beforeWrite: () =>
+            enforceDailyQuota(parentGraph, plan, limits, "exports", 1),
+        }),
+      ),
+  );
+
   server.tool(
     "remember",
     "Store a durable memory for this tenant.",
@@ -246,7 +341,7 @@ async function handleMcpRequest(
       try {
         const { memory } = await createAndIndexMemory({
           env,
-          tenantId: tenant.tenantId,
+          tenantId: effectiveTenantId,
           graph,
           input: {
             content,
@@ -296,7 +391,7 @@ async function handleMcpRequest(
       }
       const context = await buildRecallContext(
         env,
-        tenant.tenantId,
+        effectiveTenantId,
         graph,
         ContextSchema.parse({
           q: query,
@@ -325,7 +420,7 @@ async function handleMcpRequest(
     async ({ id, reason }) => {
       const memory = await forgetAndDeindexMemory({
         env,
-        tenantId: tenant.tenantId,
+        tenantId: effectiveTenantId,
         graph,
         memoryId: id,
         input: { reason },
@@ -471,7 +566,7 @@ async function handleMcpRequest(
       }
       const context = await buildRecallContext(
         env,
-        tenant.tenantId,
+        effectiveTenantId,
         graph,
         ContextSchema.parse({
           q: query,

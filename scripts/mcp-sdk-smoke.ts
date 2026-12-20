@@ -30,6 +30,8 @@ const EXPECTED_TOOLS = [
   "shared_list",
   "shared_read",
   "shared_search",
+  "snapshot_list",
+  "snapshot_create",
 ];
 
 const profiles: ClientProfile[] = [

@@ -8,7 +8,9 @@ const MCP_SHARED_TOOLS = new Set([
   "shared_read",
   "shared_search",
 ]);
-const MCP_WRITE_TOOLS = new Set(["remember", "forget"]);
+// snapshot_create stores a full graph copy and spends the export quota, so it
+// needs write scope even though it does not change memories.
+const MCP_WRITE_TOOLS = new Set(["remember", "forget", "snapshot_create"]);
 
 export async function getRequiredMcpScopesForRequest(request: Request) {
   if (request.method === "GET" || request.method === "HEAD") {

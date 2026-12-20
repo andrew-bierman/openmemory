@@ -13,11 +13,36 @@ export function tenantExportPrefix(tenantId: string) {
   return `${tenantId}/exports/`;
 }
 
-export async function deleteTenantExports(
+/**
+ * Snapshots live under their own prefix so a tenant purge, which clears
+ * `exports/`, keeps the safety snapshot taken right before the purge.
+ */
+export function tenantSnapshotPrefix(tenantId: string) {
+  return `${tenantId}/snapshots/`;
+}
+
+export function snapshotObjectKey(tenantId: string, snapshotId: string) {
+  return `${tenantSnapshotPrefix(tenantId)}${snapshotId}.json`;
+}
+
+export function deleteTenantExports(
   env: Env,
   tenantId: string,
 ): Promise<TenantExportCleanupResult> {
-  const prefix = tenantExportPrefix(tenantId);
+  return deleteR2Prefix(env, tenantExportPrefix(tenantId));
+}
+
+export function deleteTenantSnapshots(
+  env: Env,
+  tenantId: string,
+): Promise<TenantExportCleanupResult> {
+  return deleteR2Prefix(env, tenantSnapshotPrefix(tenantId));
+}
+
+async function deleteR2Prefix(
+  env: Env,
+  prefix: string,
+): Promise<TenantExportCleanupResult> {
   if (!env.MEMORY_EXPORTS) {
     return {
       r2Configured: false,

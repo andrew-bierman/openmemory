@@ -40,7 +40,7 @@ describe("MCP OAuth scope requirements", () => {
   });
 
   test("requires write scope for memory-changing tools", () => {
-    for (const name of ["remember", "forget"]) {
+    for (const name of ["remember", "forget", "snapshot_create"]) {
       expect([
         ...getRequiredMcpScopesForPayload({
           jsonrpc: "2.0",
@@ -50,6 +50,17 @@ describe("MCP OAuth scope requirements", () => {
         }),
       ]).toEqual(["memory:read", "memory:write"]);
     }
+  });
+
+  test("snapshot_list only needs read scope", () => {
+    expect([
+      ...getRequiredMcpScopesForPayload({
+        jsonrpc: "2.0",
+        id: "snapshots",
+        method: "tools/call",
+        params: { name: "snapshot_list", arguments: {} },
+      }),
+    ]).toEqual(["memory:read"]);
   });
 
   test("requires write scope when any batched call writes", () => {

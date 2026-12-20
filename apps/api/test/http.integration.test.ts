@@ -4521,6 +4521,262 @@ test("auth helpers keep tenant headers local-only", () => {
   });
 });
 
+test("snapshots and sandboxes let a tenant experiment without breaking the main graph", async () => {
+  const worker = await startWorker({ OPENMEMORY_LOCAL_PLAN: "free" });
+  workers.push(worker);
+  const tenant = `snap-a-${crypto.randomUUID()}`;
+  const intruder = `snap-b-${crypto.randomUUID()}`;
+  const json = (tenantId: string, extra: Record<string, string> = {}) => ({
+    ...tenantHeaders(tenantId),
+    "content-type": "application/json",
+    ...extra,
+  });
+
+  await createMemory(worker, tenant, {
+    content: "Main graph remembers the kayak trip to Lake Tahoe.",
+    tags: ["travel"],
+  });
+
+  // Named snapshot CRUD.
+  const snapshot = await getJson<{
+    id: string;
+    reason: string;
+    memoryCount: number;
+  }>(
+    await worker.fetch("/v1/snapshots", {
+      method: "POST",
+      headers: json(tenant),
+      body: JSON.stringify({ label: "before experiment" }),
+    }),
+  );
+  expect(snapshot).toMatchObject({ reason: "manual", memoryCount: 1 });
+  const listed = await getJson<{
+    snapshots: Array<{ id: string; label: string }>;
+    limits: { maxSnapshots: number };
+  }>(await worker.fetch("/v1/snapshots", { headers: tenantHeaders(tenant) }));
+  expect(listed.snapshots).toEqual([
+    expect.objectContaining({ id: snapshot.id, label: "before experiment" }),
+  ]);
+  expect(listed.limits.maxSnapshots).toBe(3);
+
+  // Another tenant cannot see, restore or delete it.
+  const foreignDelete = await worker.fetch(`/v1/snapshots/${snapshot.id}`, {
+    method: "DELETE",
+    headers: tenantHeaders(intruder),
+  });
+  expect(foreignDelete.status).toBe(404);
+
+  // Free plan caps sandboxes at one.
+  const sandbox = await getJson<{ id: string; tenantId: string }>(
+    await worker.fetch("/v1/sandboxes", {
+      method: "POST",
+      headers: json(tenant),
+      body: JSON.stringify({ name: "agent experiment" }),
+    }),
+  );
+  expect(sandbox.tenantId).toBe(`${tenant}~sbx-${sandbox.id}`);
+  const secondSandbox = await worker.fetch("/v1/sandboxes", {
+    method: "POST",
+    headers: json(tenant),
+    body: JSON.stringify({ name: "too many" }),
+  });
+  expect(secondSandbox.status).toBe(429);
+  expect(await secondSandbox.json()).toMatchObject({
+    error: "sandbox_limit_exceeded",
+    limit: 1,
+  });
+
+  // Writes in the sandbox stay out of the main graph and vice versa.
+  const sandboxed = { "x-openmemory-sandbox": sandbox.id };
+  const sandboxWrite = await worker.fetch("/v1/memories", {
+    method: "POST",
+    headers: json(tenant, sandboxed),
+    body: JSON.stringify({ content: "Sandbox-only note about rocket fuel." }),
+  });
+  expect(sandboxWrite.status).toBe(201);
+  await createMemory(worker, tenant, {
+    content: "Main-only note about garden compost.",
+  });
+  const parentSearch = await search(worker, tenant, { q: "rocket fuel" });
+  expect(parentSearch.map((hit) => hit.content).join(" ")).not.toContain(
+    "rocket",
+  );
+  const sandboxSearch = await getJson<SearchResponse[]>(
+    await worker.fetch("/v1/search", {
+      method: "POST",
+      headers: json(tenant, sandboxed),
+      body: JSON.stringify({ q: "garden compost" }),
+    }),
+  );
+  expect(sandboxSearch.map((hit) => hit.content).join(" ")).not.toContain(
+    "compost",
+  );
+
+  // MCP agents can be pointed at the sandbox with a query parameter.
+  const mcpSandboxRecall = await getJson<JsonRpcResponse>(
+    await worker.fetch(`/mcp?sandbox=${sandbox.id}`, {
+      method: "POST",
+      headers: {
+        ...tenantHeaders(tenant),
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "recall", arguments: { query: "rocket fuel" } },
+      }),
+    }),
+  );
+  expect(JSON.stringify(mcpSandboxRecall.result)).toContain("rocket fuel");
+  const mcpParentRecall = await getJson<JsonRpcResponse>(
+    await worker.fetch("/mcp", {
+      method: "POST",
+      headers: {
+        ...tenantHeaders(tenant),
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "recall", arguments: { query: "rocket fuel" } },
+      }),
+    }),
+  );
+  expect(JSON.stringify(mcpParentRecall.result)).not.toContain("rocket fuel");
+
+  // Forged or foreign sandbox ids are rejected.
+  const forged = await worker.fetch("/v1/memories", {
+    headers: { ...tenantHeaders(intruder), ...sandboxed },
+  });
+  expect(forged.status).toBe(404);
+  expect(await forged.json()).toMatchObject({ error: "sandbox_not_found" });
+  const malformed = await worker.fetch("/v1/memories", {
+    headers: { ...tenantHeaders(tenant), "x-openmemory-sandbox": "../x" },
+  });
+  expect(malformed.status).toBe(400);
+  const foreignMcp = await worker.fetch(`/mcp?sandbox=${sandbox.id}`, {
+    method: "POST",
+    headers: {
+      ...tenantHeaders(intruder),
+      accept: "application/json, text/event-stream",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" }),
+  });
+  expect(foreignMcp.status).toBe(404);
+  const nested = await worker.fetch("/v1/snapshots", {
+    headers: { ...tenantHeaders(tenant), ...sandboxed },
+  });
+  expect(nested.status).toBe(409);
+
+  // Promote: preview leaves the parent alone; apply merges and snapshots.
+  const promotePreview = await getJson<{
+    preview: boolean;
+    impact: { memoriesImported: number };
+  }>(
+    await worker.fetch(`/v1/sandboxes/${sandbox.id}/promote`, {
+      method: "POST",
+      headers: json(tenant),
+      body: JSON.stringify({ preview: true }),
+    }),
+  );
+  expect(promotePreview).toMatchObject({
+    preview: true,
+    impact: { memoriesImported: 1 },
+  });
+  expect(
+    (await search(worker, tenant, { q: "rocket fuel" }))
+      .map((hit) => hit.content)
+      .join(" "),
+  ).not.toContain("rocket");
+  const promoted = await worker.fetch(`/v1/sandboxes/${sandbox.id}/promote`, {
+    method: "POST",
+    headers: json(tenant),
+    body: JSON.stringify({}),
+  });
+  expect(promoted.status).toBe(201);
+  expect(promoted.headers.get("x-openmemory-safety-snapshot")).toMatch(
+    /^snap_/,
+  );
+  expect(await promoted.json()).toMatchObject({
+    mode: "merge",
+    memoriesImported: 1,
+    safetySnapshot: { status: "created" },
+  });
+  expect(
+    (await search(worker, tenant, { q: "rocket fuel" }))
+      .map((hit) => hit.content)
+      .join(" "),
+  ).toContain("rocket");
+
+  // Tenant purge takes a debounced safety snapshot and keeps snapshots.
+  const purge = await worker.fetch("/v1/tenant", {
+    method: "DELETE",
+    headers: json(tenant),
+    body: JSON.stringify({ confirmTenantId: tenant }),
+  });
+  expect(purge.status).toBe(200);
+  expect(await purge.json()).toMatchObject({
+    safetySnapshot: { status: "reused" },
+  });
+
+  // Restore the named snapshot: preview first, then apply.
+  const mismatch = await worker.fetch(`/v1/snapshots/${snapshot.id}/restore`, {
+    method: "POST",
+    headers: json(tenant),
+    body: JSON.stringify({ confirmTenantId: intruder }),
+  });
+  expect(mismatch.status).toBe(409);
+  const restorePreview = await getJson<{
+    preview: boolean;
+    incoming: { memories: number };
+    existing: { memories: number };
+  }>(
+    await worker.fetch(`/v1/snapshots/${snapshot.id}/restore`, {
+      method: "POST",
+      headers: json(tenant),
+      body: JSON.stringify({ confirmTenantId: tenant, preview: true }),
+    }),
+  );
+  expect(restorePreview).toMatchObject({
+    preview: true,
+    incoming: { memories: 1 },
+    existing: { memories: 0 },
+  });
+  const restored = await worker.fetch(`/v1/snapshots/${snapshot.id}/restore`, {
+    method: "POST",
+    headers: json(tenant),
+    body: JSON.stringify({ confirmTenantId: tenant }),
+  });
+  expect(restored.status).toBe(201);
+  expect(await restored.json()).toMatchObject({
+    mode: "replace",
+    memoriesImported: 1,
+  });
+  const afterRestore = await search(worker, tenant, { q: "kayak Tahoe" });
+  expect(afterRestore.map((hit) => hit.content).join(" ")).toContain("kayak");
+
+  // Deleting the sandbox frees the slot and makes the header stop resolving.
+  const removed = await worker.fetch(`/v1/sandboxes/${sandbox.id}`, {
+    method: "DELETE",
+    headers: tenantHeaders(tenant),
+  });
+  expect(removed.status).toBe(200);
+  const stale = await worker.fetch("/v1/memories", {
+    headers: { ...tenantHeaders(tenant), ...sandboxed },
+  });
+  expect(stale.status).toBe(404);
+  const deleted = await worker.fetch(`/v1/snapshots/${snapshot.id}`, {
+    method: "DELETE",
+    headers: tenantHeaders(tenant),
+  });
+  expect(deleted.status).toBe(200);
+}, 120_000);
+
 async function startWorker(env: Record<string, string> = {}) {
   let lastError: unknown;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
