@@ -48,6 +48,14 @@ export default defineConfig({
             return "radix-vendor";
           }
 
+          if (
+            id.includes("/@floating-ui/") ||
+            id.includes("@floating-ui+") ||
+            id.includes("/jotai/")
+          ) {
+            return "ui-state-vendor";
+          }
+
           if (id.includes("/lucide-react/") || id.includes("lucide-react@")) {
             return "icons-vendor";
           }

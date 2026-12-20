@@ -30,6 +30,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  InfoTooltip,
   Input,
   Label,
   OpenMemoryLogo,
@@ -49,9 +50,9 @@ import {
   Database,
   FileText,
   GitBranch,
-  HelpCircle,
   KeyRound,
   Menu,
+  Moon,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
@@ -63,6 +64,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
+  Sun,
 } from "lucide-react";
 import {
   type FormEvent,
@@ -77,7 +79,6 @@ import {
 import { toast } from "sonner";
 import {
   AccountStatus,
-  AdminWorkspace,
   type AuthUser,
   buildLoginHref,
   safeGitHubIssueUrl,
@@ -100,11 +101,26 @@ import {
   getSourceIngestSummary,
   getTypeDistribution,
 } from "../dashboard-model";
+import { useTheme } from "../lib/theme";
 import { MemoryPresetPill, useMemoryLabConfig } from "../memory-lab-store";
-import { TeamPanel } from "../team-components";
 import { Route as rootRoute } from "./__root";
 
+const AdminWorkspace = lazy(() =>
+  import("../admin-workspace").then((module) => ({
+    default: module.AdminWorkspace,
+  })),
+);
+const TeamPanel = lazy(() =>
+  import("../team-components").then((module) => ({
+    default: module.TeamPanel,
+  })),
+);
+
 const INITIAL_ACTIVITY_NOW = new Date("2026-01-07T00:00:00.000Z");
+const CONTEXT_PRE_CLASS =
+  "context m-0 min-w-0 max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/50 px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground";
+const ERROR_BANNER_CLASS =
+  "min-w-0 break-words rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200";
 
 const DashboardOverview = lazy(() =>
   import("../dashboard-overview")
@@ -113,7 +129,7 @@ const DashboardOverview = lazy(() =>
     }))
     .catch(() => ({
       default: () => (
-        <div className="error">
+        <div className={ERROR_BANNER_CLASS} role="alert">
           Unable to load overview charts. Try refreshing the page.
         </div>
       ),
@@ -126,7 +142,7 @@ const MemoryLabPanel = lazy(() =>
     }))
     .catch(() => ({
       default: () => (
-        <div className="error">
+        <div className={ERROR_BANNER_CLASS} role="alert">
           Unable to load Memory Lab. Try refreshing the page.
         </div>
       ),
@@ -249,6 +265,7 @@ function Home() {
     () => `conversation-${crypto.randomUUID()}`,
   );
   const memoryLab = useMemoryLabConfig();
+  const { resolvedTheme, toggleTheme } = useTheme();
   const [ingestSource, setIngestSource] = useState("conversation");
   const [workspaceName, setWorkspaceName] = useState("");
   const [profileName, setProfileName] = useState("");
@@ -536,8 +553,9 @@ function Home() {
   }, [recallQuery]);
   const selectView = useCallback(
     (nextView: View) => {
+      const isViewChange = nextView !== view;
       void navigate({
-        resetScroll: nextView !== view,
+        resetScroll: isViewChange,
         to: "/",
         search: (previous) => ({
           ...previous,
@@ -545,6 +563,9 @@ function Home() {
           view: nextView,
         }),
       });
+      if (isViewChange && typeof window !== "undefined") {
+        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      }
     },
     [navigate, view],
   );
@@ -1093,15 +1114,25 @@ function Home() {
     [selectView],
   );
   const upgradeHref = safeGitHubIssueUrl(account?.limitRequestUrl);
+  const nearQuotaLimit = Boolean(
+    account?.limits &&
+    account.usage &&
+    ((account.limits.maxMemories > 0 &&
+      account.usage.activeMemories / account.limits.maxMemories >= 0.8) ||
+      (account.limits.dailyWrites > 0 &&
+        account.usage.dailyWrites / account.limits.dailyWrites >= 0.8) ||
+      (account.limits.dailyRecalls > 0 &&
+        account.usage.dailyRecalls / account.limits.dailyRecalls >= 0.8)),
+  );
 
   return (
-    <div className="flex min-h-dvh w-full max-w-full bg-white text-zinc-950">
+    <div className="flex min-h-dvh w-full max-w-full bg-background text-foreground">
       <aside
         aria-label="Workspace sidebar"
         className={
           sidebarCollapsed
-            ? "sidebar hidden shrink-0 flex-col items-center gap-3 overflow-y-auto overflow-x-hidden border-r border-zinc-200 bg-[#fafafa] px-2.5 py-3 transition-[width] duration-150 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-16"
-            : "sidebar hidden shrink-0 flex-col gap-3 overflow-y-auto overflow-x-hidden border-r border-zinc-200 bg-[#fafafa] p-3 transition-[width] duration-150 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-60"
+            ? "sidebar hidden shrink-0 flex-col items-center gap-3 overflow-y-auto overflow-x-hidden border-r border-border bg-sidebar px-2.5 py-3 transition-[width] duration-150 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-16"
+            : "sidebar hidden shrink-0 flex-col gap-3 overflow-y-auto overflow-x-hidden border-r border-border bg-sidebar p-3 transition-[width] duration-150 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:w-60"
         }
       >
         <div
@@ -1119,7 +1150,7 @@ function Home() {
               <OpenMemoryLogo size={32} />
             </div>
             {sidebarCollapsed ? null : (
-              <span className="truncate text-[15px] font-bold tracking-tight text-zinc-950">
+              <span className="truncate text-[15px] font-bold tracking-tight text-foreground">
                 OpenMemory
               </span>
             )}
@@ -1128,7 +1159,7 @@ function Home() {
             aria-label={
               sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"
             }
-            className="h-7 w-7 shrink-0 text-zinc-500 hover:text-zinc-950"
+            className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
             onClick={() => setSidebarCollapsed((previous) => !previous)}
             size="icon"
             title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
@@ -1149,7 +1180,7 @@ function Home() {
           onSelect={handleSelectView}
         />
 
-        <div className="mt-auto flex w-full min-w-0 flex-col gap-2 border-t border-zinc-200 pt-2.5">
+        <div className="mt-auto flex w-full min-w-0 flex-col gap-2 border-t border-border pt-2.5">
           {usesLocalTenant && !sidebarCollapsed && !mobileNavOpen ? (
             <LocalConnectionCollapsible
               apiUrl={apiUrl}
@@ -1193,12 +1224,12 @@ function Home() {
             >
               <OpenMemoryLogo size={32} />
             </div>
-            <span className="truncate text-[15px] font-bold tracking-tight text-zinc-950">
+            <span className="truncate text-[15px] font-bold tracking-tight text-foreground">
               OpenMemory
             </span>
           </div>
           <SidebarNav activeView={view} onSelect={handleSelectView} />
-          <div className="mt-auto flex w-full min-w-0 flex-col gap-2 border-t border-zinc-200 pt-2.5">
+          <div className="mt-auto flex w-full min-w-0 flex-col gap-2 border-t border-border pt-2.5">
             {usesLocalTenant ? (
               <LocalConnectionCollapsible
                 apiUrl={apiUrl}
@@ -1230,17 +1261,11 @@ function Home() {
           <DialogHeader>
             <DialogTitle>Remember</DialogTitle>
             <DialogDescription>
-              Save a fact, preference, decision, episode, or insight to your
-              memory graph.
+              Save a fact, decision, preference, or insight.
             </DialogDescription>
           </DialogHeader>
           <form className="flex flex-col gap-3.5" onSubmit={remember}>
-            {error ? (
-              <ErrorBanner
-                className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800"
-                message={error}
-              />
-            ) : null}
+            {error ? <ErrorBanner message={error} /> : null}
             <div className="grid gap-1.5">
               <Label htmlFor="content">Memory</Label>
               <Textarea
@@ -1292,8 +1317,8 @@ function Home() {
         </DialogContent>
       </Dialog>
 
-      <div className="flex min-w-0 flex-1 flex-col bg-white">
-        <header className="sticky top-0 z-30 w-full min-w-0 border-b border-zinc-200 bg-white/95 backdrop-blur">
+      <div className="flex min-w-0 flex-1 flex-col bg-background">
+        <header className="sticky top-0 z-30 w-full min-w-0 border-b border-border bg-background/95 backdrop-blur">
           <div className="flex min-h-14 min-w-0 items-center justify-between gap-2 px-3 py-2 sm:px-6">
             <div className="flex min-w-0 items-center gap-2">
               <Button
@@ -1307,21 +1332,13 @@ function Home() {
                 <Menu aria-hidden="true" className="h-5 w-5" />
               </Button>
               <h1
-                className="m-0 truncate text-[15px] font-semibold tracking-tight text-zinc-950"
+                className="m-0 truncate text-lg font-semibold tracking-tight text-foreground"
                 data-testid="active-view-title"
               >
                 {VIEW_LABELS[view]}
               </h1>
-              {account?.plan ? (
-                <Badge
-                  className="hidden sm:inline-flex"
-                  variant={account.plan === "pro" ? "default" : "secondary"}
-                >
-                  {account.plan === "pro" ? "Pro" : "Free"}
-                </Badge>
-              ) : null}
             </div>
-            <div className="flex min-w-0 shrink-0 items-center gap-2">
+            <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
               <MemoryPresetPill
                 config={memoryLab.config}
                 onOpenLab={() => handleSelectView("lab")}
@@ -1340,7 +1357,7 @@ function Home() {
               ) : null}
               {requiresHostedSignIn ? (
                 <a
-                  className="inline-flex h-10 items-center justify-center rounded-md bg-zinc-950 px-3 text-xs font-medium text-white transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 sm:h-8"
+                  className="inline-flex h-10 items-center justify-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:h-8"
                   href={loginHref}
                 >
                   Sign in
@@ -1358,31 +1375,43 @@ function Home() {
                 <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
                 <span className="sr-only sm:not-sr-only">Refresh</span>
               </Button>
+              <Button
+                aria-label="Toggle theme"
+                className="h-10 w-10 shrink-0 sm:h-8 sm:w-8"
+                onClick={toggleTheme}
+                size="icon"
+                title={
+                  resolvedTheme === "dark"
+                    ? "Switch to light mode"
+                    : "Switch to dark mode"
+                }
+                type="button"
+                variant="ghost"
+              >
+                {resolvedTheme === "dark" ? (
+                  <Sun aria-hidden="true" className="h-4 w-4" />
+                ) : (
+                  <Moon aria-hidden="true" className="h-4 w-4" />
+                )}
+              </Button>
             </div>
           </div>
-          {account?.limits && account.usage ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-zinc-100 bg-zinc-50 px-3 py-1.5 text-xs text-zinc-600 sm:px-6">
+          {nearQuotaLimit && account?.limits && account.usage ? (
+            <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200 sm:px-6">
               <span className="tabular-nums">
-                {account.plan === "pro" ? "Pro" : "Free"} tier ·{" "}
-                {account.usage.dailyWrites}/{account.limits.dailyWrites} writes
-                today · {account.usage.dailyRecalls}/
-                {account.limits.dailyRecalls} recalls today
-              </span>
-              <span
-                aria-label="Daily counters reset at midnight UTC"
-                className="inline-flex text-zinc-500"
-                title="Daily counters reset at midnight UTC"
-              >
-                <HelpCircle aria-hidden="true" className="h-3.5 w-3.5" />
+                Approaching {account.plan === "pro" ? "Pro" : "Free"} tier limit
+                · {account.usage.activeMemories}/{account.limits.maxMemories}{" "}
+                memories · {account.usage.dailyWrites}/
+                {account.limits.dailyWrites} writes
               </span>
               {upgradeHref ? (
                 <a
-                  className="underline underline-offset-4 hover:text-zinc-950"
+                  className="font-medium underline underline-offset-4"
                   href={upgradeHref}
                   rel="noopener noreferrer"
                   target="_blank"
                 >
-                  Request a higher limit on GitHub
+                  Request higher limits
                 </a>
               ) : null}
             </div>
@@ -1397,20 +1426,20 @@ function Home() {
             >
               <div className="flex min-w-0 flex-col gap-0.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-semibold tracking-tight text-zinc-950">
+                  <h2 className="text-sm font-semibold tracking-tight text-foreground">
                     Sign in to OpenMemory
                   </h2>
-                  <Badge variant="secondary">Email code</Badge>
+                  <Badge variant="secondary">GitHub or email</Badge>
                 </div>
-                <p className="text-xs text-zinc-600">
-                  Free tier · 250 memories · 50 writes/day · MCP OAuth
+                <p className="text-xs text-muted-foreground">
+                  Free tier · 250 memories · MCP OAuth
                 </p>
               </div>
               <a
-                className="inline-flex h-9 shrink-0 items-center justify-center rounded-md bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
+                className="inline-flex h-9 shrink-0 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
                 href={loginHref}
               >
-                Sign in with email
+                Sign in with GitHub or email
               </a>
             </Card>
           ) : null}
@@ -1423,11 +1452,10 @@ function Home() {
             <div className="flex min-w-0 flex-col gap-4">
               <section
                 aria-label="Memory metrics"
-                className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4"
+                className="grid min-w-0 grid-cols-2 gap-3 lg:grid-cols-4"
               >
                 <KpiCard
                   detail={`${dashboardMetrics.totalMemories} total`}
-                  featured
                   icon={<Activity aria-hidden="true" className="h-4 w-4" />}
                   label="Active memories"
                   value={dashboardMetrics.activeMemories}
@@ -1453,22 +1481,22 @@ function Home() {
               </section>
 
               <Collapsible
-                className="min-w-0 overflow-hidden rounded-xl border border-zinc-200/90 bg-white shadow-xs"
+                className="min-w-0 overflow-hidden rounded-xl border border-border bg-card shadow-xs"
                 onOpenChange={setAnalyticsOpen}
                 open={analyticsOpen}
               >
                 <CollapsibleTrigger asChild>
                   <button
-                    className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+                    className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     type="button"
                   >
                     <span className="flex min-w-0 flex-wrap items-center gap-2">
                       <BarChart3
                         aria-hidden="true"
-                        className="h-4 w-4 text-zinc-500"
+                        className="h-4 w-4 text-muted-foreground"
                       />
                       <span>Analytics &amp; graph health</span>
-                      <span className="text-xs font-normal text-zinc-500 tabular-nums">
+                      <span className="text-xs font-normal text-muted-foreground tabular-nums">
                         {recentCaptureCount} captures (7d)
                       </span>
                     </span>
@@ -1476,13 +1504,13 @@ function Home() {
                       aria-hidden="true"
                       className={
                         analyticsOpen
-                          ? "h-4 w-4 shrink-0 rotate-180 text-zinc-500 transition-transform"
-                          : "h-4 w-4 shrink-0 text-zinc-500 transition-transform"
+                          ? "h-4 w-4 shrink-0 rotate-180 text-muted-foreground transition-transform"
+                          : "h-4 w-4 shrink-0 text-muted-foreground transition-transform"
                       }
                     />
                   </button>
                 </CollapsibleTrigger>
-                <CollapsibleContent className="min-w-0 border-t border-zinc-200 bg-zinc-50/70 p-3.5">
+                <CollapsibleContent className="min-w-0 border-t border-border bg-muted/30 p-3.5">
                   <Suspense fallback={<DashboardOverviewSkeleton />}>
                     <DashboardOverview
                       lifecycleDistribution={lifecycleDistribution}
@@ -1510,7 +1538,7 @@ function Home() {
                   disabled={isLoading || !recallDraft.trim()}
                   type="submit"
                 >
-                  <Send aria-hidden="true" />
+                  <Send aria-hidden="true" className="h-3.5 w-3.5" />
                   Recall
                 </Button>
               </form>
@@ -1518,7 +1546,7 @@ function Home() {
               <div className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
                 <Card className="panel min-w-0 overflow-hidden p-4 sm:p-5">
                   <div className="mb-3.5 flex items-center justify-between gap-2">
-                    <h2 className="text-base font-semibold tracking-tight text-zinc-950">
+                    <h2 className="text-base font-semibold tracking-tight text-foreground">
                       Memories
                     </h2>
                   </div>
@@ -1548,10 +1576,10 @@ function Home() {
 
                 <div className="flex min-w-0 flex-col gap-4">
                   <Card className="min-w-0 overflow-hidden p-4">
-                    <h2 className="mb-2.5 text-sm font-semibold tracking-tight text-zinc-950">
+                    <h2 className="mb-2.5 text-sm font-semibold tracking-tight text-foreground">
                       Context
                     </h2>
-                    <pre className="context">
+                    <pre className={CONTEXT_PRE_CLASS}>
                       {contextQuery.isFetching
                         ? "Assembling graph context..."
                         : context?.context ||
@@ -1559,10 +1587,10 @@ function Home() {
                     </pre>
                   </Card>
                   <Card className="min-w-0 overflow-hidden p-4">
-                    <h2 className="mb-2.5 text-sm font-semibold tracking-tight text-zinc-950">
+                    <h2 className="mb-2.5 text-sm font-semibold tracking-tight text-foreground">
                       Profile
                     </h2>
-                    <pre className="context">
+                    <pre className={CONTEXT_PRE_CLASS}>
                       {profile || "No profile yet."}
                     </pre>
                   </Card>
@@ -1572,7 +1600,7 @@ function Home() {
           ) : view === "ingest" ? (
             <Card className="panel flex min-w-0 flex-col gap-4 overflow-hidden p-4 sm:p-5">
               <form className="flex flex-col gap-3.5" onSubmit={ingest}>
-                <h2 className="text-base font-semibold tracking-tight text-zinc-950">
+                <h2 className="text-base font-semibold tracking-tight text-foreground">
                   Ingest Source
                 </h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1652,11 +1680,9 @@ function Home() {
             </Card>
           ) : view === "graph" ? (
             <Card className="panel flex min-w-0 flex-col gap-4 overflow-hidden p-4 sm:p-5">
-              <h2 className="text-base font-semibold tracking-tight text-zinc-950">
+              <h2 className="text-base font-semibold tracking-tight text-foreground">
                 Knowledge Map
               </h2>
-              <GraphStatsPanel stats={graphStats} />
-              <GraphOperationsPanel metrics={dashboardMetrics} />
               <KnowledgeMap
                 graphRelationship={graphRelationshipFilter}
                 graphSearch={graphGlobalFilter}
@@ -1672,6 +1698,8 @@ function Home() {
                 relationshipCatalog={graphRelationships}
                 selectedMemoryId={selectedMemory?.id ?? null}
               />
+              <GraphStatsPanel stats={graphStats} />
+              <GraphOperationsPanel metrics={dashboardMetrics} />
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   disabled={isLoading}
@@ -1690,25 +1718,25 @@ function Home() {
                   Repair index
                 </Button>
                 {lastExport ? (
-                  <span className="text-xs text-zinc-500">
+                  <span className="text-xs text-muted-foreground">
                     {lastExport.memoryCount} memories exported
                   </span>
                 ) : null}
                 {lastIndexRepair ? (
-                  <span className="text-xs text-zinc-500">
+                  <span className="text-xs text-muted-foreground">
                     {lastIndexRepair.attempted} memories queued ·{" "}
                     {lastIndexRepair.staleVectors.attempted} stale checked
                   </span>
                 ) : null}
               </div>
               <Collapsible
-                className="min-w-0 overflow-hidden rounded-lg border border-zinc-200 bg-white"
+                className="min-w-0 overflow-hidden rounded-lg border border-border bg-card"
                 onOpenChange={setGraphImportOpen}
                 open={graphImportOpen}
               >
                 <CollapsibleTrigger asChild>
                   <button
-                    className="flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+                    className="flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     type="button"
                   >
                     <span>Import / restore graph</span>
@@ -1716,13 +1744,13 @@ function Home() {
                       aria-hidden="true"
                       className={
                         graphImportOpen
-                          ? "h-4 w-4 shrink-0 rotate-180 text-zinc-600 transition-transform"
-                          : "h-4 w-4 shrink-0 text-zinc-600 transition-transform"
+                          ? "h-4 w-4 shrink-0 rotate-180 text-muted-foreground transition-transform"
+                          : "h-4 w-4 shrink-0 text-muted-foreground transition-transform"
                       }
                     />
                   </button>
                 </CollapsibleTrigger>
-                <CollapsibleContent className="border-t border-zinc-200 p-3.5">
+                <CollapsibleContent className="border-t border-border p-3.5">
                   <GraphImportPanel
                     conflictPolicy={importConflictPolicy}
                     confirmTenantId={importConfirmTenantId}
@@ -1770,8 +1798,10 @@ function Home() {
             <Card className="panel min-w-0 overflow-hidden p-4 sm:p-5">
               <Suspense
                 fallback={
-                  <div className="brain-loading">
-                    <p className="muted">Loading Memory Lab...</p>
+                  <div className="grid min-h-[360px] place-items-center">
+                    <p className="text-sm text-muted-foreground">
+                      Loading Memory Lab...
+                    </p>
                   </div>
                 }
               >
@@ -1815,48 +1845,60 @@ function Home() {
               />
             </Card>
           ) : (
-            <AdminWorkspace
-              teamPanel={
-                account && sessionUser ? (
-                  <TeamPanel
-                    key={`${apiBaseUrl}:${sessionUser.id}`}
-                    api={api}
-                    userId={sessionUser.id}
-                    memories={memories}
-                  />
-                ) : null
+            <Suspense
+              fallback={
+                <div className="grid min-h-[240px] place-items-center">
+                  <p className="text-sm text-muted-foreground">
+                    Loading Settings...
+                  </p>
+                </div>
               }
-              account={account}
-              apiUrl={apiUrl}
-              connections={oauthConnections}
-              deleteConfirmEmail={deleteConfirmEmail}
-              deleteConfirmTenantId={deleteConfirmTenantId}
-              isLoading={isLoading}
-              lastAccountDeletion={lastAccountDeletion}
-              loginRedirect={currentRedirectPath}
-              onDeleteAccount={deleteCurrentAccount}
-              onRevoke={revokeOAuthConnection}
-              onSaveProfile={saveCurrentProfile}
-              onRenameWorkspace={renameCurrentWorkspace}
-              onSignOut={signOut}
-              profileName={profileName || account?.user.name || ""}
-              sessionUser={sessionUser}
-              setApiUrl={setApiUrl}
-              setDeleteConfirmEmail={setDeleteConfirmEmail}
-              setDeleteConfirmTenantId={setDeleteConfirmTenantId}
-              setProfileName={setProfileName}
-              setTenantId={setTenantId}
-              setToken={setToken}
-              setWorkspaceName={setWorkspaceName}
-              tenantId={tenantId}
-              token={token}
-              usesLocalTenant={usesLocalTenant}
-              workspaceName={
-                workspaceName ||
-                account?.workspace.name ||
-                (usesLocalTenant ? "Local workspace" : "")
-              }
-            />
+            >
+              <AdminWorkspace
+                teamPanel={
+                  account && sessionUser ? (
+                    <Suspense fallback={null}>
+                      <TeamPanel
+                        key={`${apiBaseUrl}:${sessionUser.id}`}
+                        api={api}
+                        userId={sessionUser.id}
+                        memories={memories}
+                      />
+                    </Suspense>
+                  ) : null
+                }
+                account={account}
+                apiUrl={apiUrl}
+                connections={oauthConnections}
+                deleteConfirmEmail={deleteConfirmEmail}
+                deleteConfirmTenantId={deleteConfirmTenantId}
+                isLoading={isLoading}
+                lastAccountDeletion={lastAccountDeletion}
+                loginRedirect={currentRedirectPath}
+                onDeleteAccount={deleteCurrentAccount}
+                onRevoke={revokeOAuthConnection}
+                onSaveProfile={saveCurrentProfile}
+                onRenameWorkspace={renameCurrentWorkspace}
+                onSignOut={signOut}
+                profileName={profileName || account?.user.name || ""}
+                sessionUser={sessionUser}
+                setApiUrl={setApiUrl}
+                setDeleteConfirmEmail={setDeleteConfirmEmail}
+                setDeleteConfirmTenantId={setDeleteConfirmTenantId}
+                setProfileName={setProfileName}
+                setTenantId={setTenantId}
+                setToken={setToken}
+                setWorkspaceName={setWorkspaceName}
+                tenantId={tenantId}
+                token={token}
+                usesLocalTenant={usesLocalTenant}
+                workspaceName={
+                  workspaceName ||
+                  account?.workspace.name ||
+                  (usesLocalTenant ? "Local workspace" : "")
+                }
+              />
+            </Suspense>
           )}
         </main>
       </div>
@@ -1866,35 +1908,29 @@ function Home() {
 
 function KpiCard({
   detail,
-  featured = false,
   icon,
   label,
   value,
 }: Readonly<{
   detail: string;
-  featured?: boolean;
   icon: ReactNode;
   label: string;
   value: number;
 }>) {
   return (
-    <Card
-      className={
-        featured
-          ? "min-w-0 border-blue-200/80 bg-slate-50/70 p-4"
-          : "min-w-0 p-4"
-      }
-    >
+    <Card className="min-w-0 p-3.5 sm:p-4">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-zinc-600">{label}</span>
-        <span className={featured ? "text-blue-600" : "text-zinc-500"}>
-          {icon}
+        <span className="truncate text-xs font-medium text-muted-foreground">
+          {label}
         </span>
+        <span className="shrink-0 text-muted-foreground">{icon}</span>
       </div>
-      <div className="mt-2 text-2xl font-bold tracking-tight text-zinc-950 tabular-nums">
+      <div className="mt-1.5 text-2xl font-bold tracking-tight text-foreground tabular-nums">
         {value}
       </div>
-      <p className="mt-1 text-xs text-zinc-600 tabular-nums">{detail}</p>
+      <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">
+        {detail}
+      </p>
     </Card>
   );
 }
@@ -1922,13 +1958,13 @@ function LocalConnectionCollapsible({
 }>) {
   return (
     <Collapsible
-      className="overflow-hidden rounded-lg border border-zinc-200 bg-white"
+      className="overflow-hidden rounded-lg border border-border bg-card"
       onOpenChange={onOpenChange}
       open={open}
     >
       <CollapsibleTrigger asChild>
         <button
-          className="flex h-8 w-full items-center justify-between gap-2 px-2.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+          className="flex h-8 w-full items-center justify-between gap-2 px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           type="button"
         >
           <span>Local connection</span>
@@ -1936,13 +1972,13 @@ function LocalConnectionCollapsible({
             aria-hidden="true"
             className={
               open
-                ? "h-3.5 w-3.5 rotate-180 text-zinc-500 transition-transform"
-                : "h-3.5 w-3.5 text-zinc-500 transition-transform"
+                ? "h-3.5 w-3.5 rotate-180 text-muted-foreground transition-transform"
+                : "h-3.5 w-3.5 text-muted-foreground transition-transform"
             }
           />
         </button>
       </CollapsibleTrigger>
-      <CollapsibleContent className="flex flex-col gap-2 border-t border-zinc-200 p-2.5">
+      <CollapsibleContent className="flex flex-col gap-2 border-t border-border p-2.5">
         <div className="grid gap-1">
           <Label htmlFor="apiUrl">API URL</Label>
           <Input
@@ -1992,19 +2028,19 @@ function OnboardingEmptyState({
 }>) {
   return (
     <div className="flex min-h-56 flex-col items-center justify-center gap-3 px-4 py-8 text-center">
-      <h3 className="text-base font-semibold text-zinc-950">
+      <h3 className="text-sm font-semibold text-foreground">
         Start your memory graph
       </h3>
-      <p className="max-w-sm text-sm text-zinc-600">
+      <p className="max-w-sm text-sm text-muted-foreground">
         Add a memory, ingest a transcript, or connect an MCP client.
       </p>
       <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
         {loginHref ? (
           <a
-            className="inline-flex h-9 items-center justify-center rounded-md bg-zinc-950 px-4 text-sm font-medium text-white transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2"
+            className="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             href={loginHref}
           >
-            Sign in with email
+            Sign in with GitHub or email
           </a>
         ) : (
           <>
@@ -2054,9 +2090,17 @@ function OperationsReadiness({
   const warningRows = readiness?.warnings ?? [];
 
   return (
-    <section className="operations-stack" aria-label="Operations readiness">
-      <div className="panel-title">
-        <h2>Operations</h2>
+    <section aria-label="Operations readiness" className="grid min-w-0 gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+            Operations
+          </h2>
+          <InfoTooltip
+            content="Live Worker readiness across bindings, graph, MCP discovery, and semantic index."
+            label="Worker readiness details"
+          />
+        </div>
         <Button
           disabled={isLoading}
           onClick={() => void onRefresh()}
@@ -2064,14 +2108,14 @@ function OperationsReadiness({
           type="button"
           variant="outline"
         >
-          <RefreshCw aria-hidden="true" />
+          <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
           Refresh
         </Button>
       </div>
 
-      <div className="readiness-grid">
+      <div className="grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
         <ReadinessCard
-          icon={<ServerCog aria-hidden="true" />}
+          icon={<ServerCog aria-hidden="true" className="h-4 w-4" />}
           label="Bindings"
           status={`${summary.configuredBindings}/${summary.totalBindings}`}
           tone={
@@ -2082,21 +2126,21 @@ function OperationsReadiness({
           value="Cloudflare services"
         />
         <ReadinessCard
-          icon={<GitBranch aria-hidden="true" />}
+          icon={<GitBranch aria-hidden="true" className="h-4 w-4" />}
           label="Graph"
           status={summary.graphStatus}
           tone={summary.graphStatus === "Typed graph" ? "good" : "warn"}
           value={`${readiness?.graph.totalEdges ?? graphStats?.totalEdges ?? 0} edges`}
         />
         <ReadinessCard
-          icon={<Plug aria-hidden="true" />}
+          icon={<Plug aria-hidden="true" className="h-4 w-4" />}
           label="MCP"
           status={summary.mcpStatus}
           tone={summary.mcpStatus === "Discoverable" ? "good" : "warn"}
           value={`${readiness?.mcp.tools.length ?? 0} tools`}
         />
         <ReadinessCard
-          icon={<Database aria-hidden="true" />}
+          icon={<Database aria-hidden="true" className="h-4 w-4" />}
           label="Semantic index"
           status={formatSemanticIndexStatus(semanticIndex?.status)}
           tone={
@@ -2108,7 +2152,7 @@ function OperationsReadiness({
           value={`${semanticIndex?.expectedVectors ?? 0} current · ${semanticIndex?.staleVectorCandidates ?? 0} stale`}
         />
         <ReadinessCard
-          icon={<Sparkles aria-hidden="true" />}
+          icon={<Sparkles aria-hidden="true" className="h-4 w-4" />}
           label="Rerank"
           status={summary.rerankStatus}
           tone={summary.rerankStatus === "Needs AI" ? "warn" : "good"}
@@ -2117,93 +2161,90 @@ function OperationsReadiness({
         <ReadinessCard
           icon={
             summary.warningCount === 0 ? (
-              <CheckCircle2 aria-hidden="true" />
+              <CheckCircle2 aria-hidden="true" className="h-4 w-4" />
             ) : (
-              <AlertTriangle aria-hidden="true" />
+              <AlertTriangle aria-hidden="true" className="h-4 w-4" />
             )
           }
           label="Warnings"
           status={String(summary.warningCount)}
           tone={summary.warningCount === 0 ? "good" : "warn"}
-          value={summary.productionReady ? "Ready signal" : "Needs review"}
+          value={summary.productionReady ? "Ready" : "Needs review"}
         />
       </div>
 
-      <div className="operations-grid">
-        <section className="operations-card">
-          <div className="panel-heading">
-            <span>Tenant and auth</span>
+      <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
+        <section className="grid min-w-0 gap-3 rounded-lg border border-border bg-card p-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              Tenant and auth
+            </span>
             <Badge variant="outline">
               {readiness?.tenant.source ?? "loading"}
             </Badge>
           </div>
-          <dl className="definition-list">
-            <div>
-              <dt>Tenant</dt>
-              <dd>{readiness?.tenant.id ?? "Loading"}</dd>
-            </div>
-            <div>
-              <dt>Mode</dt>
-              <dd>{readiness?.auth.mode ?? "Unknown"}</dd>
-            </div>
-            <div>
-              <dt>Better Auth URL</dt>
-              <dd>
-                {readiness?.auth.betterAuthUrl ??
-                  (cleanBaseUrl(apiUrl) || "Same-origin")}
-              </dd>
-            </div>
-            <div>
-              <dt>Providers</dt>
-              <dd>
-                GitHub{" "}
-                {formatProviderStatus(readiness?.auth.socialProviders.github)} ·
-                Google{" "}
-                {formatProviderStatus(readiness?.auth.socialProviders.google)}
-              </dd>
-            </div>
+          <dl className="m-0 grid gap-2.5">
+            <DefinitionRow
+              label="Tenant"
+              value={readiness?.tenant.id ?? "Loading"}
+            />
+            <DefinitionRow
+              label="Mode"
+              value={readiness?.auth.mode ?? "Unknown"}
+            />
+            <DefinitionRow
+              label="Better Auth URL"
+              value={
+                readiness?.auth.betterAuthUrl ??
+                (cleanBaseUrl(apiUrl) || "Same-origin")
+              }
+            />
+            <DefinitionRow
+              label="Providers"
+              value={`GitHub ${formatProviderStatus(readiness?.auth.socialProviders.github)} · Google ${formatProviderStatus(readiness?.auth.socialProviders.google)}`}
+            />
           </dl>
         </section>
 
-        <section className="operations-card">
-          <div className="panel-heading">
-            <span>MCP discovery</span>
+        <section className="grid min-w-0 gap-3 rounded-lg border border-border bg-card p-4 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              MCP discovery
+            </span>
             <Badge>{summary.mcpStatus}</Badge>
           </div>
-          <dl className="definition-list">
-            <div>
-              <dt>Endpoint</dt>
-              <dd>
-                {readiness?.mcp.endpoint ??
-                  (cleanBaseUrl(apiUrl)
-                    ? `${cleanBaseUrl(apiUrl)}/mcp`
-                    : "/mcp")}
-              </dd>
-            </div>
-            <div>
-              <dt>Authorization</dt>
-              <dd>{readiness?.mcp.authorizationServer ?? "Loading"}</dd>
-            </div>
-            <div>
-              <dt>Protected resource</dt>
-              <dd>{readiness?.mcp.protectedResource ?? "Loading"}</dd>
-            </div>
-            <div>
-              <dt>Tools</dt>
-              <dd>{readiness?.mcp.tools.join(", ") ?? "Loading"}</dd>
-            </div>
+          <dl className="m-0 grid gap-2.5">
+            <DefinitionRow
+              label="Endpoint"
+              value={
+                readiness?.mcp.endpoint ??
+                (cleanBaseUrl(apiUrl) ? `${cleanBaseUrl(apiUrl)}/mcp` : "/mcp")
+              }
+            />
+            <DefinitionRow
+              label="Authorization"
+              value={readiness?.mcp.authorizationServer ?? "Loading"}
+            />
+            <DefinitionRow
+              label="Protected resource"
+              value={readiness?.mcp.protectedResource ?? "Loading"}
+            />
+            <DefinitionRow
+              label="Tools"
+              value={readiness?.mcp.tools.join(", ") ?? "Loading"}
+            />
           </dl>
         </section>
       </div>
 
       <Collapsible
-        className="min-w-0 overflow-hidden rounded-lg border border-zinc-200 bg-white"
+        className="min-w-0 overflow-hidden rounded-lg border border-border bg-card"
         onOpenChange={setDiagnosticsOpen}
         open={diagnosticsOpen}
       >
         <CollapsibleTrigger asChild>
           <button
-            className="flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+            className="flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             type="button"
           >
             <span>Index &amp; rerank diagnostics</span>
@@ -2211,20 +2252,22 @@ function OperationsReadiness({
               aria-hidden="true"
               className={
                 diagnosticsOpen
-                  ? "h-4 w-4 shrink-0 rotate-180 text-zinc-600 transition-transform"
-                  : "h-4 w-4 shrink-0 text-zinc-600 transition-transform"
+                  ? "h-4 w-4 shrink-0 rotate-180 text-muted-foreground transition-transform"
+                  : "h-4 w-4 shrink-0 text-muted-foreground transition-transform"
               }
             />
           </button>
         </CollapsibleTrigger>
-        <CollapsibleContent className="grid min-w-0 grid-cols-1 gap-3 border-t border-zinc-200 p-3.5 lg:grid-cols-2">
-          <section className="operations-card">
-            <div className="panel-heading">
-              <span>Semantic index</span>
+        <CollapsibleContent className="grid min-w-0 grid-cols-1 gap-3 border-t border-border p-3.5 lg:grid-cols-2">
+          <section className="grid min-w-0 gap-3 rounded-lg border border-border bg-card p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Semantic index
+              </span>
               <Badge
                 className={
                   semanticIndex?.repairRecommended
-                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                    ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
                     : undefined
                 }
                 variant="outline"
@@ -2232,39 +2275,39 @@ function OperationsReadiness({
                 {formatSemanticIndexStatus(semanticIndex?.status)}
               </Badge>
             </div>
-            <dl className="definition-list">
-              <div>
-                <dt>Expected vectors</dt>
-                <dd>{semanticIndex?.expectedVectors ?? 0}</dd>
-              </div>
-              <div>
-                <dt>Stale candidates</dt>
-                <dd>{semanticIndex?.staleVectorCandidates ?? 0}</dd>
-              </div>
-              <div>
-                <dt>Checked sample</dt>
-                <dd>{semanticIndex?.checkedVectorSample ?? 0}</dd>
-              </div>
-              <div>
-                <dt>Missing sample</dt>
-                <dd>
-                  {semanticIndex?.missingVectorSample.join(", ") || "None"}
-                </dd>
-              </div>
-              <div>
-                <dt>Stale sample</dt>
-                <dd>{semanticIndex?.staleVectorSample.join(", ") || "None"}</dd>
-              </div>
+            <dl className="m-0 grid gap-2.5">
+              <DefinitionRow
+                label="Expected vectors"
+                value={String(semanticIndex?.expectedVectors ?? 0)}
+              />
+              <DefinitionRow
+                label="Stale candidates"
+                value={String(semanticIndex?.staleVectorCandidates ?? 0)}
+              />
+              <DefinitionRow
+                label="Checked sample"
+                value={String(semanticIndex?.checkedVectorSample ?? 0)}
+              />
+              <DefinitionRow
+                label="Missing sample"
+                value={semanticIndex?.missingVectorSample.join(", ") || "None"}
+              />
+              <DefinitionRow
+                label="Stale sample"
+                value={semanticIndex?.staleVectorSample.join(", ") || "None"}
+              />
             </dl>
           </section>
 
-          <section className="operations-card">
-            <div className="panel-heading">
-              <span>Recall rerank</span>
+          <section className="grid min-w-0 gap-3 rounded-lg border border-border bg-card p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Recall rerank
+              </span>
               <Badge
                 className={
                   rerank?.status === "misconfigured"
-                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                    ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
                     : undefined
                 }
                 variant="outline"
@@ -2272,87 +2315,113 @@ function OperationsReadiness({
                 {summary.rerankStatus}
               </Badge>
             </div>
-            <dl className="definition-list">
-              <div>
-                <dt>Status</dt>
-                <dd>{rerank?.status ?? "loading"}</dd>
-              </div>
-              <div>
-                <dt>Model</dt>
-                <dd>{rerank?.model ?? "Not configured"}</dd>
-              </div>
-              <div>
-                <dt>Workers AI</dt>
-                <dd>
-                  {rerank?.workersAiConfigured ? "configured" : "missing"}
-                </dd>
-              </div>
-              <div>
-                <dt>Timeout budget</dt>
-                <dd>{rerank ? `${rerank.timeoutMs}ms` : "Loading"}</dd>
-              </div>
+            <dl className="m-0 grid gap-2.5">
+              <DefinitionRow
+                label="Status"
+                value={rerank?.status ?? "loading"}
+              />
+              <DefinitionRow
+                label="Model"
+                value={rerank?.model ?? "Not configured"}
+              />
+              <DefinitionRow
+                label="Workers AI"
+                value={rerank?.workersAiConfigured ? "configured" : "missing"}
+              />
+              <DefinitionRow
+                label="Timeout budget"
+                value={rerank ? `${rerank.timeoutMs}ms` : "Loading"}
+              />
             </dl>
           </section>
         </CollapsibleContent>
       </Collapsible>
 
-      <section className="operations-card">
-        <div className="panel-heading">
-          <span>Cloudflare bindings</span>
-          <strong>{summary.configuredBindings} configured</strong>
+      <section className="grid min-w-0 gap-3 rounded-lg border border-border bg-card p-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Cloudflare bindings
+          </span>
+          <strong className="text-xs font-semibold text-foreground tabular-nums">
+            {summary.configuredBindings} configured
+          </strong>
         </div>
-        <div className="binding-grid">
+        <div className="binding-grid grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {bindingRows.map((binding) => (
             <div
-              className={
-                binding.configured ? "binding-pill configured" : "binding-pill"
-              }
+              className="flex min-w-0 items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs font-medium text-foreground"
               key={binding.key}
             >
-              {binding.configured ? (
-                <CheckCircle2 aria-hidden="true" />
-              ) : (
-                <AlertTriangle aria-hidden="true" />
-              )}
-              <span>{binding.label}</span>
+              <span
+                aria-hidden="true"
+                className={
+                  binding.configured
+                    ? "h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+                    : "h-2 w-2 shrink-0 rounded-full bg-amber-500"
+                }
+              />
+              <span className="min-w-0 truncate">{binding.label}</span>
             </div>
           ))}
           {bindingRows.length === 0 ? (
-            <div className="empty-state compact">
-              <h3>Readiness loading</h3>
-              <p>Refresh once the API connection is available.</p>
-            </div>
+            <p className="text-xs text-muted-foreground">Readiness loading…</p>
           ) : null}
         </div>
       </section>
 
-      <section className="operations-card">
-        <div className="panel-heading">
-          <span>Warnings</span>
-          <strong>{warningRows.length}</strong>
+      <section className="grid min-w-0 gap-3 rounded-lg border border-border bg-card p-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Warnings
+          </span>
+          <strong className="text-xs font-semibold text-foreground tabular-nums">
+            {warningRows.length}
+          </strong>
         </div>
         {warningRows.length === 0 ? (
-          <div className="status-strip success">
-            <CheckCircle2 aria-hidden="true" />
-            <span>
-              <strong>No readiness warnings</strong>
-              <small>
-                Current tenant and configured bindings look consistent.
-              </small>
+          <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-xs">
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+            />
+            <span className="font-medium text-foreground">
+              No readiness warnings
             </span>
           </div>
         ) : (
-          <ul className="warning-list">
+          <ul className="m-0 grid list-none gap-2 p-0">
             {warningRows.map((warning) => (
-              <li key={warning}>
-                <AlertTriangle aria-hidden="true" />
-                <span>{formatWarningLabel(warning)}</span>
+              <li
+                className="flex min-w-0 items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+                key={warning}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 shrink-0 rounded-full bg-amber-500"
+                />
+                <span className="break-words">
+                  {formatWarningLabel(warning)}
+                </span>
               </li>
             ))}
           </ul>
         )}
       </section>
     </section>
+  );
+}
+
+function DefinitionRow({
+  label,
+  value,
+}: Readonly<{ label: string; value: string }>) {
+  return (
+    <div className="grid min-w-0 gap-0.5">
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="m-0 min-w-0 break-words text-xs font-semibold leading-snug text-foreground">
+        {value}
+      </dd>
+    </div>
   );
 }
 
@@ -2370,11 +2439,25 @@ function ReadinessCard({
   value: string;
 }>) {
   return (
-    <div className={`readiness-card ${tone}`}>
-      {icon}
-      <span>{label}</span>
-      <strong>{status}</strong>
-      <small>{value}</small>
+    <div className="grid min-w-0 gap-1.5 rounded-lg border border-border bg-card p-3 shadow-xs">
+      <div className="flex items-center justify-between gap-2 text-muted-foreground">
+        {icon}
+        <span
+          aria-hidden="true"
+          className={
+            tone === "good"
+              ? "h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+              : "h-2 w-2 shrink-0 rounded-full bg-amber-500"
+          }
+        />
+      </div>
+      <span className="truncate text-xs text-muted-foreground">{label}</span>
+      <strong className="break-words text-lg font-bold leading-tight text-foreground tabular-nums">
+        {status}
+      </strong>
+      <small className="truncate text-[11px] text-muted-foreground">
+        {value}
+      </small>
     </div>
   );
 }
@@ -2451,7 +2534,7 @@ function SidebarNav({
       {groups.map((group) => (
         <div className="flex min-w-0 flex-col gap-0.5" key={group.label}>
           {collapsed ? null : (
-            <div className="px-2.5 py-1 text-[11px] font-medium text-zinc-600">
+            <div className="px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
               {group.label}
             </div>
           )}
@@ -2464,11 +2547,11 @@ function SidebarNav({
                 className={
                   collapsed
                     ? isActive
-                      ? "mx-auto flex h-9 w-10 items-center justify-center rounded-md border border-zinc-200 bg-white text-blue-600 shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
-                      : "mx-auto flex h-9 w-10 items-center justify-center rounded-md border border-transparent text-zinc-500 transition-colors hover:bg-zinc-200/60 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+                      ? "mx-auto flex h-9 w-10 cursor-pointer items-center justify-center rounded-md border border-border bg-background text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&>svg]:h-4 [&>svg]:w-4 [&>svg]:shrink-0"
+                      : "mx-auto flex h-9 w-10 cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&>svg]:h-4 [&>svg]:w-4 [&>svg]:shrink-0"
                     : isActive
-                      ? "flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md border border-zinc-200 bg-white px-2.5 text-left text-[13.5px] font-semibold text-zinc-950 shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 [&>svg]:h-4 [&>svg]:w-4 [&>svg]:shrink-0 [&>svg]:text-blue-600"
-                      : "flex h-9 w-full min-w-0 items-center gap-2.5 rounded-md border border-transparent px-2.5 text-left text-[13.5px] font-medium text-zinc-600 transition-colors hover:bg-zinc-200/60 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 [&>svg]:h-4 [&>svg]:w-4 [&>svg]:shrink-0 [&>svg]:text-zinc-500"
+                      ? "flex h-9 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-md border border-border bg-background px-2.5 text-left text-[13.5px] font-semibold text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&>svg]:h-4 [&>svg]:w-4 [&>svg]:shrink-0 [&>svg]:text-foreground"
+                      : "flex h-9 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-md border border-transparent px-2.5 text-left text-[13.5px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&>svg]:h-4 [&>svg]:w-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground"
                 }
                 key={item.view}
                 onClick={() => onSelect(item.view)}
@@ -2497,12 +2580,12 @@ function DashboardOverviewSkeleton() {
       {OVERVIEW_SKELETON_TILES.map((tile) => (
         <div
           aria-hidden="true"
-          className="flex min-h-24 flex-col justify-between gap-2 rounded-lg border border-zinc-200 bg-white p-4"
+          className="flex min-h-24 flex-col justify-between gap-2 rounded-lg border border-border bg-card p-4"
           key={tile}
         >
-          <span className="h-2.5 w-1/2 animate-pulse rounded-full bg-zinc-200" />
-          <strong className="h-6 w-2/3 animate-pulse rounded-full bg-zinc-200" />
-          <small className="h-2.5 w-full animate-pulse rounded-full bg-zinc-200" />
+          <span className="h-2.5 w-1/2 animate-pulse rounded-full bg-muted" />
+          <strong className="h-6 w-2/3 animate-pulse rounded-full bg-muted" />
+          <small className="h-2.5 w-full animate-pulse rounded-full bg-muted" />
         </div>
       ))}
     </section>
@@ -2519,11 +2602,13 @@ function SourceIngestSummaryPanel({
   if (!result) {
     return (
       <section
-        className="source-result-panel empty"
         aria-label="Source ingest summary"
+        className="grid gap-1 rounded-lg border border-border bg-muted/40 p-3.5 text-xs text-muted-foreground"
       >
-        <span>No ingest yet</span>
-        <p>Submit a conversation or document to create memories and edges.</p>
+        <span className="font-semibold text-foreground">No ingest yet</span>
+        <p className="m-0">
+          Submit a conversation or document to index memories.
+        </p>
       </section>
     );
   }
@@ -2532,31 +2617,55 @@ function SourceIngestSummaryPanel({
   const firstMemoryId = result.memories[0]?.id ?? null;
 
   return (
-    <section className="source-result-panel" aria-label="Source ingest summary">
-      <div className="panel-heading">
-        <span>Ingestion indexed</span>
-        <strong>{summary.sourceId}</strong>
+    <section
+      aria-label="Source ingest summary"
+      className="grid gap-3 rounded-lg border border-border bg-muted/40 p-3.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Ingestion indexed
+        </span>
+        <strong className="break-all text-xs font-semibold text-foreground">
+          {summary.sourceId}
+        </strong>
       </div>
-      <ul className="source-result-grid">
-        <li>
-          <span>Chunks</span>
-          <strong>{summary.chunkCount}</strong>
+      <ul className="m-0 grid list-none grid-cols-2 gap-2 p-0 sm:grid-cols-4">
+        <li className="grid gap-1 rounded-md border border-border bg-card p-2.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Chunks
+          </span>
+          <strong className="text-lg font-bold text-foreground tabular-nums">
+            {summary.chunkCount}
+          </strong>
         </li>
-        <li>
-          <span>Memories</span>
-          <strong>{summary.memoryCount}</strong>
+        <li className="grid gap-1 rounded-md border border-border bg-card p-2.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Memories
+          </span>
+          <strong className="text-lg font-bold text-foreground tabular-nums">
+            {summary.memoryCount}
+          </strong>
         </li>
-        <li>
-          <span>Edges</span>
-          <strong>{summary.edgeCount}</strong>
+        <li className="grid gap-1 rounded-md border border-border bg-card p-2.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Edges
+          </span>
+          <strong className="text-lg font-bold text-foreground tabular-nums">
+            {summary.edgeCount}
+          </strong>
         </li>
-        <li>
-          <span>Leading type</span>
-          <strong>{summary.leadingType}</strong>
+        <li className="grid gap-1 rounded-md border border-border bg-card p-2.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Leading type
+          </span>
+          <strong className="truncate text-lg font-bold text-foreground">
+            {summary.leadingType}
+          </strong>
         </li>
       </ul>
       {firstMemoryId ? (
         <Button
+          className="w-fit"
           onClick={() => void onInspect(firstMemoryId)}
           size="sm"
           type="button"
@@ -2583,45 +2692,64 @@ function MemoryDetail({
   onInspect: (id: string) => Promise<void>;
 }>) {
   if (!memory) {
-    return <p className="muted">Select a memory to inspect its graph.</p>;
+    return (
+      <p className="m-0 text-xs text-muted-foreground">
+        Select a memory to inspect its graph.
+      </p>
+    );
   }
   const neighborDetails = getMemoryNeighborDetails(memory, neighbors, memories);
 
   return (
-    <div className="stack">
-      <h2>Memory Detail</h2>
-      <article className="memory">
-        <p>{memory.content}</p>
+    <div className="flex min-w-0 flex-col gap-3.5">
+      <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
+        Memory Detail
+      </h2>
+      <article className="memory flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5 shadow-xs">
+        <p className="m-0 break-words text-sm leading-relaxed text-foreground">
+          {memory.content}
+        </p>
         <MemoryMeta memory={memory} />
-        <Button
-          onClick={() => void onForget(memory.id)}
-          size="sm"
-          type="button"
-          variant="outline"
-        >
-          Forget
-        </Button>
+        <div>
+          <Button
+            onClick={() => void onForget(memory.id)}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Forget
+          </Button>
+        </div>
       </article>
-      <h2>Neighbors</h2>
+      <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
+        Neighbors
+      </h2>
       {neighborDetails.length === 0 ? (
-        <p className="muted">No graph neighbors yet.</p>
+        <p className="m-0 text-xs text-muted-foreground">
+          No graph neighbors yet.
+        </p>
       ) : (
-        <ul className="neighbor-list" aria-label="Graph neighbor relationships">
+        <ul
+          aria-label="Graph neighbor relationships"
+          className="m-0 grid list-none gap-2 p-0"
+        >
           {neighborDetails.map((detail) => (
             <li
-              className="neighbor-card"
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5 rounded-lg border border-border bg-card p-3"
               key={`${detail.edge.sourceId}:${detail.edge.relationship}:${detail.edge.targetId}`}
             >
-              <div className="neighbor-card-header">
-                <span className="pill">{detail.edge.relationship}</span>
-                <span>{detail.edge.weight.toFixed(2)}</span>
+              <div className="col-span-full flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <Badge variant="secondary">{detail.edge.relationship}</Badge>
+                <span className="tabular-nums">
+                  {detail.edge.weight.toFixed(2)}
+                </span>
               </div>
-              <div>
-                <strong>
+              <div className="min-w-0">
+                <strong className="mb-0.5 block text-xs font-semibold text-foreground">
                   {detail.direction === "outgoing" ? "To" : "From"} ·{" "}
                   {detail.relatedMemory?.type ?? "External memory"}
                 </strong>
-                <p>
+                <p className="m-0 line-clamp-2 text-xs leading-snug text-muted-foreground">
                   {detail.relatedMemory?.content ??
                     `Memory ${detail.relatedMemoryId}`}
                 </p>
@@ -2646,29 +2774,51 @@ function MemoryDetail({
 
 function GraphStatsPanel({ stats }: Readonly<{ stats: GraphStats | null }>) {
   if (!stats) {
-    return <p className="muted">Graph stats unavailable.</p>;
+    return (
+      <p className="m-0 text-xs text-muted-foreground">
+        Graph stats unavailable.
+      </p>
+    );
   }
 
   return (
-    <div className="graph-stats-layout">
-      <div className="stats-grid">
+    <div className="grid min-w-0 gap-2.5">
+      <div className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-4">
         <Stat label="Active" value={stats.activeMemories} />
         <Stat label="Historical" value={stats.historicalMemories} />
         <Stat label="Edges" value={stats.totalEdges} />
         <Stat label="Entities" value={stats.entityCount} />
       </div>
-      <div className="relationship-health">
-        <div>
-          <span>Graph density</span>
-          <strong>{stats.graphDensity.toFixed(3)}</strong>
-          <small>{stats.relationshipCount} typed relationship classes</small>
+      <div className="grid min-w-0 grid-cols-1 gap-2 lg:grid-cols-[minmax(180px,0.28fr)_minmax(0,1fr)]">
+        <div className="grid min-w-0 gap-1 rounded-lg border border-border bg-muted/40 p-3">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Graph density
+          </span>
+          <strong className="text-xl font-bold text-foreground tabular-nums">
+            {stats.graphDensity.toFixed(3)}
+          </strong>
+          <small className="text-xs text-muted-foreground">
+            {stats.relationshipCount} relationship classes
+          </small>
         </div>
-        <ul aria-label="Top graph relationships">
+        <ul
+          aria-label="Top graph relationships"
+          className="m-0 grid list-none grid-cols-2 gap-2 p-0 sm:grid-cols-4"
+        >
           {stats.relationshipDistribution.slice(0, 4).map((relationship) => (
-            <li key={relationship.relationship}>
-              <span>{relationship.label}</span>
-              <strong>{relationship.count}</strong>
-              <small>{relationship.category}</small>
+            <li
+              className="grid min-w-0 gap-0.5 rounded-lg border border-border bg-muted/40 p-3"
+              key={relationship.relationship}
+            >
+              <span className="truncate text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {relationship.label}
+              </span>
+              <strong className="text-base font-bold text-foreground tabular-nums">
+                {relationship.count}
+              </strong>
+              <small className="truncate text-xs text-muted-foreground">
+                {relationship.category}
+              </small>
             </li>
           ))}
         </ul>
@@ -2685,22 +2835,40 @@ function GraphOperationsPanel({
   return (
     <section
       aria-label="Graph operations dashboard"
-      className="operations-panel"
+      className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3"
     >
-      <div>
-        <span>Benchmark status</span>
-        <strong>{summary.status}</strong>
-        <small>{summary.traversalBudget}</small>
+      <div className="min-w-0 rounded-lg border border-border bg-muted/40 p-3">
+        <span className="block text-xs text-muted-foreground">
+          Benchmark status
+        </span>
+        <strong className="my-1 block text-base font-bold text-foreground">
+          {summary.status}
+        </strong>
+        <small className="block text-xs text-muted-foreground">
+          {summary.traversalBudget}
+        </small>
       </div>
-      <div>
-        <span>Average degree</span>
-        <strong>{summary.averageDegree}</strong>
-        <small>{summary.relationshipTypes} relationship types</small>
+      <div className="min-w-0 rounded-lg border border-border bg-muted/40 p-3">
+        <span className="block text-xs text-muted-foreground">
+          Average degree
+        </span>
+        <strong className="my-1 block text-base font-bold text-foreground tabular-nums">
+          {summary.averageDegree}
+        </strong>
+        <small className="block text-xs text-muted-foreground">
+          {summary.relationshipTypes} relationship types
+        </small>
       </div>
-      <div>
-        <span>Fixture size</span>
-        <strong>{summary.benchmarkSize}</strong>
-        <small>active graph nodes</small>
+      <div className="min-w-0 rounded-lg border border-border bg-muted/40 p-3">
+        <span className="block text-xs text-muted-foreground">
+          Fixture size
+        </span>
+        <strong className="my-1 block text-base font-bold text-foreground tabular-nums">
+          {summary.benchmarkSize}
+        </strong>
+        <small className="block text-xs text-muted-foreground">
+          active graph nodes
+        </small>
       </div>
     </section>
   );
@@ -2754,25 +2922,31 @@ function GraphImportPanel({
     !isLoading &&
     !isImporting;
 
+  const toneBadgeClass =
+    summary.tone === "warn"
+      ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+      : summary.tone === "danger"
+        ? "border-red-200 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200"
+        : undefined;
+
   return (
-    <section
-      aria-label="Graph import preview"
-      className="operations-card graph-import-panel"
-    >
-      <div className="panel-title">
-        <h2>Import Preview</h2>
+    <section aria-label="Graph import preview" className="grid min-w-0 gap-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
+          Import Preview
+        </h2>
         <Badge
-          className={`graph-import-status ${summary.tone}`}
+          className={toneBadgeClass}
           variant={summary.tone === "good" ? "default" : "secondary"}
         >
           {summary.status}
         </Badge>
       </div>
       <form
-        className="graph-import-form"
+        className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-3"
         onSubmit={(event) => void onPreview(event)}
       >
-        <div className="field">
+        <div className="grid min-w-0 gap-1.5">
           <Label htmlFor="importConfirmTenantId">Confirm tenant id</Label>
           <Input
             id="importConfirmTenantId"
@@ -2781,7 +2955,7 @@ function GraphImportPanel({
             value={confirmTenantId}
           />
         </div>
-        <div className="field">
+        <div className="grid min-w-0 gap-1.5">
           <Label htmlFor="importMode">Import mode</Label>
           <Select
             id="importMode"
@@ -2794,7 +2968,7 @@ function GraphImportPanel({
             <option value="replace">Replace</option>
           </Select>
         </div>
-        <div className="field">
+        <div className="grid min-w-0 gap-1.5">
           <Label htmlFor="importConflictPolicy">Conflict policy</Label>
           <Select
             disabled={importMode === "replace"}
@@ -2811,22 +2985,29 @@ function GraphImportPanel({
             <option value="overwrite">Overwrite changed duplicates</option>
           </Select>
         </div>
-        <div className="field graph-import-payload">
+        <div className="grid min-w-0 gap-1.5 md:col-span-3">
           <Label htmlFor="importPayload">Graph export JSON</Label>
           <Textarea
+            className="min-h-[120px] font-mono text-xs"
             id="importPayload"
             onChange={(event) => onPayloadChange(event.target.value)}
             placeholder={`{"version":1,"exportedAt":"2026-07-18T00:00:00.000Z","memories":[],"edges":[]}`}
             value={payload}
           />
         </div>
-        <div className="graph-import-actions">
-          <Button disabled={!canPreview} type="submit" variant="outline">
+        <div className="flex flex-wrap items-center gap-2 md:col-span-3">
+          <Button
+            disabled={!canPreview}
+            size="sm"
+            type="submit"
+            variant="outline"
+          >
             {isPreviewing ? "Previewing" : "Preview import"}
           </Button>
           <Button
             disabled={!canImport}
             onClick={() => onImport()}
+            size="sm"
             type="button"
             variant={
               lastPreview?.mode === "replace" ? "destructive" : "default"
@@ -2839,83 +3020,88 @@ function GraphImportPanel({
       {lastPreview ? (
         <section
           aria-label="Graph import preview summary"
-          className="source-result-panel"
+          className="grid gap-3 rounded-lg border border-border bg-muted/40 p-3.5"
         >
-          <div className="panel-heading">
-            <span>Previewed tenant</span>
-            <strong>{lastPreview.tenantId}</strong>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              Previewed tenant
+            </span>
+            <strong className="break-all text-xs font-semibold text-foreground">
+              {lastPreview.tenantId}
+            </strong>
           </div>
-          <ul className="source-result-grid graph-import-summary-grid">
-            <li>
-              <span>Incoming</span>
-              <strong>{summary.memoriesImported}</strong>
-            </li>
-            <li>
-              <span>New</span>
-              <strong>{summary.newMemories}</strong>
-            </li>
-            <li>
-              <span>Changed</span>
-              <strong>{summary.changedDuplicates}</strong>
-            </li>
-            <li>
-              <span>Edges</span>
-              <strong>{summary.edgesImported}</strong>
-            </li>
-            <li>
-              <span>Would skip</span>
-              <strong>{summary.memoriesSkipped}</strong>
-            </li>
-            <li>
-              <span>Would overwrite</span>
-              <strong>{summary.memoriesOverwritten}</strong>
-            </li>
-            <li>
-              <span>Would merge</span>
-              <strong>{summary.memoriesMerged}</strong>
-            </li>
-            <li>
-              <span>Duplicates</span>
-              <strong>{summary.duplicateMemories}</strong>
-            </li>
-            <li>
-              <span>Would delete</span>
-              <strong>{lastPreview.impact.wouldDelete.memories}</strong>
-            </li>
+          <ul className="m-0 grid list-none grid-cols-2 gap-2 p-0 sm:grid-cols-3 lg:grid-cols-5">
+            {[
+              ["Incoming", summary.memoriesImported],
+              ["New", summary.newMemories],
+              ["Changed", summary.changedDuplicates],
+              ["Edges", summary.edgesImported],
+              ["Would skip", summary.memoriesSkipped],
+              ["Would overwrite", summary.memoriesOverwritten],
+              ["Would merge", summary.memoriesMerged],
+              ["Duplicates", summary.duplicateMemories],
+              ["Would delete", lastPreview.impact.wouldDelete.memories],
+            ].map(([label, val]) => (
+              <li
+                className="grid gap-0.5 rounded-md border border-border bg-card p-2.5"
+                key={String(label)}
+              >
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  {label}
+                </span>
+                <strong className="text-base font-bold text-foreground tabular-nums">
+                  {val}
+                </strong>
+              </li>
+            ))}
           </ul>
           {fieldConflicts.length > 0 ? (
-            <ul aria-label="Changed memory conflicts" className="conflict-list">
+            <ul
+              aria-label="Changed memory conflicts"
+              className="m-0 grid list-none gap-1.5 p-0"
+            >
               {fieldConflicts.slice(0, 5).map((conflict) => (
-                <li key={conflict.id}>
-                  <span>{conflict.id}</span>
-                  <strong>{conflict.fields.join(", ")}</strong>
+                <li
+                  className="grid gap-0.5 rounded-md border border-border bg-card px-3 py-2 text-xs"
+                  key={conflict.id}
+                >
+                  <span className="break-all font-semibold text-foreground">
+                    {conflict.id}
+                  </span>
+                  <strong className="font-medium text-muted-foreground">
+                    {conflict.fields.join(", ")}
+                  </strong>
                 </li>
               ))}
             </ul>
           ) : null}
         </section>
       ) : (
-        <div className="source-result-panel empty">
-          <span>No import preview</span>
-          <p>Preview an export before restoring a tenant graph.</p>
+        <div className="grid gap-0.5 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+          <span className="font-semibold text-foreground">
+            No import preview
+          </span>
+          <p className="m-0">Preview an export before restoring a graph.</p>
         </div>
       )}
       {lastImportResult ? (
         <section
           aria-label="Graph import result"
-          className="graph-import-result"
+          className="flex flex-wrap gap-2 text-xs text-muted-foreground"
         >
-          <span>
+          <span className="rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
             Imported {lastImportResult.memoriesImported} memories and{" "}
             {lastImportResult.edgesImported} edges.
           </span>
-          <span>
-            Skipped {lastImportResult.memoriesSkipped ?? 0} and overwrote{" "}
+          <span className="rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
+            Skipped {lastImportResult.memoriesSkipped ?? 0} · overwrote{" "}
             {lastImportResult.memoriesOverwritten ?? 0}.
           </span>
-          <span>Merged {lastImportResult.memoriesMerged ?? 0} duplicates.</span>
-          <span>
-            Indexed {lastImportResult.activeMemoriesIndexed} memories.
+          <span className="rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
+            Merged {lastImportResult.memoriesMerged ?? 0}.
+          </span>
+          <span className="rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
+            Indexed {lastImportResult.activeMemoriesIndexed}.
           </span>
         </section>
       ) : null}
@@ -2925,27 +3111,31 @@ function GraphImportPanel({
 
 function Stat({ label, value }: Readonly<{ label: string; value: number }>) {
   return (
-    <div className="stat">
-      <span>{label}</span>
-      <strong>{value}</strong>
+    <div className="min-w-0 rounded-lg border border-border bg-card p-3 shadow-xs">
+      <span className="block text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+        {label}
+      </span>
+      <strong className="mt-1 block text-xl font-bold text-foreground tabular-nums">
+        {value}
+      </strong>
     </div>
   );
 }
 
 function MemoryMeta({ memory }: Readonly<{ memory: Memory }>) {
   return (
-    <div className="meta">
-      <span className="pill">{memory.type}</span>
-      <span className="pill">{memory.status}</span>
+    <div className="flex min-w-0 flex-wrap gap-1.5">
+      <Badge variant="secondary">{memory.type}</Badge>
+      <Badge variant="outline">{memory.status}</Badge>
       {memory.tags.map((tag) => (
-        <span className="pill" key={tag}>
+        <Badge key={tag} variant="outline">
           {tag}
-        </span>
+        </Badge>
       ))}
       {memory.entityIds.map((entityId) => (
-        <span className="pill" key={entityId}>
+        <Badge key={entityId} variant="secondary">
           {entityId}
-        </span>
+        </Badge>
       ))}
     </div>
   );
@@ -3007,20 +3197,26 @@ function McpSetup({
     ],
   };
   return (
-    <div className="stack">
-      <div className="panel-title">
-        <h2>MCP</h2>
+    <div className="flex min-w-0 flex-col gap-5">
+      <div className="flex items-center gap-2">
+        <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+          MCP
+        </h2>
+        <InfoTooltip
+          content="Connect Cursor, Claude, or any Streamable HTTP MCP client via OAuth 2.1 PKCE."
+          label="About MCP setup"
+        />
       </div>
-      <div className="settings-grid">
-        <div className="field">
+      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="grid min-w-0 gap-1.5">
           <Label htmlFor="mcpUrl">Server URL</Label>
           <Input id="mcpUrl" readOnly value={mcpUrl} />
         </div>
-        <div className="field">
+        <div className="grid min-w-0 gap-1.5">
           <Label htmlFor="issuer">OAuth issuer</Label>
           <Input id="issuer" readOnly value={issuerUrl} />
         </div>
-        <div className="field">
+        <div className="grid min-w-0 gap-1.5">
           <Label htmlFor="authorizationMetadata">Authorization metadata</Label>
           <Input
             id="authorizationMetadata"
@@ -3028,7 +3224,7 @@ function McpSetup({
             value={authServerMetadataUrl}
           />
         </div>
-        <div className="field">
+        <div className="grid min-w-0 gap-1.5">
           <Label htmlFor="resourceMetadata">Protected resource metadata</Label>
           <Input
             id="resourceMetadata"
@@ -3037,28 +3233,37 @@ function McpSetup({
           />
         </div>
       </div>
-      <pre className="context">{JSON.stringify(clientConfig, null, 2)}</pre>
-      <div className="panel-title">
-        <h2>Registrations</h2>
+      <pre className={CONTEXT_PRE_CLASS}>
+        {JSON.stringify(clientConfig, null, 2)}
+      </pre>
+      <div className="flex items-center gap-2">
+        <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+          Registrations
+        </h2>
+        <Badge variant="secondary">{clients.length}</Badge>
       </div>
-      <form className="settings-grid" onSubmit={onCreateClient}>
-        <label className="field settings-grid-wide">
-          <span>
+      <form
+        className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2"
+        onSubmit={onCreateClient}
+      >
+        <div className="flex min-w-0 items-center gap-2 sm:col-span-2">
+          <label className="flex min-w-0 items-center gap-2 text-xs font-medium text-foreground">
             <input
-              type="checkbox"
               checked={sharedReadAccess}
+              className="h-4 w-4 rounded border-input accent-primary"
               onChange={(event) =>
                 onSharedReadAccessChange(event.target.checked)
               }
-            />{" "}
-            Allow reading accepted teams’ shared memories
-          </span>
-          <small>
-            Optional memory:shared:read scope. The client still needs your OAuth
-            consent; membership and share revocation remain enforced.
-          </small>
-        </label>
-        <div className="field">
+              type="checkbox"
+            />
+            <span>Allow reading accepted teams’ shared memories</span>
+          </label>
+          <InfoTooltip
+            content="Adds optional memory:shared:read scope. Consent and revocation remain enforced."
+            label="Shared read scope info"
+          />
+        </div>
+        <div className="grid min-w-0 gap-1.5">
           <Label htmlFor="oauthClientName">Client name</Label>
           <Input
             disabled={!canManageClients}
@@ -3068,7 +3273,7 @@ function McpSetup({
             value={clientName}
           />
         </div>
-        <div className="field settings-grid-wide">
+        <div className="grid min-w-0 gap-1.5 sm:col-span-2">
           <Label htmlFor="oauthRedirectUris">Redirect URIs</Label>
           <Textarea
             disabled={!canManageClients}
@@ -3078,9 +3283,10 @@ function McpSetup({
             value={redirectUris}
           />
         </div>
-        <div className="field form-action">
+        <div className="sm:col-span-2">
           <Button
             disabled={!canManageClients || isCreatingClient}
+            size="sm"
             type="submit"
           >
             {isCreatingClient ? "Creating..." : "Create client"}
@@ -3088,90 +3294,108 @@ function McpSetup({
         </div>
       </form>
       {!canManageClients ? (
-        <div className="empty-state compact">
-          <h3>Sign in to register clients</h3>
-          <p>
-            Persistent OAuth clients are owned by hosted Better Auth users, not
-            local development tenant headers.
+        <div className="rounded-lg border border-border bg-muted/40 p-4 text-center">
+          <h3 className="m-0 text-sm font-semibold text-foreground">
+            Sign in to register clients
+          </h3>
+          <p className="mt-1 mb-0 text-xs text-muted-foreground">
+            Persistent OAuth clients require a hosted session.
           </p>
         </div>
       ) : null}
       {canManageClients && clients.length === 0 ? (
-        <div className="empty-state compact">
-          <h3>No registered clients</h3>
-          <p>
-            Create a public PKCE client for Cursor, Claude, MCP Inspector, or
-            another MCP host.
-          </p>
-        </div>
+        <p className="m-0 text-xs text-muted-foreground">
+          No registered clients yet.
+        </p>
       ) : clients.length > 0 ? (
-        <div className="memory-list">
+        <div className="flex min-w-0 flex-col gap-2.5">
           {clients.map((client) => (
-            <article className="memory compact" key={client.clientId}>
-              <div className="meta">
-                <span className="pill">{client.name}</span>
-                <span className="pill">
+            <article
+              className="memory flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
+              key={client.clientId}
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className={
+                    client.disabled
+                      ? "h-2 w-2 shrink-0 rounded-full bg-zinc-400"
+                      : "h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+                  }
+                />
+                <Badge>{client.name}</Badge>
+                <Badge variant="outline">
                   {client.disabled ? "disabled" : "active"}
-                </span>
+                </Badge>
                 {client.scopes.map((scope) => (
-                  <span className="pill" key={scope}>
+                  <Badge key={scope} variant="secondary">
                     {scope}
-                  </span>
+                  </Badge>
                 ))}
               </div>
-              <pre className="context">{client.clientId}</pre>
-              <div className="meta">
+              <pre className={CONTEXT_PRE_CLASS}>{client.clientId}</pre>
+              <div className="flex flex-wrap gap-1.5">
                 {client.redirectUris.map((uri) => (
-                  <span className="pill" key={uri}>
+                  <Badge className="break-all" key={uri} variant="outline">
                     {uri}
-                  </span>
+                  </Badge>
                 ))}
               </div>
-              <Button
-                disabled={client.disabled || isDeletingClient}
-                onClick={() => void onDeleteClient(client.clientId)}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                {client.disabled ? "Disabled" : "Disable"}
-              </Button>
+              <div>
+                <Button
+                  disabled={client.disabled || isDeletingClient}
+                  onClick={() => void onDeleteClient(client.clientId)}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  {client.disabled ? "Disabled" : "Disable"}
+                </Button>
+              </div>
             </article>
           ))}
         </div>
       ) : null}
-      <div className="panel-title">
-        <h2>Connections</h2>
+      <div className="flex items-center gap-2">
+        <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+          Connections
+        </h2>
+        <Badge variant="secondary">{connections.length}</Badge>
       </div>
       {connections.length === 0 ? (
-        <div className="empty-state compact">
-          <h3>No authorized clients</h3>
-          <p>
-            Authorize an MCP client through OAuth and its grant will appear here
-            for revocation.
-          </p>
-        </div>
+        <p className="m-0 text-xs text-muted-foreground">
+          No authorized clients
+        </p>
       ) : (
-        <div className="memory-list">
+        <div className="flex min-w-0 flex-col gap-2.5">
           {connections.map((connection) => (
-            <article className="memory compact" key={connection.clientId}>
-              <div className="meta">
-                <span className="pill">{connection.name}</span>
+            <article
+              className="memory flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
+              key={connection.clientId}
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 shrink-0 rounded-full bg-emerald-500"
+                />
+                <Badge>{connection.name}</Badge>
                 {connection.scopes.map((scope) => (
-                  <span className="pill" key={scope}>
+                  <Badge key={scope} variant="outline">
                     {scope}
-                  </span>
+                  </Badge>
                 ))}
               </div>
-              <pre className="context">{connection.clientId}</pre>
-              <Button
-                onClick={() => void onRevoke(connection.clientId)}
-                size="sm"
-                type="button"
-                variant="outline"
-              >
-                Revoke
-              </Button>
+              <pre className={CONTEXT_PRE_CLASS}>{connection.clientId}</pre>
+              <div>
+                <Button
+                  onClick={() => void onRevoke(connection.clientId)}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  Revoke
+                </Button>
+              </div>
             </article>
           ))}
         </div>
@@ -3329,7 +3553,7 @@ function useHasMounted() {
 }
 
 function ErrorBanner({
-  className = "error",
+  className = ERROR_BANNER_CLASS,
   message,
 }: Readonly<{ className?: string; message: string }>) {
   const marker = " Request an increase via GitHub: ";

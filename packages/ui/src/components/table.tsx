@@ -32,7 +32,7 @@ export function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
   return (
     <tr
       className={cn(
-        "border-b border-zinc-200 transition-colors hover:bg-zinc-50",
+        "border-b border-border transition-colors hover:bg-muted/50",
         className,
       )}
       {...props}
@@ -44,7 +44,7 @@ export function TableHead({ className, ...props }: React.ComponentProps<"th">) {
   return (
     <th
       className={cn(
-        "h-10 px-3 text-left align-middle font-medium text-xs text-zinc-600 uppercase",
+        "h-10 px-3 text-left align-middle font-medium text-xs text-muted-foreground uppercase",
         className,
       )}
       {...props}
@@ -55,7 +55,7 @@ export function TableHead({ className, ...props }: React.ComponentProps<"th">) {
 export function TableCell({ className, ...props }: React.ComponentProps<"td">) {
   return (
     <td
-      className={cn("p-3 align-middle text-zinc-950", className)}
+      className={cn("p-3 align-middle text-foreground", className)}
       {...props}
     />
   );

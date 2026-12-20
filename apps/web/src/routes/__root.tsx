@@ -1,3 +1,4 @@
+import { TooltipProvider } from "@openmemory/ui";
 import {
   createRootRoute,
   HeadContent,
@@ -6,6 +7,7 @@ import {
 } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { Toaster } from "sonner";
+import { THEME_INIT_SCRIPT } from "../lib/theme";
 import { QueryProvider } from "../query-provider";
 import "../styles/app.css";
 
@@ -34,12 +36,16 @@ function RootComponent() {
 
 function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
+        {/* biome-ignore lint/security/noDangerouslySetInnerHtml: static inline theme initializer prevents dark-mode flash */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body>
-        <QueryProvider>{children}</QueryProvider>
+        <TooltipProvider delayDuration={200}>
+          <QueryProvider>{children}</QueryProvider>
+        </TooltipProvider>
         <Toaster closeButton position="bottom-right" richColors />
         <Scripts />
       </body>

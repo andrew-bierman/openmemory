@@ -6,7 +6,16 @@ import type {
   TeamMember,
   TeamWorkspace,
 } from "@openmemory/client";
-import { Button, Card, Input, Label, Select } from "@openmemory/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  InfoTooltip,
+  Input,
+  Label,
+  Select,
+  Separator,
+} from "@openmemory/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type Api = ReturnType<typeof createOpenMemoryClient>;
@@ -67,19 +76,42 @@ export function TeamPanel({
       className="admin-card flex min-w-0 flex-col gap-4 overflow-hidden p-5 lg:col-span-2"
       role="region"
     >
-      <h2>Teams and shared memories</h2>
-      <p>
-        Your personal memories stay private. Selecting a team changes only this
-        shared view.
-      </p>
-      {error && <p role="alert">{error}</p>}
-      <div className="row">
-        <div className="field">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 className="text-base font-semibold tracking-tight text-foreground">
+            Teams &amp; shared memories
+          </h2>
+          <InfoTooltip
+            content="Personal memories stay private. Selecting a team changes only this shared view."
+            label="Team privacy info"
+          />
+        </div>
+        <Button
+          onClick={() => void refresh()}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          Refresh teams
+        </Button>
+      </div>
+
+      {error ? (
+        <p
+          className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200"
+          role="alert"
+        >
+          {error}
+        </p>
+      ) : null}
+
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="grid min-w-0 content-start gap-1.5">
           <Label htmlFor="team-selector">Team</Label>
           <Select
             id="team-selector"
-            value={selected}
             onChange={(event) => setSelected(event.target.value)}
+            value={selected}
           >
             <option value="">Choose a team</option>
             {teams.map((item) => (
@@ -89,65 +121,80 @@ export function TeamPanel({
             ))}
           </Select>
         </div>
-        <Button type="button" onClick={() => void refresh()}>
-          Refresh teams
-        </Button>
-      </div>
-      <form
-        className="stack"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setBusy(true);
-          setError("");
-          try {
-            await api.acceptTeamInvitation(invitationId.trim(), token.trim());
-            setToken("");
-            setInvitationId("");
-            await refresh();
-          } catch (error) {
-            setError(message(error));
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <h3>Accept an invitation</h3>
-        <p>
-          Sign in as the invited person and enter the ID and secret delivered by
-          your inviter.
-        </p>
-        <Label htmlFor="accept-invitation">Invitation ID</Label>
-        <Input
-          id="accept-invitation"
-          value={invitationId}
-          onChange={(event) => setInvitationId(event.target.value)}
-          autoComplete="off"
-        />
-        <Label htmlFor="accept-token">Invitation secret</Label>
-        <Input
-          id="accept-token"
-          type="password"
-          value={token}
-          onChange={(event) => setToken(event.target.value)}
-          autoComplete="off"
-        />
-        <Button
-          disabled={busy || !invitationId.trim() || !token.trim()}
-          type="submit"
+
+        <form
+          className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-muted/40 p-3.5"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            setBusy(true);
+            setError("");
+            try {
+              await api.acceptTeamInvitation(invitationId.trim(), token.trim());
+              setToken("");
+              setInvitationId("");
+              await refresh();
+            } catch (error) {
+              setError(message(error));
+            } finally {
+              setBusy(false);
+            }
+          }}
         >
-          Accept invitation
-        </Button>
-      </form>
-      {team && (
-        <TeamDetails
-          key={`${team.id}:${team.memberId}:${team.role}`}
-          api={api}
-          team={team}
-          userId={userId}
-          memories={memories}
-          onMembershipChange={refresh}
-        />
-      )}
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-xs font-semibold text-foreground">
+              Accept an invitation
+            </h3>
+            <InfoTooltip
+              content="Enter the invitation ID and secret shared by your teammate."
+              label="How invitations work"
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid gap-1">
+              <Label htmlFor="accept-invitation">Invitation ID</Label>
+              <Input
+                autoComplete="off"
+                id="accept-invitation"
+                onChange={(event) => setInvitationId(event.target.value)}
+                value={invitationId}
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="accept-token">Invitation secret</Label>
+              <Input
+                autoComplete="off"
+                id="accept-token"
+                onChange={(event) => setToken(event.target.value)}
+                type="password"
+                value={token}
+              />
+            </div>
+          </div>
+          <Button
+            className="w-fit"
+            disabled={busy || !invitationId.trim() || !token.trim()}
+            size="sm"
+            type="submit"
+            variant="outline"
+          >
+            Accept invitation
+          </Button>
+        </form>
+      </div>
+
+      {team ? (
+        <>
+          <Separator />
+          <TeamDetails
+            api={api}
+            key={`${team.id}:${team.memberId}:${team.role}`}
+            memories={memories}
+            onMembershipChange={refresh}
+            team={team}
+            userId={userId}
+          />
+        </>
+      ) : null}
     </Card>
   );
 }
@@ -230,8 +277,6 @@ function TeamDetails({
     };
   }, [refresh]);
   useEffect(() => {
-    // Keep an invitation in this membership's view while rechecking access,
-    // but hide shared results immediately until fresh authorization returns.
     const onFocus = () => {
       void refresh(activeQuery).catch((error) => {
         if (!mounted.current) return;
@@ -245,141 +290,270 @@ function TeamDetails({
     return () => window.removeEventListener("focus", onFocus);
   }, [activeQuery, refresh]);
   return (
-    <div className="stack">
-      <h3>{team.name}</h3>
-      <p>Your role: {team.role}. Shared memories are read-only.</p>
-      {error && <p role="alert">{error}</p>}
-      <Button
-        type="button"
-        disabled={busy}
-        onClick={() => void run(() => refresh(activeQuery))}
-      >
-        Refresh shared memories
-      </Button>
-      <h3>Members</h3>
-      <div className="member-list">
-        {members.map((member) => (
-          <article className="member-row" key={member.id}>
-            <div>
-              <strong>
-                {member.name ||
-                  member.email ||
-                  member.userId ||
-                  "Pending invitation"}
-              </strong>
-              <small>
-                {member.email} · {member.role} · {member.status}
-              </small>
+    <div className="flex min-w-0 flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-semibold text-foreground">{team.name}</h3>
+          <Badge variant="secondary">{team.role}</Badge>
+          <span className="text-xs text-muted-foreground">
+            Read-only shares
+          </span>
+        </div>
+        <Button
+          disabled={busy}
+          onClick={() => void run(() => refresh(activeQuery))}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          Refresh shared memories
+        </Button>
+      </div>
+
+      {error ? (
+        <p
+          className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200"
+          role="alert"
+        >
+          {error}
+        </p>
+      ) : null}
+
+      <div className="grid min-w-0 gap-2">
+        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          Members ({members.length})
+        </h3>
+        <div className="grid min-w-0 gap-2">
+          {members.map((member) => (
+            <article
+              className="member-row grid min-w-0 grid-cols-1 items-center gap-2.5 rounded-lg border border-border bg-muted/40 p-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]"
+              key={member.id}
+            >
+              <div className="grid min-w-0 gap-0.5">
+                <strong className="break-words text-xs font-semibold text-foreground">
+                  {member.name ||
+                    member.email ||
+                    member.userId ||
+                    "Pending invitation"}
+                </strong>
+                <small className="break-words text-xs text-muted-foreground">
+                  {member.email} · {member.role} · {member.status}
+                </small>
+              </div>
+              {team.role === "owner" &&
+                member.role !== "owner" &&
+                member.status === "active" && (
+                  <Select
+                    aria-label={`Role for ${member.email || member.userId}`}
+                    className="h-8 w-full sm:w-28"
+                    disabled={busy}
+                    onChange={(event) => {
+                      const next =
+                        event.target.value === "admin" ? "admin" : "member";
+                      void run(async () => {
+                        await api.setTeamMemberRole(team.id, member.id, next);
+                        await refresh(activeQuery);
+                      });
+                    }}
+                    value={member.role}
+                  >
+                    <option value="member">Member</option>
+                    <option value="admin">Admin</option>
+                  </Select>
+                )}
+              {member.role !== "owner" &&
+                (team.role === "owner" ||
+                  (team.role === "admin" && member.role === "member")) && (
+                  <Button
+                    className="w-fit"
+                    disabled={busy}
+                    onClick={() =>
+                      void run(async () => {
+                        await api.removeTeamMember(team.id, member.id);
+                        await refresh(activeQuery);
+                      })
+                    }
+                    size="sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    Remove {member.email || member.name || "member"}
+                  </Button>
+                )}
+            </article>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
+        {team.role !== "member" ? (
+          <form
+            className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void run(async () => {
+                setInvitation(null);
+                const next = await api.inviteTeamMember(team.id, {
+                  email: email.trim(),
+                  role,
+                });
+                if (mounted.current) {
+                  setInvitation(next);
+                  setEmail("");
+                }
+                await refresh(activeQuery);
+              });
+            }}
+          >
+            <h3 className="text-xs font-semibold text-foreground">
+              Invite a teammate
+            </h3>
+            <div className="grid gap-1.5">
+              <Label htmlFor="team-member-email">Member email</Label>
+              <Input
+                id="team-member-email"
+                onChange={(event) => setEmail(event.target.value)}
+                required
+                type="email"
+                value={email}
+              />
             </div>
-            {team.role === "owner" &&
-              member.role !== "owner" &&
-              member.status === "active" && (
+            {team.role === "owner" ? (
+              <div className="grid gap-1.5">
+                <Label htmlFor="team-member-role">Invitation role</Label>
                 <Select
-                  aria-label={`Role for ${member.email || member.userId}`}
-                  disabled={busy}
-                  value={member.role}
-                  onChange={(event) => {
-                    const next =
-                      event.target.value === "admin" ? "admin" : "member";
-                    void run(async () => {
-                      await api.setTeamMemberRole(team.id, member.id, next);
-                      await refresh(activeQuery);
-                    });
-                  }}
+                  id="team-member-role"
+                  onChange={(event) =>
+                    setRole(event.target.value === "admin" ? "admin" : "member")
+                  }
+                  value={role}
                 >
                   <option value="member">Member</option>
                   <option value="admin">Admin</option>
                 </Select>
-              )}
-            {member.role !== "owner" &&
-              (team.role === "owner" ||
-                (team.role === "admin" && member.role === "member")) && (
-                <Button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void run(async () => {
-                      await api.removeTeamMember(team.id, member.id);
-                      await refresh(activeQuery);
-                    })
-                  }
-                >
-                  Remove {member.email || member.name || "member"}
-                </Button>
-              )}
-          </article>
-        ))}
-      </div>
-      {team.role !== "member" && (
+              </div>
+            ) : null}
+            <Button
+              className="w-fit"
+              disabled={busy || !email.trim()}
+              size="sm"
+              type="submit"
+            >
+              Create invitation
+            </Button>
+          </form>
+        ) : null}
+
         <form
-          className="stack"
+          className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5"
           onSubmit={(event) => {
             event.preventDefault();
+            if (!selectedMemory) return;
             void run(async () => {
-              setInvitation(null);
-              const next = await api.inviteTeamMember(team.id, {
-                email: email.trim(),
-                role,
-              });
-              if (mounted.current) {
-                setInvitation(next);
-                setEmail("");
-              }
+              if (!intent.current || intent.current.memoryId !== memoryId)
+                intent.current = { memoryId, requestId: crypto.randomUUID() };
+              await api.shareMemory(team.id, intent.current);
+              intent.current = null;
+              setMemoryId("");
               await refresh(activeQuery);
             });
           }}
         >
-          <h3>Invite a teammate</h3>
-          <Label htmlFor="team-member-email">Member email</Label>
-          <Input
-            id="team-member-email"
-            type="email"
-            required
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-          />
-          {team.role === "owner" && (
-            <>
-              <Label htmlFor="team-member-role">Invitation role</Label>
-              <Select
-                id="team-member-role"
-                value={role}
-                onChange={(event) =>
-                  setRole(event.target.value === "admin" ? "admin" : "member")
-                }
-              >
-                <option value="member">Member</option>
-                <option value="admin">Admin</option>
-              </Select>
-            </>
-          )}
-          <Button type="submit" disabled={busy || !email.trim()}>
-            Create invitation
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-xs font-semibold text-foreground">
+              Share one of your memories
+            </h3>
+            <InfoTooltip
+              content={`Owner: ${userId}. Shares only the selected snapshot read-only with ${team.name}. New edits stay private.`}
+              label="Memory sharing scope"
+            />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="share-memory">Your active memory version</Label>
+            <Select
+              disabled={busy}
+              id="share-memory"
+              onChange={(event) => {
+                setMemoryId(event.target.value);
+                intent.current = null;
+              }}
+              value={memoryId}
+            >
+              <option value="">Choose a memory to share</option>
+              {eligible.map((memory) => (
+                <option key={memory.id} value={memory.id}>
+                  {memory.content.slice(0, 80)} · {memory.id}
+                </option>
+              ))}
+            </Select>
+          </div>
+          {selectedMemory ? (
+            <div className="rounded-md border border-border bg-muted/50 p-2.5 text-xs">
+              <p className="line-clamp-2 font-medium text-foreground">
+                {selectedMemory.content}
+              </p>
+              <p className="mt-1 text-muted-foreground">
+                {selectedMemory.type}
+                {selectedMemory.tags.length > 0
+                  ? ` · ${selectedMemory.tags.join(", ")}`
+                  : ""}
+              </p>
+            </div>
+          ) : null}
+          <Button
+            className="w-fit"
+            disabled={busy || !selectedMemory}
+            size="sm"
+            type="submit"
+          >
+            Share selected version read-only
           </Button>
         </form>
-      )}
-      {invitation && (
-        <section className="stack" aria-label="New invitation">
-          <p>
-            Copy these now and deliver privately to the invited person. No email
-            was sent. The secret is shown only in this view. Leaving this team
-            view or reloading the page clears the secret.
-          </p>
-          <Label htmlFor="new-invitation-id">New invitation ID</Label>
-          <Input
-            id="new-invitation-id"
-            readOnly
-            value={invitation.invitationId}
-          />
-          <Label htmlFor="new-invitation-secret">New invitation secret</Label>
-          <Input id="new-invitation-secret" readOnly value={invitation.token} />
-          <p>Expires {new Date(invitation.expiresAt).toLocaleString()}</p>
-          <div className="row">
-            <Button type="button" onClick={() => setInvitation(null)}>
+      </div>
+
+      {invitation ? (
+        <section
+          aria-label="New invitation"
+          className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-amber-200 bg-amber-50/50 p-3.5 dark:border-amber-900/60 dark:bg-amber-950/20"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-foreground">
+              Copy &amp; deliver privately (shown once)
+            </span>
+            <span className="text-[11px] text-muted-foreground">
+              Expires {new Date(invitation.expiresAt).toLocaleString()}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid gap-1">
+              <Label htmlFor="new-invitation-id">New invitation ID</Label>
+              <Input
+                id="new-invitation-id"
+                readOnly
+                value={invitation.invitationId}
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="new-invitation-secret">
+                New invitation secret
+              </Label>
+              <Input
+                id="new-invitation-secret"
+                readOnly
+                value={invitation.token}
+              />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              onClick={() => setInvitation(null)}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
               Dismiss secret
             </Button>
             <Button
-              type="button"
               disabled={busy}
               onClick={() =>
                 void run(async () => {
@@ -391,132 +565,105 @@ function TeamDetails({
                   await refresh(activeQuery);
                 })
               }
+              size="sm"
+              type="button"
+              variant="outline"
             >
               Revoke invitation
             </Button>
           </div>
         </section>
-      )}
+      ) : null}
+
       <form
-        className="stack"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!selectedMemory) return;
-          void run(async () => {
-            if (!intent.current || intent.current.memoryId !== memoryId)
-              intent.current = { memoryId, requestId: crypto.randomUUID() };
-            await api.shareMemory(team.id, intent.current);
-            intent.current = null;
-            setMemoryId("");
-            await refresh(activeQuery);
-          });
-        }}
-      >
-        <h3>Share one of your memories</h3>
-        <p>
-          Owner: you ({userId}). This shares the selected version, content, type
-          and tags with all current and future accepted members of {team.name}.
-          New versions stay private. Revocation stops future access but cannot
-          retract copies already received. If a removed member rejoins, they can
-          read still-active team shares again. Their old authored shares stay
-          unavailable until they explicitly share again.
-        </p>
-        <Label htmlFor="share-memory">Your active memory version</Label>
-        <Select
-          id="share-memory"
-          value={memoryId}
-          onChange={(event) => {
-            setMemoryId(event.target.value);
-            intent.current = null;
-          }}
-          disabled={busy}
-        >
-          <option value="">Choose a memory to share</option>
-          {eligible.map((memory) => (
-            <option key={memory.id} value={memory.id}>
-              {memory.content.slice(0, 80)} · {memory.id}
-            </option>
-          ))}
-        </Select>
-        {selectedMemory && (
-          <div>
-            <p>Selected version: {selectedMemory.id}</p>
-            <p>{selectedMemory.content}</p>
-            <p>
-              {selectedMemory.type} · {selectedMemory.tags.join(", ")}
-            </p>
-          </div>
-        )}
-        <Button type="submit" disabled={busy || !selectedMemory}>
-          Share selected version read-only
-        </Button>
-      </form>
-      <form
-        className="row"
+        className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end"
         onSubmit={(event) => {
           event.preventDefault();
           void run(() => refresh(query.trim()));
         }}
       >
-        <div className="field">
+        <div className="grid min-w-0 flex-1 gap-1.5">
           <Label htmlFor="shared-search">Search shared memories</Label>
           <Input
             id="shared-search"
-            value={query}
             maxLength={500}
             onChange={(event) => setQuery(event.target.value)}
+            placeholder="Filter shared snapshots on this page"
+            value={query}
           />
         </div>
-        <Button type="submit" disabled={busy}>
+        <Button disabled={busy} size="sm" type="submit" variant="outline">
           Search shared
         </Button>
       </form>
-      <p>
-        Results cover this page of authorized shares. Continue to the next page
-        to search more.
-      </p>
-      <section className="memory-list" aria-label="Shared memory results">
+
+      <section
+        aria-label="Shared memory results"
+        className="flex min-w-0 flex-col gap-2"
+      >
         {page.items.map((memory) => (
-          <article className="memory compact" key={memory.shareId}>
-            <p>{memory.content}</p>
-            <small>
-              Owner {memory.ownerUserId} · Selected version {memory.memoryId} ·
-              Read-only
-            </small>
-            <p>
-              {memory.type} · {memory.tags.join(", ")}
+          <article
+            className="memory flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
+            key={memory.shareId}
+          >
+            <p className="m-0 break-words text-sm text-foreground">
+              {memory.content}
             </p>
-            {memory.ownerUserId === userId && (
-              <Button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    setPage(emptyPage);
-                    await api.revokeSharedMemory(team.id, memory.shareId);
-                    await refresh(activeQuery);
-                  })
-                }
-              >
-                Revoke share
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                <Badge variant="secondary">{memory.type}</Badge>
+                {memory.tags.map((tag) => (
+                  <Badge key={tag} variant="outline">
+                    {tag}
+                  </Badge>
+                ))}
+                <span className="break-all">
+                  Owner {memory.ownerUserId} · Read-only
+                </span>
+              </div>
+              {memory.ownerUserId === userId ? (
+                <Button
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      setPage(emptyPage);
+                      await api.revokeSharedMemory(team.id, memory.shareId);
+                      await refresh(activeQuery);
+                    })
+                  }
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  Revoke share
+                </Button>
+              ) : null}
+            </div>
           </article>
         ))}
-        {page.items.length === 0 && <p>No shared memories on this page.</p>}
+        {page.items.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            No shared memories on this page.
+          </p>
+        ) : null}
       </section>
-      {page.nextCursor && (
+
+      {page.nextCursor ? (
         <Button
-          type="button"
+          className="w-fit"
           disabled={busy}
           onClick={() => void run(() => refresh(activeQuery, page.nextCursor))}
+          size="sm"
+          type="button"
+          variant="outline"
         >
           Next shared page
         </Button>
-      )}
+      ) : null}
+
       {team.role !== "owner" ? (
         <Button
-          type="button"
+          className="w-fit"
           disabled={busy}
           onClick={() =>
             void run(async () => {
@@ -524,12 +671,15 @@ function TeamDetails({
               await onMembershipChange();
             })
           }
+          size="sm"
+          type="button"
+          variant="outline"
         >
           Leave team
         </Button>
       ) : (
         <form
-          className="flex flex-col gap-3 rounded-lg border border-red-200 bg-red-50/50 p-4"
+          className="flex flex-col gap-2.5 rounded-lg border border-red-200 bg-red-50/40 p-3.5 dark:border-red-900/60 dark:bg-red-950/20"
           onSubmit={(event) => {
             event.preventDefault();
             void run(async () => {
@@ -538,25 +688,34 @@ function TeamDetails({
             });
           }}
         >
-          <h3>Delete team</h3>
-          <p>
-            Removes this team, its memberships and shares. Users and their
-            personal memories remain. This is separate from deleting your user
-            account.
-          </p>
-          <Label htmlFor="delete-team-name">Confirm team name</Label>
-          <Input
-            id="delete-team-name"
-            value={confirmation}
-            onChange={(event) => setConfirmation(event.target.value)}
-          />
-          <Button
-            type="submit"
-            variant="destructive"
-            disabled={busy || confirmation !== team.name}
-          >
-            Delete team
-          </Button>
+          <div className="flex items-center gap-1.5">
+            <h3 className="text-xs font-semibold text-foreground">
+              Delete team
+            </h3>
+            <InfoTooltip
+              content="Removes this team, its memberships, and shares. Personal memories remain intact."
+              label="Delete team impact"
+            />
+          </div>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+            <div className="grid min-w-0 flex-1 gap-1.5">
+              <Label htmlFor="delete-team-name">Confirm team name</Label>
+              <Input
+                id="delete-team-name"
+                onChange={(event) => setConfirmation(event.target.value)}
+                placeholder={team.name}
+                value={confirmation}
+              />
+            </div>
+            <Button
+              disabled={busy || confirmation !== team.name}
+              size="sm"
+              type="submit"
+              variant="destructive"
+            >
+              Delete team
+            </Button>
+          </div>
         </form>
       )}
     </div>

@@ -20,6 +20,7 @@ import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
+  InfoTooltip,
   Input,
   Label,
   SectionCard,
@@ -149,14 +150,14 @@ export function MemoryLabPanel({
       setCopied(true);
       setJsonStatus({
         tone: "good",
-        message: "Copied JSON config to clipboard.",
+        message: "Copied JSON config.",
       });
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       setJsonDraft(serialized);
       setJsonStatus({
         tone: "good",
-        message: "JSON refreshed below for manual copy.",
+        message: "JSON refreshed below.",
       });
     }
   };
@@ -177,7 +178,7 @@ export function MemoryLabPanel({
       onImportJson(jsonDraft);
       setJsonStatus({
         tone: "good",
-        message: "Applied validated Memory Lab configuration.",
+        message: "Applied validated config.",
       });
     } catch (caught) {
       setJsonStatus({
@@ -189,29 +190,33 @@ export function MemoryLabPanel({
   };
 
   return (
-    <section aria-label="Memory Lab" className="memory-lab-stack">
-      <div className="panel-title">
-        <h2>Memory Lab</h2>
-        <div className="row">
+    <section aria-label="Memory Lab" className="grid min-w-0 gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+            Memory Lab
+          </h2>
+          <InfoTooltip
+            content="Pick a preset or tune retrieval, temporal, and Brain parameters. Changes apply live."
+            label="About Memory Lab"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <Badge variant="outline">
             {config.preset === "custom"
-              ? "Custom profile"
+              ? "Custom"
               : MEMORY_LAB_PRESETS[config.preset].label}
           </Badge>
           <Button onClick={onReset} size="sm" type="button" variant="outline">
-            <RotateCcw aria-hidden="true" />
+            <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
             Reset defaults
           </Button>
         </div>
       </div>
 
-      <p className="muted">
-        Pick a preset or tune retrieval and Brain settings. Changes apply live.
-      </p>
-
       <div
         aria-label="Memory pipeline presets"
-        className="memory-lab-preset-grid"
+        className="grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4"
       >
         {MEMORY_LAB_PRESET_LIST.map((preset) => {
           const isActive = config.preset === preset.id;
@@ -219,25 +224,35 @@ export function MemoryLabPanel({
             <button
               aria-pressed={isActive}
               className={
-                isActive ? "lab-preset-card active" : "lab-preset-card"
+                isActive
+                  ? "flex min-w-0 cursor-pointer flex-col justify-between gap-2.5 rounded-xl border border-primary bg-muted/60 p-3.5 text-left ring-1 ring-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  : "flex min-w-0 cursor-pointer flex-col justify-between gap-2.5 rounded-xl border border-border bg-card p-3.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               }
               key={preset.id}
               onClick={() => onSelectPreset(preset.id)}
               type="button"
             >
-              <div className="lab-preset-header">
-                <strong>{preset.label}</strong>
+              <div className="flex items-center justify-between gap-2">
+                <strong className="truncate text-sm font-semibold text-foreground">
+                  {preset.label}
+                </strong>
                 <Badge variant={isActive ? "default" : "secondary"}>
                   {isActive
                     ? "Active"
                     : preset.config.visualization.defaultRenderer.toUpperCase()}
                 </Badge>
               </div>
-              <p>{preset.description}</p>
-              <div className="lab-preset-meta">
-                <span>{preset.config.retrieval.hopDepth}-hop</span>
-                <span>Top {preset.config.retrieval.resultLimit}</span>
-                <span>
+              <p className="m-0 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                {preset.description}
+              </p>
+              <div className="flex flex-wrap gap-1.5 text-[11px] font-medium text-muted-foreground">
+                <span className="rounded-full border border-border bg-secondary px-2 py-0.5 tabular-nums">
+                  {preset.config.retrieval.hopDepth}-hop
+                </span>
+                <span className="rounded-full border border-border bg-secondary px-2 py-0.5 tabular-nums">
+                  Top {preset.config.retrieval.resultLimit}
+                </span>
+                <span className="rounded-full border border-border bg-secondary px-2 py-0.5">
                   {preset.config.retrieval.aiRerank
                     ? "AI rerank"
                     : "Deterministic"}
@@ -248,17 +263,24 @@ export function MemoryLabPanel({
         })}
       </div>
 
-      <div className="memory-lab-stages">
+      <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
         <SectionCard
-          action={<Badge variant="secondary">Stage 1 · Live</Badge>}
-          description="Configure enabled memory schemas and sidebar capture defaults."
-          title="Capture & Types"
+          action={<Badge variant="secondary">Live</Badge>}
+          title={
+            <span className="inline-flex items-center gap-1.5">
+              <span>Capture &amp; Types</span>
+              <InfoTooltip
+                content="Enabled memory schemas and quick-capture defaults."
+                label="Capture stage info"
+              />
+            </span>
+          }
         >
-          <div className="stack">
+          <div className="flex min-w-0 flex-col gap-3.5">
             <div
-              className="lab-type-pills"
-              role="group"
               aria-label="Enabled memory types"
+              className="flex flex-wrap gap-1.5"
+              role="group"
             >
               {ALL_LAB_MEMORY_TYPES.map((item) => {
                 const enabled = config.capture.enabledTypes.includes(item.id);
@@ -266,20 +288,22 @@ export function MemoryLabPanel({
                   <button
                     aria-pressed={enabled}
                     className={
-                      enabled ? "lab-type-pill active" : "lab-type-pill"
+                      enabled
+                        ? "inline-flex cursor-pointer items-center rounded-full border border-primary bg-primary px-3 py-1 text-xs font-medium text-primary-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        : "inline-flex cursor-pointer items-center rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     }
                     key={item.id}
                     onClick={() => toggleMemoryType(item.id)}
                     type="button"
                   >
-                    <span>{item.label}</span>
+                    {item.label}
                   </button>
                 );
               })}
             </div>
             <Separator />
-            <div className="lab-two-col">
-              <div className="field">
+            <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDefaultType">Default capture type</Label>
                 <Select
                   id="labDefaultType"
@@ -301,7 +325,7 @@ export function MemoryLabPanel({
                   ))}
                 </Select>
               </div>
-              <div className="field">
+              <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDefaultTags">Default capture tags</Label>
                 <Input
                   id="labDefaultTags"
@@ -329,61 +353,57 @@ export function MemoryLabPanel({
         </SectionCard>
 
         <SectionCard
-          action={<Badge variant="secondary">Stage 2 · Bi-Temporal</Badge>}
-          description="Control temporal graph scrubbing, historical versions, and memory decay."
-          title="Evolution & Temporality"
+          action={<Badge variant="secondary">Bi-Temporal</Badge>}
+          title={
+            <span className="inline-flex items-center gap-1.5">
+              <span>Evolution &amp; Temporality</span>
+              <InfoTooltip
+                content="Control timeline scrubbing, historical versions, and decay curve."
+                label="Evolution stage info"
+              />
+            </span>
+          }
         >
-          <div className="stack">
-            <div className="lab-switch-row">
-              <div>
-                <strong>Bi-temporal time-travel scrubber</strong>
-                <p className="muted">
-                  Enable timeline playback inside the Knowledge Map.
-                </p>
-              </div>
-              <Switch
-                aria-label="Enable bi-temporal time-travel scrubber"
-                checked={config.evolution.timeTravelEnabled}
-                onCheckedChange={(checked) =>
-                  onUpdateConfig((prev) => ({
-                    ...prev,
-                    evolution: {
-                      ...prev.evolution,
-                      timeTravelEnabled: checked,
-                    },
-                  }))
-                }
-              />
-            </div>
-            <div className="lab-switch-row">
-              <div>
-                <strong>Include superseded & historical nodes</strong>
-                <p className="muted">
-                  Show versioned history in the Brain visualizer and recall
-                  context.
-                </p>
-              </div>
-              <Switch
-                aria-label="Show superseded and historical nodes"
-                checked={config.evolution.showSuperseded}
-                onCheckedChange={(checked) =>
-                  onUpdateConfig((prev) => ({
-                    ...prev,
-                    evolution: {
-                      ...prev.evolution,
-                      showSuperseded: checked,
-                    },
-                  }))
-                }
-              />
-            </div>
+          <div className="flex min-w-0 flex-col gap-3.5">
+            <LabSwitchRow
+              ariaLabel="Enable bi-temporal time-travel scrubber"
+              checked={config.evolution.timeTravelEnabled}
+              hint="Timeline playback inside the Brain visualizer."
+              label="Time-travel scrubber"
+              onCheckedChange={(checked) =>
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  evolution: {
+                    ...prev.evolution,
+                    timeTravelEnabled: checked,
+                  },
+                }))
+              }
+            />
+            <LabSwitchRow
+              ariaLabel="Show superseded and historical nodes"
+              checked={config.evolution.showSuperseded}
+              hint="Include versioned history in Brain and recall."
+              label="Include historical nodes"
+              onCheckedChange={(checked) =>
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  evolution: {
+                    ...prev.evolution,
+                    showSuperseded: checked,
+                  },
+                }))
+              }
+            />
             <Separator />
-            <div className="lab-preview-header">
-              <span>Decay Curve Model</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-foreground">
+                Decay Curve
+              </span>
               <Badge variant="outline">Phase 2 preview</Badge>
             </div>
-            <div className="lab-two-col">
-              <div className="field">
+            <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDecayModel">Decay model</Label>
                 <Select
                   id="labDecayModel"
@@ -399,8 +419,8 @@ export function MemoryLabPanel({
                   value={config.evolution.decayModel}
                 >
                   <option value="fademem">FadeMem exponential</option>
-                  <option value="act_r">ACT-R base-level activation</option>
-                  <option value="none">None (pin all memories)</option>
+                  <option value="act_r">ACT-R activation</option>
+                  <option value="none">None (pinned)</option>
                 </Select>
               </div>
               <Slider
@@ -427,34 +447,57 @@ export function MemoryLabPanel({
         </SectionCard>
 
         <SectionCard
-          action={<Badge variant="secondary">Stage 3 · Live Recall</Badge>}
-          description="Balance hybrid semantic, lexical, and graph expansion retrieval signals."
-          title="Recall & Retrieval"
+          action={<Badge variant="secondary">Live Recall</Badge>}
+          title={
+            <span className="inline-flex items-center gap-1.5">
+              <span>Recall &amp; Retrieval</span>
+              <InfoTooltip
+                content="Balance semantic, lexical BM25, and graph traversal scoring."
+                label="Retrieval stage info"
+              />
+            </span>
+          }
         >
-          <div className="stack">
-            <div
-              className="lab-weight-bar"
-              aria-label="Normalized retrieval mix"
-            >
+          <div className="flex min-w-0 flex-col gap-3.5">
+            <div className="grid gap-1.5">
               <div
-                className="weight-semantic"
-                style={{ width: `${weights.semanticPercent}%` }}
-                title={`Semantic ${weights.semanticPercent}%`}
-              />
-              <div
-                className="weight-keyword"
-                style={{ width: `${weights.keywordPercent}%` }}
-                title={`Keyword ${weights.keywordPercent}%`}
-              />
-              <div
-                className="weight-graph"
-                style={{ width: `${weights.graphPercent}%` }}
-                title={`Graph ${weights.graphPercent}%`}
-              />
+                aria-label="Normalized retrieval mix"
+                className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted"
+              >
+                <div
+                  className="bg-zinc-900 dark:bg-zinc-100"
+                  style={{ width: `${weights.semanticPercent}%` }}
+                  title={`Semantic ${weights.semanticPercent}%`}
+                />
+                <div
+                  className="bg-zinc-500"
+                  style={{ width: `${weights.keywordPercent}%` }}
+                  title={`Keyword ${weights.keywordPercent}%`}
+                />
+                <div
+                  className="bg-zinc-300 dark:bg-zinc-600"
+                  style={{ width: `${weights.graphPercent}%` }}
+                  title={`Graph ${weights.graphPercent}%`}
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground tabular-nums">
+                <span className="inline-flex items-center gap-1">
+                  <i className="inline-block h-2 w-2 rounded-full bg-zinc-900 dark:bg-zinc-100" />
+                  Semantic {weights.semanticPercent}%
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <i className="inline-block h-2 w-2 rounded-full bg-zinc-500" />
+                  Keyword {weights.keywordPercent}%
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <i className="inline-block h-2 w-2 rounded-full bg-zinc-300 dark:bg-zinc-600" />
+                  Graph {weights.graphPercent}%
+                </span>
+              </div>
             </div>
             <Slider
               id="labSemanticWeight"
-              label="Semantic vector weight"
+              label="Semantic vector"
               max={1}
               min={0}
               onValueChange={(value) =>
@@ -468,11 +511,11 @@ export function MemoryLabPanel({
               }
               step={0.05}
               value={config.retrieval.semanticWeight}
-              valueLabel={`${weights.semanticPercent}% (${config.retrieval.semanticWeight.toFixed(2)})`}
+              valueLabel={`${weights.semanticPercent}%`}
             />
             <Slider
               id="labKeywordWeight"
-              label="Keyword BM25 weight"
+              label="Keyword BM25"
               max={1}
               min={0}
               onValueChange={(value) =>
@@ -486,11 +529,11 @@ export function MemoryLabPanel({
               }
               step={0.05}
               value={config.retrieval.keywordWeight}
-              valueLabel={`${weights.keywordPercent}% (${config.retrieval.keywordWeight.toFixed(2)})`}
+              valueLabel={`${weights.keywordPercent}%`}
             />
             <Slider
               id="labGraphWeight"
-              label="Graph traversal weight"
+              label="Graph traversal"
               max={1}
               min={0}
               onValueChange={(value) =>
@@ -504,10 +547,10 @@ export function MemoryLabPanel({
               }
               step={0.05}
               value={config.retrieval.graphWeight}
-              valueLabel={`${weights.graphPercent}% (${config.retrieval.graphWeight.toFixed(2)})`}
+              valueLabel={`${weights.graphPercent}%`}
             />
             <Separator />
-            <div className="lab-two-col">
+            <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
               <Slider
                 id="labHopDepth"
                 label="Graph hop depth"
@@ -528,7 +571,7 @@ export function MemoryLabPanel({
               />
               <Slider
                 id="labResultLimit"
-                label="Recall result limit"
+                label="Result limit"
                 max={30}
                 min={5}
                 onValueChange={(value) =>
@@ -542,41 +585,42 @@ export function MemoryLabPanel({
                 }
                 step={1}
                 value={config.retrieval.resultLimit}
-                valueLabel={`${config.retrieval.resultLimit} memories`}
+                valueLabel={`${config.retrieval.resultLimit}`}
               />
             </div>
-            <div className="lab-switch-row">
-              <div>
-                <strong>AI semantic reranking</strong>
-                <p className="muted">
-                  Prefer Workers AI reranking when available on your plan.
-                </p>
-              </div>
-              <Switch
-                aria-label="Prefer AI semantic reranking"
-                checked={config.retrieval.aiRerank}
-                onCheckedChange={(checked) =>
-                  onUpdateConfig((prev) => ({
-                    ...prev,
-                    retrieval: {
-                      ...prev.retrieval,
-                      aiRerank: checked,
-                    },
-                  }))
-                }
-              />
-            </div>
+            <LabSwitchRow
+              ariaLabel="Prefer AI semantic reranking"
+              checked={config.retrieval.aiRerank}
+              hint="Use Workers AI reranking when available on your tier."
+              label="AI semantic reranking"
+              onCheckedChange={(checked) =>
+                onUpdateConfig((prev) => ({
+                  ...prev,
+                  retrieval: {
+                    ...prev.retrieval,
+                    aiRerank: checked,
+                  },
+                }))
+              }
+            />
           </div>
         </SectionCard>
 
         <SectionCard
-          action={<Badge variant="secondary">Stage 4 · Live Brain</Badge>}
-          description="Drive the 2D Canvas and 3D WebGL Brain visualizer layout, color encoding, and forces."
-          title="Brain Visualization"
+          action={<Badge variant="secondary">Live Brain</Badge>}
+          title={
+            <span className="inline-flex items-center gap-1.5">
+              <span>Brain Visualization</span>
+              <InfoTooltip
+                content="Control 2D Canvas and 3D WebGL renderer defaults, color encoding, and physics."
+                label="Brain visualization info"
+              />
+            </span>
+          }
         >
-          <div className="stack">
-            <div className="lab-three-col">
-              <div className="field">
+          <div className="flex min-w-0 flex-col gap-3.5">
+            <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labDefaultRenderer">Default renderer</Label>
                 <Select
                   id="labDefaultRenderer"
@@ -595,7 +639,7 @@ export function MemoryLabPanel({
                   <option value="3d">3D Brain (WebGL)</option>
                 </Select>
               </div>
-              <div className="field">
+              <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labColorBy">Color nodes by</Label>
                 <Select
                   id="labColorBy"
@@ -611,13 +655,11 @@ export function MemoryLabPanel({
                   value={config.visualization.colorBy}
                 >
                   <option value="type">Memory Type</option>
-                  <option value="region">
-                    Brain Region (Episodic / Semantic / Procedural)
-                  </option>
-                  <option value="lifecycle">Lifecycle Status</option>
+                  <option value="region">Brain Region</option>
+                  <option value="lifecycle">Lifecycle</option>
                 </Select>
               </div>
-              <div className="field">
+              <div className="grid min-w-0 gap-1.5">
                 <Label htmlFor="labNodeSizing">Node sizing</Label>
                 <Select
                   id="labNodeSizing"
@@ -637,66 +679,54 @@ export function MemoryLabPanel({
                 </Select>
               </div>
             </div>
-            <div className="lab-switch-grid">
-              <div className="lab-switch-row">
-                <div>
-                  <strong>Edge labels</strong>
-                  <p className="muted">Render relationship names on links.</p>
-                </div>
-                <Switch
-                  aria-label="Show edge labels"
-                  checked={config.visualization.showEdgeLabels}
-                  onCheckedChange={(checked) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      visualization: {
-                        ...prev.visualization,
-                        showEdgeLabels: checked,
-                      },
-                    }))
-                  }
-                />
-              </div>
-              <div className="lab-switch-row">
-                <div>
-                  <strong>Link particle flow</strong>
-                  <p className="muted">Animate directional signal pulses.</p>
-                </div>
-                <Switch
-                  aria-label="Enable link particle flow"
-                  checked={config.visualization.linkParticles}
-                  onCheckedChange={(checked) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      visualization: {
-                        ...prev.visualization,
-                        linkParticles: checked,
-                      },
-                    }))
-                  }
-                />
-              </div>
-              <div className="lab-switch-row">
-                <div>
-                  <strong>Show orphan nodes</strong>
-                  <p className="muted">Keep unlinked memories visible.</p>
-                </div>
-                <Switch
-                  aria-label="Show orphan nodes"
-                  checked={config.visualization.showOrphans}
-                  onCheckedChange={(checked) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      visualization: {
-                        ...prev.visualization,
-                        showOrphans: checked,
-                      },
-                    }))
-                  }
-                />
-              </div>
+            <div className="grid gap-2.5">
+              <LabSwitchRow
+                ariaLabel="Show edge labels"
+                checked={config.visualization.showEdgeLabels}
+                hint="Render relationship names on graph links."
+                label="Edge labels"
+                onCheckedChange={(checked) =>
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    visualization: {
+                      ...prev.visualization,
+                      showEdgeLabels: checked,
+                    },
+                  }))
+                }
+              />
+              <LabSwitchRow
+                ariaLabel="Enable link particle flow"
+                checked={config.visualization.linkParticles}
+                hint="Animate directional pulses along edges."
+                label="Link particle flow"
+                onCheckedChange={(checked) =>
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    visualization: {
+                      ...prev.visualization,
+                      linkParticles: checked,
+                    },
+                  }))
+                }
+              />
+              <LabSwitchRow
+                ariaLabel="Show orphan nodes"
+                checked={config.visualization.showOrphans}
+                hint="Keep unlinked memories visible in the graph."
+                label="Show orphan nodes"
+                onCheckedChange={(checked) =>
+                  onUpdateConfig((prev) => ({
+                    ...prev,
+                    visualization: {
+                      ...prev.visualization,
+                      showOrphans: checked,
+                    },
+                  }))
+                }
+              />
             </div>
-            <div className="lab-two-col">
+            <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
               <Slider
                 id="labRepulsionStrength"
                 label="Physics repulsion"
@@ -741,17 +771,23 @@ export function MemoryLabPanel({
           action={
             <Badge variant="outline">
               <Sparkles aria-hidden="true" className="mr-1 h-3 w-3" />
-              Pro / Phase 2 preview
+              Preview
             </Badge>
           }
-          description="Background consolidation ('dreaming') cadence and contradiction resolution policy. Saved with your config schema for upcoming worker execution."
-          title='Consolidation ("Dreaming") Policy'
+          className="lg:col-span-2"
+          title={
+            <span className="inline-flex items-center gap-1.5">
+              <span>Consolidation Policy</span>
+              <InfoTooltip
+                content="Background synthesis cadence and contradiction resolution policy saved with your config."
+                label="Consolidation policy info"
+              />
+            </span>
+          }
         >
-          <div className="lab-three-col">
-            <div className="field">
-              <Label htmlFor="labConsolidationCadence">
-                Background cadence
-              </Label>
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor="labConsolidationCadence">Cadence</Label>
               <Select
                 id="labConsolidationCadence"
                 onChange={(event) =>
@@ -765,15 +801,13 @@ export function MemoryLabPanel({
                 }
                 value={config.consolidation.cadence}
               >
-                <option value="off">Off (manual only)</option>
-                <option value="daily">Daily sleep cycle</option>
-                <option value="weekly">Weekly deep synthesis</option>
+                <option value="off">Off (manual)</option>
+                <option value="daily">Daily</option>
+                <option value="weekly">Weekly</option>
               </Select>
             </div>
-            <div className="field">
-              <Label htmlFor="labContradictionPolicy">
-                Contradiction policy
-              </Label>
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor="labContradictionPolicy">Contradictions</Label>
               <Select
                 id="labContradictionPolicy"
                 onChange={(event) =>
@@ -788,9 +822,9 @@ export function MemoryLabPanel({
                 }
                 value={config.consolidation.contradictionPolicy}
               >
-                <option value="supersede">Supersede older claim</option>
+                <option value="supersede">Supersede older</option>
                 <option value="flag">Flag for review</option>
-                <option value="keep_both">Keep both versions</option>
+                <option value="keep_both">Keep both</option>
               </Select>
             </div>
             <Slider
@@ -816,13 +850,13 @@ export function MemoryLabPanel({
       </div>
 
       <Collapsible
-        className="overflow-hidden rounded-xl border border-zinc-200/90 bg-white shadow-xs"
+        className="overflow-hidden rounded-xl border border-border bg-card shadow-xs"
         onOpenChange={setJsonOpen}
         open={jsonOpen}
       >
         <CollapsibleTrigger asChild>
           <button
-            className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm font-medium text-zinc-950 transition-colors hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+            className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             type="button"
           >
             <span>Import / export JSON config</span>
@@ -830,15 +864,15 @@ export function MemoryLabPanel({
               aria-hidden="true"
               className={
                 jsonOpen
-                  ? "h-4 w-4 shrink-0 rotate-180 text-zinc-600 transition-transform"
-                  : "h-4 w-4 shrink-0 text-zinc-600 transition-transform"
+                  ? "h-4 w-4 shrink-0 rotate-180 text-muted-foreground transition-transform"
+                  : "h-4 w-4 shrink-0 text-muted-foreground transition-transform"
               }
             />
           </button>
         </CollapsibleTrigger>
-        <CollapsibleContent className="border-t border-zinc-200 p-4">
-          <div className="stack">
-            <div className="row">
+        <CollapsibleContent className="border-t border-border p-4">
+          <div className="flex min-w-0 flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 onClick={() => void handleCopyJson()}
                 size="sm"
@@ -846,9 +880,9 @@ export function MemoryLabPanel({
                 variant="outline"
               >
                 {copied ? (
-                  <Check aria-hidden="true" />
+                  <Check aria-hidden="true" className="h-3.5 w-3.5" />
                 ) : (
-                  <Copy aria-hidden="true" />
+                  <Copy aria-hidden="true" className="h-3.5 w-3.5" />
                 )}
                 {copied ? "Copied" : "Copy JSON"}
               </Button>
@@ -858,30 +892,30 @@ export function MemoryLabPanel({
                 type="button"
                 variant="outline"
               >
-                <Download aria-hidden="true" />
+                <Download aria-hidden="true" className="h-3.5 w-3.5" />
                 Export JSON
               </Button>
             </div>
-            <div className="field">
+            <div className="grid gap-1.5">
               <Label htmlFor="memoryLabJson">Memory Lab JSON schema</Label>
               <Textarea
-                className="font-mono text-xs min-h-40"
+                className="min-h-40 font-mono text-xs"
                 id="memoryLabJson"
                 onChange={(event) => setJsonDraft(event.target.value)}
                 value={jsonDraft}
               />
             </div>
-            <div className="row">
+            <div className="flex flex-wrap items-center gap-2.5">
               <Button onClick={handleApplyJson} size="sm" type="button">
-                <Upload aria-hidden="true" />
+                <Upload aria-hidden="true" className="h-3.5 w-3.5" />
                 Apply JSON config
               </Button>
               {jsonStatus ? (
                 <span
                   className={
                     jsonStatus.tone === "error"
-                      ? "text-xs font-medium text-red-600"
-                      : "text-xs font-medium text-emerald-700"
+                      ? "text-xs font-medium text-red-600 dark:text-red-400"
+                      : "text-xs font-medium text-emerald-700 dark:text-emerald-400"
                   }
                 >
                   {jsonStatus.message}
@@ -892,5 +926,33 @@ export function MemoryLabPanel({
         </CollapsibleContent>
       </Collapsible>
     </section>
+  );
+}
+
+function LabSwitchRow({
+  ariaLabel,
+  checked,
+  hint,
+  label,
+  onCheckedChange,
+}: Readonly<{
+  ariaLabel: string;
+  checked: boolean;
+  hint: string;
+  label: string;
+  onCheckedChange: (checked: boolean) => void;
+}>) {
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <strong className="text-xs font-medium text-foreground">{label}</strong>
+        <InfoTooltip content={hint} label={label} />
+      </div>
+      <Switch
+        aria-label={ariaLabel}
+        checked={checked}
+        onCheckedChange={onCheckedChange}
+      />
+    </div>
   );
 }

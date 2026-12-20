@@ -34,7 +34,7 @@ export function Slider({
         <div className="flex items-center justify-between gap-2 text-xs">
           {label ? (
             <label
-              className="font-medium text-zinc-700 leading-none"
+              className="font-medium text-foreground leading-none"
               htmlFor={inputId}
             >
               {label}
@@ -43,14 +43,14 @@ export function Slider({
             <span />
           )}
           {valueLabel ? (
-            <span className="font-mono text-zinc-500 tabular-nums">
+            <span className="font-mono text-muted-foreground tabular-nums">
               {valueLabel}
             </span>
           ) : null}
         </div>
       ) : null}
       <input
-        className="h-2 w-full cursor-pointer appearance-none rounded-full bg-zinc-200 accent-zinc-950 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+        className="h-2 w-full cursor-pointer appearance-none rounded-full bg-muted accent-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50"
         disabled={disabled}
         id={inputId}
         max={max}

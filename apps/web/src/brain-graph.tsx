@@ -11,7 +11,16 @@ import {
   DEFAULT_MEMORY_LAB_CONFIG,
   type MemoryLabConfig,
 } from "@openmemory/core";
-import { Badge, Button, Input, Select, Slider, Switch } from "@openmemory/ui";
+import {
+  Badge,
+  Button,
+  InfoTooltip,
+  Input,
+  Label,
+  Select,
+  Slider,
+  Switch,
+} from "@openmemory/ui";
 import { Box, Clock, Layers, Maximize2, SlidersHorizontal } from "lucide-react";
 import {
   Component,
@@ -30,12 +39,14 @@ import type {
   Brain3DNode,
   BrainGraph3DProps,
 } from "./brain-graph-3d";
+import { escapeTooltipHtml } from "./brain-tooltip";
 import {
   getKnowledgeMap,
   getRelationshipDistribution,
   getSelectedNodeRelationships,
   type KnowledgeNode,
 } from "./dashboard-model";
+import { useTheme } from "./lib/theme";
 
 const TYPE_COLORS: Record<string, string> = {
   decision: "#7c3aed",
@@ -191,6 +202,8 @@ export function BrainKnowledgeMap({
   relationshipCatalog: GraphRelationshipDefinition[];
   selectedMemoryId: string | null;
 }>) {
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === "dark";
   const [ForceGraph2D, setForceGraph2D] =
     useState<ForceGraph2DComponent | null>(null);
   const [graph2DError, setGraph2DError] = useState<string | null>(null);
@@ -703,7 +716,10 @@ export function BrainKnowledgeMap({
 
   if (graph.nodes.length === 0) {
     return (
-      <section className="knowledge-map" aria-label="Knowledge map">
+      <section
+        aria-label="Knowledge map"
+        className="relative min-w-0 max-w-full overflow-hidden rounded-lg border border-border bg-card p-3.5 shadow-xs sm:p-4"
+      >
         <GraphExplorerControls
           graphRelationship={graphRelationship}
           graphSearch={graphSearch}
@@ -718,13 +734,13 @@ export function BrainKnowledgeMap({
         />
         {isTimeTravelActive ? (
           <div
-            className="brain-timeline-bar"
-            role="region"
             aria-label="Time-travel scrubber"
+            className="mb-2.5 grid gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2.5"
+            role="region"
           >
-            <div className="brain-timeline-header">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>
-                Time-travel slice paused at {effectiveTimelineStep} of{" "}
+                Time-travel paused at {effectiveTimelineStep} of{" "}
                 {activeTimelineMemories.length} memories
               </span>
               <Button
@@ -738,10 +754,9 @@ export function BrainKnowledgeMap({
             </div>
           </div>
         ) : null}
-        <div className="empty-map">
-          <p className="muted">
-            No memories match this graph filter. Clear the filter or capture new
-            memories.
+        <div className="grid min-h-[180px] place-items-center text-center">
+          <p className="m-0 text-sm text-muted-foreground">
+            No memories match this filter.
           </p>
         </div>
       </section>
@@ -749,10 +764,19 @@ export function BrainKnowledgeMap({
   }
 
   return (
-    <section className="knowledge-map" aria-label="Knowledge map">
-      <div className="panel-heading">
-        <span>Knowledge map</span>
-        <strong>
+    <section
+      aria-label="Knowledge map"
+      className="relative min-w-0 max-w-full overflow-hidden rounded-lg border border-border bg-card p-3.5 shadow-xs sm:p-4"
+    >
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          <span>Knowledge map</span>
+          <InfoTooltip
+            content="Drag nodes to inspect neighborhoods, toggle 2D/3D, color by cognitive region, or scrub time-travel."
+            label="Knowledge map help"
+          />
+        </span>
+        <strong className="text-xs font-semibold text-foreground tabular-nums">
           {graph.nodes.length} nodes · {visibleRelationshipCount} relationships
         </strong>
       </div>
@@ -769,40 +793,55 @@ export function BrainKnowledgeMap({
         relationshipTypes={relationshipTypes}
       />
 
-      <div aria-label="Brain visualizer controls" className="brain-toolbar">
+      <div
+        aria-label="Brain visualizer controls"
+        className="mb-2.5 flex min-w-0 flex-wrap items-center justify-between gap-2"
+      >
         <div
           aria-label="Brain renderer mode"
-          className="brain-segmented"
+          className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5"
           role="group"
         >
           <button
             aria-pressed={renderer === "2d"}
-            className={renderer === "2d" ? "active" : undefined}
+            className={
+              renderer === "2d"
+                ? "inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors"
+                : "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            }
             onClick={() => handleRendererChange("2d")}
             type="button"
           >
-            <Layers aria-hidden="true" />
+            <Layers aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             2D Canvas
           </button>
           <button
             aria-pressed={renderer === "3d"}
-            className={renderer === "3d" ? "active" : undefined}
+            className={
+              renderer === "3d"
+                ? "inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors"
+                : "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            }
             onClick={() => handleRendererChange("3d")}
             type="button"
           >
-            <Box aria-hidden="true" />
+            <Box aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             3D Brain
           </button>
         </div>
 
         <div
           aria-label="Color brain nodes by"
-          className="brain-segmented"
+          className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5"
           role="group"
         >
           <button
             aria-pressed={colorBy === "type"}
-            className={colorBy === "type" ? "active" : undefined}
+            className={
+              colorBy === "type"
+                ? "inline-flex cursor-pointer items-center rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors"
+                : "inline-flex cursor-pointer items-center rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            }
             onClick={() => handleColorByChange("type")}
             type="button"
           >
@@ -810,7 +849,11 @@ export function BrainKnowledgeMap({
           </button>
           <button
             aria-pressed={colorBy === "region"}
-            className={colorBy === "region" ? "active" : undefined}
+            className={
+              colorBy === "region"
+                ? "inline-flex cursor-pointer items-center rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors"
+                : "inline-flex cursor-pointer items-center rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            }
             onClick={() => handleColorByChange("region")}
             type="button"
           >
@@ -818,7 +861,11 @@ export function BrainKnowledgeMap({
           </button>
           <button
             aria-pressed={colorBy === "lifecycle"}
-            className={colorBy === "lifecycle" ? "active" : undefined}
+            className={
+              colorBy === "lifecycle"
+                ? "inline-flex cursor-pointer items-center rounded-md bg-background px-2.5 py-1 text-xs font-semibold text-foreground shadow-xs transition-colors"
+                : "inline-flex cursor-pointer items-center rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            }
             onClick={() => handleColorByChange("lifecycle")}
             type="button"
           >
@@ -826,7 +873,7 @@ export function BrainKnowledgeMap({
           </button>
         </div>
 
-        <div className="brain-toolbar-actions">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             aria-expanded={controlsOpen}
             onClick={() => setControlsOpen((open) => !open)}
@@ -834,20 +881,29 @@ export function BrainKnowledgeMap({
             type="button"
             variant="outline"
           >
-            <SlidersHorizontal aria-hidden="true" />
+            <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />
             Display
           </Button>
           <Button onClick={fitGraph} size="sm" type="button" variant="outline">
-            <Maximize2 aria-hidden="true" />
+            <Maximize2 aria-hidden="true" className="h-3.5 w-3.5" />
             Reset zoom
           </Button>
         </div>
       </div>
 
-      <div aria-label="Brain color legend" className="brain-legend">
+      <div
+        aria-label="Brain color legend"
+        className="mb-2.5 flex flex-wrap items-center gap-3 text-xs text-muted-foreground"
+      >
         {legend.map((entry) => (
-          <span className="brain-legend-item" key={entry.label}>
-            <i style={{ backgroundColor: entry.color }} />
+          <span
+            className="inline-flex items-center gap-1.5 font-medium"
+            key={entry.label}
+          >
+            <i
+              className="inline-block h-2.5 w-2.5 rounded-full"
+              style={{ backgroundColor: entry.color }}
+            />
             {entry.label}
           </span>
         ))}
@@ -856,10 +912,10 @@ export function BrainKnowledgeMap({
       {controlsOpen ? (
         <div
           aria-label="Brain physics and display controls"
-          className="brain-controls-drawer"
+          className="mb-2.5 grid gap-3 rounded-lg border border-border bg-muted/50 p-3"
         >
-          <div className="brain-drawer-switches">
-            <label className="brain-inline-toggle">
+          <div className="flex flex-wrap gap-4">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
               <span>Show orphans</span>
               <Switch
                 aria-label="Toggle orphan nodes"
@@ -867,7 +923,7 @@ export function BrainKnowledgeMap({
                 onCheckedChange={setShowOrphans}
               />
             </label>
-            <label className="brain-inline-toggle">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
               <span>Edge labels</span>
               <Switch
                 aria-label="Toggle edge labels"
@@ -875,7 +931,7 @@ export function BrainKnowledgeMap({
                 onCheckedChange={setShowEdgeLabels}
               />
             </label>
-            <label className="brain-inline-toggle">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-foreground">
               <span>Particle flow</span>
               <Switch
                 aria-label="Toggle link particle flow"
@@ -884,7 +940,7 @@ export function BrainKnowledgeMap({
               />
             </label>
           </div>
-          <div className="brain-drawer-sliders">
+          <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
             <Slider
               id="brainRepulsionSlider"
               label="Repulsion"
@@ -905,8 +961,8 @@ export function BrainKnowledgeMap({
               value={linkDistance}
               valueLabel={`${linkDistance}px`}
             />
-            <div className="field">
-              <label htmlFor="brainNodeSizing">Node sizing</label>
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor="brainNodeSizing">Node sizing</Label>
               <Select
                 id="brainNodeSizing"
                 onChange={(event) =>
@@ -924,19 +980,25 @@ export function BrainKnowledgeMap({
 
       {memoryLabConfig.evolution.timeTravelEnabled &&
       activeTimelineMemories.length > 1 ? (
-        <div aria-label="Time-travel scrubber" className="brain-timeline">
-          <div className="brain-timeline-header">
-            <span className="brain-timeline-title">
-              <Clock aria-hidden="true" />
+        <div
+          aria-label="Time-travel scrubber"
+          className="mb-2.5 grid gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <Clock
+                aria-hidden="true"
+                className="h-3.5 w-3.5 text-muted-foreground"
+              />
               Time-Travel
             </span>
-            <div className="brain-timeline-meta">
+            <div className="flex flex-wrap items-center gap-2">
               <Badge variant={isTimeTravelActive ? "default" : "secondary"}>
                 {isTimeTravelActive && asOfTimestamp
                   ? `As of ${formatTimelineStamp(asOfTimestamp)}`
                   : "Live (latest)"}
               </Badge>
-              <span className="muted">
+              <span className="text-xs text-muted-foreground tabular-nums">
                 {timeFilteredMemories.length} of {activeTimelineMemories.length}{" "}
                 memories
               </span>
@@ -954,7 +1016,7 @@ export function BrainKnowledgeMap({
           </div>
           <input
             aria-label="Time-travel timeline"
-            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-zinc-200 accent-zinc-950"
+            className="h-2 w-full cursor-pointer appearance-none rounded-full bg-muted accent-primary"
             max={activeTimelineMemories.length}
             min={1}
             onChange={(event) => {
@@ -971,17 +1033,21 @@ export function BrainKnowledgeMap({
       ) : null}
 
       {renderer === "3d" && webglFallbackReason ? (
-        <div aria-live="polite" className="brain-webgl-fallback" role="status">
+        <div
+          aria-live="polite"
+          className="brain-webgl-fallback mb-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+          role="status"
+        >
           <span>{webglFallbackReason}</span>
         </div>
       ) : null}
 
-      <div className="graph-explorer-grid">
+      <div className="grid min-w-0 grid-cols-1 items-stretch gap-3 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div
           className={
             shouldRender3D
-              ? "force-graph-frame brain-frame-3d"
-              : "force-graph-frame"
+              ? "force-graph-frame brain-frame-3d min-h-[300px] w-full max-w-full min-w-0 overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950 sm:min-h-[420px] [&_canvas]:block"
+              : "force-graph-frame min-h-[300px] w-full max-w-full min-w-0 overflow-hidden rounded-lg border border-border bg-sidebar sm:min-h-[420px] [&_canvas]:block"
           }
           ref={frameRef}
         >
@@ -1013,15 +1079,18 @@ export function BrainKnowledgeMap({
               />
             </WebGLErrorBoundary>
           ) : renderer === "3d" && !webglFallbackReason ? (
-            <div className="brain-loading">
-              <p className="muted">Loading 3D Brain WebGL renderer...</p>
+            <div className="grid min-h-[300px] place-items-center sm:min-h-[420px]">
+              <p className="text-xs text-muted-foreground">
+                Loading 3D Brain WebGL renderer...
+              </p>
             </div>
           ) : graph2DError ? (
-            <div className="brain-loading">
-              <p className="muted">{graph2DError}</p>
+            <div className="grid min-h-[300px] place-items-center sm:min-h-[420px]">
+              <p className="text-xs text-muted-foreground">{graph2DError}</p>
             </div>
           ) : ForceGraph2D ? (
             <ForceGraph2D
+              backgroundColor={isDark ? "#0c0c0e" : "#fafafa"}
               cooldownTicks={80}
               graphData={graph2DData}
               height={420}
@@ -1051,7 +1120,9 @@ export function BrainKnowledgeMap({
                       ctx.font = `600 ${fontSize}px ui-sans-serif, system-ui`;
                       ctx.textAlign = "center";
                       ctx.textBaseline = "middle";
-                      ctx.fillStyle = "rgba(82, 82, 91, 0.82)";
+                      ctx.fillStyle = isDark
+                        ? "rgba(212, 212, 216, 0.85)"
+                        : "rgba(82, 82, 91, 0.82)";
                       ctx.fillText(link.relationship, midX, midY);
                     }
                   : undefined
@@ -1074,10 +1145,16 @@ export function BrainKnowledgeMap({
                 const key = `${sourceId}:${targetId}:${link.relationship}`;
                 if (focusNodeId) {
                   return highlightedLinkKeys.has(key)
-                    ? "rgba(37, 99, 235, 0.72)"
-                    : "rgba(113, 113, 122, 0.12)";
+                    ? isDark
+                      ? "rgba(250, 250, 250, 0.78)"
+                      : "rgba(24, 24, 27, 0.75)"
+                    : isDark
+                      ? "rgba(161, 161, 170, 0.14)"
+                      : "rgba(113, 113, 122, 0.14)";
                 }
-                return "rgba(63, 63, 70, 0.28)";
+                return isDark
+                  ? "rgba(161, 161, 170, 0.36)"
+                  : "rgba(63, 63, 70, 0.28)";
               }}
               linkDirectionalParticleSpeed={0.004}
               linkDirectionalParticles={(rawLink) => {
@@ -1124,7 +1201,9 @@ export function BrainKnowledgeMap({
                 if (graphNode.isSelected) {
                   ctx.beginPath();
                   ctx.arc(x, y, radius + 4, 0, 2 * Math.PI);
-                  ctx.fillStyle = "rgba(37, 99, 235, 0.18)";
+                  ctx.fillStyle = isDark
+                    ? "rgba(250, 250, 250, 0.16)"
+                    : "rgba(24, 24, 27, 0.12)";
                   ctx.fill();
                 }
 
@@ -1132,7 +1211,9 @@ export function BrainKnowledgeMap({
                 ctx.arc(x, y, radius, 0, 2 * Math.PI);
                 ctx.fillStyle = graphNode.isSelected
                   ? graphNode.color
-                  : "#ffffff";
+                  : isDark
+                    ? "#18181b"
+                    : "#ffffff";
                 ctx.fill();
                 ctx.lineWidth = graphNode.isSelected ? 3 : 2.2;
                 ctx.strokeStyle = graphNode.color;
@@ -1142,7 +1223,7 @@ export function BrainKnowledgeMap({
                 ctx.font = `700 ${fontSize}px ui-sans-serif, system-ui`;
                 ctx.textAlign = "center";
                 ctx.textBaseline = "top";
-                ctx.fillStyle = "#27272a";
+                ctx.fillStyle = isDark ? "#e4e4e7" : "#27272a";
                 ctx.fillText(label, x, y + radius + 5 / globalScale);
                 ctx.restore();
               }}
@@ -1151,7 +1232,9 @@ export function BrainKnowledgeMap({
                 "#2563eb"
               }
               nodeId="id"
-              nodeLabel={(rawNode) => (rawNode as KnowledgeNode).title}
+              nodeLabel={(rawNode) =>
+                escapeTooltipHtml((rawNode as KnowledgeNode).title)
+              }
               nodeVal={(rawNode) =>
                 (rawNode as KnowledgeNode & { radius?: number }).radius ??
                 (rawNode as KnowledgeNode).size
@@ -1167,91 +1250,134 @@ export function BrainKnowledgeMap({
               width={graphWidth}
             />
           ) : (
-            <div className="brain-loading">
-              <p className="muted">Loading graph explorer...</p>
+            <div className="grid min-h-[300px] place-items-center sm:min-h-[420px]">
+              <p className="text-xs text-muted-foreground">
+                Loading graph explorer...
+              </p>
             </div>
           )}
         </div>
+
         <aside
-          className="graph-inspector"
           aria-label="Graph relationship summary"
+          className="grid min-w-0 content-start gap-2.5 rounded-lg border border-border bg-muted/50 p-3"
         >
-          <div>
-            <span>Visible graph</span>
-            <strong>{graph.nodes.length}</strong>
-            <small>
+          <div className="grid gap-0.5 border-b border-border pb-2.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              Visible graph
+            </span>
+            <strong className="text-xl font-bold text-foreground tabular-nums">
+              {graph.nodes.length}
+            </strong>
+            <small className="truncate text-xs text-muted-foreground tabular-nums">
               {graph.links.length} links · {visibleRelationshipCount} types
             </small>
           </div>
-          <div>
-            <span>Selected node</span>
-            <strong>{selectedNode?.memory.type ?? "None"}</strong>
-            <small>{selectedNode?.label ?? "Choose a memory to inspect"}</small>
+          <div className="grid gap-0.5 border-b border-border pb-2.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              Selected node
+            </span>
+            <strong className="text-base font-bold text-foreground">
+              {selectedNode?.memory.type ?? "None"}
+            </strong>
+            <small className="truncate text-xs text-muted-foreground">
+              {selectedNode?.label ?? "Select a node to inspect"}
+            </small>
           </div>
           {selectedNode ? (
             <article
-              className="selected-node-detail"
               aria-label="Selected memory graph detail"
+              className="grid gap-2 rounded-lg border border-border bg-card p-2.5"
             >
-              <div>
-                <Badge>{selectedNode.memory.type}</Badge>
-                <Badge variant="outline">
-                  {classifyBrainRegion(selectedNode.memory.type)}
-                </Badge>
-                <time dateTime={selectedNode.memory.updatedAt}>
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  <Badge>{selectedNode.memory.type}</Badge>
+                  <Badge variant="outline">
+                    {classifyBrainRegion(selectedNode.memory.type)}
+                  </Badge>
+                </div>
+                <time
+                  className="text-xs font-medium text-muted-foreground tabular-nums"
+                  dateTime={selectedNode.memory.updatedAt}
+                >
                   {formatShortDate(selectedNode.memory.updatedAt)}
                 </time>
               </div>
-              <p>{selectedNode.memory.content}</p>
-              <ul aria-label="Selected memory signals">
+              <p className="m-0 line-clamp-2 text-xs font-medium leading-snug text-foreground">
+                {selectedNode.memory.content}
+              </p>
+              <ul
+                aria-label="Selected memory signals"
+                className="m-0 flex list-none flex-wrap gap-1.5 p-0"
+              >
                 {selectedSignals.map((signal) => (
-                  <li key={signal}>{signal}</li>
+                  <li
+                    className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                    key={signal}
+                  >
+                    {signal}
+                  </li>
                 ))}
               </ul>
             </article>
           ) : null}
           <ul
             aria-label="Visible relationship types"
-            className="relationship-list"
+            className="m-0 grid list-none gap-2 p-0"
           >
             {relationshipDistribution.length === 0 ? (
-              <li className="relationship-row empty">No visible links</li>
+              <li className="text-xs text-muted-foreground">
+                No visible links
+              </li>
             ) : (
               relationshipDistribution.slice(0, 5).map((relationship) => (
-                <li className="relationship-row" key={relationship.label}>
-                  <span>{relationship.label}</span>
-                  <div aria-hidden="true">
+                <li
+                  className="grid grid-cols-[minmax(70px,1fr)_minmax(44px,0.8fr)_auto] items-center gap-2 text-xs"
+                  key={relationship.label}
+                >
+                  <span className="min-w-0 truncate font-medium text-foreground">
+                    {relationship.label}
+                  </span>
+                  <div
+                    aria-hidden="true"
+                    className="h-1.5 overflow-hidden rounded-full bg-border"
+                  >
                     <i
+                      className="block h-full rounded-full bg-primary"
                       style={{
                         inlineSize: `${Math.max(8, relationship.percent)}%`,
                       }}
                     />
                   </div>
-                  <strong>{relationship.count}</strong>
+                  <strong className="text-xs font-semibold text-muted-foreground tabular-nums">
+                    {relationship.count}
+                  </strong>
                 </li>
               ))
             )}
           </ul>
           <ul
             aria-label="Selected memory relationships"
-            className="selected-relationship-list"
+            className="m-0 grid list-none gap-2 p-0"
           >
             {selectedRelationships.length === 0 ? (
-              <li className="selected-relationship-empty">
-                Select a memory to inspect direct graph relationships.
+              <li className="rounded-lg border border-border bg-card p-2.5 text-xs text-muted-foreground">
+                Select a memory to inspect links.
               </li>
             ) : (
               selectedRelationships.slice(0, 4).map((relationship) => (
                 <li
-                  className="selected-relationship-row"
+                  className="grid gap-0.5 rounded-lg border border-border bg-card p-2.5"
                   key={`${relationship.direction}:${relationship.relationship}:${relationship.memory.id}`}
                 >
-                  <span>
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                     {relationshipLabelById.get(relationship.relationship) ??
                       relationship.relationship}
                   </span>
-                  <strong>{relationship.memory.type}</strong>
-                  <small>
+                  <strong className="text-xs font-semibold text-foreground">
+                    {relationship.memory.type}
+                  </strong>
+                  <small className="line-clamp-2 text-xs text-muted-foreground">
                     {relationship.direction === "incoming" ? "From" : "To"} ·{" "}
                     {getCompactMemoryText(relationship.memory.content)}
                   </small>
@@ -1261,31 +1387,33 @@ export function BrainKnowledgeMap({
           </ul>
         </aside>
       </div>
-      <div className="graph-node-list">
+
+      <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
         {graph.nodes.map((node) => (
           <button
             className={
-              node.isSelected ? "graph-node-card selected" : "graph-node-card"
+              node.isSelected
+                ? "graph-node-card flex min-h-[70px] min-w-0 cursor-pointer flex-col items-stretch justify-between gap-1.5 rounded-lg border border-primary bg-muted/70 p-2.5 text-left ring-1 ring-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "graph-node-card flex min-h-[70px] min-w-0 cursor-pointer flex-col items-stretch justify-between gap-1.5 rounded-lg border border-border bg-card p-2.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             }
             key={node.id}
             onClick={() => void onInspect(node.id)}
             type="button"
           >
-            <span>
-              <strong>{node.memory.type}</strong>
-              <small>
+            <span className="grid min-w-0 gap-0.5">
+              <strong className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {node.memory.type}
+              </strong>
+              <small className="truncate text-xs text-muted-foreground">
                 {node.memory.tags.slice(0, 3).join(", ") || "untagged"}
               </small>
             </span>
-            <span>{node.label}</span>
+            <span className="truncate text-xs font-semibold text-foreground">
+              {node.label}
+            </span>
           </button>
         ))}
       </div>
-      <p className="muted">
-        Drag nodes to explore memory neighborhoods. Switch between 2D Canvas and
-        3D Brain, color by cognitive region, or scrub time-travel to inspect
-        evolution.
-      </p>
     </section>
   );
 }
@@ -1314,7 +1442,7 @@ function GraphExplorerControls({
   relationshipTypes: string[];
 }>) {
   return (
-    <div className="graph-controls">
+    <div className="graph-controls mb-3 grid min-w-0 grid-cols-1 gap-2 md:grid-cols-[minmax(0,1fr)_140px_170px_auto]">
       <Input
         aria-label="Filter graph memories"
         onChange={(event) => onSearchChange(event.target.value)}
@@ -1388,6 +1516,7 @@ function getCompactMemoryText(content: string) {
 }
 
 type ForceGraph2DComponent = ComponentType<{
+  backgroundColor?: string;
   cooldownTicks?: number;
   graphData: {
     nodes: Array<KnowledgeNode & { color: string; radius: number }>;

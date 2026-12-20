@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import ForceGraph3D, { type ForceGraphMethods } from "react-force-graph-3d";
+import { escapeTooltipHtml } from "./brain-tooltip";
 
 export type Brain3DNode = {
   color: string;
@@ -199,7 +200,9 @@ export function BrainGraph3D({
         return highlighted ? 3 : 1;
       }}
       linkLabel={(rawLink) =>
-        showEdgeLabels ? (rawLink as Brain3DLink).relationship : ""
+        showEdgeLabels
+          ? escapeTooltipHtml((rawLink as Brain3DLink).relationship)
+          : ""
       }
       linkOpacity={0.75}
       linkWidth={(rawLink) => {
@@ -220,7 +223,9 @@ export function BrainGraph3D({
       nodeId="id"
       nodeLabel={(rawNode) => {
         const node = rawNode as Brain3DNode;
-        return `${node.type.toUpperCase()} (${node.region}) — ${node.title}`;
+        return escapeTooltipHtml(
+          `${node.type.toUpperCase()} (${node.region}) — ${node.title}`,
+        );
       }}
       nodeOpacity={0.94}
       nodeResolution={18}

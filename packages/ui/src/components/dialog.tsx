@@ -43,8 +43,8 @@ export function DialogContent({
       <DialogPrimitive.Content
         className={cn(
           side === "left"
-            ? "fixed inset-y-0 left-0 z-50 flex h-dvh w-[min(280px,86vw)] flex-col border-r border-zinc-200 bg-[#fafafa] text-zinc-950 shadow-xl outline-none"
-            : "fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-6 text-zinc-950 shadow-xl outline-none",
+            ? "fixed inset-y-0 left-0 z-50 flex h-dvh w-[min(280px,86vw)] flex-col border-r border-border bg-sidebar text-foreground shadow-xl outline-none"
+            : "fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl border border-border bg-card p-6 text-card-foreground shadow-xl outline-none",
           className,
         )}
         {...props}
@@ -52,7 +52,7 @@ export function DialogContent({
         {children}
         {hideCloseButton ? null : (
           <DialogPrimitive.Close
-            className="absolute top-3.5 right-3.5 inline-flex h-7 w-7 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-950 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950"
+            className="absolute top-3.5 right-3.5 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             type="button"
           >
             <X aria-hidden="true" className="h-4 w-4" />
@@ -98,7 +98,7 @@ export function DialogTitle({
   return (
     <DialogPrimitive.Title
       className={cn(
-        "text-base font-semibold tracking-tight text-zinc-950",
+        "text-base font-semibold tracking-tight text-foreground",
         className,
       )}
       {...props}
@@ -112,7 +112,7 @@ export function DialogDescription({
 }: React.ComponentProps<typeof DialogPrimitive.Description>) {
   return (
     <DialogPrimitive.Description
-      className={cn("text-sm text-zinc-600 leading-relaxed", className)}
+      className={cn("text-sm text-muted-foreground leading-relaxed", className)}
       {...props}
     />
   );
