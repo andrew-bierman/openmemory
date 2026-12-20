@@ -99,6 +99,7 @@ function isLocalOrigin(origin: string): boolean {
     const parsed = new URL(origin);
     return (
       (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.origin === origin &&
       isLocalHostname(parsed.hostname)
     );
   } catch {

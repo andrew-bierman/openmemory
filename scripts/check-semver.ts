@@ -236,6 +236,19 @@ function gitRefExists(root: string, ref: string): boolean {
   }
 }
 
+function resolveMergeBase(root: string, baseRef: string): string | null {
+  try {
+    const sha = execFileSync("git", ["merge-base", baseRef, "HEAD"], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return sha.length > 0 ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
 function runSemverCheck() {
   const root = process.cwd();
   const workspaces = discoverWorkspaces(root);
@@ -251,8 +264,11 @@ function runSemverCheck() {
 
   const baseRef = resolveBaseRef(process.argv.slice(2));
   const enforceDiff = process.env.OPENMEMORY_ENFORCE_SEMVER === "1";
+  const mergeBase = gitRefExists(root, baseRef)
+    ? resolveMergeBase(root, baseRef)
+    : null;
 
-  if (!gitRefExists(root, baseRef)) {
+  if (!mergeBase) {
     const manifestOnly = evaluateSemverCheck({
       baseRootVersion: "0.0.0",
       baseWorkspaceVersions: {},
@@ -268,36 +284,37 @@ function runSemverCheck() {
     }
     if (enforceDiff) {
       console.error(
-        `SemVer check failed: base ref "${baseRef}" is not available in git history.`,
+        `SemVer check failed: unable to resolve merge-base against "${baseRef}" in git history.`,
       );
       process.exit(1);
     }
     console.log(
-      `SemVer manifest check passed (base ref "${baseRef}" unavailable locally; skipped diff check).`,
+      `SemVer manifest check passed (merge-base for "${baseRef}" unavailable locally; skipped diff check).`,
     );
     return;
   }
 
-  const diffOutput = execFileSync(
-    "git",
-    ["diff", "--name-only", `${baseRef}...HEAD`],
-    {
-      cwd: root,
-      encoding: "utf8",
-    },
-  );
+  // Diff against working tree locally (matching disk package.json reads) and
+  // against HEAD in CI enforcement mode.
+  const diffArgs = enforceDiff
+    ? ["diff", "--name-only", mergeBase, "HEAD"]
+    : ["diff", "--name-only", mergeBase];
+  const diffOutput = execFileSync("git", diffArgs, {
+    cwd: root,
+    encoding: "utf8",
+  });
   const changedFiles = diffOutput
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
 
   const baseRootVersion =
-    readBasePackageVersion(root, baseRef, "package.json") ?? "0.0.0";
+    readBasePackageVersion(root, mergeBase, "package.json") ?? "0.0.0";
   const baseWorkspaceVersions: Record<string, string | null> = {};
   for (const workspaceDir of workspaces) {
     baseWorkspaceVersions[workspaceDir] = readBasePackageVersion(
       root,
-      baseRef,
+      mergeBase,
       `${workspaceDir}/package.json`,
     );
   }
@@ -311,7 +328,9 @@ function runSemverCheck() {
   });
 
   if (!result.ok) {
-    console.error(`SemVer check failed against ${baseRef}:`);
+    console.error(
+      `SemVer check failed against ${baseRef} (merge-base ${mergeBase.slice(0, 8)}):`,
+    );
     for (const error of result.errors) {
       console.error(`- ${error}`);
     }
@@ -319,7 +338,7 @@ function runSemverCheck() {
   }
 
   console.log(
-    `SemVer check passed against ${baseRef} (root=${currentRootVersion}, touched source workspaces=${result.touchedWorkspaces.length}).`,
+    `SemVer check passed against ${baseRef} (merge-base ${mergeBase.slice(0, 8)}, root=${currentRootVersion}, touched source workspaces=${result.touchedWorkspaces.length}).`,
   );
 }
 

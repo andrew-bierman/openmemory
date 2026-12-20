@@ -40,6 +40,26 @@ function collectClassNameEyebrowViolations(
   }
 
   const visitTextNode = (node: ts.Node) => {
+    if (ts.isConditionalExpression(node)) {
+      // Only inspect the resulting className branches, not the condition expression.
+      visitTextNode(node.whenTrue);
+      visitTextNode(node.whenFalse);
+      return;
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+        node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+        node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+    ) {
+      if (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+        visitTextNode(node.right);
+        return;
+      }
+      visitTextNode(node.left);
+      visitTextNode(node.right);
+      return;
+    }
     if (
       ts.isStringLiteral(node) ||
       ts.isNoSubstitutionTemplateLiteral(node) ||
@@ -63,6 +83,18 @@ function collectClassNameEyebrowViolations(
   };
 
   visitTextNode(attr.initializer);
+}
+
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current)
+  ) {
+    current = current.expression;
+  }
+  return current;
 }
 
 function isNavigateCall(node: ts.CallExpression): boolean {
@@ -195,18 +227,22 @@ export function scanSourceCode(
       if (
         options.checkWebRules &&
         isNavigateCall(node) &&
-        node.arguments.length > 0 &&
-        ts.isObjectLiteralExpression(node.arguments[0]) &&
-        !objectHasProperty(node.arguments[0], "resetScroll")
+        node.arguments.length > 0
       ) {
-        const pos = positionOf(sourceFile, node);
-        findings.push({
-          ...pos,
-          message:
-            'navigate({...}) must explicitly specify "resetScroll" (false for in-view updates, true for top-level route/view switches).',
-          path: relativePath,
-          rule: "navigate-requires-reset-scroll",
-        });
+        const firstArg = unwrapExpression(node.arguments[0]);
+        if (
+          ts.isObjectLiteralExpression(firstArg) &&
+          !objectHasProperty(firstArg, "resetScroll")
+        ) {
+          const pos = positionOf(sourceFile, node);
+          findings.push({
+            ...pos,
+            message:
+              'navigate({...}) must explicitly specify "resetScroll" (false for in-view updates, true for top-level route/view switches).',
+            path: relativePath,
+            rule: "navigate-requires-reset-scroll",
+          });
+        }
       }
     }
 
@@ -221,20 +257,23 @@ export function checkWebTsconfigIncludesE2e(
   tsconfigRaw: string,
   relativePath = "apps/web/tsconfig.json",
 ): PatternFinding[] {
-  let parsed: { include?: unknown };
-  try {
-    parsed = JSON.parse(tsconfigRaw) as { include?: unknown };
-  } catch (error) {
+  const result = ts.parseConfigFileTextToJson(relativePath, tsconfigRaw);
+  if (result.error) {
+    const message = ts.flattenDiagnosticMessageText(
+      result.error.messageText,
+      "\n",
+    );
     return [
       {
         column: 1,
         line: 1,
-        message: `Failed to parse ${relativePath}: ${error instanceof Error ? error.message : String(error)}`,
+        message: `Failed to parse ${relativePath}: ${message}`,
         path: relativePath,
         rule: "web-tsconfig-includes-e2e",
       },
     ];
   }
+  const parsed = (result.config ?? {}) as { include?: unknown };
 
   const includes = Array.isArray(parsed.include) ? parsed.include : [];
   if (!includes.includes("e2e/**/*.ts")) {
@@ -363,14 +402,24 @@ function runSelfTest() {
     "ignores comments and non-eyebrow class tokens",
   );
 
+  const eyebrowConditionSafe = scanSourceCode(
+    'export const A = ({ variant }: { variant: string }) => <p className={variant === "eyebrow" ? "text-xs" : "text-sm"}>Hi</p>;',
+    "apps/web/src/test.tsx",
+    { checkWebRules: true },
+  );
+  assert(
+    eyebrowConditionSafe.length === 0,
+    "ignores condition string literals inside className ternaries",
+  );
+
   const navMissing = scanSourceCode(
-    'void navigate({ to: "/", search: { view: "recall" } });',
+    'void navigate({ to: "/", search: { view: "recall" } } as const);',
     "apps/web/src/test.tsx",
     { checkWebRules: true },
   );
   assert(
     navMissing.some((f) => f.rule === "navigate-requires-reset-scroll"),
-    "flags navigate({}) missing resetScroll",
+    "flags navigate({} as const) missing resetScroll",
   );
 
   const navWithTrueAndFalse = scanSourceCode(
@@ -422,9 +471,12 @@ function runSelfTest() {
   );
 
   const tsconfigOk = checkWebTsconfigIncludesE2e(
-    JSON.stringify({ include: ["src/**/*.ts", "e2e/**/*.ts"] }),
+    '// JSONC comment allowed\n{ "include": ["src/**/*.ts", "e2e/**/*.ts",] }',
   );
-  assert(tsconfigOk.length === 0, "accepts tsconfig including e2e/**/*.ts");
+  assert(
+    tsconfigOk.length === 0,
+    "accepts JSONC tsconfig including e2e/**/*.ts",
+  );
 
   console.log("Repository pattern check self-test passed.");
 }

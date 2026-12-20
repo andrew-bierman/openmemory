@@ -76,6 +76,7 @@
     "@playwright/test": "^1.57.0",
     "drizzle-kit": "^0.31.10",
     "portless": "^0.19.0",
+    "react-doctor": "0.9.23",
     "turbo": "^2.9.16",
     "typescript": "^5.9.2",
     "vitest": "^4.1.8"
