@@ -110,6 +110,17 @@ export function useReadinessQuery() {
   });
 }
 
+export const DREAM_JOURNAL_LIMIT = 10;
+
+export function useDreamRunsQuery() {
+  const { api, canQueryTenant, queryScope } = useWorkspace();
+  return useQuery({
+    enabled: canQueryTenant,
+    queryKey: workspaceKeys.dreamRuns(queryScope),
+    queryFn: ({ signal }) => api.listDreamRuns(DREAM_JOURNAL_LIMIT, { signal }),
+  });
+}
+
 export function useAccountQuery() {
   const { api, hasLoadedConnection, queryScope, sessionUser } = useWorkspace();
   return useQuery<Account | null>({

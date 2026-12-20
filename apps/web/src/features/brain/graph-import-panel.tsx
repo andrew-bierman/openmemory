@@ -13,47 +13,26 @@ import {
   Select,
   Textarea,
 } from "@openmemory/ui";
-import { useMutation } from "@tanstack/react-query";
+import { useMachine } from "@xstate/react";
 import { ChevronDown } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useMemo, useState } from "react";
+import { fromPromise } from "xstate";
 import { getGraphImportPreviewSummary } from "../../dashboard-model";
 import { useWorkspaceInvalidation } from "../workspace/queries";
+import { useWorkspace } from "../workspace/workspace-context";
 import {
-  useWorkspace,
-  useWorkspaceFeedback,
-} from "../workspace/workspace-context";
-
-type ConflictPolicy = "skip" | "overwrite" | "semantic_merge";
-type ImportMode = "replace" | "merge";
-type ImportDraft = {
-  confirmTenantId: string;
-  conflictPolicy: ConflictPolicy;
-  mode: ImportMode;
-  payload: string;
-};
-
-const INITIAL_DRAFT: ImportDraft = {
-  confirmTenantId: "",
-  conflictPolicy: "skip",
-  mode: "merge",
-  payload: "",
-};
+  canPreviewDraft,
+  type ConflictPolicy,
+  type ImportDraft,
+  type ImportMode,
+  importMachine,
+} from "./import-machine";
 
 const TONE_BADGE_CLASS: Record<string, string | undefined> = {
   danger:
     "border-red-200 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200",
   warn: "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200",
 };
-
-function parsePayload(
-  value: string,
-): { ok: true; value: unknown } | { ok: false } {
-  try {
-    return { ok: true, value: JSON.parse(value) as unknown };
-  } catch {
-    return { ok: false };
-  }
-}
 
 function GraphImportForm({
   canImport,
@@ -260,65 +239,40 @@ function GraphImportResultSummary({
   );
 }
 
-function useGraphImport(draft: ImportDraft) {
+/** Graph import state machine wired to the workspace API. */
+function useGraphImportMachine() {
   const { api } = useWorkspace();
-  const { reportError, setError } = useWorkspaceFeedback();
   const { invalidateMemoryGraph } = useWorkspaceInvalidation();
-  const preview = useMutation({
-    mutationFn: api.previewGraphImport,
-    onError: reportError,
-    onMutate: () => setError(null),
-  });
-  const runImport = useMutation({
-    mutationFn: api.importGraph,
-    onError: reportError,
-    onMutate: () => setError(null),
-    onSuccess: invalidateMemoryGraph,
-  });
-
-  function buildInput() {
-    const parsed = parsePayload(draft.payload);
-    if (!parsed.ok) {
-      setError("Import payload must be valid JSON.");
-      return null;
-    }
-    return {
-      confirmTenantId: draft.confirmTenantId.trim(),
-      conflictPolicy: draft.conflictPolicy,
-      export: parsed.value,
-      mode: draft.mode,
-    };
-  }
-
-  return { buildInput, preview, runImport };
+  const machine = useMemo(
+    () =>
+      importMachine.provide({
+        actors: {
+          preview: fromPromise(({ input }) => api.previewGraphImport(input)),
+          runImport: fromPromise(async ({ input }) => {
+            const result = await api.importGraph(input);
+            await invalidateMemoryGraph();
+            return result;
+          }),
+        },
+      }),
+    [api, invalidateMemoryGraph],
+  );
+  return useMachine(machine);
 }
 
 /** Collapsible restore flow: preview an export, then import it. */
 export function GraphImportSection() {
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<ImportDraft>(INITIAL_DRAFT);
-  const { buildInput, preview, runImport } = useGraphImport(draft);
-  const lastPreview = preview.data ?? null;
+  const [snapshot, send] = useGraphImportMachine();
+  const { draft, error, preview: lastPreview, result } = snapshot.context;
   const summary = getGraphImportPreviewSummary(lastPreview);
-  const busy = preview.isPending || runImport.isPending;
+  const isPreviewing = snapshot.matches("parsing");
+  const isImporting = snapshot.matches("importing");
+  const busy = isPreviewing || isImporting;
 
-  function updateDraft(patch: Partial<ImportDraft>) {
-    setDraft((previous) => ({ ...previous, ...patch }));
-    preview.reset();
-    runImport.reset();
-  }
   function submitPreview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const input = busy ? null : buildInput();
-    if (input) {
-      preview.mutate(input);
-    }
-  }
-  function submitImport() {
-    const input = busy ? null : buildInput();
-    if (input) {
-      runImport.mutate(input);
-    }
+    send({ type: "PREVIEW" });
   }
 
   return (
@@ -361,25 +315,25 @@ export function GraphImportSection() {
           </div>
           <GraphImportForm
             canImport={
-              Boolean(lastPreview) &&
-              lastPreview?.tenantId === draft.confirmTenantId.trim() &&
-              !busy
+              snapshot.matches("ready") &&
+              lastPreview?.tenantId === draft.confirmTenantId.trim()
             }
-            canPreview={
-              draft.confirmTenantId.trim().length > 0 &&
-              draft.payload.trim().length > 0 &&
-              !busy
-            }
+            canPreview={canPreviewDraft(draft) && !busy}
             draft={draft}
-            isImporting={runImport.isPending}
-            isPreviewing={preview.isPending}
-            onChange={updateDraft}
-            onImport={submitImport}
+            isImporting={isImporting}
+            isPreviewing={isPreviewing}
+            onChange={(patch) => send({ patch, type: "EDIT" })}
+            onImport={() => send({ type: "IMPORT" })}
             onPreview={submitPreview}
             previewMode={lastPreview?.mode}
           />
+          {error ? (
+            <p className="m-0 text-xs text-destructive" role="alert">
+              {error}
+            </p>
+          ) : null}
           <GraphImportPreviewSummary preview={lastPreview} />
-          <GraphImportResultSummary result={runImport.data ?? null} />
+          <GraphImportResultSummary result={result} />
         </section>
       </CollapsibleContent>
     </Collapsible>

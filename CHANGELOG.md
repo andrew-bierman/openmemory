@@ -7,6 +7,26 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ## Unreleased
 
+### Added
+
+- **1-Click MCP Connect Hub** (`/connect/$client`): presets for `npx add-mcp`
+  (default), Claude Code, Codex, Cursor (one-click `cursor://` deeplink), VS
+  Code, Claude Desktop, ChatGPT, Antigravity, Windsurf, and Gemini CLI, with
+  copyable code blocks. Manual OAuth client registration now sits in a
+  collapsed "Advanced" disclosure for non-DCR clients.
+- **AI Elements primitives** in `@openmemory/ui`: `CodeBlock`, `Sources` /
+  `SourceChip`, `Reasoning`, and `Suggestions`.
+- **Recall upgrades**: quick-prompt suggestions, clickable source citations, a
+  collapsed retrieval trace (Vectorize / BM25 / HippoRAG PPR / decay / MemRL
+  signals), and Helpful / Not helpful MemRL feedback.
+- **Dreaming / Graph-Weaver panel** on Brain: an XState v5 machine drives
+  analyze → review → apply, with per-operation selection, Pro AI synthesis,
+  and a Dream Journal with one-click Undo.
+
+### Changed
+
+- Graph import / restore now runs on an XState v5 state machine.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

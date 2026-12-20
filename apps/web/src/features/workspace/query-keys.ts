@@ -1,5 +1,6 @@
 import type {
   createOpenMemoryClient,
+  DreamRun,
   GraphEdge,
   GraphRelationshipDefinition,
   Memory,
@@ -17,6 +18,7 @@ export const EMPTY_GRAPH_EDGES: GraphEdge[] = [];
 export const EMPTY_RELATIONSHIPS: GraphRelationshipDefinition[] = [];
 export const EMPTY_OAUTH_CONNECTIONS: OAuthConnection[] = [];
 export const EMPTY_OAUTH_CLIENTS: OAuthClientRegistration[] = [];
+export const EMPTY_DREAM_RUNS: DreamRun[] = [];
 
 export const sessionQueryKey = (apiBaseUrl: string) =>
   ["openmemory", "session", apiBaseUrl] as const;
@@ -37,6 +39,8 @@ export const workspaceKeys = {
       includeHistorical,
       ...scope,
     ] as const,
+  dreamRuns: (scope: QueryScope) =>
+    ["openmemory", "dream-runs", ...scope] as const,
   graphEdges: (scope: QueryScope) =>
     ["openmemory", "graph-edges", ...scope] as const,
   graphRelationships: (scope: QueryScope) =>
@@ -70,6 +74,7 @@ export const MEMORY_GRAPH_PREFIXES = [
   "neighbors",
   "readiness",
   "context",
+  "dream-runs",
 ] as const;
 export const OAUTH_PREFIXES = [
   "oauth-connections",

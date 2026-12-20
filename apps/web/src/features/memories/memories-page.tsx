@@ -222,6 +222,19 @@ export function MemoriesPage({
       ),
     [updateSearch],
   );
+  const navigate = useNavigate();
+  // Citation chips open the memory inspector without jumping the page.
+  const inspectSource = useCallback(
+    (memoryId: string) => {
+      void navigate({
+        params: { memoryId },
+        resetScroll: false,
+        search: carryMemoriesSearch,
+        to: "/memories/$memoryId",
+      });
+    },
+    [navigate],
+  );
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -243,7 +256,11 @@ export function MemoriesPage({
           {selectedMemoryId ? (
             <MemoryInspector memoryId={selectedMemoryId} search={search} />
           ) : null}
-          <ContextAndProfile recallQuery={search.recallQuery} />
+          <ContextAndProfile
+            onInspect={inspectSource}
+            recallQuery={search.recallQuery}
+            selectedMemoryId={selectedMemoryId}
+          />
         </div>
       </div>
     </div>

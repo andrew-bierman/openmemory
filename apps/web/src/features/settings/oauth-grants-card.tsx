@@ -1,7 +1,7 @@
 import { Badge, Button, Card, CardContent, CardHeader } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { KeyRound } from "lucide-react";
-import { CONTEXT_PRE_CLASS } from "../memories/recall-panel";
+import { CONTEXT_PRE_CLASS } from "../memories/recall-model";
 import { EMPTY_OAUTH_CONNECTIONS } from "../workspace/query-keys";
 import {
   useOAuthConnectionsQuery,

@@ -55,6 +55,12 @@ export default defineConfig({
             return undefined;
           }
 
+          // XState (incl. `@xstate/react`, whose path contains "/react/")
+          // stays in the lazy Brain route chunk, never the eager vendor.
+          if (id.includes("/xstate/") || id.includes("/@xstate/")) {
+            return undefined;
+          }
+
           if (
             id.includes("/react/") ||
             id.includes("/react-dom/") ||
