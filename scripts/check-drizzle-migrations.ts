@@ -3,6 +3,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -20,7 +21,7 @@ export interface JournalEntry {
 }
 
 export interface MigrationDmlViolation {
-  keyword: "INSERT INTO" | "UPDATE" | "DELETE FROM";
+  keyword: "INSERT INTO" | "REPLACE INTO" | "UPDATE" | "DELETE FROM";
   line: number;
 }
 
@@ -217,6 +218,17 @@ export function findForbiddenMigrationDml(
         i = lookahead + 1;
         continue;
       }
+    }
+
+    if (
+      token.kind === "word" &&
+      token.upper === "REPLACE" &&
+      next?.kind === "word" &&
+      next.upper === "INTO"
+    ) {
+      violations.push({ keyword: "REPLACE INTO", line: token.line });
+      i += 2;
+      continue;
     }
 
     if (
@@ -429,6 +441,13 @@ interface TableSchemaSnapshot {
     partial: number;
     columns: string[];
   }>;
+  foreignKeys: Array<{
+    from: string;
+    table: string;
+    to: string;
+    onUpdate: string;
+    onDelete: string;
+  }>;
 }
 
 function introspectSqlite(
@@ -474,7 +493,28 @@ function introspectSqlite(
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
 
-    result[table] = { columns, indexes };
+    const foreignKeys = db
+      .all<{
+        from: string;
+        table: string;
+        to: string | null;
+        on_update: string;
+        on_delete: string;
+      }>(`PRAGMA foreign_key_list("${table}")`)
+      .map((fk) => ({
+        from: fk.from,
+        table: fk.table,
+        to: fk.to ?? "",
+        onUpdate: String(fk.on_update ?? "").toUpperCase(),
+        onDelete: String(fk.on_delete ?? "").toUpperCase(),
+      }))
+      .sort((a, b) =>
+        `${a.from}:${a.table}:${a.to}`.localeCompare(
+          `${b.from}:${b.table}:${b.to}`,
+        ),
+      );
+
+    result[table] = { columns, indexes, foreignKeys };
   }
   return result;
 }
@@ -523,6 +563,13 @@ export async function compareMigrationSqlAndDrizzleExport(
       if (JSON.stringify(left.indexes) !== JSON.stringify(right.indexes)) {
         diffs.push(
           `Index mismatch on table "${table}":\n  migrations: ${JSON.stringify(left.indexes)}\n  schema.ts:  ${JSON.stringify(right.indexes)}`,
+        );
+      }
+      if (
+        JSON.stringify(left.foreignKeys) !== JSON.stringify(right.foreignKeys)
+      ) {
+        diffs.push(
+          `Foreign key mismatch on table "${table}":\n  migrations: ${JSON.stringify(left.foreignKeys)}\n  schema.ts:  ${JSON.stringify(right.foreignKeys)}`,
         );
       }
     }
@@ -597,10 +644,8 @@ export async function runDrizzleMigrationChecks(options?: {
     tmpRoot,
   );
 
-  // (b) Copy drizzle dir to $TMPDIR/drizzle-drift-check and run drizzle-kit generate
-  const driftDir = path.join(tmpRoot, "drizzle-drift-check");
-  rmSync(driftDir, { recursive: true, force: true });
-  mkdirSync(driftDir, { recursive: true });
+  // (b) Copy drizzle dir to an isolated scratch dir under $TMPDIR and run drizzle-kit generate
+  const driftDir = mkdtempSync(path.join(tmpRoot, "drizzle-drift-check-"));
   try {
     cpSync(drizzleDir, driftDir, { recursive: true });
     const relativeDriftDir = path.relative(repoRoot, driftDir);

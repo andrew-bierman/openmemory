@@ -24,7 +24,7 @@ export const REMOTE_WRANGLER_D1_ALLOWLIST = new Set([
 ]);
 
 const REMOTE_WRANGLER_D1_PATTERN = new RegExp(
-  "wrangler\\s+d1\\s+(?:migrations\\s+apply|execute)[^\\n]*--remote",
+  "wrangler(?:\\s+\\S+)*\\s+d1\\s+(?:--remote\\s+(?:migrations\\s+apply|execute)|(?:migrations\\s+apply|execute)[^\\n]*--remote)",
   "g",
 );
 
@@ -33,7 +33,7 @@ const D1_PREPARE_PATTERN =
 const D1_DIRECT_METHOD_PATTERN =
   /\b(?:AUTH_DB|SEND_BUDGET_DB)(?:\?\.|\.)\s*(?:exec|batch|raw)\s*\(/g;
 const DRIZZLE_RAW_SQL_PATTERN =
-  /\bdb\s*\.\s*(?:run|all|get|values)\s*\(\s*sql\b/g;
+  /(?:\?\.|\.)\s*(?:run|all|get|values)\s*\(\s*sql\b/g;
 
 function toPosixPath(filePath: string): string {
   return filePath.split(path.sep).join("/");
@@ -309,7 +309,10 @@ export function checkRemoteWranglerD1Usage(
   const violations: string[] = [];
   for (const rel of [...candidates].sort()) {
     if (allowlist.has(rel)) continue;
-    const content = readFileSync(path.join(repoRoot, rel), "utf8");
+    const content = readFileSync(path.join(repoRoot, rel), "utf8").replace(
+      /\\\r?\n/g,
+      " ",
+    );
     const matches = content.match(REMOTE_WRANGLER_D1_PATTERN);
     if (matches && matches.length > 0) {
       violations.push(

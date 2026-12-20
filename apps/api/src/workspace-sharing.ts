@@ -196,6 +196,7 @@ export async function listSharedMemories(
         tuple[0] !== workspaceId ||
         !Number.isSafeInteger(tuple[1]) ||
         tuple[1] < 0 ||
+        tuple[1] > 8_640_000_000_000 ||
         typeof tuple[2] !== "string" ||
         tuple[2].length > 128
       )

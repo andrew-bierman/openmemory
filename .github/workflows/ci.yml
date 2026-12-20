@@ -35,9 +35,11 @@ jobs:
 
       - name: Check append-only Drizzle migration history
         if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          git fetch --no-tags origin "${{ github.base_ref }}:refs/remotes/origin/${{ github.base_ref }}"
-          changed="$(git diff --diff-filter=MDTR --name-status "origin/${{ github.base_ref }}...HEAD" -- 'apps/api/drizzle/*.sql' 'apps/api/drizzle/meta/*_snapshot.json')"
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          changed="$(git diff --diff-filter=MDTR --name-status "origin/${BASE_REF}...HEAD" -- 'apps/api/drizzle/*.sql' 'apps/api/drizzle/meta/*_snapshot.json')"
           if [ -n "$changed" ]; then
             echo "::error::Previously merged Drizzle migration files and snapshots are append-only and must not be modified, deleted, or renamed:"
             printf '%s\n' "$changed"
@@ -132,6 +134,12 @@ jobs:
       - name: Checkout
         if: env.HAS_CLOUDFLARE_API_TOKEN == 'true' && env.HAS_CLOUDFLARE_ACCOUNT_ID == 'true'
         uses: actions/checkout@v7
+
+      - name: Setup Node LTS
+        if: env.HAS_CLOUDFLARE_API_TOKEN == 'true' && env.HAS_CLOUDFLARE_ACCOUNT_ID == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24.22.1"
 
       - name: Setup Bun
         if: env.HAS_CLOUDFLARE_API_TOKEN == 'true' && env.HAS_CLOUDFLARE_ACCOUNT_ID == 'true'

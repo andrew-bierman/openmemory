@@ -14,7 +14,10 @@ check() {
 }
 
 # Build a deterministic local migration fixture (0000..0009) outside /tmp.
-tmp_root="${TMPDIR:-${HOME}/.cache/openmemory/tmp}"
+case "${TMPDIR:-}" in
+  ""|/tmp|/tmp/*) tmp_root="${HOME}/.cache/openmemory/tmp" ;;
+  *) tmp_root="${TMPDIR}" ;;
+esac
 fixture_dir="${tmp_root}/d1-migration-order-test-$$"
 mkdir -p "$fixture_dir"
 trap 'rm -rf "$fixture_dir"' EXIT
