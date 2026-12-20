@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  check,
   index,
   integer,
   sqliteTable,
@@ -138,16 +139,20 @@ export const oauthConsent = sqliteTable(
   ],
 );
 
-export const workspace = sqliteTable("workspace", {
-  id: text("id").primaryKey(),
-  ownerUserId: text("owner_user_id")
-    .notNull()
-    .references(() => authUser.id, { onDelete: "cascade" }),
-  name: text("name").notNull(),
-  plan: text("plan").notNull().default("free"),
-  createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
-  updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
-});
+export const workspace = sqliteTable(
+  "workspace",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => authUser.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    plan: text("plan").notNull().default("free"),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
+  },
+  () => [check("workspace_plan_check", sql`plan IN ('free', 'pro')`)],
+);
 
 export const workspaceMember = sqliteTable(
   "workspace_member",
@@ -207,6 +212,7 @@ export const workspaceInvitation = sqliteTable(
       table.workspaceId,
       table.email,
     ),
+    check("workspace_invitation_role_check", sql`role IN ('admin', 'member')`),
   ],
 );
 export const workspaceShareDirectory = sqliteTable(
@@ -262,4 +268,14 @@ export const passwordlessThrottle = sqliteTable(
   (table) => [
     index("passwordless_throttle_expires_at_idx").on(table.expiresAt),
   ],
+);
+
+export const sendBudget = sqliteTable(
+  "send_budget",
+  {
+    runId: text("run_id").primaryKey(),
+    attempts: integer("attempts").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  () => [check("send_budget_attempts_check", sql`attempts BETWEEN 1 AND 12`)],
 );
