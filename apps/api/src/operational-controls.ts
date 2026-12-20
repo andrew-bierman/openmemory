@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { parsePositiveInteger } from "./utils";
 
 const DEFAULT_RATE_LIMIT_PER_MINUTE = 600;
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -174,7 +175,7 @@ function rateLimitResult({
     enabled,
     headers: enabled
       ? {
-          "retry-after": String(limited ? retryAfterSeconds : 0),
+          ...(limited ? { "retry-after": String(retryAfterSeconds) } : {}),
           "x-ratelimit-limit": String(limit),
           "x-ratelimit-remaining": String(remaining),
           "x-ratelimit-reset": String(retryAfterSeconds),
@@ -190,30 +191,8 @@ function rateLimitResult({
 }
 
 function rateLimitKey(request: Request) {
-  const headers = request.headers;
-  const forwardedFor =
-    headers.get("cf-connecting-ip") ??
-    headers.get("x-forwarded-for") ??
-    headers.get("x-real-ip");
-  const authorization = headers.get("authorization");
-  const cookie = headers.get("cookie");
-  const credential = authorization ?? cookie;
-
-  return [
-    "global",
-    forwardedFor?.split(",")[0]?.trim() || "no-ip",
-    credential ? `credential:${stableHash(credential)}` : "no-credential",
-  ].join(":");
-}
-
-function stableHash(value: string) {
-  let hash = 2_166_136_261;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 16_777_619);
-  }
-
-  return (hash >>> 0).toString(36);
+  const connectingIp = request.headers.get("cf-connecting-ip")?.trim();
+  return `global:${connectingIp || "no-ip"}`;
 }
 
 function cleanupExpiredBuckets(now: number) {
@@ -228,19 +207,11 @@ function cleanupExpiredBuckets(now: number) {
   }
 }
 
-function parsePositiveInteger(value: string | undefined, fallback: number) {
-  if (!value) {
-    return fallback;
-  }
-
-  const parsed = Number.parseInt(value, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
-}
-
 function rateLimitOptions(request: Request, env: Env): RateLimitOptions {
   const limit = parsePositiveInteger(
     env.OPENMEMORY_RATE_LIMIT_PER_MINUTE,
     DEFAULT_RATE_LIMIT_PER_MINUTE,
+    { allowZero: true },
   );
 
   return {
