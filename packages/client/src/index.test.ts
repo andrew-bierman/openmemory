@@ -261,4 +261,23 @@ test("team client uses explicit session endpoints and preserves share intent", a
   });
   expect(requests[1].credentials).toBe("include");
   expect(requests[1].headers.get("x-openmemory-user-id")).toBeNull();
+  expect(requests[0].headers.get("content-type")).toBeNull();
+  expect(requests[1].headers.get("content-type")).toBe("application/json");
+});
+
+test("team client guards non-JSON 502/504 HTML error responses without SyntaxError", async () => {
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    fetch: fakeFetch(
+      async () =>
+        new Response("<html><body>502 Bad Gateway</body></html>", {
+          status: 502,
+          headers: { "content-type": "text/html" },
+        }),
+    ),
+  });
+
+  await expect(api.listWorkspaces()).rejects.toMatchObject({
+    status: 502,
+    message: "Team request failed (502)",
+  });
 });

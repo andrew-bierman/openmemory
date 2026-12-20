@@ -129,12 +129,8 @@ textarea:focus-visible,
   height: 42px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--primary);
-  color: var(--primary-foreground);
-  font-size: 13px;
-  font-weight: 850;
+  border-radius: 10px;
+  overflow: hidden;
   box-shadow: var(--shadow-sm);
 }
 
@@ -379,9 +375,62 @@ textarea:focus-visible,
 .header-actions {
   min-width: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
+}
+
+.preset-pill {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--secondary);
+  padding: 7px 10px;
+}
+
+.preset-pill-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.preset-pill-top span {
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 760;
+  text-transform: uppercase;
+}
+
+.preset-lab-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.preset-lab-link:hover {
+  text-decoration: underline;
+}
+
+.preset-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.preset-pill-row strong {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--foreground);
+  white-space: nowrap;
 }
 
 .runtime-pill {
@@ -1625,6 +1674,354 @@ textarea:focus-visible,
     auto;
 }
 
+.force-graph-frame.brain-frame-3d {
+  background: #09090b;
+  border-color: #27272a;
+}
+
+.brain-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.brain-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--secondary);
+  padding: 3px;
+}
+
+.brain-segmented button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 5px 10px;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.brain-segmented button:hover {
+  color: var(--foreground);
+}
+
+.brain-segmented button.active {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+}
+
+.brain-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.brain-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.brain-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.brain-legend-item i {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  display: inline-block;
+}
+
+.brain-controls-drawer {
+  display: grid;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--secondary);
+  padding: 12px;
+  margin-bottom: 10px;
+}
+
+.brain-drawer-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.brain-inline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+
+.brain-drawer-sliders {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.brain-timeline {
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--secondary);
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.brain-timeline-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.brain-timeline-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 760;
+  color: var(--foreground);
+}
+
+.brain-timeline-title svg {
+  width: 14px;
+  height: 14px;
+  color: var(--muted-foreground);
+}
+
+.brain-timeline-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.brain-webgl-fallback {
+  border: 1px solid #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.brain-loading {
+  display: grid;
+  min-height: 420px;
+  place-items: center;
+}
+
+.memory-lab-stack {
+  display: grid;
+  gap: 16px;
+}
+
+.memory-lab-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.lab-preset-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  padding: 14px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.lab-preset-card:hover {
+  border-color: #a1a1aa;
+  box-shadow: var(--shadow-sm);
+}
+
+.lab-preset-card.active {
+  border-color: #09090b;
+  box-shadow: 0 0 0 1px #09090b;
+  background: #fafafa;
+}
+
+.lab-preset-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lab-preset-header strong {
+  font-size: 14px;
+  font-weight: 720;
+  color: var(--foreground);
+}
+
+.lab-preset-card p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+}
+
+.lab-preset-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted-foreground);
+}
+
+.lab-preset-meta span {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--secondary);
+  padding: 2px 8px;
+}
+
+.memory-lab-stages {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.memory-lab-stages > *:last-child {
+  grid-column: 1 / -1;
+}
+
+.lab-type-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lab-type-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.lab-type-pill.active {
+  border-color: #09090b;
+  background: #09090b;
+  color: #ffffff;
+}
+
+.lab-type-pill.active span + span {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.lab-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.lab-three-col {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.lab-switch-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.lab-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lab-switch-row strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--foreground);
+}
+
+.lab-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.lab-weight-bar {
+  display: flex;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.lab-weight-bar .weight-semantic {
+  background: #6366f1;
+}
+
+.lab-weight-bar .weight-keyword {
+  background: #0891b2;
+}
+
+.lab-weight-bar .weight-graph {
+  background: #f59e0b;
+}
+
 .force-graph-frame canvas {
   display: block;
 }
@@ -1938,8 +2335,13 @@ textarea:focus-visible,
 
   .graph-stats-layout,
   .graph-explorer-grid,
-  .operations-grid {
+  .operations-grid,
+  .memory-lab-stages {
     grid-template-columns: 1fr;
+  }
+
+  .memory-lab-preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .activity-panel,
@@ -2078,8 +2480,16 @@ textarea:focus-visible,
   }
 
   .header-actions,
-  .runtime-pill {
+  .runtime-pill,
+  .preset-pill {
     width: 100%;
+  }
+
+  .memory-lab-preset-grid,
+  .lab-two-col,
+  .lab-three-col,
+  .brain-drawer-sliders {
+    grid-template-columns: 1fr;
   }
 
   .settings-grid,

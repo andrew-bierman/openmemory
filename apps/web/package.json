@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@openmemory/client": "workspace:*",
+    "@openmemory/core": "workspace:*",
     "@openmemory/ui": "workspace:*",
     "@tanstack/react-query": "^5.101.2",
     "@tanstack/react-router": "^1.141.2",
@@ -20,7 +21,9 @@
     "react": "^19.2.1",
     "react-dom": "^19.2.1",
     "react-force-graph-2d": "^1.29.1",
-    "recharts": "^3.9.1"
+    "react-force-graph-3d": "^1.29.1",
+    "recharts": "^3.9.1",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@openmemory/typescript-config": "workspace:*",
@@ -28,6 +31,7 @@
     "@types/node": "^25.0.2",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
+    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^5.1.2",
     "tailwindcss": "^4.3.2",
     "typescript": "^5.9.2",
