@@ -24,7 +24,7 @@ for publishing instructions.
 | Bearer token audience validation | Supported | MCP verifies access-token audience against `<resource>/mcp` and enforces `grant_version` revocation. |
 | `initialize` handshake | Supported | Integration and MCP SDK smoke tests assert OpenMemory server metadata and capability advertisement. |
 | `notifications/initialized` | Supported | Integration tests assert the initialized notification is accepted as a 2xx request. |
-| `tools/list` & `tools/call` (8 tools) | Supported | Local and live tests verify `remember`, `recall`, `profile`, `forget`, `shared_workspaces`, `shared_list`, `shared_read`, and `shared_search`. |
+| `tools/list` & `tools/call` (10 tools) | Supported | Local and live tests verify `remember`, `recall`, `profile`, `forget`, `shared_workspaces`, `shared_list`, `shared_read`, `shared_search`, `snapshot_list`, and `snapshot_create`. |
 | `resources/list` & `resources/read` (3 resources) | Supported | Local and live tests verify `openmemory://profile`, `openmemory://recent`, and `openmemory://procedures`. |
 | `prompts/list` & `prompts/get` (1 prompt) | Supported | Local and live tests verify the `context` prompt. |
 | Server-sent streaming tool results | Not required today | Tools return JSON responses. Streaming can be added later for long-running ingest or recall. |

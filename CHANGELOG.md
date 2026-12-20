@@ -9,6 +9,24 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **Snapshots and sandboxes** ([docs](docs/snapshots-and-sandboxes.md)):
+  - Named snapshots (`/v1/snapshots`) store full graph exports in R2 and can
+    be previewed and restored through the existing import path. Free plans
+    keep 3, Pro plans keep 50.
+  - Automatic safety snapshots are taken before replace imports, snapshot
+    restores, large or merging dream applies, tenant purges, and sandbox
+    promotes. They are debounced for 60 seconds and retained per plan. If R2
+    is unavailable the operation still runs and returns a warning header and
+    body field.
+  - Sandbox forks (`/v1/sandboxes`) copy the graph into an isolated tenant
+    that is targeted with `x-openmemory-sandbox` or `/mcp?sandbox=<id>`.
+    Promote merges a sandbox back into the main graph, with a preview mode.
+    Free plans get 1 sandbox, Pro plans get 10.
+  - MCP tools `snapshot_list` and `snapshot_create`.
+  - Client methods `listSnapshots`, `createSnapshot`, `restoreSnapshot`,
+    `deleteSnapshot`, `listSandboxes`, `createSandbox`, `deleteSandbox`, and
+    `promoteSandbox`, plus a `sandbox` client option.
+
 - **1-Click MCP Connect Hub** (`/connect/$client`): presets for `npx add-mcp`
   (default), Claude Code, Codex, Cursor (one-click `cursor://` deeplink), VS
   Code, Claude Desktop, ChatGPT, Antigravity, Windsurf, and Gemini CLI, with

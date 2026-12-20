@@ -37,7 +37,7 @@ https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mc
 - `memory:write`: write or soft-forget personal memories (`remember`, `forget`)
 - `memory:shared:read`: read-only access to explicitly shared memories in accepted workspaces (`shared_workspaces`, `shared_list`, `shared_read`, `shared_search`)
 
-## Tools (8 Total)
+## Tools (10 Total)
 
 ### Personal Memory Graph (`memory:read` / `memory:write`)
 
@@ -45,6 +45,11 @@ https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mc
 - `recall`: returns hybrid keyword, graph, and semantic context for a query.
 - `profile`: returns stable and current profile context.
 - `forget`: soft-forgets a memory by ID.
+
+### Snapshots
+
+- `snapshot_list` (`memory:read`): lists manual and automatic snapshots of the graph.
+- `snapshot_create` (`memory:write`): saves a named snapshot before an experiment. It stores a full copy of the graph and uses one daily export, so it needs write scope. Snapshots are restored through `POST /v1/snapshots/:id/restore` or the dashboard.
 
 ### Shared Workspaces (`memory:shared:read`, OAuth required)
 
@@ -124,6 +129,27 @@ Accept: application/json, text/event-stream
 Content-Type: application/json
 ```
 
+## Pointing an Agent at a Sandbox
+
+To let an agent experiment without touching your main memory graph, create a
+sandbox (`POST /v1/sandboxes` or `createSandbox` in `@openmemory/client`) and
+append its id to the MCP URL:
+
+```json
+{
+  "transport": "streamable-http",
+  "url": "https://openmemory.biermancollective.com/mcp?sandbox=3f9a1c2b7d4e"
+}
+```
+
+The same OAuth token works. Clients that support custom headers can send
+`x-openmemory-sandbox: <id>` instead. `remember`, `recall`, `forget`,
+`profile`, the resources, and the `context` prompt then use the sandbox.
+`snapshot_*` tools are refused in sandbox mode. If the id does not belong to
+the authenticated user, the request returns `404 sandbox_not_found`. Promote
+or delete the sandbox through the REST API. See
+[snapshots and sandboxes](snapshots-and-sandboxes.md).
+
 ## Local Development
 
 Run the Worker locally:
@@ -169,7 +195,7 @@ curl -X DELETE -H "Cookie: better-auth.session_token=..." \
 
 The TanStack app MCP panel shows the streamable HTTP URL, OAuth issuer, authorization metadata URL, protected resource metadata URL, client registration form, registered clients, connection list, and revoke actions.
 
-For a repeatable local SDK check across all 8 tools, resources, and prompts, run:
+For a repeatable local SDK check across all 10 tools, resources, and prompts, run:
 
 ```sh
 bun run test:mcp:sdk
