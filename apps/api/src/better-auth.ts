@@ -35,13 +35,51 @@ import {
   passwordlessReady,
   signUpAllowed,
 } from "./passwordless";
+import { isLocalHostname, resolveResourceBaseUrl } from "./utils";
 
 const AUTH_BASE_PATH = "/api/auth";
 const DEFAULT_LOCAL_AUTH_URL = "http://127.0.0.1:8787";
 const memoryDb: MemoryDB = {};
+let localDevSecret: string | undefined;
+
+export class AuthConfigurationError extends Error {
+  readonly status = 503;
+  readonly code = "auth_not_configured";
+
+  constructor(message = "BETTER_AUTH_SECRET is not configured.") {
+    super(message);
+  }
+}
+
+function isLocalUrl(value: string) {
+  try {
+    return isLocalHostname(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function resolveAuthSecret(env: Env, request: Request, baseURL: string) {
+  const configured = env.BETTER_AUTH_SECRET?.trim();
+  if (configured) {
+    return configured;
+  }
+  if (isLocalUrl(request.url) && isLocalUrl(baseURL)) {
+    if (!localDevSecret) {
+      const bytes = new Uint8Array(32);
+      crypto.getRandomValues(bytes);
+      localDevSecret = Array.from(bytes, (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join("");
+    }
+    return localDevSecret;
+  }
+  throw new AuthConfigurationError();
+}
 
 export function createOpenMemoryAuth(env: Env, request: Request) {
   const baseURL = resolveAuthBaseUrl(env, request);
+  const secret = resolveAuthSecret(env, request, baseURL);
   const trustedOrigins = resolveTrustedOrigins(env, baseURL);
   const socialProviders = createSocialProviders(env);
   const resolveGrantClaims = createGrantClaimsResolver(env, request);
@@ -50,7 +88,7 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
     appName: "OpenMemory",
     basePath: AUTH_BASE_PATH,
     baseURL,
-    secret: env.BETTER_AUTH_SECRET ?? "openmemory-local-dev-secret-change-me",
+    secret,
     database: createAuthDatabase(env),
     trustedOrigins,
     hooks: { before: passwordlessGuard(env) },
@@ -189,14 +227,29 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
 }
 
 export function handleOpenMemoryAuthRequest(env: Env, request: Request) {
-  if (new URL(request.url).pathname === `${AUTH_BASE_PATH}/capabilities`) {
+  const pathname = new URL(request.url).pathname;
+  if (pathname === `${AUTH_BASE_PATH}/capabilities`) {
     return json({
       emailOTP: passwordlessReady(env),
       socialProviders: Object.keys(createSocialProviders(env)),
     });
   }
-  const auth = createOpenMemoryAuth(env, request);
-  const pathname = new URL(request.url).pathname;
+
+  let auth: ReturnType<typeof createOpenMemoryAuth>;
+  try {
+    auth = createOpenMemoryAuth(env, request);
+  } catch (error) {
+    if (error instanceof AuthConfigurationError) {
+      return json(
+        {
+          error: error.code,
+          message: "Authentication is not configured.",
+        },
+        error.status,
+      );
+    }
+    throw error;
+  }
 
   if (pathname === `${AUTH_BASE_PATH}/get-session`) {
     return handleOpenMemorySessionRequest(env, request);
@@ -316,12 +369,6 @@ function json(body: unknown, status = 200, headers?: Record<string, string>) {
   });
 }
 
-function resolveResourceBaseUrl(authBaseURL: string) {
-  return authBaseURL.endsWith(AUTH_BASE_PATH)
-    ? authBaseURL.slice(0, -AUTH_BASE_PATH.length)
-    : authBaseURL;
-}
-
 function createAuthDatabase(env: Env): BetterAuthOptions["database"] {
   if (!env.AUTH_DB) {
     return memoryAdapter(memoryDb);
@@ -412,7 +459,7 @@ async function handleOpenMemorySessionRequest(env: Env, request: Request) {
   });
 }
 
-function getSessionToken(headers: Headers) {
+export function getSessionToken(headers: Headers) {
   const cookie = headers.get("cookie");
   if (!cookie) {
     return undefined;
@@ -424,8 +471,12 @@ function getSessionToken(headers: Headers) {
       rawName === "better-auth.session_token" ||
       rawName === "__Secure-better-auth.session_token"
     ) {
-      const value = decodeURIComponent(rawValue.join("="));
-      return value.split(".")[0];
+      try {
+        const value = decodeURIComponent(rawValue.join("="));
+        return value.split(".")[0];
+      } catch {
+        return undefined;
+      }
     }
   }
 
