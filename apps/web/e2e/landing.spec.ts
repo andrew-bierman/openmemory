@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { trackPageErrors } from "./page-errors";
 
 const HOSTED_API = "https://openmemory.example";
 
@@ -24,9 +25,8 @@ test.describe("landing page", () => {
   test("signed-out visitors get the landing page with a GitHub-first CTA", async ({
     page,
   }) => {
-    const pageErrors: string[] = [];
+    const pageErrors = trackPageErrors(page);
     const brainErrors: string[] = [];
-    page.on("pageerror", (error) => pageErrors.push(error.message));
     page.on("console", (message) => {
       if (message.type() === "error" && message.text().includes("[landing]")) {
         brainErrors.push(message.text());

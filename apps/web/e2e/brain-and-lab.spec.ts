@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { trackPageErrors } from "./page-errors";
 
 const API_URL = "http://127.0.0.1:54150";
 
@@ -6,10 +7,8 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
   page,
 }) => {
   const tenant = `brain-lab-e2e-${crypto.randomUUID()}`;
-  const pageErrors: string[] = [];
+  const pageErrors = trackPageErrors(page);
   const consoleErrors: string[] = [];
-
-  page.on("pageerror", (error) => pageErrors.push(error.message));
   page.on("console", (message) => {
     if (
       message.type() === "error" &&

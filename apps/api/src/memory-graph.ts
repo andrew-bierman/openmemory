@@ -1680,7 +1680,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   /**
-   * One-hop edges for a memory, newest first. Capped at `limit` (max
+   * One-hop edges for a memory, newest first, excluding forgotten memories. Capped at `limit` (max
    * {@link GRAPH_NEIGHBOR_MAX_LIMIT}); `truncated` reports when more exist.
    */
   async getNeighborsPage(id: string, limit = GRAPH_NEIGHBOR_DEFAULT_LIMIT) {
@@ -1692,7 +1692,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     );
     const rows = this.sqlState.storage.sql
       .exec<EdgeRow>(
-        `select * from edges where source_id = ? or target_id = ? order by updated_at desc limit ?`,
+        `select e.*
+         from edges e
+         join memories src on src.id = e.source_id
+         join memories dst on dst.id = e.target_id
+         where (e.source_id = ? or e.target_id = ?)
+           and ${memoryVisibilityWhere(true, "src")} and ${memoryVisibilityWhere(true, "dst")}
+         order by e.updated_at desc limit ?`,
         id,
         id,
         safeLimit + 1,
@@ -1829,12 +1835,17 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         from memories`,
       )
       .toArray();
+    // Forgotten memories keep their rows, so graph counts must exclude them.
+    const visibleEdges = `edges e
+         join memories src on src.id = e.source_id
+         join memories dst on dst.id = e.target_id
+         where ${memoryVisibilityWhere(true, "src")} and ${memoryVisibilityWhere(true, "dst")}`;
     const [edgeStats] = this.sqlState.storage.sql
       .exec<{ total_edges: number; relationship_count: number }>(
         `select
           count(*) as total_edges,
           count(distinct relationship) as relationship_count
-        from edges`,
+        from ${visibleEdges}`,
       )
       .toArray();
     const relationshipDistribution = this.sqlState.storage.sql
@@ -1843,10 +1854,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         count: number;
         average_weight: number;
       }>(
-        `select relationship, count(*) as count, avg(weight) as average_weight
-         from edges
-         group by relationship
-         order by count desc, relationship asc`,
+        `select e.relationship as relationship, count(*) as count, avg(e.weight) as average_weight
+         from ${visibleEdges}
+         group by e.relationship
+         order by count desc, e.relationship asc`,
       )
       .toArray()
       .map((row) => {
@@ -1863,12 +1874,18 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       });
     const [entityStats] = this.sqlState.storage.sql
       .exec<{ entity_count: number }>(
-        `select count(distinct entity_id) as entity_count from memory_entities`,
+        `select count(distinct e.entity_id) as entity_count
+         from memory_entities e
+         join memories m on m.id = e.memory_id
+         where ${memoryVisibilityWhere(true, "m")}`,
       )
       .toArray();
     const [tagStats] = this.sqlState.storage.sql
       .exec<{ tag_count: number }>(
-        `select count(distinct tag) as tag_count from memory_tags`,
+        `select count(distinct t.tag) as tag_count
+         from memory_tags t
+         join memories m on m.id = t.memory_id
+         where ${memoryVisibilityWhere(true, "m")}`,
       )
       .toArray();
 
