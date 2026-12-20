@@ -191,7 +191,7 @@ describe("scheduled health monitor", () => {
     expect(result.checks.every((check) => !check.ok)).toBe(true);
   });
 
-  test("defaults monitor base URL to the custom production domain", async () => {
+  test("falls back to BETTER_AUTH_URL and then a safe local default when OPENMEMORY_BASE_URL is unset", async () => {
     const requestedUrls: string[] = [];
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -200,22 +200,30 @@ describe("scheduled health monitor", () => {
         return Response.json({ ok: true, service: "openmemory-api" });
       }
       return Response.json({
-        resource: "https://openmemory.biermancollective.com/mcp",
+        resource: `${new URL(url).origin}/mcp`,
         authorization_servers: [
-          "https://openmemory.biermancollective.com/.well-known/oauth-authorization-server/api/auth",
+          `${new URL(url).origin}/.well-known/oauth-authorization-server/api/auth`,
         ],
       });
     });
 
-    const result = await runScheduledHealthMonitor({} as Env, {
+    const fromAuthUrl = await runScheduledHealthMonitor(
+      { BETTER_AUTH_URL: "https://auth.example.test/api/auth" } as Env,
+      { fetch: fetcher as typeof fetch },
+    );
+    expect(fromAuthUrl.status).toBe("healthy");
+    expect(fromAuthUrl.baseUrl).toBe("https://auth.example.test");
+
+    requestedUrls.length = 0;
+    const fromDefault = await runScheduledHealthMonitor({} as Env, {
       fetch: fetcher as typeof fetch,
     });
 
-    expect(result.status).toBe("healthy");
-    expect(result.baseUrl).toBe("https://openmemory.biermancollective.com");
+    expect(fromDefault.status).toBe("healthy");
+    expect(fromDefault.baseUrl).toBe("http://127.0.0.1:8787");
     expect(requestedUrls).toEqual([
-      "https://openmemory.biermancollective.com/health",
-      "https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mcp",
+      "http://127.0.0.1:8787/health",
+      "http://127.0.0.1:8787/.well-known/oauth-protected-resource/mcp",
     ]);
   });
 });

@@ -8,8 +8,9 @@ Use GitHub Issues for:
 - Documentation gaps.
 - Cloudflare deployment problems.
 - Feature requests that fit the roadmap.
+- Requests for Pro tier or higher hosted usage limits (`OPENMEMORY_SUPPORT_REPO`).
 
-Use GitHub Discussions after they are enabled for:
+Use GitHub Discussions for:
 
 - Architecture questions.
 - Self-hosting help.

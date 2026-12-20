@@ -6,9 +6,7 @@ import {
 } from "cloudflare:workers";
 import {
   ContextSchema,
-  CreateMemorySchema,
   createSourceId,
-  ForgetMemorySchema,
   GraphEdgeSchema,
   GraphExportPayloadSchema,
   IngestConversationSchema,
@@ -54,6 +52,10 @@ import {
 } from "./extraction-worker";
 import { createOpenMemoryMcpHandler } from "./mcp";
 import { MemoryGraph } from "./memory-graph";
+import {
+  createAndIndexMemory,
+  forgetAndDeindexMemory,
+} from "./memory-lifecycle";
 import { enrichMemoryInput } from "./memory-signals";
 import {
   createOAuthClient,
@@ -107,6 +109,7 @@ import {
   WorkspaceAccessError,
 } from "./workspace-access";
 import { handleWorkspaceRequest, isWorkspaceRoute } from "./workspace-routes";
+import { isLocalHostname, isRecord } from "./utils";
 
 export { MemoryGraph };
 
@@ -153,7 +156,11 @@ export class MemoryExtractionWorkflow extends WorkflowEntrypoint<
   }
 }
 
-const env = workerEnv as unknown as Env;
+const requestEnvs = new WeakMap<Request, Env>();
+
+function getRequestEnv(request: Request): Env {
+  return requestEnvs.get(request) ?? (workerEnv as unknown as Env);
+}
 
 const memoryBody = t.Object({
   content: t.String({ minLength: 1, maxLength: 200_000 }),
@@ -304,8 +311,12 @@ const workspaceMemberBody = t.Object({
   role: t.Optional(t.Union([t.Literal("admin"), t.Literal("member")])),
 });
 
-async function withTenant(request: Request, headers: HeaderSource) {
-  const auth = resolveAuth(env, headers);
+async function withTenant(
+  requestEnv: Env,
+  request: Request,
+  headers: HeaderSource,
+) {
+  const auth = await resolveAuth(requestEnv, headers);
   if (!auth.ok) {
     return {
       tenant: auth,
@@ -316,16 +327,16 @@ async function withTenant(request: Request, headers: HeaderSource) {
     };
   }
 
-  const sessionTenant = await resolveSessionTenant(env, request);
+  const sessionTenant = await resolveSessionTenant(requestEnv, request);
   if (sessionTenant) {
-    const plan = await resolveTenantPlan(env, {
+    const plan = await resolveTenantPlan(requestEnv, {
       userId: sessionTenant.userId,
       email: sessionTenant.email,
       isLocalHeader: false,
     });
     return {
       tenant: sessionTenant,
-      graph: getGraph(env, sessionTenant.tenantId),
+      graph: getGraph(requestEnv, sessionTenant.tenantId),
       sessionTenant,
       plan,
       limits: getPlanLimits(plan),
@@ -345,10 +356,10 @@ async function withTenant(request: Request, headers: HeaderSource) {
     };
   }
 
-  const plan = await resolveTenantPlan(env, { isLocalHeader: true });
+  const plan = await resolveTenantPlan(requestEnv, { isLocalHeader: true });
   return {
     tenant,
-    graph: getGraph(env, tenant.tenantId),
+    graph: getGraph(requestEnv, tenant.tenantId),
     sessionTenant: undefined,
     plan,
     limits: getPlanLimits(plan),
@@ -388,54 +399,94 @@ class AuthGateError extends Error {
 }
 
 export const app = new Elysia({ adapter: CloudflareAdapter })
-  .onError(({ error, status }) => {
+  .derive(({ request }) => ({
+    requestEnv: getRequestEnv(request),
+  }))
+  .onError(({ error, request, status }) => {
     if (error instanceof AuthGateError) {
       return status(error.statusCode, error.payload);
     }
+    if (error instanceof WorkspaceAccessError) {
+      return status(error.status, { error: error.error });
+    }
     if (error instanceof PlanQuotaError) {
-      return jsonResponse(planErrorPayload(env, error), {
+      return jsonResponse(planErrorPayload(getRequestEnv(request), error), {
         status: error.status,
         headers: planRateLimitHeaders(error),
       });
     }
   })
   .onTransform(async ({ headers, request }) => {
+    const requestEnv = getRequestEnv(request);
     const pathname = new URL(request.url).pathname;
-    if (!pathname.startsWith("/v1/")) return;
+    const normalizedPath = pathname.replace(/\/+$/, "") || "/";
+    if (!normalizedPath.startsWith("/v1/")) return;
     if (
-      pathname === "/v1/account" ||
-      pathname.startsWith("/v1/account/") ||
-      pathname.startsWith("/v1/oauth/")
+      normalizedPath === "/v1/account" ||
+      normalizedPath.startsWith("/v1/account/") ||
+      normalizedPath.startsWith("/v1/oauth/")
     ) {
-      const session = await resolveOpenMemorySession(env, request);
+      const session = await resolveOpenMemorySession(requestEnv, request);
       if (!session) {
         throw new AuthGateError(401, { error: "unauthorized" as const });
       }
+      if (
+        normalizedPath.startsWith("/v1/oauth/") &&
+        request.method !== "GET" &&
+        request.method !== "HEAD"
+      ) {
+        try {
+          assertWorkspaceRequestOrigin(requestEnv, request);
+        } catch (error) {
+          if (
+            normalizedPath === "/v1/oauth/clients" &&
+            error instanceof WorkspaceAccessError &&
+            error.error === "json_required"
+          ) {
+            throw new AuthGateError(415, {
+              error: "unsupported_media_type" as const,
+            });
+          }
+          throw error;
+        }
+      }
       const tenantId = normalizeTenantId(session.user.id);
-      if (tenantId && env.MEMORY_GRAPHS) {
-        const plan = await resolveTenantPlan(env, {
+      if (tenantId && requestEnv.MEMORY_GRAPHS) {
+        const plan = await resolveTenantPlan(requestEnv, {
           userId: session.user.id,
           email: session.user.email,
           isLocalHeader: false,
         });
         await enforceTenantRateLimit(
-          env,
+          requestEnv,
           request,
-          getGraph(env, tenantId),
+          getGraph(requestEnv, tenantId),
           plan,
           getPlanLimits(plan),
         );
       }
       return;
     }
-    const { tenant, graph, plan, limits } = await withTenant(
+    const { tenant, graph, sessionTenant, plan, limits } = await withTenant(
+      requestEnv,
       request,
       headers as Record<string, string | undefined>,
     );
     if (!graph) {
       throw new AuthGateError(errorStatus(tenantError(tenant)), tenant);
     }
-    await enforceTenantRateLimit(env, request, graph, plan, limits);
+    if (
+      sessionTenant &&
+      request.method !== "GET" &&
+      request.method !== "HEAD"
+    ) {
+      assertWorkspaceRequestOrigin(requestEnv, request, {
+        requireJson:
+          normalizedPath !== "/v1/exports" &&
+          normalizedPath !== "/v1/index/repair",
+      });
+    }
+    await enforceTenantRateLimit(requestEnv, request, graph, plan, limits);
   })
   .get(
     "/login",
@@ -456,22 +507,22 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     service: "openmemory-api",
     features: ["graph-memory", "profile", "context", "mcp-json-rpc"],
   }))
-  .get("/health/ready", async ({ status }) => {
-    const ready = await checkDeepReadiness(env);
+  .get("/health/ready", async ({ requestEnv, status }) => {
+    const ready = await checkDeepReadiness(requestEnv);
     return status(ready.status, ready.body);
   })
-  .get("/v1/account", async ({ request, status }) => {
-    const result = await getAccount(env, request);
+  .get("/v1/account", async ({ request, requestEnv, status }) => {
+    const result = await getAccount(requestEnv, request);
     return status(result.status, result.body);
   })
   .delete(
     "/v1/account",
-    async ({ body, request, status }) => {
-      const session = await resolveOpenMemorySession(env, request);
+    async ({ body, request, requestEnv, status }) => {
+      const session = await resolveOpenMemorySession(requestEnv, request);
       if (!session) {
         return status(401, { error: "unauthorized" as const });
       }
-      if (!env.AUTH_DB) {
+      if (!requestEnv.AUTH_DB) {
         return status(503, { error: "auth_db_unavailable" as const });
       }
 
@@ -489,20 +540,23 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         });
       }
 
-      const graph = getGraph(env, tenantId);
+      const graph = getGraph(requestEnv, tenantId);
       const purged = await graph.purgeTenantData(true);
       const vectorIndex = await deleteTenantVectors(
-        env,
+        requestEnv,
         tenantId,
         purged.deletedMemoryIds,
         purged.purgedGeneration,
       );
-      const exports = await deleteTenantExports(env, tenantId);
-      const deleted = await deleteAccountControlPlane(env, request, {
+      const exports = await deleteTenantExports(requestEnv, tenantId);
+      const deleted = await deleteAccountControlPlane(requestEnv, request, {
         confirmEmail: body.confirmEmail,
         confirmTenantId: body.confirmTenantId,
         tenantId,
       });
+      if (deleted.status !== 200) {
+        return status(deleted.status, deleted.body);
+      }
 
       return status(deleted.status, {
         ...deleted.body,
@@ -522,39 +576,43 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .patch(
     "/v1/account/profile",
-    async ({ body, request, status }) => {
-      const result = await updateAccountProfile(env, request, body);
+    async ({ body, request, requestEnv, status }) => {
+      const result = await updateAccountProfile(requestEnv, request, body);
       return status(result.status, result.body);
     },
     { body: accountProfileBody },
   )
   .patch(
     "/v1/account/workspace",
-    async ({ body, request, status }) => {
-      const result = await renameWorkspace(env, request, body);
+    async ({ body, request, requestEnv, status }) => {
+      const result = await renameWorkspace(requestEnv, request, body);
       return status(result.status, result.body);
     },
     { body: workspaceBody },
   )
   .post(
     "/v1/account/members",
-    async ({ body, request, status }) => {
-      const result = await inviteWorkspaceMember(env, request, body);
+    async ({ body, request, requestEnv, status }) => {
+      const result = await inviteWorkspaceMember(requestEnv, request, body);
       return status(result.status, result.body);
     },
     { body: workspaceMemberBody },
   )
   .delete(
     "/v1/account/members/:memberId",
-    async ({ params, request, status }) => {
-      const result = await removeWorkspaceMember(env, request, params.memberId);
+    async ({ params, request, requestEnv, status }) => {
+      const result = await removeWorkspaceMember(
+        requestEnv,
+        request,
+        params.memberId,
+      );
       return status(result.status, result.body);
     },
   )
   .delete(
     "/v1/tenant",
-    async ({ body, headers, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+    async ({ body, headers, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
@@ -570,12 +628,12 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
 
       const purged = await graph.purgeTenantData();
       const vectorIndex = await deleteTenantVectors(
-        env,
+        requestEnv,
         tenantId,
         purged.deletedMemoryIds,
         purged.purgedGeneration,
       );
-      const exports = await deleteTenantExports(env, tenantId);
+      const exports = await deleteTenantExports(requestEnv, tenantId);
 
       return {
         tenantId,
@@ -593,8 +651,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .post(
     "/v1/memories",
-    async ({ body, headers, request, status }) => {
+    async ({ body, headers, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
         request,
         headers,
       );
@@ -602,33 +661,19 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(errorStatus(tenantError(tenant)), tenant);
       }
 
-      const parsed = CreateMemorySchema.parse(
-        enrichMemoryInput({
+      const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
+      const { memory } = await createAndIndexMemory({
+        env: requestEnv,
+        tenantId,
+        graph,
+        input: {
           source: "api",
           tags: [],
           metadata: {},
           ...body,
-        }),
-      );
-      assertMemoryContentLength(plan, limits, parsed.content);
-
-      const generation = await graph.getIngestionGeneration();
-      const created = await graph.createMemoryWithQuota(parsed, generation, {
-        maxMemories: limits.maxMemories,
-        dailyWrites: limits.dailyWrites,
-      });
-      if (!created.ok) {
-        throwWriteQuotaFailure(plan, created.quota);
-      }
-      const memory = created.memory;
-      const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
-      await indexMemoryWithGeneration(env, tenantId, graph, memory, generation);
-      await graph.linkRelatedMemories(memory.id, generation);
-      await enqueueMemoryExtraction(env, {
-        memoryId: memory.id,
-        generation,
-        reason: "create",
-        tenantId,
+        },
+        plan,
+        limits,
       });
       return status(201, memory);
     },
@@ -636,8 +681,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .post(
     "/v1/ingest",
-    async ({ body, headers, request, status }) => {
+    async ({ body, headers, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
         request,
         headers,
       );
@@ -645,33 +691,19 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(errorStatus(tenantError(tenant)), tenant);
       }
 
-      const parsed = CreateMemorySchema.parse(
-        enrichMemoryInput({
+      const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
+      const { memory, edges } = await createAndIndexMemory({
+        env: requestEnv,
+        tenantId,
+        graph,
+        input: {
           source: "ingest",
           tags: [],
           metadata: {},
           ...body,
-        }),
-      );
-      assertMemoryContentLength(plan, limits, parsed.content);
-
-      const generation = await graph.getIngestionGeneration();
-      const created = await graph.createMemoryWithQuota(parsed, generation, {
-        maxMemories: limits.maxMemories,
-        dailyWrites: limits.dailyWrites,
-      });
-      if (!created.ok) {
-        throwWriteQuotaFailure(plan, created.quota);
-      }
-      const memory = created.memory;
-      const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
-      await indexMemoryWithGeneration(env, tenantId, graph, memory, generation);
-      const edges = await graph.linkRelatedMemories(memory.id, generation);
-      await enqueueMemoryExtraction(env, {
-        memoryId: memory.id,
-        generation,
-        reason: "create",
-        tenantId,
+        },
+        plan,
+        limits,
       });
       return status(201, { memory, edges });
     },
@@ -679,8 +711,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .post(
     "/v1/sources",
-    async ({ body, headers, request, status }) => {
+    async ({ body, headers, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
         request,
         headers,
       );
@@ -717,7 +750,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return status(
         201,
         await ingestSourceDocument({
-          env,
+          env: requestEnv,
           graph,
           input,
           sourceId,
@@ -730,8 +763,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .post(
     "/v1/sources/async",
-    async ({ body, headers, request, status }) => {
+    async ({ body, headers, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
         request,
         headers,
       );
@@ -739,7 +773,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(errorStatus(tenantError(tenant)), tenant);
       }
       assertAsyncIngestionAllowed(plan, limits);
-      if (!env.SOURCE_INGESTION_QUEUE) {
+      if (!requestEnv.SOURCE_INGESTION_QUEUE) {
         return status(503, {
           error: "source_ingestion_queue_unavailable" as const,
         });
@@ -776,10 +810,12 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         input,
         metadata: {
           strategy: "queue-workflow-source-ingestion-v1",
-          queue: env.SOURCE_INGESTION_QUEUE_NAME ?? SOURCE_INGESTION_QUEUE_NAME,
+          queue:
+            requestEnv.SOURCE_INGESTION_QUEUE_NAME ??
+            SOURCE_INGESTION_QUEUE_NAME,
         },
       });
-      await env.SOURCE_INGESTION_QUEUE.send(
+      await requestEnv.SOURCE_INGESTION_QUEUE.send(
         {
           version: 1,
           sourceId,
@@ -797,8 +833,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .post(
     "/v1/conversations",
-    async ({ body, headers, request, status }) => {
+    async ({ body, headers, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
         request,
         headers,
       );
@@ -839,7 +876,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return status(
         201,
         await ingestConversationTranscript({
-          env,
+          env: requestEnv,
           graph,
           input,
           sourceId,
@@ -852,8 +889,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .post(
     "/v1/conversations/async",
-    async ({ body, headers, request, status }) => {
+    async ({ body, headers, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
         request,
         headers,
       );
@@ -861,7 +899,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(errorStatus(tenantError(tenant)), tenant);
       }
       assertAsyncIngestionAllowed(plan, limits);
-      if (!env.SOURCE_INGESTION_QUEUE) {
+      if (!requestEnv.SOURCE_INGESTION_QUEUE) {
         return status(503, {
           error: "source_ingestion_queue_unavailable" as const,
         });
@@ -904,10 +942,12 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           kind: "conversation",
           conversationId: input.conversationId,
           strategy: "queue-workflow-conversation-ingestion-v1",
-          queue: env.SOURCE_INGESTION_QUEUE_NAME ?? SOURCE_INGESTION_QUEUE_NAME,
+          queue:
+            requestEnv.SOURCE_INGESTION_QUEUE_NAME ??
+            SOURCE_INGESTION_QUEUE_NAME,
         },
       });
-      await env.SOURCE_INGESTION_QUEUE.send(
+      await requestEnv.SOURCE_INGESTION_QUEUE.send(
         {
           kind: "conversation",
           version: 1,
@@ -926,8 +966,8 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .get(
     "/v1/sources/:sourceId",
-    async ({ headers, params, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+    async ({ headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
@@ -939,36 +979,44 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return job;
     },
   )
-  .get("/v1/memories", async ({ headers, query, request, status }) => {
-    const { tenant, graph } = await withTenant(request, headers);
-    if (!graph) {
-      return status(errorStatus(tenantError(tenant)), tenant);
-    }
+  .get(
+    "/v1/memories",
+    async ({ headers, query, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
 
-    const rawLimit = typeof query.limit === "string" ? Number(query.limit) : 25;
-    const includeHistorical = query.includeHistorical === "true";
-    return graph.listMemories(
-      Number.isFinite(rawLimit) ? rawLimit : 25,
-      includeHistorical,
-    );
-  })
-  .get("/v1/memories/:id", async ({ headers, params, request, status }) => {
-    const { tenant, graph } = await withTenant(request, headers);
-    if (!graph) {
-      return status(errorStatus(tenantError(tenant)), tenant);
-    }
+      const rawLimit =
+        typeof query.limit === "string" ? Number(query.limit) : 25;
+      const includeHistorical = query.includeHistorical === "true";
+      return graph.listMemories(
+        Number.isFinite(rawLimit) ? rawLimit : 25,
+        includeHistorical,
+      );
+    },
+  )
+  .get(
+    "/v1/memories/:id",
+    async ({ headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
 
-    const memory = await graph.getMemory(params.id);
-    if (!memory) {
-      return status(404, { error: "not_found" as const });
-    }
+      const memory = await graph.getMemory(params.id);
+      if (!memory) {
+        return status(404, { error: "not_found" as const });
+      }
 
-    return memory;
-  })
+      return memory;
+    },
+  )
   .patch(
     "/v1/memories/:id",
-    async ({ body, headers, params, request, status }) => {
+    async ({ body, headers, params, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
         request,
         headers,
       );
@@ -999,9 +1047,23 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(404, { error: "not_found" as const });
       }
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
-      await indexMemoryWithGeneration(env, tenantId, graph, memory, generation);
+      if (parsed.relationship === "updates") {
+        await deleteTenantVectors(
+          requestEnv,
+          tenantId,
+          [params.id],
+          generation,
+        );
+      }
+      await indexMemoryWithGeneration(
+        requestEnv,
+        tenantId,
+        graph,
+        memory,
+        generation,
+      );
       await graph.linkRelatedMemories(memory.id, generation);
-      await enqueueMemoryExtraction(env, {
+      await enqueueMemoryExtraction(requestEnv, {
         memoryId: memory.id,
         generation,
         reason: "update",
@@ -1013,16 +1075,20 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .delete(
     "/v1/memories/:id",
-    async ({ body, headers, params, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+    async ({ body, headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
 
-      const memory = await graph.forgetMemory(
-        params.id,
-        ForgetMemorySchema.parse(body ?? {}),
-      );
+      const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
+      const memory = await forgetAndDeindexMemory({
+        env: requestEnv,
+        tenantId,
+        graph,
+        memoryId: params.id,
+        input: body ?? {},
+      });
       if (!memory) {
         return status(404, { error: "not_found" as const });
       }
@@ -1032,8 +1098,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .post(
     "/v1/search",
-    async ({ body, headers, request, status }) => {
+    async ({ body, headers, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
         request,
         headers,
       );
@@ -1049,7 +1116,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
       return searchMemories(
-        env,
+        requestEnv,
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         parsedSearch,
@@ -1060,8 +1127,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .post(
     "/v1/context",
-    async ({ body, headers, request, status }) => {
+    async ({ body, headers, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
         request,
         headers,
       );
@@ -1073,7 +1141,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
       return buildRecallContext(
-        env,
+        requestEnv,
         "tenantId" in tenant ? tenant.tenantId : "",
         graph,
         parsedContext,
@@ -1082,61 +1150,77 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     },
     { body: contextBody },
   )
-  .get("/v1/profile", async ({ headers, request, status }) => {
-    const { tenant, graph } = await withTenant(request, headers);
+  .get("/v1/profile", async ({ headers, request, requestEnv, status }) => {
+    const { tenant, graph } = await withTenant(requestEnv, request, headers);
     if (!graph) {
       return status(errorStatus(tenantError(tenant)), tenant);
     }
 
     return graph.getProfile();
   })
-  .get("/v1/readiness", async ({ headers, request, status }) => {
-    const { tenant, graph, sessionTenant } = await withTenant(request, headers);
+  .get("/v1/readiness", async ({ headers, request, requestEnv, status }) => {
+    const { tenant, graph, sessionTenant } = await withTenant(
+      requestEnv,
+      request,
+      headers,
+    );
     if (!graph) {
       return status(errorStatus(tenantError(tenant)), tenant);
     }
 
     const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
     return getReadinessSnapshot({
-      env,
+      env: requestEnv,
       graph,
       request,
       sessionTenant,
       tenantId,
     });
   })
-  .get("/v1/oauth/connections", async ({ request, status }) => {
-    const result = await listOAuthConnections(env, request);
+  .get("/v1/oauth/connections", async ({ request, requestEnv, status }) => {
+    const result = await listOAuthConnections(requestEnv, request);
     return status(result.status, result.body);
   })
-  .get("/v1/oauth/clients", async ({ request, status }) => {
-    const result = await listOAuthClients(env, request);
+  .get("/v1/oauth/clients", async ({ request, requestEnv, status }) => {
+    const result = await listOAuthClients(requestEnv, request);
     return status(result.status, result.body);
   })
   .post(
     "/v1/oauth/clients",
-    async ({ request, status }) => {
-      const result = await createOAuthClient(env, request);
+    async ({ request, requestEnv, status }) => {
+      const result = await createOAuthClient(requestEnv, request);
       return status(result.status, result.body);
     },
     { parse: "none" },
   )
   .delete(
     "/v1/oauth/clients/:clientId",
-    async ({ params, request, status }) => {
-      const result = await disableOAuthClient(env, request, params.clientId);
+    async ({ params, request, requestEnv, status }) => {
+      const result = await disableOAuthClient(
+        requestEnv,
+        request,
+        params.clientId,
+      );
       return status(result.status, result.body);
     },
   )
   .delete(
     "/v1/oauth/connections/:clientId",
-    async ({ params, request, status }) => {
-      const result = await revokeOAuthConnection(env, request, params.clientId);
+    async ({ params, request, requestEnv, status }) => {
+      const result = await revokeOAuthConnection(
+        requestEnv,
+        request,
+        params.clientId,
+      );
       return status(result.status, result.body);
     },
   )
-  .post("/v1/exports", async ({ headers, request, status }) => {
-    const { tenant, graph, plan, limits } = await withTenant(request, headers);
+  .post("/v1/exports", async ({ headers, request, requestEnv, status }) => {
+    const { tenant, graph, plan, limits } = await withTenant(
+      requestEnv,
+      request,
+      headers,
+    );
     if (!graph) {
       return status(errorStatus(tenantError(tenant)), tenant);
     }
@@ -1148,8 +1232,8 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     const body = JSON.stringify(graphExport);
     const key = `${tenantExportPrefix(tenantId)}${graphExport.exportedAt.replace(/[:.]/g, "-")}.json`;
 
-    if (env.MEMORY_EXPORTS) {
-      await env.MEMORY_EXPORTS.put(key, body, {
+    if (requestEnv.MEMORY_EXPORTS) {
+      await requestEnv.MEMORY_EXPORTS.put(key, body, {
         httpMetadata: { contentType: "application/json" },
         customMetadata: {
           tenantId,
@@ -1164,13 +1248,13 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       bytes: new TextEncoder().encode(body).byteLength,
       memoryCount: graphExport.memories.length,
       edgeCount: graphExport.edges.length,
-      writtenToR2: Boolean(env.MEMORY_EXPORTS),
+      writtenToR2: Boolean(requestEnv.MEMORY_EXPORTS),
     });
   })
   .post(
     "/v1/imports/preview",
-    async ({ body, headers, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+    async ({ body, headers, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
@@ -1214,8 +1298,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .post(
     "/v1/imports",
-    async ({ body, headers, request, status }) => {
+    async ({ body, headers, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
         request,
         headers,
       );
@@ -1323,7 +1408,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
                     memory.isLatest,
                 );
           for (const memory of activeMemories) {
-            await indexMemory(env, tenantId, memory);
+            await indexMemory(requestEnv, tenantId, memory);
           }
 
           return status(201, {
@@ -1347,7 +1432,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
 
         const restored = await graph.restoreGraph(graphExport.data);
         const vectorIndex = await deleteTenantVectors(
-          env,
+          requestEnv,
           tenantId,
           restored.purged.deletedMemoryIds,
           restored.purged.purgedGeneration,
@@ -1356,7 +1441,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           (memory) => memory.status === "active" && memory.isLatest,
         );
         for (const memory of activeMemories) {
-          await indexMemory(env, tenantId, memory);
+          await indexMemory(requestEnv, tenantId, memory);
         }
 
         return status(201, {
@@ -1386,59 +1471,73 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     },
     { body: graphImportBody },
   )
-  .post("/v1/index/repair", async ({ headers, request, status }) => {
-    const { tenant, graph, plan, limits } = await withTenant(request, headers);
-    if (!graph) {
-      return status(errorStatus(tenantError(tenant)), tenant);
-    }
+  .post(
+    "/v1/index/repair",
+    async ({ headers, request, requestEnv, status }) => {
+      const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
+        request,
+        headers,
+      );
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
 
-    const tenantId = "tenantId" in tenant ? tenant.tenantId : "unknown";
-    const repairGeneration = await graph.getIngestionGeneration();
-    const before = await graph.getIndexInventory();
-    await enforceWriteQuota(graph, plan, limits, {
-      memoryDelta: 0,
-      writeCost: Math.max(1, before.indexableMemories),
-    });
-    const staleVectors = await deleteTenantVectors(
-      env,
-      tenantId,
-      before.purgeableMemoryIds,
-      repairGeneration,
-    );
-    const memories = await graph.listIndexableMemories();
-    const indexResults = [];
-    for (const memory of memories) {
-      indexResults.push(await indexMemory(env, tenantId, memory));
-    }
-    const after = await getSemanticIndexDiagnostic(env, tenantId, before);
-    const indexErrors = indexResults
-      .filter((result) => result.error)
-      .map((result) => ({
-        vectorId: result.vectorId,
-        error: result.error,
-      }))
-      .slice(0, 5);
+      const tenantId = "tenantId" in tenant ? tenant.tenantId : "unknown";
+      const repairGeneration = await graph.getIngestionGeneration();
+      const before = await graph.getIndexInventory();
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: 0,
+        writeCost: Math.max(1, before.indexableMemories),
+      });
+      const staleVectors = await deleteTenantVectors(
+        requestEnv,
+        tenantId,
+        before.purgeableMemoryIds,
+        repairGeneration,
+      );
+      const memories = await graph.listIndexableMemories();
+      const indexResults = [];
+      for (const memory of memories) {
+        indexResults.push(await indexMemory(requestEnv, tenantId, memory));
+      }
+      const after = await getSemanticIndexDiagnostic(
+        requestEnv,
+        tenantId,
+        before,
+      );
+      const indexErrors = indexResults
+        .filter((result) => result.error)
+        .map((result) => ({
+          vectorId: result.vectorId,
+          error: result.error,
+        }))
+        .slice(0, 5);
 
-    return status(202, {
-      attempted: memories.length,
-      expectedVectors: before.indexableMemories,
-      indexed: indexResults.filter((result) => result.indexed).length,
-      failed: indexResults.filter(
-        (result) => result.attempted && !result.indexed,
-      ).length,
-      skipped: indexResults.filter((result) => !result.attempted).length,
-      errorSample: indexErrors,
-      purgeableMemories: before.purgeableMemories,
-      staleVectors,
-      tenantId,
-      vectorizeConfigured: Boolean(env.AI && env.MEMORY_VECTORS),
-      semanticIndex: after,
-    });
-  })
+      return status(202, {
+        attempted: memories.length,
+        expectedVectors: before.indexableMemories,
+        indexed: indexResults.filter((result) => result.indexed).length,
+        failed: indexResults.filter(
+          (result) => result.attempted && !result.indexed,
+        ).length,
+        skipped: indexResults.filter((result) => !result.attempted).length,
+        errorSample: indexErrors,
+        purgeableMemories: before.purgeableMemories,
+        staleVectors,
+        tenantId,
+        vectorizeConfigured: Boolean(
+          requestEnv.AI && requestEnv.MEMORY_VECTORS,
+        ),
+        semanticIndex: after,
+      });
+    },
+  )
   .post(
     "/v1/graph/edges",
-    async ({ body, headers, request, status }) => {
+    async ({ body, headers, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
         request,
         headers,
       );
@@ -1467,26 +1566,29 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     },
     { body: edgeBody },
   )
-  .get("/v1/graph/stats", async ({ headers, request, status }) => {
-    const { tenant, graph } = await withTenant(request, headers);
+  .get("/v1/graph/stats", async ({ headers, request, requestEnv, status }) => {
+    const { tenant, graph } = await withTenant(requestEnv, request, headers);
     if (!graph) {
       return status(errorStatus(tenantError(tenant)), tenant);
     }
 
     return graph.getStats();
   })
-  .get("/v1/graph/relationships", async ({ headers, request, status }) => {
-    const { tenant, graph } = await withTenant(request, headers);
-    if (!graph) {
-      return status(errorStatus(tenantError(tenant)), tenant);
-    }
+  .get(
+    "/v1/graph/relationships",
+    async ({ headers, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
 
-    return graph.getRelationshipCatalog();
-  })
+      return graph.getRelationshipCatalog();
+    },
+  )
   .get(
     "/v1/graph/:id/neighbors",
-    async ({ headers, params, request, status }) => {
-      const { tenant, graph } = await withTenant(request, headers);
+    async ({ headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
@@ -1656,10 +1758,6 @@ function parseSourceIngestionMessage(value: unknown): IngestionQueueMessage {
   };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
 async function startSourceIngestionWorkflow(
   requestEnv: Env,
   message: IngestionQueueMessage,
@@ -1732,7 +1830,12 @@ async function handleWorkerFetch(
     } else {
       if (pathname === "/v1/account" || pathname.startsWith("/v1/account/"))
         assertWorkspaceRequestOrigin(requestEnv, request);
-      response = await apiWorker.fetch(request);
+      requestEnvs.set(request, requestEnv);
+      try {
+        response = await apiWorker.fetch(request);
+      } finally {
+        requestEnvs.delete(request);
+      }
     }
   } catch (error) {
     response = jsonResponse(
@@ -1849,10 +1952,7 @@ function isAllowedCorsOrigin(
   if (isLocalDevelopmentRequest(request)) {
     try {
       const parsed = new URL(origin);
-      return (
-        parsed.protocol === "http:" &&
-        (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
-      );
+      return parsed.protocol === "http:" && isLocalHostname(parsed.hostname);
     } catch {
       return false;
     }
@@ -1882,33 +1982,24 @@ const PAGE_STYLE = `
   :root { color-scheme: light; --bg:#f6f7f9; --panel:#ffffff; --ink:#18212f; --muted:#627085; --line:#dfe5ee; --accent:#0f766e; --danger:#991b1b; }
   * { box-sizing: border-box; }
   body { margin:0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
-  button, input, select, textarea { font: inherit; }
+  button, input { font: inherit; }
   header { min-height:64px; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:0 24px; border-bottom:1px solid var(--line); background:var(--panel); }
   h1 { font-size:20px; line-height:1.2; margin:0; }
   h2 { font-size:16px; margin:0 0 12px; }
   main { min-height:calc(100vh - 64px); }
-  .app-shell { display:grid; grid-template-columns: 340px minmax(0, 1fr); }
-  aside { border-right:1px solid var(--line); background:var(--panel); padding:20px; display:flex; flex-direction:column; gap:16px; }
-  section { padding:20px; display:grid; grid-template-columns:minmax(0, 1fr) 380px; gap:18px; align-items:start; }
   label { display:block; font-size:12px; font-weight:700; color:#445166; margin-bottom:6px; }
-  input, textarea, select { width:100%; border:1px solid #d8e0ea; border-radius:6px; padding:9px 10px; background:#fff; color:var(--ink); }
-  textarea { min-height:140px; resize:vertical; }
+  input { width:100%; border:1px solid #d8e0ea; border-radius:6px; padding:9px 10px; background:#fff; color:var(--ink); }
   button { border:0; border-radius:6px; background:var(--accent); color:white; font-weight:700; padding:10px 12px; cursor:pointer; }
   button.secondary { background:#283443; }
-  button.ghost { color:#283443; background:#eef2f7; }
   button:disabled { cursor:not-allowed; opacity:.55; }
   .stack { display:flex; flex-direction:column; gap:12px; }
   .row { display:flex; gap:8px; align-items:center; }
-  .panel, .memory { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; }
-  .memory { display:flex; flex-direction:column; gap:8px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:14px; }
   .meta { color:var(--muted); font-size:12px; display:flex; flex-wrap:wrap; gap:8px; }
-  .pill { border:1px solid #d8e0ea; border-radius:999px; padding:2px 8px; background:#fff; }
-  .list { display:flex; flex-direction:column; gap:10px; }
   .auth-card { width:min(420px, calc(100vw - 32px)); margin:8vh auto; }
   .error { border:1px solid #fecaca; border-radius:6px; background:#fff1f2; color:var(--danger); padding:10px; font-size:13px; }
   .hidden, [hidden] { display:none !important; }
-  pre { white-space:pre-wrap; margin:0; color:#273444; line-height:1.5; }
-  @media (max-width: 900px) { header { align-items:flex-start; flex-direction:column; padding:16px; } .app-shell, section { grid-template-columns:1fr; } aside { border-right:0; border-bottom:1px solid var(--line); } }
+  @media (max-width: 900px) { header { align-items:flex-start; flex-direction:column; padding:16px; } }
 `;
 
 const LOGIN_HTML = `<!doctype html>

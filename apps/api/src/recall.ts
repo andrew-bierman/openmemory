@@ -8,6 +8,7 @@ import {
 import type { Env } from "./env";
 import type { MemoryGraph } from "./memory-graph";
 import { semanticSearch } from "./semantic-index";
+import { isRecord, parsePositiveInteger } from "./utils";
 
 type RecallGraph = Pick<MemoryGraph, "getProfile" | "search">;
 
@@ -304,11 +305,6 @@ function getRerankMetadata(memories: SearchResult[]): RerankMetadata {
   };
 }
 
-function parsePositiveInteger(value: string | undefined, fallback: number) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : fallback;
-}
-
 async function raceTimeout<T>(promise: Promise<T>, timeoutMs: number) {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -330,10 +326,6 @@ async function raceTimeout<T>(promise: Promise<T>, timeoutMs: number) {
 
 function truncate(value: string, maxLength: number) {
   return value.length > maxLength ? `${value.slice(0, maxLength)}...` : value;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 export type { RecallContext };

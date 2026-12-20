@@ -25,6 +25,7 @@ import {
   PlanQuotaError,
   resolveWorkspaceOwnerPlan,
 } from "./plans";
+import { isLocalHostname } from "./utils";
 
 export type WorkspaceRole = "owner" | "admin" | "member";
 export type WorkspaceAccess = {
@@ -93,13 +94,27 @@ function requireRole(role: string): asserts role is "admin" | "member" {
   if (role !== "admin" && role !== "member")
     throw new WorkspaceAccessError(400, "invalid_role");
 }
-export function assertWorkspaceRequestOrigin(env: Env, request: Request) {
+export function assertWorkspaceRequestOrigin(
+  env: Env,
+  request: Request,
+  options: { requireJson?: boolean } = {},
+) {
   const url = new URL(request.url);
   const allowed = new Set([url.origin]);
-  if (env.OPENMEMORY_BASE_URL)
-    allowed.add(new URL(env.OPENMEMORY_BASE_URL).origin);
-  if (env.BETTER_AUTH_URL) allowed.add(new URL(env.BETTER_AUTH_URL).origin);
-  if (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+  for (const candidate of [
+    env.OPENMEMORY_BASE_URL,
+    env.BETTER_AUTH_URL,
+    ...(env.OPENMEMORY_CORS_ALLOWED_ORIGINS ?? "").split(","),
+  ]) {
+    const trimmed = candidate?.trim();
+    if (!trimmed) continue;
+    try {
+      allowed.add(new URL(trimmed).origin);
+    } catch {
+      // Ignore malformed configured origin entries.
+    }
+  }
+  if (isLocalHostname(url.hostname)) {
     allowed.add("http://127.0.0.1:54152");
     allowed.add("http://localhost:54152");
   }
@@ -109,7 +124,9 @@ export function assertWorkspaceRequestOrigin(env: Env, request: Request) {
     (origin !== null && !allowed.has(origin))
   )
     throw new WorkspaceAccessError(403, "invalid_origin");
+  const requireJson = options.requireJson ?? true;
   if (
+    requireJson &&
     ["POST", "PATCH"].includes(request.method) &&
     request.headers
       .get("content-type")

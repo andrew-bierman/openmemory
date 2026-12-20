@@ -1,9 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const persistTo = `.tmp/playwright-state-${Date.now()}`;
+const persistTo = ".tmp/playwright-state-local";
 
 export default defineConfig({
   testDir: "apps/web/e2e",
+  globalTeardown: "./scripts/playwright-local-teardown.ts",
   fullyParallel: false,
   workers: 1,
   timeout: 90_000,
@@ -16,7 +17,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: `bun run --cwd apps/api wrangler d1 migrations apply openmemory-auth --local --persist-to ${persistTo} && bun run --cwd apps/api wrangler dev test/fixtures/session-worker.js --local --persist-to ${persistTo} --port 54150`,
+      command: `rm -rf apps/api/${persistTo} && bun run --cwd apps/api wrangler d1 migrations apply openmemory-auth --local --persist-to ${persistTo} && bun run --cwd apps/api wrangler dev test/fixtures/session-worker.js --local --persist-to ${persistTo} --port 54150`,
       url: "http://127.0.0.1:54150",
       reuseExistingServer: false,
       timeout: 60_000,

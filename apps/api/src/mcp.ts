@@ -1,15 +1,12 @@
 import type { ExecutionContext } from "@cloudflare/workers-types";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import {
-  ContextSchema,
-  CreateMemorySchema,
-  ForgetMemorySchema,
-} from "@openmemory/core";
+import { ContextSchema } from "@openmemory/core";
 import { createMcpHandler } from "agents/mcp";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 import type { JSONWebKeySet, JWTPayload } from "jose";
 import * as z from "zod/v3";
 import {
+  constantTimeEqual,
   getGraph,
   isLocalDevelopmentRequest,
   resolveAuth,
@@ -19,20 +16,22 @@ import { resolveAuthBaseUrl } from "./better-auth";
 import type { Env } from "./env";
 import { getRequiredMcpScopesForRequest } from "./mcp-scopes";
 import type { MemoryGraph } from "./memory-graph";
+import {
+  createAndIndexMemory,
+  forgetAndDeindexMemory,
+} from "./memory-lifecycle";
 import { isAllowedAuthUser } from "./passwordless";
 import {
-  assertMemoryContentLength,
   enforceDailyQuota,
   enforceTenantRateLimit,
-  enforceWriteQuota,
   getPlanLimits,
   PlanQuotaError,
   planErrorPayload,
   planRateLimitHeaders,
   resolveTenantPlan,
-  throwWriteQuotaFailure,
 } from "./plans";
 import { buildRecallContext } from "./recall";
+import { resolveResourceBaseUrl } from "./utils";
 import { listWorkspaces } from "./workspace-access";
 import { listSharedMemories, readSharedMemory } from "./workspace-sharing";
 
@@ -58,8 +57,11 @@ function createAuthenticatedMcpHandler(): (
   return async (request: Request, env: Env, ctx: ExecutionContext) => {
     const authorization = request.headers.get("authorization");
     const localApiKey =
-      env.OPENMEMORY_API_TOKEN &&
-      authorization === `Bearer ${env.OPENMEMORY_API_TOKEN}`;
+      Boolean(env.OPENMEMORY_API_TOKEN && authorization) &&
+      (await constantTimeEqual(
+        authorization ?? "",
+        `Bearer ${env.OPENMEMORY_API_TOKEN}`,
+      ));
     if (
       !isLocalDevelopmentRequest(request) ||
       (authorization && !localApiKey)
@@ -112,7 +114,7 @@ async function handleMcpRequest(
 ): Promise<Response> {
   const auth = options.authenticatedUserId
     ? { ok: true as const }
-    : resolveAuth(env, request.headers);
+    : await resolveAuth(env, request.headers);
   if (!auth.ok) {
     return json({ error: auth.error, message: auth.message }, 401);
   }
@@ -130,7 +132,9 @@ async function handleMcpRequest(
     | "createMemory"
     | "createMemoryWithQuota"
     | "forgetMemory"
+    | "getIngestionGeneration"
     | "getProfile"
+    | "linkRelatedMemories"
     | "listMemories"
     | "search"
   >;
@@ -174,7 +178,13 @@ async function handleMcpRequest(
       if (!result)
         return { ...textTool("Shared memory unavailable."), isError: true };
       return textTool(JSON.stringify(result));
-    } catch {
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "openmemory.mcp_shared_tool_error",
+          message: error instanceof Error ? error.message : "unknown_error",
+        }),
+      );
       return { ...textTool("Shared memory unavailable."), isError: true };
     }
   }
@@ -238,33 +248,22 @@ async function handleMcpRequest(
       metadata: z.record(z.unknown()).optional(),
     },
     async ({ content, tags = [], type = "fact", metadata = {} }) => {
-      const parsed = CreateMemorySchema.parse({
-        content,
-        source: "mcp",
-        tags,
-        metadata,
-        type,
-      });
       try {
-        assertMemoryContentLength(plan, limits, parsed.content);
-        if (typeof graph.createMemoryWithQuota === "function") {
-          const created = await graph.createMemoryWithQuota(parsed, undefined, {
-            maxMemories: limits.maxMemories,
-            dailyWrites: limits.dailyWrites,
-          });
-          if (!created.ok) {
-            throwWriteQuotaFailure(plan, created.quota);
-          }
-          return textTool(
-            `Stored ${created.memory.id}: ${created.memory.content}`,
-          );
-        }
-        if (typeof graph.consumeWriteQuota === "function") {
-          await enforceWriteQuota(graph, plan, limits, {
-            memoryDelta: 1,
-            writeCost: 1,
-          });
-        }
+        const { memory } = await createAndIndexMemory({
+          env,
+          tenantId: tenant.tenantId,
+          graph,
+          input: {
+            content,
+            source: "mcp",
+            tags,
+            metadata,
+            type,
+          },
+          plan,
+          limits,
+        });
+        return textTool(`Stored ${memory.id}: ${memory.content}`);
       } catch (error) {
         if (error instanceof PlanQuotaError) {
           return {
@@ -274,9 +273,6 @@ async function handleMcpRequest(
         }
         throw error;
       }
-      const memory = await graph.createMemory(parsed);
-
-      return textTool(`Stored ${memory.id}: ${memory.content}`);
     },
   );
 
@@ -327,10 +323,13 @@ async function handleMcpRequest(
       reason: z.string().optional(),
     },
     async ({ id, reason }) => {
-      const memory = await graph.forgetMemory(
-        id,
-        ForgetMemorySchema.parse({ reason }),
-      );
+      const memory = await forgetAndDeindexMemory({
+        env,
+        tenantId: tenant.tenantId,
+        graph,
+        memoryId: id,
+        input: { reason },
+      });
 
       return textTool(memory ? `Forgot ${memory.id}` : "Memory not found.");
     },
@@ -484,15 +483,18 @@ async function verifyMcpBearerToken(
 ) {
   const issuer = resolveIssuer(authBaseURL);
   const authorization = request.headers.get("authorization") ?? "";
-  const accessToken = authorization.startsWith("Bearer ")
-    ? authorization.slice("Bearer ".length)
-    : authorization;
-  if (!accessToken) {
+  if (!authorization.startsWith("Bearer ")) {
     return {
       response: mcpUnauthorized(
         resourceBaseURL,
-        "missing authorization header",
+        authorization ? "invalid access token" : "missing authorization header",
       ),
+    };
+  }
+  const accessToken = authorization.slice("Bearer ".length).trim();
+  if (!accessToken) {
+    return {
+      response: mcpUnauthorized(resourceBaseURL, "invalid access token"),
     };
   }
 
@@ -531,11 +533,14 @@ async function verifyMcpBearerToken(
     }
     return { payload };
   } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "openmemory.mcp_token_verify_error",
+        message: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
     return {
-      response: mcpUnauthorized(
-        resourceBaseURL,
-        error instanceof Error ? error.message : "invalid access token",
-      ),
+      response: mcpUnauthorized(resourceBaseURL, "invalid access token"),
     };
   }
 }
@@ -638,12 +643,6 @@ function resolveIssuer(authBaseURL: string) {
   return authBaseURL.endsWith("/api/auth")
     ? authBaseURL
     : `${authBaseURL}/api/auth`;
-}
-
-function resolveResourceBaseUrl(authBaseURL: string) {
-  return authBaseURL.endsWith("/api/auth")
-    ? authBaseURL.slice(0, -"/api/auth".length)
-    : authBaseURL;
 }
 
 function textTool(text: string) {

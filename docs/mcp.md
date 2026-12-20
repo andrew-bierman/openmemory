@@ -6,9 +6,9 @@ OpenMemory exposes a streamable HTTP MCP endpoint at:
 https://openmemory.biermancollective.com/mcp
 ```
 
-The MCP server uses OAuth-backed identity in production. Local development can use the tenant header flow for fast iteration, but deployed clients should use OAuth discovery plus either dashboard-managed public PKCE client registration or dynamic client registration.
+The MCP server uses OAuth 2.1 PKCE bearer tokens in production. Local development can use the tenant header flow for fast iteration, while deployed clients use OAuth discovery plus either dashboard-managed public PKCE client registration or dynamic client registration.
 
-Implementation note: OpenMemory currently serves MCP from the main API Worker using Cloudflare Agents' `createMcpHandler`. That is the Worker-native stateless MCP hosting path. Durable memory state is stored in OpenMemory Durable Objects, not in per-MCP-session Agent state. If we later need session-specific state or independent MCP scaling, move the endpoint to a dedicated Cloudflare Agents `McpAgent` Worker.
+Implementation note: OpenMemory serves MCP from the single `openmemory-api` Worker using Cloudflare Agents' `createMcpHandler`. Durable memory state lives in per-tenant `MemoryGraph` Durable Objects, not in per-MCP-session Agent state.
 
 ## Discovery
 
@@ -18,8 +18,7 @@ OAuth authorization server metadata:
 https://openmemory.biermancollective.com/.well-known/oauth-authorization-server
 ```
 
-The TanStack dashboard also shows the Better Auth issuer-scoped metadata URL
-used by local and hosted clients:
+Better Auth issuer-scoped metadata URL:
 
 ```txt
 https://openmemory.biermancollective.com/.well-known/oauth-authorization-server/api/auth
@@ -31,12 +30,30 @@ Protected resource metadata:
 https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mcp
 ```
 
-## Tools
+## OAuth Scopes
 
-- `remember`: stores a fact, preference, decision, episode, insight, or profile memory.
-- `recall`: returns graph-aware context for a query.
+- `openid`, `profile`: standard OIDC user identity claims
+- `memory:read`: read personal memories (`recall`, `profile`, `openmemory://profile`, `openmemory://recent`, `context` prompt)
+- `memory:write`: write or soft-forget personal memories (`remember`, `forget`)
+- `memory:shared:read`: read-only access to explicitly shared memories in accepted workspaces (`shared_workspaces`, `shared_list`, `shared_read`, `shared_search`)
+
+## Tools (8 Total)
+
+### Personal Memory Graph (`memory:read` / `memory:write`)
+
+- `remember`: stores a `fact`, `preference`, `decision`, `episode`, `insight`, or `profile` memory in the authenticated user's Durable Object graph.
+- `recall`: returns hybrid keyword, graph, and semantic context for a query.
 - `profile`: returns stable and current profile context.
-- `forget`: soft-forgets a memory by id.
+- `forget`: soft-forgets a memory by ID.
+
+### Shared Workspaces (`memory:shared:read`, OAuth required)
+
+Shared workspace tools expose only explicitly shared, read-only memory versions from workspaces where the authenticated user is an accepted member. Personal graphs are never merged.
+
+- `shared_workspaces`: lists accepted workspaces (IDs, names, and your role) available to shared-memory tools.
+- `shared_list`: paginates explicitly shared read-only memories in an accepted workspace (`workspaceId`, optional `limit` and `cursor`).
+- `shared_read`: reads a currently authorized shared memory by `workspaceId` and `shareId`.
+- `shared_search`: searches explicitly shared memories in an accepted workspace with page-local lexical matching (`workspaceId`, `q`, optional `limit` and `cursor`).
 
 ## Resources
 
@@ -89,7 +106,13 @@ Use this shape for MCP clients that support streamable HTTP plus OAuth:
   "url": "https://openmemory.biermancollective.com/mcp",
   "authorizationServer": "https://openmemory.biermancollective.com/.well-known/oauth-authorization-server/api/auth",
   "protectedResource": "https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mcp",
-  "scopes": ["openid", "profile", "memory:read", "memory:write"]
+  "scopes": [
+    "openid",
+    "profile",
+    "memory:read",
+    "memory:write",
+    "memory:shared:read"
+  ]
 }
 ```
 
@@ -114,12 +137,11 @@ For local-only calls, pass:
 x-openmemory-user-id: local-user
 ```
 
-Production rejects tenant headers by design. Use OAuth bearer tokens outside localhost.
+Production rejects tenant headers by design. Use OAuth bearer tokens outside localhost. Note that shared workspace tools (`shared_*`) always require an authenticated OAuth user ID and return an error in local header-only mode.
 
 ## Connection Management
 
-Authenticated users can create, inspect, and disable first-party public PKCE
-OAuth clients:
+Authenticated users can create, inspect, and disable first-party public PKCE OAuth clients:
 
 ```sh
 curl -H "Cookie: better-auth.session_token=..." \
@@ -144,34 +166,19 @@ curl -X DELETE -H "Cookie: better-auth.session_token=..." \
   https://openmemory.biermancollective.com/v1/oauth/connections/<client-id>
 ```
 
-The TanStack app MCP panel shows the streamable HTTP URL, OAuth issuer,
-authorization metadata URL, protected resource metadata URL, client
-registration form, registered clients, connection list, and revoke actions.
+The TanStack app MCP panel shows the streamable HTTP URL, OAuth issuer, authorization metadata URL, protected resource metadata URL, client registration form, registered clients, connection list, and revoke actions.
 
-See [MCP compatibility](mcp-compatibility.md) for the protocol matrix, tools,
-resources, prompts, tested client request shapes, and known external-client
-dogfooding gaps.
-
-For a repeatable local named-client check, run:
+For a repeatable local SDK check across all 8 tools, resources, and prompts, run:
 
 ```sh
 bun run test:mcp:sdk
 ```
 
-That starts local Wrangler and connects with the official MCP TypeScript SDK
-`StreamableHTTPClientTransport`. The named request profiles are stored in
-[`config/mcp-client-profiles.json`](../config/mcp-client-profiles.json) and
-validated with:
-
-```sh
-bun run mcp:profiles:check
-```
+That starts local Wrangler and connects with the official MCP TypeScript SDK `StreamableHTTPClientTransport`.
 
 ## MCP Registry Metadata
 
-Official MCP Registry metadata lives in [`server.json`](../server.json) and
-points to `https://openmemory.biermancollective.com/mcp`. Validate it locally
-with:
+Official MCP Registry metadata lives in [`server.json`](../server.json) and points to `https://openmemory.biermancollective.com/mcp`. Validate it locally with:
 
 ```sh
 bun run mcp:server-manifest:check

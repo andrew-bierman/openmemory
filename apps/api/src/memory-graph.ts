@@ -21,6 +21,7 @@ import {
 import type { ExtractedRelationship } from "./memory-signals";
 import type { RateLimitResult } from "./operational-controls";
 import { nextUtcMidnightIso, utcDayKey } from "./plans";
+import { isRecord } from "./utils";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const IMPORT_PREVIEW_DETAIL_LIMIT = 25;
@@ -167,17 +168,18 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     );
     const remaining = Math.max(0, limit - count);
 
+    const limited = count > limit;
     return {
       enabled: true,
       headers: {
-        "retry-after": String(count > limit ? retryAfterSeconds : 0),
+        ...(limited ? { "retry-after": String(retryAfterSeconds) } : {}),
         "x-ratelimit-limit": String(limit),
         "x-ratelimit-remaining": String(remaining),
         "x-ratelimit-reset": String(retryAfterSeconds),
         "x-ratelimit-scope": "global",
       },
       limit,
-      limited: count > limit,
+      limited,
       remaining,
       retryAfterSeconds,
       scope: "global",
@@ -2357,10 +2359,6 @@ function parseJson<T>(value: string, fallback: T): T {
   } catch {
     return fallback;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }
 
 function mergeUnique(values: string[]) {

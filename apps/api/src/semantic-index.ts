@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { isRecord } from "./utils";
 
 type IndexInventory = {
   indexableMemories: number;
@@ -105,7 +106,14 @@ export async function indexMemory(
       indexed: true,
       vectorId,
     } satisfies SemanticIndexResult;
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "openmemory.semantic_index_error",
+        vectorId,
+        message: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
     return {
       attempted: true,
       indexed: false,
@@ -149,7 +157,13 @@ export async function semanticSearch(
     return matches.matches
       .map((match) => match.metadata?.memoryId)
       .filter((id): id is string => typeof id === "string");
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "openmemory.semantic_search_error",
+        message: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
     return [];
   }
 }
@@ -176,8 +190,15 @@ export async function deleteTenantVectors(
     try {
       const result = await env.MEMORY_VECTORS.deleteByIds(ids);
       deleted += deleteCount(result, ids.length);
-    } catch {
+    } catch (error) {
       // Vectorize is an eventually consistent index. Canonical graph deletion already succeeded.
+      console.error(
+        JSON.stringify({
+          event: "openmemory.semantic_delete_error",
+          batchSize: ids.length,
+          message: error instanceof Error ? error.message : "unknown_error",
+        }),
+      );
     }
   }
 
@@ -257,7 +278,13 @@ export async function getSemanticIndexDiagnostic(
       repairRecommended,
       status: repairRecommended ? "needs_repair" : "current",
     };
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "openmemory.semantic_diagnostic_error",
+        message: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
     return {
       ...base,
       checkedVectorSample: 0,
@@ -339,12 +366,17 @@ export function isMemoryForIndex(value: unknown): value is {
   status: string;
   isLatest: boolean;
 } {
+  if (!isRecord(value)) {
+    return false;
+  }
   return (
-    typeof value === "object" &&
-    value !== null &&
-    "id" in value &&
-    "content" in value &&
-    "source" in value &&
-    "tags" in value
+    typeof value.id === "string" &&
+    value.id.length > 0 &&
+    typeof value.content === "string" &&
+    typeof value.source === "string" &&
+    Array.isArray(value.tags) &&
+    value.tags.every((tag) => typeof tag === "string") &&
+    typeof value.status === "string" &&
+    typeof value.isLatest === "boolean"
   );
 }

@@ -30,28 +30,19 @@ readiness.
 
 ## Data Sharing
 
-The hosted alpha runs on Cloudflare services. Data is processed by Cloudflare
-Workers, Durable Objects, D1, Vectorize, Workers AI, R2, Queues, Workflows, and
-Workers Analytics Engine according to the deployment configuration.
+The hosted alpha runs on Cloudflare services inside the single `openmemory-api` Worker. Data is processed by Cloudflare Workers, Durable Objects, D1, Cloudflare Email Service (`send_email`, for passwordless Email OTP delivery), Vectorize, Workers AI, R2, Queues, Workflows, and Workers Analytics Engine according to the deployment configuration. When you sign in with GitHub OAuth (or optional Google OAuth), authentication redirects through that provider.
 
-Self-hosters control their own Cloudflare account, configured providers, data
-retention, and access policies.
+Self-hosters control their own Cloudflare account, configured providers, data retention, and access policies.
 
 ## Export and Deletion
 
 Users can export tenant graph data through `/v1/exports`.
 
-Users can delete their hosted account through `DELETE /v1/account` from an
-authenticated session by confirming both email and tenant id. Account deletion
-purges tenant graph data, best-effort deletes matching Vectorize ids, and
-removes user-owned D1 auth, session, workspace, and OAuth control-plane rows.
+Users can delete their hosted account through `DELETE /v1/account` from an authenticated session by confirming both email and tenant id. Account deletion purges tenant graph data, best-effort deletes matching Vectorize ids and tenant-scoped R2 export objects under `<tenant-id>/exports/`, and removes user-owned D1 auth, session, workspace, and OAuth control-plane rows.
 
-Operators can hard-delete a tenant graph through `DELETE /v1/tenant` with a
-matching `confirmTenantId`.
+Operators can hard-delete a tenant graph through `DELETE /v1/tenant` with a matching `confirmTenantId`, which also purges the Durable Object graph and best-effort deletes matching Vectorize ids and tenant-scoped R2 export objects.
 
-R2 export objects are retained according to the operator's configured R2
-lifecycle policy. Operators should manually remove export objects when a
-stricter deletion request requires it.
+Any remaining R2 export objects are also bounded by the configured R2 lifecycle policy (90-day expiration by default). Operators should verify export bucket cleanup when a stricter deletion request requires immediate confirmation.
 
 ## Security
 

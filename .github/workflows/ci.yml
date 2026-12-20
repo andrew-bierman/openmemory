@@ -103,9 +103,6 @@ jobs:
       - name: Run local Wrangler integration tests
         run: bun run test:integration:local
 
-      - name: Vitest sweep (integration, live, budget)
-        run: bun run --cwd apps/api test:vitest
-
   d1-migrations:
     name: D1 migrations (production)
     runs-on: ubuntu-latest

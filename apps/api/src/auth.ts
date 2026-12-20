@@ -1,6 +1,7 @@
 import { normalizeTenantId } from "@openmemory/core";
 import { resolveOpenMemorySession } from "./better-auth";
 import type { Env } from "./env";
+import { isLocalHostname } from "./utils";
 
 const USER_HEADER = "x-openmemory-user-id";
 
@@ -36,13 +37,32 @@ export function resolveTenant(
   return { tenantId };
 }
 
-export function resolveAuth(env: Env, headers: HeaderSource) {
+export async function constantTimeEqual(
+  a: string,
+  b: string,
+): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(a)),
+    crypto.subtle.digest("SHA-256", encoder.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(digestA);
+  const bytesB = new Uint8Array(digestB);
+  let diff = bytesA.length ^ bytesB.length;
+  for (let index = 0; index < bytesA.length; index += 1) {
+    diff |= (bytesA[index] ?? 0) ^ (bytesB[index] ?? 0);
+  }
+  return diff === 0;
+}
+
+export async function resolveAuth(env: Env, headers: HeaderSource) {
   if (!env.OPENMEMORY_API_TOKEN) {
     return { ok: true as const };
   }
 
+  const provided = getHeader(headers, "authorization");
   const expected = `Bearer ${env.OPENMEMORY_API_TOKEN}`;
-  if (getHeader(headers, "authorization") === expected) {
+  if (provided && (await constantTimeEqual(provided, expected))) {
     return { ok: true as const };
   }
 
@@ -72,16 +92,20 @@ export async function resolveSessionTenant(env: Env, request: Request) {
           email: session.user.email,
         }
       : undefined;
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: "openmemory.session_resolve_error",
+        message: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
     return undefined;
   }
 }
 
 export function isLocalDevelopmentRequest(request: Request) {
   const hostname = new URL(request.url).hostname;
-  return (
-    hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1"
-  );
+  return isLocalHostname(hostname);
 }
 
 function getHeader(headers: HeaderSource, name: string) {
@@ -89,5 +113,17 @@ function getHeader(headers: HeaderSource, name: string) {
     return headers.get(name) ?? undefined;
   }
 
-  return headers[name] ?? headers[name.toLowerCase()];
+  if (name in headers) {
+    return headers[name];
+  }
+  const target = name.toLowerCase();
+  if (target in headers) {
+    return headers[target];
+  }
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) {
+      return value;
+    }
+  }
+  return undefined;
 }

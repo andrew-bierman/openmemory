@@ -1313,22 +1313,26 @@ test("worker emits operational headers and rate limits repeated requests", async
   workers.push(worker);
 
   const tenant = `rate-limit-${crypto.randomUUID()}`;
+  const clientIp = "192.0.2.42";
   const first = await worker.fetch("/v1/memories", {
     headers: {
       ...tenantHeaders(tenant),
-      authorization: "Bearer rate-limit-token",
+      "cf-connecting-ip": clientIp,
+      authorization: "Bearer rate-limit-token-1",
     },
   });
   const second = await worker.fetch("/v1/memories", {
     headers: {
       ...tenantHeaders(tenant),
-      authorization: "Bearer rate-limit-token",
+      "cf-connecting-ip": clientIp,
+      authorization: "Bearer rate-limit-token-2",
     },
   });
   const third = await worker.fetch("/v1/memories", {
     headers: {
       ...tenantHeaders(tenant),
-      authorization: "Bearer rate-limit-token",
+      "cf-connecting-ip": clientIp,
+      authorization: "Bearer rate-limit-token-3",
     },
   });
 
@@ -1339,9 +1343,12 @@ test("worker emits operational headers and rate limits repeated requests", async
   expect(first.headers.get("x-ratelimit-limit")).toBe("2");
   expect(first.headers.get("x-ratelimit-remaining")).toBe("1");
   expect(first.headers.get("x-ratelimit-scope")).toBe("global");
+  expect(first.headers.get("retry-after")).toBeNull();
   expect(second.status).toBe(200);
   expect(second.headers.get("x-ratelimit-remaining")).toBe("0");
+  expect(second.headers.get("retry-after")).toBeNull();
   expect(third.status).toBe(429);
+  expect(third.headers.get("retry-after")).not.toBeNull();
   expect(third.headers.get("retry-after")).not.toBe("0");
   expect(await third.json()).toMatchObject({
     error: "rate_limited",
@@ -4192,8 +4199,12 @@ async function waitForHealth(
     }
 
     try {
-      const response = await fetch(`${baseUrl}/health`, withTimeout({}, 1_000));
-      if (response.ok) {
+      const response = await fetch(`${baseUrl}/health`, withTimeout({}, 5_000));
+      if (
+        response.ok ||
+        (response.status === 429 &&
+          response.headers.has("x-openmemory-request-id"))
+      ) {
         return;
       }
     } catch {

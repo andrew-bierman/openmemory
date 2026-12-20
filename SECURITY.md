@@ -5,7 +5,7 @@ the system stores personal memory, OAuth grants, and graph context.
 
 ## Supported Versions
 
-Security fixes target the current `main` branch until tagged releases exist.
+Security fixes target the current `main` branch and latest tagged alpha release.
 
 ## Reporting a Vulnerability
 
@@ -24,14 +24,16 @@ privately through GitHub and request a secure reporting channel.
 
 ## Security-Sensitive Areas
 
-- OAuth/OIDC discovery, dynamic client registration, token issuance, JWKS, and
-  bearer-token verification.
-- Better Auth session handling and D1 auth storage.
+- OAuth 2.1/OIDC discovery, dynamic client registration, token issuance, JWKS,
+  `grant_version` revocation binding, and bearer-token verification.
+- Better Auth session handling, GitHub OAuth, Passwordless Email OTP (`send_email`),
+  and D1 auth storage (schema-only Drizzle Kit migrations applied via CI gates).
 - Tenant resolution and rejection of production tenant headers.
-- Durable Object graph isolation.
-- R2 export generation and access.
-- MCP tool authorization and streamable HTTP transport.
-- Rate limiting, request logging, and operational controls.
+- Durable Object graph isolation and shared-workspace read-only grant checks
+  (`memory:shared:read`).
+- R2 export generation, lifecycle expiration, and tenant deletion cleanup.
+- MCP tool authorization (all 8 tools) and streamable HTTP transport.
+- Rate limiting, plan quotas, framing/CORS headers, and operational controls.
 
 Operational rollback, alerting, WAF/rate-limit recommendations, and alpha data
 retention guidance live in [docs/operations.md](docs/operations.md).

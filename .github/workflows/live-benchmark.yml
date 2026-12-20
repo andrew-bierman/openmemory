@@ -21,23 +21,38 @@ jobs:
     env:
       OPENMEMORY_LIVE_BASE_URL: ${{ github.event.inputs.base_url || 'https://openmemory.biermancollective.com' }}
       OPENMEMORY_LIVE_GRAPH_SIZE: ${{ github.event.inputs.graph_size || '80' }}
+      HAS_LIVE_BENCHMARK_FIXTURE: ${{ secrets.OPENMEMORY_LIVE_BENCHMARK_EMAIL != '' && secrets.OPENMEMORY_LIVE_BENCHMARK_TENANT_ID != '' && secrets.OPENMEMORY_LIVE_BENCHMARK_SESSION_COOKIE != '' && secrets.OPENMEMORY_LIVE_BENCHMARK_DISPOSABLE_APPROVAL != '' }}
     steps:
+      - name: Check disposable benchmark fixture secrets
+        if: env.HAS_LIVE_BENCHMARK_FIXTURE != 'true'
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "::error::Missing required OPENMEMORY_LIVE_BENCHMARK_* secrets (EMAIL, TENANT_ID, SESSION_COOKIE, DISPOSABLE_APPROVAL)."
+            exit 1
+          fi
+          echo "::notice::Skipping scheduled hosted graph benchmark: approved disposable fixture secrets (OPENMEMORY_LIVE_BENCHMARK_*) are not configured."
+
       - name: Checkout
+        if: env.HAS_LIVE_BENCHMARK_FIXTURE == 'true'
         uses: actions/checkout@v7
 
       - name: Setup Node LTS
+        if: env.HAS_LIVE_BENCHMARK_FIXTURE == 'true'
         uses: actions/setup-node@v6
         with:
           node-version: "24.22.1"
       - name: Setup Bun
+        if: env.HAS_LIVE_BENCHMARK_FIXTURE == 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
 
       - name: Install dependencies
+        if: env.HAS_LIVE_BENCHMARK_FIXTURE == 'true'
         run: bun install --frozen-lockfile
 
       - name: Restore recent benchmark history
+        if: env.HAS_LIVE_BENCHMARK_FIXTURE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -56,10 +71,16 @@ jobs:
           find "$HISTORY_DIR" -name 'live-production.jsonl' -print0 | xargs -0 cat > .tmp/benchmark-reports/live-production-history.jsonl || true
 
       - name: Run hosted graph benchmark
+        if: env.HAS_LIVE_BENCHMARK_FIXTURE == 'true'
+        env:
+          OPENMEMORY_LIVE_BENCHMARK_EMAIL: ${{ secrets.OPENMEMORY_LIVE_BENCHMARK_EMAIL }}
+          OPENMEMORY_LIVE_BENCHMARK_TENANT_ID: ${{ secrets.OPENMEMORY_LIVE_BENCHMARK_TENANT_ID }}
+          OPENMEMORY_LIVE_BENCHMARK_SESSION_COOKIE: ${{ secrets.OPENMEMORY_LIVE_BENCHMARK_SESSION_COOKIE }}
+          OPENMEMORY_LIVE_BENCHMARK_DISPOSABLE_APPROVAL: ${{ secrets.OPENMEMORY_LIVE_BENCHMARK_DISPOSABLE_APPROVAL }}
         run: bun run test:benchmark:live
 
       - name: Write benchmark trend summary
-        if: always()
+        if: always() && env.HAS_LIVE_BENCHMARK_FIXTURE == 'true'
         run: |
           : > .tmp/benchmark-reports/live-production-trend.jsonl
           [ -s .tmp/benchmark-reports/live-production-history.jsonl ] && cat .tmp/benchmark-reports/live-production-history.jsonl >> .tmp/benchmark-reports/live-production-trend.jsonl
@@ -67,7 +88,7 @@ jobs:
           bun run benchmark:trend -- .tmp/benchmark-reports/live-production-trend.jsonl --out .tmp/benchmark-reports/live-production-summary.md
 
       - name: Upload benchmark report
-        if: always()
+        if: always() && env.HAS_LIVE_BENCHMARK_FIXTURE == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: live-production-benchmark
