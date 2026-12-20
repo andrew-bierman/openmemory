@@ -2,9 +2,19 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+/**
+ * Raw D1 SQL is banned in apps/api/src: every query goes through drizzle.
+ * The only way to keep a raw site is a named, justified entry here (file ->
+ * exact site count plus a one-line reason for why drizzle cannot express it).
+ */
+export interface D1RawSqlException {
+  count: number;
+  reason: string;
+}
+
 export interface D1RatchetConfig {
   description?: string;
-  files: Record<string, number>;
+  exceptions: Record<string, D1RawSqlException>;
 }
 
 export interface D1RatchetResult {
@@ -340,7 +350,7 @@ export function checkD1SqlRatchet(options?: {
   const config = JSON.parse(
     readFileSync(configPath, "utf8"),
   ) as D1RatchetConfig;
-  const ceilings = config.files ?? {};
+  const exceptions = config.exceptions ?? {};
 
   const apiSrcDir = path.join(repoRoot, "apps", "api", "src");
   const sourceFiles = collectFilesRecursive(
@@ -361,34 +371,39 @@ export function checkD1SqlRatchet(options?: {
       total += count;
     }
 
-    const hasCeiling = Object.prototype.hasOwnProperty.call(ceilings, rel);
-    const ceiling = ceilings[rel] ?? 0;
+    const exception = Object.prototype.hasOwnProperty.call(exceptions, rel)
+      ? exceptions[rel]
+      : undefined;
+    const allowed = exception?.count ?? 0;
 
-    if (!hasCeiling && count > 0) {
+    if (count > allowed) {
       violations.push(
-        `Unlisted file ${rel} contains ${count} raw D1 SQL site(s). Use typed Drizzle queries instead of raw D1 SQL.`,
+        exception
+          ? `${rel} has ${count} raw D1 SQL site(s) but only ${allowed} are allowed by its documented exception. Use typed Drizzle queries instead of raw D1 SQL.`
+          : `${rel} contains ${count} raw D1 SQL site(s). Raw SQL is banned for the D1 auth database: use typed Drizzle queries, or add a justified entry to "exceptions" in config/d1-raw-sql-ratchet.json.`,
       );
-    } else if (hasCeiling && count > ceiling) {
+    } else if (exception && count < allowed) {
       violations.push(
-        `${rel} has ${count} raw D1 SQL site(s), exceeding ratchet ceiling ${ceiling}. Use typed Drizzle queries instead of adding raw D1 SQL.`,
-      );
-    } else if (hasCeiling && count < ceiling) {
-      violations.push(
-        `${rel} dropped from ratchet ceiling ${ceiling} to ${count}. Tighten config/d1-raw-sql-ratchet.json (${count === 0 ? "remove the entry" : `set ceiling to ${count}`}).`,
+        `${rel} has ${count} raw D1 SQL site(s), fewer than its documented exception (${allowed}). Tighten the exception in config/d1-raw-sql-ratchet.json${count === 0 ? " (remove the entry)" : ""}.`,
       );
     }
   }
 
-  // Ensure no stale entries remain in the ratchet config for deleted/excluded files.
+  // Exceptions must be explicit and justified, and may not outlive their code.
   const scannedSet = new Set(sourceFiles);
-  for (const [rel, ceiling] of Object.entries(ceilings)) {
+  for (const [rel, exception] of Object.entries(exceptions)) {
     if (!scannedSet.has(rel)) {
       violations.push(
-        `Stale ratchet entry ${rel} (ceiling ${ceiling}) does not match any scanned file under apps/api/src. Remove it from config/d1-raw-sql-ratchet.json.`,
+        `Stale raw SQL exception ${rel} does not match any scanned file under apps/api/src. Remove it from config/d1-raw-sql-ratchet.json.`,
       );
-    } else if (!Number.isInteger(ceiling) || ceiling <= 0) {
+    } else if (!Number.isInteger(exception?.count) || exception.count <= 0) {
       violations.push(
-        `Invalid ratchet ceiling for ${rel}: ${String(ceiling)} (must be a positive integer; omit files with 0 raw D1 SQL sites).`,
+        `Invalid raw SQL exception count for ${rel}: ${String(exception?.count)} (must be a positive integer).`,
+      );
+    }
+    if (typeof exception?.reason !== "string" || !exception.reason.trim()) {
+      violations.push(
+        `Raw SQL exception ${rel} needs a one-line "reason" explaining why drizzle cannot express it.`,
       );
     }
   }
@@ -412,12 +427,12 @@ if (isMain) {
     const result = checkD1SqlRatchet();
     if (result.violations.length > 0) {
       console.error(
-        `D1 raw SQL ratchet check failed:\n- ${result.violations.join("\n- ")}`,
+        `D1 raw SQL check failed:\n- ${result.violations.join("\n- ")}`,
       );
       process.exit(1);
     }
     console.log(
-      `D1 raw SQL ratchet passed (${result.total} remaining site(s) across ${Object.keys(result.counts).length} file(s); zero disallowed remote Wrangler D1 commands).`,
+      `D1 raw SQL check passed (${result.total} documented exception site(s) across ${Object.keys(result.counts).length} file(s); zero disallowed remote Wrangler D1 commands).`,
     );
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

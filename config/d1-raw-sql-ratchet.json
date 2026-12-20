@@ -1,12 +1,4 @@
 {
-  "description": "Per-file ceilings for remaining raw Cloudflare D1 SQL sites in apps/api/src. New files must be 0; lowering a file's count requires tightening this baseline.",
-  "files": {
-    "apps/api/src/account.ts": 1,
-    "apps/api/src/deep-readiness.ts": 3,
-    "apps/api/src/email-delivery.ts": 1,
-    "apps/api/src/mcp.ts": 2,
-    "apps/api/src/oauth-connections.ts": 1,
-    "apps/api/src/workspace-access.ts": 7,
-    "apps/api/src/workspace-sharing.ts": 1
-  }
+  "description": "No raw SQL for the D1 auth database: every query in apps/api/src goes through drizzle. A file may only keep raw SQL if it is named here with an exact site count and a one-line reason drizzle cannot express it. Migrations are only created with `bun run db:generate`, never hand-written.",
+  "exceptions": {}
 }

@@ -1,3 +1,4 @@
+import type { D1Database } from "@cloudflare/workers-types";
 import { describe, expect, it, vi } from "vitest";
 import {
   type EmailDeliveryEnv,
@@ -179,9 +180,13 @@ describe("staging send budget boundaries", () => {
         bind() {
           return this;
         },
-        first: first as never,
+        // Drizzle reads RETURNING rows through `.raw()`.
+        raw: async () => {
+          const row = await first();
+          return row ? [[row.attempts]] : [];
+        },
       }),
-    },
+    } as unknown as D1Database,
   });
 
   it("reserves before sending and refuses exhaustion", async () => {

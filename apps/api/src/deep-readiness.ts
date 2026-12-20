@@ -1,3 +1,7 @@
+import { and, count, eq, inArray, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
+import { sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { workspace } from "./db/schema";
 import { emailDeliveryReady } from "./email-delivery";
 import type { Env } from "./env";
 import { passwordlessReady, signUpAllowed } from "./passwordless";
@@ -26,17 +30,24 @@ const REQUIRED_AUTH_TABLES = [
   "workspace_member",
 ] as const;
 
+// SQLite's own catalog, declared here (not in db/schema.ts) so it never reaches
+// a migration; it only lets the readiness probe use typed queries.
+const sqliteMaster = sqliteTable("sqlite_master", {
+  type: text("type"),
+  name: text("name"),
+});
+
 async function checkAuthDatabase(
   env: Env,
 ): Promise<{ authDb: boolean; authSchema: boolean }> {
   if (!env.AUTH_DB) {
     return { authDb: false, authSchema: false };
   }
+  const orm = drizzle(env.AUTH_DB);
   try {
-    const ping = await env.AUTH_DB.prepare("SELECT 1 AS ok").first<{
-      ok: number;
-    }>();
-    if (ping?.ok !== 1) {
+    // Reaching the catalog proves the database answers queries.
+    const ping = await orm.select({ ok: count() }).from(sqliteMaster);
+    if (ping.length !== 1) {
       return { authDb: false, authSchema: false };
     }
   } catch {
@@ -44,23 +55,27 @@ async function checkAuthDatabase(
   }
 
   try {
-    const placeholders = REQUIRED_AUTH_TABLES.map(() => "?").join(", ");
-    const rows = await env.AUTH_DB.prepare(
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${placeholders})`,
-    )
-      .bind(...REQUIRED_AUTH_TABLES)
-      .all<{ name: string }>();
-    const present = new Set((rows.results ?? []).map((row) => row.name));
+    const rows = await orm
+      .select({ name: sqliteMaster.name })
+      .from(sqliteMaster)
+      .where(
+        and(
+          eq(sqliteMaster.type, "table"),
+          inArray(sqliteMaster.name, [...REQUIRED_AUTH_TABLES]),
+        ),
+      );
+    const present = new Set(rows.map((row) => row.name));
     if (!REQUIRED_AUTH_TABLES.every((table) => present.has(table))) {
       return { authDb: true, authSchema: false };
     }
-    const workspaceColumns = await env.AUTH_DB.prepare(
-      "PRAGMA table_info(workspace)",
-    ).all<{ name: string }>();
-    const hasWorkspacePlan = (workspaceColumns.results ?? []).some(
-      (column) => column.name === "plan",
-    );
-    return { authDb: true, authSchema: hasWorkspacePlan };
+    // Selecting the column fails when the plan migration has not been applied.
+    // It must be table-qualified: SQLite reads an unknown double-quoted
+    // identifier as a string literal, which would make the probe always pass.
+    await orm
+      .select({ plan: sql`${workspace}.${sql.identifier("plan")}` })
+      .from(workspace)
+      .limit(1);
+    return { authDb: true, authSchema: true };
   } catch {
     return { authDb: true, authSchema: false };
   }

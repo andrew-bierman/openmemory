@@ -207,13 +207,13 @@ await db.run(sql\`INSERT INTO x VALUES (1)\`);
     expect(countRawD1SqlSites(sample)).toBe(5);
   });
 
-  test("passes against the live repository baseline", () => {
+  test("passes against the live repository with zero raw D1 SQL sites", () => {
     const result = checkD1SqlRatchet({ repoRoot });
     expect(result.violations).toEqual([]);
-    expect(result.total).toBe(16);
+    expect(result.total).toBe(0);
   });
 
-  test("enforces ceiling breaches, unlisted files, ratchet tightening, and remote wrangler D1 allowlist", () => {
+  test("bans raw SQL unless a named, justified exception matches exactly, and keeps the remote wrangler D1 allowlist", () => {
     const root = makeTempDir("d1-ratchet");
     mkdirSync(path.join(root, "apps/api/src"), { recursive: true });
     mkdirSync(path.join(root, "config"), { recursive: true });
@@ -235,11 +235,17 @@ await db.run(sql\`INSERT INTO x VALUES (1)\`);
     writeFileSync(
       path.join(root, "config/d1-raw-sql-ratchet.json"),
       JSON.stringify({
-        files: {
-          "apps/api/src/over.ts": 1,
-          "apps/api/src/under.ts": 2,
+        exceptions: {
+          "apps/api/src/over.ts": { count: 1, reason: "readiness probe" },
+          "apps/api/src/under.ts": { count: 2, reason: "readiness probe" },
+          "apps/api/src/unjustified.ts": { count: 1, reason: " " },
+          "apps/api/src/gone.ts": { count: 1, reason: "deleted file" },
         },
       }),
+    );
+    writeFileSync(
+      path.join(root, "apps/api/src/unjustified.ts"),
+      `await env.AUTH_DB.prepare("SELECT 1");\n`,
     );
     writeFileSync(
       path.join(root, "package.json"),
@@ -257,17 +263,31 @@ await db.run(sql\`INSERT INTO x VALUES (1)\`);
     const result = checkD1SqlRatchet({ repoRoot: root });
     expect(
       result.violations.some((v) =>
-        v.includes("apps/api/src/over.ts has 2 raw D1 SQL site(s), exceeding"),
+        v.includes(
+          "apps/api/src/over.ts has 2 raw D1 SQL site(s) but only 1 are allowed",
+        ),
       ),
     ).toBe(true);
     expect(
       result.violations.some((v) =>
-        v.includes("apps/api/src/under.ts dropped from ratchet ceiling 2 to 1"),
+        v.includes(
+          "apps/api/src/under.ts has 1 raw D1 SQL site(s), fewer than",
+        ),
       ),
     ).toBe(true);
     expect(
       result.violations.some((v) =>
-        v.includes("Unlisted file apps/api/src/unlisted.ts contains 1"),
+        v.includes("apps/api/src/unlisted.ts contains 1 raw D1 SQL site(s)"),
+      ),
+    ).toBe(true);
+    expect(
+      result.violations.some((v) =>
+        v.includes("Raw SQL exception apps/api/src/unjustified.ts needs"),
+      ),
+    ).toBe(true);
+    expect(
+      result.violations.some((v) =>
+        v.includes("Stale raw SQL exception apps/api/src/gone.ts"),
       ),
     ).toBe(true);
     expect(

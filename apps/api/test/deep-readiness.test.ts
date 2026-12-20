@@ -29,21 +29,22 @@ function makeAuthDb(options: {
         bind() {
           return this;
         },
-        async first() {
-          if (query.includes("SELECT 1")) {
+        // Drizzle reads selected fields through `.raw()`.
+        async raw() {
+          if (query.includes('from "sqlite_master"')) {
+            if (query.includes('"name" in')) {
+              return tables.map((name) => [name]);
+            }
             if (options.pingFails) throw new Error("d1_down");
-            return { ok: 1 };
+            return [[tables.length]];
           }
-          return null;
-        },
-        async all() {
-          if (query.includes("sqlite_master")) {
-            return { results: tables.map((name) => ({ name })) };
+          if (query.includes('from "workspace"')) {
+            if (!workspaceColumns.includes("plan")) {
+              throw new Error("no such column: plan");
+            }
+            return [["free"]];
           }
-          if (query.includes("PRAGMA table_info(workspace)")) {
-            return { results: workspaceColumns.map((name) => ({ name })) };
-          }
-          return { results: [] };
+          return [];
         },
       };
     },

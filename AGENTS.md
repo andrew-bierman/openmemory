@@ -17,3 +17,5 @@
 - Prefer small, coherent commits that map to one shipped behavior, test layer, doc update, or operational change.
 - For Cloudflare work, prefer Wrangler and local Wrangler integration tests before live deployment.
 - For browser-facing changes, run or update Playwright E2E coverage when practical.
+- No raw SQL for the D1 auth database; all queries go through drizzle; migrations are only created with `bun run db:generate`, never hand-written.
+  - `bun run db:sql-ratchet` fails on any `.prepare(`, `AUTH_DB`/`SEND_BUDGET_DB` `.exec/.batch/.raw`, or drizzle `.run/.all/.get/.values(sql...)` in `apps/api/src`. A named, justified exception in `config/d1-raw-sql-ratchet.json` is the only way to keep one.

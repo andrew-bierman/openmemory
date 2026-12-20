@@ -7,6 +7,8 @@ import {
   SANDBOX_QUERY_PARAM,
 } from "@openmemory/core";
 import { createMcpHandler } from "agents/mcp";
+import { and, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 import type { JSONWebKeySet, JWTPayload } from "jose";
 import * as z from "zod/v3";
@@ -18,6 +20,7 @@ import {
   resolveTenant,
 } from "./auth";
 import { resolveAuthBaseUrl } from "./better-auth";
+import { authUser, jwks, oauthClient, oauthConsent } from "./db/schema";
 import type { Env } from "./env";
 import { formatProceduresMarkdown } from "./frontier-ranking";
 import { RouteError } from "./graph-import";
@@ -694,27 +697,30 @@ async function hasCurrentMcpGrant(env: Env, payload: JWTPayload) {
 
   // Check the consenting user, not the client owner: public OAuth clients can
   // legitimately be used by multiple users. Do not cache this revocation check.
-  const grant = await env.AUTH_DB.prepare(
-    `select g.id, g.grant_version, c.disabled, g.scopes, g.created_at
-     from oauth_consent g
-     inner join oauth_client c on c.client_id = g.client_id
-     inner join user u on u.id = g.user_id
-     where g.user_id = ? and g.client_id = ? limit 1`,
-  )
-    .bind(payload.sub, payload.azp)
-    .first<{
-      id: string;
-      grant_version: string;
-      disabled: number | null;
-      scopes: string;
-      created_at: number;
-    }>();
+  const [grant] = await drizzle(env.AUTH_DB)
+    .select({
+      id: oauthConsent.id,
+      grantVersion: oauthConsent.grantVersion,
+      disabled: oauthClient.disabled,
+      scopes: oauthConsent.scopes,
+      createdAt: oauthConsent.createdAt,
+    })
+    .from(oauthConsent)
+    .innerJoin(oauthClient, eq(oauthClient.clientId, oauthConsent.clientId))
+    .innerJoin(authUser, eq(authUser.id, oauthConsent.userId))
+    .where(
+      and(
+        eq(oauthConsent.userId, payload.sub),
+        eq(oauthConsent.clientId, payload.azp),
+      ),
+    )
+    .limit(1);
   if (
     !grant ||
     grant.disabled ||
     grant.id !== payload.grantId ||
-    grant.grant_version !== payload.grantVersion ||
-    grant.created_at > payload.iat
+    grant.grantVersion !== payload.grantVersion ||
+    grant.createdAt.getTime() / 1000 > payload.iat
   ) {
     return false;
   }
@@ -744,16 +750,13 @@ async function readJwks(env: Env, issuer: string): Promise<JSONWebKeySet> {
     return (await response.json()) as JSONWebKeySet;
   }
 
-  const { results } = await env.AUTH_DB.prepare(
-    "select id, public_key from jwks",
-  ).all<{
-    id: string;
-    public_key: string;
-  }>();
+  const results = await drizzle(env.AUTH_DB)
+    .select({ id: jwks.id, publicKey: jwks.publicKey })
+    .from(jwks);
 
   return {
     keys: results.map((row) => ({
-      ...JSON.parse(row.public_key),
+      ...JSON.parse(row.publicKey),
       alg: "EdDSA",
       kid: row.id,
     })),
