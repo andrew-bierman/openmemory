@@ -645,6 +645,85 @@ describe("dashboard model", () => {
     expect(getMemoryLabel(memories[0])).toBe("OpenMemory uses D...");
     expect(getMemoryLabel({ content: "Short label" })).toBe("Short label");
   });
+
+  test("renders 50+ memories and all real persisted edges without 18-node or 34-edge caps", () => {
+    const manyMemories: Memory[] = Array.from({ length: 60 }, (_, index) =>
+      memory({
+        id: `mem_${String(index).padStart(3, "0")}`,
+        content: `Graph memory node ${index}`,
+        type: "fact",
+        tags: [],
+        entityIds: [],
+        createdAt: `2026-07-01T00:${String(index).padStart(2, "0")}:00.000Z`,
+      }),
+    );
+    const manyEdges: GraphEdge[] = Array.from({ length: 55 }, (_, index) => ({
+      sourceId: `mem_${String(index).padStart(3, "0")}`,
+      targetId: `mem_${String(index + 1).padStart(3, "0")}`,
+      relationship: "supports",
+      weight: 0.85,
+      metadata: {},
+    }));
+
+    const graph = getKnowledgeMap(manyMemories, manyEdges, null);
+
+    expect(graph.nodes).toHaveLength(60);
+    expect(graph.links).toHaveLength(55);
+    expect(graph.links.every((link) => link.relationship === "supports")).toBe(
+      true,
+    );
+
+    const limitedGraph = getKnowledgeMap(manyMemories, manyEdges, null, {
+      maxNodes: 25,
+      search: "",
+      type: "all",
+    });
+    expect(limitedGraph.nodes).toHaveLength(25);
+  });
+
+  test("bounds synthetic shared-signal links per node and ignores type-only overlap", () => {
+    const sameTypeNoTags: Memory[] = Array.from({ length: 10 }, (_, index) =>
+      memory({
+        id: `mem_type_${index}`,
+        content: `Untagged fact ${index}`,
+        type: "fact",
+        tags: [],
+        entityIds: [],
+        createdAt: `2026-07-01T01:0${index}:00.000Z`,
+      }),
+    );
+    expect(getKnowledgeMap(sameTypeNoTags, [], null).links).toEqual([]);
+
+    const sharedTagCluster: Memory[] = Array.from({ length: 30 }, (_, index) =>
+      memory({
+        id: `mem_tag_${index}`,
+        content: `Tagged memory ${index}`,
+        type: "fact",
+        tags: ["cloudflare"],
+        entityIds: [],
+        createdAt: `2026-07-01T02:${String(index).padStart(2, "0")}:00.000Z`,
+      }),
+    );
+    const clustered = getKnowledgeMap(sharedTagCluster, [], null);
+    expect(clustered.nodes).toHaveLength(30);
+    expect(clustered.links.length).toBeGreaterThan(0);
+    expect(clustered.links.length).toBeLessThanOrEqual(30);
+    const degreeByNode = new Map<string, number>();
+    for (const link of clustered.links) {
+      expect(link.relationship).toBe("shared-signal");
+      degreeByNode.set(
+        link.source.id,
+        (degreeByNode.get(link.source.id) ?? 0) + 1,
+      );
+      degreeByNode.set(
+        link.target.id,
+        (degreeByNode.get(link.target.id) ?? 0) + 1,
+      );
+    }
+    for (const degree of degreeByNode.values()) {
+      expect(degree).toBeLessThanOrEqual(2);
+    }
+  });
 });
 
 const memories: Memory[] = [

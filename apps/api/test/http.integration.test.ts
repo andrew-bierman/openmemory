@@ -1140,6 +1140,12 @@ test("worker API supports memory lifecycle, profile context, MCP, and dashboard"
     }),
   );
   expect(JSON.stringify(mcpRecall.result)).toContain("OpenMemory UI");
+  const rememberedId = JSON.stringify(mcpRemember.result).match(
+    /Stored (mem_[\w-]+)/,
+  )?.[1];
+  expect(rememberedId).toBeTruthy();
+  // Recall shows ids so MCP clients can forget what they just recalled.
+  expect(JSON.stringify(mcpRecall.result)).toContain(`[${rememberedId}]`);
 
   const dashboard = await worker.fetch("/");
   expect(dashboard.status).toBe(200);
@@ -3905,6 +3911,173 @@ test("multi-tenant signup isolates users and enforces free/pro tier limits with 
     );
   }
 }, 90_000);
+
+test("paginates /v1/memories and /v1/graph/edges without silent truncation and filters hidden memories", async () => {
+  const worker = await startWorker();
+  workers.push(worker);
+
+  const tenant = `pagination-${crypto.randomUUID()}`;
+  const otherTenant = `pagination-other-${crypto.randomUUID()}`;
+
+  const unauthedEdges = await worker.fetch("/v1/graph/edges");
+  expect(unauthedEdges.status).toBe(401);
+
+  const created: MemoryResponse[] = [];
+  for (let index = 0; index < 30; index += 1) {
+    created.push(
+      await createMemory(worker, tenant, {
+        content: `paginated memory item ${String(index).padStart(2, "0")}`,
+        tags: ["pagination"],
+      }),
+    );
+  }
+
+  // Default GET /v1/memories returns all 30 (no 25-item truncation!) with pagination headers.
+  const defaultMemoriesRes = await worker.fetch("/v1/memories", {
+    headers: tenantHeaders(tenant),
+  });
+  expect(defaultMemoriesRes.status).toBe(200);
+  expect(defaultMemoriesRes.headers.get("x-total-count")).toBe("30");
+  expect(defaultMemoriesRes.headers.get("x-has-more")).toBe("false");
+  const defaultMemories = (await defaultMemoriesRes.json()) as MemoryResponse[];
+  expect(defaultMemories).toHaveLength(30);
+
+  // Offset pagination returns non-overlapping deterministic pages.
+  const page1Res = await worker.fetch("/v1/memories?limit=12&offset=0", {
+    headers: tenantHeaders(tenant),
+  });
+  expect(page1Res.headers.get("x-total-count")).toBe("30");
+  expect(page1Res.headers.get("x-has-more")).toBe("true");
+  const page1 = (await page1Res.json()) as MemoryResponse[];
+  expect(page1).toHaveLength(12);
+
+  const page2Res = await worker.fetch("/v1/memories?limit=12&offset=12", {
+    headers: tenantHeaders(tenant),
+  });
+  expect(page2Res.headers.get("x-total-count")).toBe("30");
+  expect(page2Res.headers.get("x-has-more")).toBe("true");
+  const page2 = (await page2Res.json()) as MemoryResponse[];
+  expect(page2).toHaveLength(12);
+
+  const page3Res = await worker.fetch("/v1/memories?limit=12&offset=24", {
+    headers: tenantHeaders(tenant),
+  });
+  expect(page3Res.headers.get("x-total-count")).toBe("30");
+  expect(page3Res.headers.get("x-has-more")).toBe("false");
+  const page3 = (await page3Res.json()) as MemoryResponse[];
+  expect(page3).toHaveLength(6);
+
+  const pagedIds = [...page1, ...page2, ...page3].map((item) => item.id);
+  expect(new Set(pagedIds).size).toBe(30);
+  expect(pagedIds).toEqual(defaultMemories.map((item) => item.id));
+
+  // Add real persisted edges across nodes.
+  for (let index = 0; index < 8; index += 1) {
+    await addEdge(worker, tenant, {
+      sourceId: created[index]!.id,
+      targetId: created[index + 1]!.id,
+      relationship: "supports",
+      weight: Number((0.95 - index * 0.05).toFixed(2)),
+    });
+  }
+
+  // Forget created[0] -> edge touching forgotten memory is excluded from GET /v1/graph/edges.
+  const forgetRes = await worker.fetch(`/v1/memories/${created[0]!.id}`, {
+    method: "DELETE",
+    headers: {
+      ...tenantHeaders(tenant),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ reason: "test-visibility" }),
+  });
+  expect(forgetRes.status).toBe(200);
+
+  // Supersede created[1] -> active edge listing excludes superseded endpoint, historical includes it.
+  const updateRes = await worker.fetch(`/v1/memories/${created[1]!.id}`, {
+    method: "PATCH",
+    headers: {
+      ...tenantHeaders(tenant),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      content: "updated paginated memory 01",
+      relationship: "updates",
+    }),
+  });
+  expect(updateRes.status).toBe(200);
+
+  const activeEdgesRes = await worker.fetch(
+    "/v1/graph/edges?limit=3&offset=0",
+    {
+      headers: tenantHeaders(tenant),
+    },
+  );
+  expect(activeEdgesRes.status).toBe(200);
+  const activeTotal = Number(activeEdgesRes.headers.get("x-total-count"));
+  expect(activeTotal).toBe(6);
+  expect(activeEdgesRes.headers.get("x-has-more")).toBe("true");
+  const activeEdgesPage1 = (await activeEdgesRes.json()) as EdgeResponse[];
+  expect(activeEdgesPage1).toHaveLength(3);
+  expect(activeEdgesPage1[0]!.weight).toBeGreaterThanOrEqual(
+    activeEdgesPage1[1]!.weight,
+  );
+  expect(
+    activeEdgesPage1.every(
+      (edge) =>
+        edge.sourceId !== created[0]!.id &&
+        edge.targetId !== created[0]!.id &&
+        edge.sourceId !== created[1]!.id &&
+        edge.targetId !== created[1]!.id,
+    ),
+  ).toBe(true);
+
+  const activeEdgesPage2Res = await worker.fetch(
+    "/v1/graph/edges?limit=3&offset=3",
+    {
+      headers: tenantHeaders(tenant),
+    },
+  );
+  expect(activeEdgesPage2Res.headers.get("x-has-more")).toBe("false");
+  const activeEdgesPage2 = (await activeEdgesPage2Res.json()) as EdgeResponse[];
+  expect(activeEdgesPage2).toHaveLength(3);
+
+  const historicalEdgesRes = await worker.fetch(
+    "/v1/graph/edges?includeHistorical=true",
+    {
+      headers: tenantHeaders(tenant),
+    },
+  );
+  expect(historicalEdgesRes.status).toBe(200);
+  const historicalEdges = (await historicalEdgesRes.json()) as EdgeResponse[];
+  expect(Number(historicalEdgesRes.headers.get("x-total-count"))).toBe(
+    historicalEdges.length,
+  );
+  // Historical includes the updates edge and the edge from superseded created[1] -> created[2],
+  // while still excluding edges touching forgotten created[0].
+  expect(historicalEdges.some((edge) => edge.relationship === "updates")).toBe(
+    true,
+  );
+  expect(
+    historicalEdges.some(
+      (edge) =>
+        edge.sourceId === created[1]!.id && edge.targetId === created[2]!.id,
+    ),
+  ).toBe(true);
+  expect(
+    historicalEdges.every(
+      (edge) =>
+        edge.sourceId !== created[0]!.id && edge.targetId !== created[0]!.id,
+    ),
+  ).toBe(true);
+
+  // Tenant isolation check.
+  const otherEdgesRes = await worker.fetch("/v1/graph/edges", {
+    headers: tenantHeaders(otherTenant),
+  });
+  expect(otherEdgesRes.status).toBe(200);
+  expect(otherEdgesRes.headers.get("x-total-count")).toBe("0");
+  expect(await otherEdgesRes.json()).toEqual([]);
+}, 60_000);
 
 test("auth helpers keep tenant headers local-only", () => {
   const local = new Request("http://127.0.0.1:54150/v1/memories");

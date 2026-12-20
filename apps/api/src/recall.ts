@@ -257,7 +257,7 @@ function assembleContext(
       `Relevant memories\n${memories
         .map(
           (memory, index) =>
-            `${index + 1}. (${memory.reason}, ${memory.score.toFixed(2)}) ${memory.content}`,
+            `${index + 1}. (${memory.reason}, ${memory.score.toFixed(2)}) [${memory.id}] ${memory.content}`,
         )
         .join("\n")}`,
     );

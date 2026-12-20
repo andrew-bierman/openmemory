@@ -39,7 +39,7 @@ for (const expected of ["Memories", "/assets/", "OpenMemory", "Operations"]) {
 for (const forbidden of ["127.0.0.1", "localhost:"]) {
   if (html.includes(forbidden)) {
     throw new Error(
-      `Rendered TanStack web shell must not contain local URL fragment: ${forbidden}`,
+      `Rendered TanStack web shell must not embed loopback URL "${forbidden}".`,
     );
   }
 }

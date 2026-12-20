@@ -364,19 +364,15 @@ export function BrainKnowledgeMap({
   );
   const rawGraph = useMemo(
     () =>
-      getKnowledgeMap(timeFilteredMemories, neighbors, selectedMemoryId, {
-        relationship: graphRelationship,
-        search: graphSearch,
-        type: graphType,
-      }),
-    [
-      graphRelationship,
-      graphSearch,
-      graphType,
-      neighbors,
-      selectedMemoryId,
-      timeFilteredMemories,
-    ],
+      graphRelationship === "all"
+        ? baseGraph
+        : {
+            nodes: baseGraph.nodes,
+            links: baseGraph.links.filter(
+              (link) => link.relationship === graphRelationship,
+            ),
+          },
+    [baseGraph, graphRelationship],
   );
 
   // Compute degree map & orphan filter
@@ -990,9 +986,11 @@ export function BrainKnowledgeMap({
         >
           {shouldRender3D && ForceGraph3DView ? (
             <WebGLErrorBoundary
-              onError={() =>
+              onError={(reason) =>
                 setWebglFallbackReason(
-                  "WebGL context failed in this browser — showing 2D Brain fallback.",
+                  reason && !reason.toLowerCase().includes("webgl")
+                    ? `3D Brain renderer error (${reason}) — showing 2D Brain fallback.`
+                    : "WebGL context failed in this browser — showing 2D Brain fallback.",
                 )
               }
             >

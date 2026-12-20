@@ -59,6 +59,7 @@ export function BrainGraph3D({
 }: Readonly<BrainGraph3DProps>) {
   const fgRef = useRef<ForceGraphMethods | undefined>(undefined);
   const hasFittedRef = useRef(false);
+  const hasInitializedPhysicsRef = useRef(false);
 
   // Memoize topology independently of hover state so hovering never restarts
   // the 3D force simulation or resets node coordinates.
@@ -79,20 +80,42 @@ export function BrainGraph3D({
   }, [nodeCount]);
 
   useEffect(() => {
-    const graph = fgRef.current;
-    if (!graph) {
-      return;
-    }
+    let cancelled = false;
+    const shouldReheat = hasInitializedPhysicsRef.current;
+    hasInitializedPhysicsRef.current = true;
 
-    const chargeForce = graph.d3Force("charge") as
-      { strength?: (value: number) => void } | undefined;
-    chargeForce?.strength?.(-repulsionStrength * 1.1);
+    const frameId = requestAnimationFrame(() => {
+      if (cancelled) {
+        return;
+      }
+      const graph = fgRef.current;
+      if (!graph) {
+        return;
+      }
 
-    const linkForce = graph.d3Force("link") as
-      { distance?: (value: number) => void } | undefined;
-    linkForce?.distance?.(linkDistance);
+      try {
+        const chargeForce = graph.d3Force("charge") as
+          { strength?: (value: number) => void } | undefined;
+        chargeForce?.strength?.(-repulsionStrength * 1.1);
 
-    graph.d3ReheatSimulation?.();
+        const linkForce = graph.d3Force("link") as
+          { distance?: (value: number) => void } | undefined;
+        linkForce?.distance?.(linkDistance);
+
+        // Only reheat after initial mount; three-forcegraph initializes its
+        // countdown engine lazily on its first animation tick and already starts hot.
+        if (shouldReheat) {
+          graph.d3ReheatSimulation?.();
+        }
+      } catch {
+        // Ignore transient physics updates before the force engine is ready.
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frameId);
+    };
   }, [linkDistance, repulsionStrength]);
 
   useEffect(() => {

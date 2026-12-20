@@ -770,7 +770,6 @@ export function buildLoginHref(apiUrl: string, redirectPath?: string) {
     !trimmed || (currentOrigin && trimmed === currentOrigin)
       ? "/login"
       : `${trimmed}/login`;
-
   if (
     !redirectPath ||
     !redirectPath.startsWith("/") ||

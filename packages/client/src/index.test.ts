@@ -67,6 +67,101 @@ describe("OpenMemory client", () => {
     });
   });
 
+  test("supports backward-compatible listMemories args and paginates listAllMemories", async () => {
+    const requestedUrls: string[] = [];
+    const dataset = Array.from({ length: 5 }, (_, index) => ({
+      id: `mem_${index + 1}`,
+      content: `Memory ${index + 1}`,
+      tags: [],
+      entityIds: [],
+      type: "fact",
+      status: "active",
+      isLatest: true,
+      createdAt: `2026-07-01T00:0${index}:00.000Z`,
+      updatedAt: `2026-07-01T00:0${index}:00.000Z`,
+    }));
+
+    const api = createOpenMemoryClient("https://api.openmemory.test", {
+      fetch: fakeFetch(async (input, init) => {
+        const request = new Request(input, init);
+        requestedUrls.push(request.url);
+        const url = new URL(request.url);
+        const limit = Number(url.searchParams.get("limit") ?? 200);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        return Response.json(dataset.slice(offset, offset + limit));
+      }),
+    });
+
+    await api.listMemories(50);
+    await api.listMemories(25, false);
+    await api.listMemories(10, { includeHistorical: false, offset: 20 });
+
+    expect(requestedUrls[0]).toContain("limit=50");
+    expect(requestedUrls[0]).toContain("includeHistorical=true");
+    expect(requestedUrls[1]).toContain("limit=25");
+    expect(requestedUrls[1]).toContain("includeHistorical=false");
+    expect(requestedUrls[2]).toContain("limit=10");
+    expect(requestedUrls[2]).toContain("offset=20");
+    expect(requestedUrls[2]).toContain("includeHistorical=false");
+
+    requestedUrls.length = 0;
+    const all = await api.listAllMemories({ pageSize: 2 });
+    expect(all.map((memory) => memory.id)).toEqual([
+      "mem_1",
+      "mem_2",
+      "mem_3",
+      "mem_4",
+      "mem_5",
+    ]);
+    expect(requestedUrls).toHaveLength(3);
+    expect(requestedUrls[0]).toContain("limit=2");
+    expect(requestedUrls[0]).toContain("offset=0");
+    expect(requestedUrls[1]).toContain("offset=2");
+    expect(requestedUrls[2]).toContain("offset=4");
+  });
+
+  test("lists and paginates all real graph edges via /v1/graph/edges", async () => {
+    const requestedUrls: string[] = [];
+    const dataset = Array.from({ length: 4 }, (_, index) => ({
+      sourceId: `mem_${index}`,
+      targetId: `mem_${index + 1}`,
+      relationship: "supports",
+      weight: 0.9 - index * 0.1,
+      metadata: {},
+    }));
+
+    const api = createOpenMemoryClient("https://api.openmemory.test", {
+      fetch: fakeFetch(async (input, init) => {
+        const request = new Request(input, init);
+        requestedUrls.push(request.url);
+        const url = new URL(request.url);
+        const limit = Number(url.searchParams.get("limit") ?? 1000);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        return Response.json(dataset.slice(offset, offset + limit));
+      }),
+    });
+
+    const page = await api.listGraphEdges({
+      limit: 2,
+      offset: 1,
+      includeHistorical: false,
+    });
+    expect(page).toHaveLength(2);
+    expect(requestedUrls[0]).toContain("/v1/graph/edges");
+    expect(requestedUrls[0]).toContain("limit=2");
+    expect(requestedUrls[0]).toContain("offset=1");
+    expect(requestedUrls[0]).toContain("includeHistorical=false");
+
+    requestedUrls.length = 0;
+    const allEdges = await api.listAllGraphEdges({ pageSize: 2 });
+    expect(allEdges).toHaveLength(4);
+    // 2 full pages of 2 + 1 empty trailing page confirming end-of-list
+    expect(requestedUrls).toHaveLength(3);
+    expect(requestedUrls[0]).toContain("offset=0");
+    expect(requestedUrls[1]).toContain("offset=2");
+    expect(requestedUrls[2]).toContain("offset=4");
+  });
+
   test("updates account profile through the typed RPC surface", async () => {
     const requests: Array<{ url: string; method: string; body: unknown }> = [];
     const api = createOpenMemoryClient("https://api.openmemory.test", {

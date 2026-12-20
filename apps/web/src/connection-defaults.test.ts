@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { buildLoginHref } from "./admin-components";
 import {
   DEFAULT_API_URL,
   getProductionDefaultApiUrl,
@@ -44,8 +45,21 @@ describe("connection defaults", () => {
     expect(resolveBrowserApiUrl("http://localhost:54150", hostedLocation)).toBe(
       "https://openmemory.biermancollective.com",
     );
+    expect(resolveBrowserApiUrl("http://localhost:8787", hostedLocation)).toBe(
+      "https://openmemory.biermancollective.com",
+    );
     expect(
       resolveBrowserApiUrl("https://api.example.com", hostedLocation),
     ).toBe("https://api.example.com");
+  });
+
+  test("buildLoginHref uses relative /login when apiUrl is empty during SSR", () => {
+    expect(buildLoginHref("", "/")).toBe("/login");
+    expect(buildLoginHref("", "/?view=mcp")).toBe(
+      "/login?redirect=%2F%3Fview%3Dmcp",
+    );
+    expect(buildLoginHref("http://127.0.0.1:54150", "/")).toBe(
+      "http://127.0.0.1:54150/login",
+    );
   });
 });
