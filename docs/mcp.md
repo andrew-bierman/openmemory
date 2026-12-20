@@ -72,10 +72,22 @@ Shared workspace tools expose only explicitly shared, read-only memory versions 
 
 ## Client Setup Examples
 
+### Any client (`add-mcp`)
+
+```sh
+npx add-mcp https://openmemory.biermancollective.com/mcp
+```
+
 ### Claude Code
 
 ```sh
 claude mcp add --transport http openmemory https://openmemory.biermancollective.com/mcp
+```
+
+### Codex CLI
+
+```sh
+codex mcp add openmemory --url https://openmemory.biermancollective.com/mcp
 ```
 
 ### Cursor (`~/.cursor/mcp.json`)
