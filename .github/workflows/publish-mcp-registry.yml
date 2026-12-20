@@ -1,0 +1,75 @@
+name: Publish MCP Registry
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Validate server.json and mcp-publisher without publishing to registry.modelcontextprotocol.io
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-mcp-registry
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Validate and publish server.json
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.41
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Validate marketplace and MCP registry manifests
+        run: bun run mcp:server-manifest:check
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity-regexp "https://github.com/modelcontextprotocol/registry/.github/workflows/.+\.yml@.+" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+
+          tar -xzf "$archive"
+          chmod +x mcp-publisher
+          ./mcp-publisher --version
+
+      - name: Authenticate via GitHub OIDC and publish
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          set -euo pipefail
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
+
+      - name: Verify live MCP Registry entry
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error \
+            "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.andrew-bierman/openmemory"

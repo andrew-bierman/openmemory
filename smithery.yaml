@@ -1,0 +1,10 @@
+# Smithery metadata for OpenMemory's remote Streamable HTTP + OAuth 2.1 MCP server.
+# Hosted endpoint: https://openmemory.biermancollective.com/mcp
+# OAuth protected resource discovery: https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mcp
+startCommand:
+  type: http
+  configSchema:
+    type: object
+    properties: {}
+    additionalProperties: false
+  exampleConfig: {}
