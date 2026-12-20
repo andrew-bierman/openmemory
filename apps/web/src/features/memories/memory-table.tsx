@@ -180,7 +180,7 @@ function UpdatedCell({ row }: MemoryCellProps) {
 
 function ActionsCell(context: MemoryCellProps) {
   const { onForget, onInspect } = tableMeta(context);
-  const id = context.row.original.id;
+  const { id, status } = context.row.original;
   return (
     <div className="flex flex-nowrap items-center justify-end">
       <RowAction
@@ -188,11 +188,13 @@ function ActionsCell(context: MemoryCellProps) {
         label="Inspect"
         onClick={() => void onInspect(id)}
       />
-      <RowAction
-        icon={<Trash2 aria-hidden="true" className="size-4" />}
-        label="Forget"
-        onClick={() => void onForget(id)}
-      />
+      {status !== "forgotten" && (
+        <RowAction
+          icon={<Trash2 aria-hidden="true" className="size-4" />}
+          label="Forget"
+          onClick={() => void onForget(id)}
+        />
+      )}
     </div>
   );
 }
