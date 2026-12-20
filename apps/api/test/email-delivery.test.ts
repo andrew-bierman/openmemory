@@ -108,10 +108,38 @@ describe("single-worker OTP email delivery", () => {
     () => Promise.resolve({ messageId: "   " }),
     () => Promise.resolve(undefined),
   ])("hides provider failure and never retries", async (provider) => {
-    const send = vi.fn(provider);
-    const result = await sendOtpEmail(makeEnv(send), payload);
-    expect(result).toEqual({ ok: false, status: 502 });
-    expect(send).toHaveBeenCalledTimes(1);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const send = vi.fn(provider);
+      const result = await sendOtpEmail(makeEnv(send), payload);
+      expect(result).toEqual({ ok: false, status: 502 });
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("logs redacted provider diagnostics without leaking OTP or recipient email", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const send = vi.fn(() =>
+        Promise.reject(
+          new Error(
+            `Domain unverified for ${payload.email} (code ${payload.otp})`,
+          ),
+        ),
+      );
+      const result = await sendOtpEmail(makeEnv(send), payload);
+      expect(result).toEqual({ ok: false, status: 502 });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const logged = String(errorSpy.mock.calls[0]?.[0] ?? "");
+      expect(logged).toContain("email_send_error");
+      expect(logged).toContain("Domain unverified");
+      expect(logged).not.toContain(payload.otp);
+      expect(logged).not.toContain(payload.email);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it("bounds an EMAIL.send implementation that never resolves", async () => {

@@ -6,13 +6,17 @@ const source = readFileSync(
   new URL("../../api/src/index.ts", import.meta.url),
   "utf8",
 );
-const html =
-  source.split("const LOGIN_HTML = `")[1]?.split("const CONSENT_HTML")[0] ?? "";
+const rawHtml =
+  source
+    .split("const LOGIN_HTML = `")[1]
+    ?.split("`;\n\nconst CONSENT_HTML")[0] ?? "";
+const html = String(runInNewContext(`\`${rawHtml}\``, { PAGE_STYLE: "" }));
 
 async function loginPage(
   capabilities: unknown,
   redirect = "/consent?client_id=test",
   failedPath?: string,
+  failedPayload: unknown = { success: true },
 ) {
   type Element = {
     value: string;
@@ -48,13 +52,18 @@ async function loginPage(
   };
   const location = {
     origin: "https://memory.example",
+    protocol: "https:",
     search: `?redirect=${encodeURIComponent(redirect)}`,
     href: "",
   };
   const fetch = vi.fn(async (path: string, _options?: { body: string }) => ({
     ok: path !== failedPath,
     json: async () =>
-      path.endsWith("capabilities") ? capabilities : { success: true },
+      path === failedPath
+        ? failedPayload
+        : path.endsWith("capabilities")
+          ? capabilities
+          : { success: true },
   }));
   runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "", {
     document: { querySelector: element, createElement: () => ({}) },
@@ -84,6 +93,7 @@ describe("passwordless login page", () => {
       "Continue with GitHub",
     );
     expect(page.element("#sendCode").disabled).toBe(true);
+    expect(page.element("#authForm").hidden).toBe(true);
   });
   test("sends sign-in OTP, verifies it, and preserves consent redirect", async () => {
     const page = await loginPage({ emailOTP: true, socialProviders: [] });
@@ -152,5 +162,40 @@ describe("passwordless login page", () => {
       "Sign-in could not be completed",
     );
     expect(page.location.href).toBe("");
+  });
+  test("surfaces server error and keeps verify form hidden when OTP send fails", async () => {
+    const page = await loginPage(
+      { emailOTP: true, socialProviders: [] },
+      "/",
+      "/api/auth/email-otp/send-verification-otp",
+      {
+        message:
+          "Unable to send sign-in email right now. Please try again later.",
+      },
+    );
+    await vi.waitFor(() =>
+      expect(page.element("#sendCode").disabled).toBe(false),
+    );
+    page.element("#email").value = "invited@example.com";
+    await page.element("#authForm").onsubmit({ preventDefault() {} });
+    expect(page.element("#verifyForm").hidden).toBe(true);
+    expect(page.element("#error").textContent).toBe(
+      "Unable to send sign-in email right now. Please try again later.",
+    );
+    expect(page.element("#sendCode").disabled).toBe(false);
+  });
+  test("strips whitespace from pasted OTP codes before submitting", async () => {
+    const page = await loginPage({ emailOTP: true, socialProviders: [] });
+    await vi.waitFor(() =>
+      expect(page.element("#sendCode").disabled).toBe(false),
+    );
+    page.element("#email").value = "invited@example.com";
+    await page.element("#authForm").onsubmit({ preventDefault() {} });
+    page.element("#otp").value = " 123 456 ";
+    await page.element("#verifyForm").onsubmit({ preventDefault() {} });
+    expect(JSON.parse(page.fetch.mock.calls[2][1]?.body ?? "null")).toEqual({
+      email: "invited@example.com",
+      otp: "123456",
+    });
   });
 });

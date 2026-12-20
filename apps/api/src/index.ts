@@ -1906,7 +1906,7 @@ const PAGE_STYLE = `
   .list { display:flex; flex-direction:column; gap:10px; }
   .auth-card { width:min(420px, calc(100vw - 32px)); margin:8vh auto; }
   .error { border:1px solid #fecaca; border-radius:6px; background:#fff1f2; color:var(--danger); padding:10px; font-size:13px; }
-  .hidden { display:none !important; }
+  .hidden, [hidden] { display:none !important; }
   pre { white-space:pre-wrap; margin:0; color:#273444; line-height:1.5; }
   @media (max-width: 900px) { header { align-items:flex-start; flex-direction:column; padding:16px; } .app-shell, section { grid-template-columns:1fr; } aside { border-right:0; border-bottom:1px solid var(--line); } }
 `;
@@ -1932,7 +1932,7 @@ const LOGIN_HTML = `<!doctype html>
         <button id="sendCode" disabled type="submit">Send sign-in code</button>
       </form>
       <form id="verifyForm" class="stack" hidden>
-        <div><label for="otp">Email code</label><input id="otp" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" minlength="6" required /></div>
+        <div><label for="otp">Email code</label><input id="otp" autocomplete="one-time-code" inputmode="numeric" pattern="\\s*(?:[0-9]\\s*){6}" maxlength="16" minlength="6" required /></div>
         <button id="verifyCode" disabled type="submit">Verify and sign in</button>
       </form>
       <div id="providers" class="stack"></div>
@@ -1954,7 +1954,7 @@ const LOGIN_HTML = `<!doctype html>
     function nextURL() {
       try {
         const next = new URL(new URLSearchParams(location.search).get("redirect") || "/", location.origin);
-        if (next.origin === location.origin && !next.username && !next.password) return next.href;
+        if (next.origin === location.origin && next.protocol === location.protocol && !next.username && !next.password) return next.href;
       } catch {}
       return location.origin + "/";
     }
@@ -1965,10 +1965,15 @@ const LOGIN_HTML = `<!doctype html>
       verifyCode.disabled = value || !emailEnabled || !sentEmail;
       email.disabled = value;
     }
-    async function auth(path, body) {
+    async function auth(path, body, fallbackMessage) {
       const response = await fetch(path, { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-      if (!response.ok) throw new Error("Sign-in could not be completed. Check your code or try again later.");
-      return response.json();
+      let payload = null;
+      try { payload = await response.json(); } catch {}
+      if (!response.ok) {
+        const message = typeof payload?.message === "string" && payload.message.trim() ? payload.message.trim() : fallbackMessage;
+        throw new Error(message);
+      }
+      return payload;
     }
     form.onsubmit = async (event) => {
       event.preventDefault();
@@ -1980,12 +1985,23 @@ const LOGIN_HTML = `<!doctype html>
       verifyForm.hidden = true;
       try {
         const requestedEmail = email.value.trim();
-        await auth("/api/auth/email-otp/send-verification-otp", { email: requestedEmail, type: "sign-in" });
+        await auth(
+          "/api/auth/email-otp/send-verification-otp",
+          { email: requestedEmail, type: "sign-in" },
+          "Unable to send a sign-in code. Please try again later.",
+        );
         sentEmail = requestedEmail;
         status.textContent = "If this address is eligible, a sign-in code has been sent. Check your inbox. Codes expire shortly.";
         verifyForm.hidden = false;
         sendCode.textContent = "Send another code";
-      } catch { showError("Unable to send a sign-in code. Please try again later."); }
+        if (typeof otp.focus === "function") otp.focus();
+      } catch (caught) {
+        showError(
+          caught instanceof Error && caught.message
+            ? caught.message
+            : "Unable to send a sign-in code. Please try again later.",
+        );
+      }
       finally { setBusy(false); }
     };
     email.oninput = () => { sentEmail = ""; otp.value = ""; verifyForm.hidden = true; setBusy(false); };
@@ -1995,10 +2011,22 @@ const LOGIN_HTML = `<!doctype html>
       setBusy(true);
       error.classList.add("hidden");
       try {
-        await auth("/api/auth/sign-in/email-otp", { email: sentEmail, otp: otp.value });
+        const code = otp.value.replace(/\\s+/g, "");
+        await auth(
+          "/api/auth/sign-in/email-otp",
+          { email: sentEmail, otp: code },
+          "Sign-in could not be completed. Check your code or request another.",
+        );
         otp.value = "";
         location.href = nextURL();
-      } catch { otp.value = ""; showError("Sign-in could not be completed. Check your code or request another."); }
+      } catch (caught) {
+        otp.value = "";
+        showError(
+          caught instanceof Error && caught.message
+            ? caught.message
+            : "Sign-in could not be completed. Check your code or request another.",
+        );
+      }
       finally { setBusy(false); }
     };
     async function loadCapabilities() {
@@ -2007,10 +2035,17 @@ const LOGIN_HTML = `<!doctype html>
         if (!response.ok) throw new Error();
         const capabilities = await response.json();
         emailEnabled = capabilities.emailOTP === true;
+        const availableSocial = Array.isArray(capabilities.socialProviders)
+          ? ["google", "github"].filter((provider) => capabilities.socialProviders.includes(provider))
+          : [];
+        form.hidden = !emailEnabled && availableSocial.length > 0;
         setBusy(false);
-        status.textContent = emailEnabled ? "Enter your email to receive a one-time sign-in code." : "Email sign-in is currently unavailable. Contact your administrator.";
-        for (const provider of ["google", "github"]) {
-          if (!Array.isArray(capabilities.socialProviders) || !capabilities.socialProviders.includes(provider)) continue;
+        status.textContent = emailEnabled
+          ? "Enter your email to receive a one-time sign-in code."
+          : availableSocial.length > 0
+            ? "Sign in with your connected account below."
+            : "Email sign-in is currently unavailable. Contact your administrator.";
+        for (const provider of availableSocial) {
           const button = document.createElement("button");
           button.type = "button";
           button.textContent = provider === "google" ? "Continue with Google" : "Continue with GitHub";
@@ -2019,11 +2054,21 @@ const LOGIN_HTML = `<!doctype html>
             setBusy(true);
             error.classList.add("hidden");
             try {
-              const result = await auth("/api/auth/sign-in/social", { provider, callbackURL: nextURL() });
+              const result = await auth(
+                "/api/auth/sign-in/social",
+                { provider, callbackURL: nextURL() },
+                "Provider sign-in is currently unavailable. Please try again later.",
+              );
               const target = new URL(result.url);
               if (target.protocol !== "https:") throw new Error();
               location.href = target.href;
-            } catch { showError("Provider sign-in is currently unavailable. Please try again later."); }
+            } catch (caught) {
+              showError(
+                caught instanceof Error && caught.message
+                  ? caught.message
+                  : "Provider sign-in is currently unavailable. Please try again later.",
+              );
+            }
             finally { setBusy(false); }
           };
           providers.appendChild(button);

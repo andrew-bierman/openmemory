@@ -52,6 +52,7 @@ export type AuthUser = {
 export function AccountStatus({
   account,
   apiUrl,
+  loginRedirect,
   sessionUser,
   tenantId,
   usesLocalTenant,
@@ -59,12 +60,13 @@ export function AccountStatus({
 }: Readonly<{
   account?: Account | null;
   apiUrl: string;
+  loginRedirect?: string;
   sessionUser: AuthUser | null;
   tenantId: string;
   usesLocalTenant: boolean;
   onSignOut: () => Promise<void>;
 }>) {
-  const loginHref = `${cleanBaseUrl(apiUrl)}/login`;
+  const loginHref = buildLoginHref(apiUrl, loginRedirect);
   const plan = account?.plan;
   const upgradeUrl = safeGitHubIssueUrl(account?.limitRequestUrl);
   return (
@@ -88,7 +90,7 @@ export function AccountStatus({
                 : "Session-backed tenant"
               : usesLocalTenant
                 ? tenantId
-                : "Hosted session required"}
+                : "Sign in with a one-time email code"}
           </small>
         </span>
       </div>
@@ -110,7 +112,11 @@ export function AccountStatus({
         </Button>
       ) : (
         <a
-          className="inline-flex h-8 items-center justify-center rounded-md border border-input bg-background px-3 text-xs font-medium hover:bg-accent hover:text-accent-foreground"
+          className={
+            usesLocalTenant
+              ? "inline-flex h-8 items-center justify-center rounded-md border border-input bg-background px-3 text-xs font-medium hover:bg-accent hover:text-accent-foreground"
+              : "inline-flex h-9 items-center justify-center rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+          }
           href={loginHref}
         >
           Sign in
@@ -128,6 +134,7 @@ export function AdminWorkspace({
   deleteConfirmTenantId,
   isLoading,
   lastAccountDeletion,
+  loginRedirect,
   onDeleteAccount,
   onRevoke,
   onSaveProfile,
@@ -155,6 +162,7 @@ export function AdminWorkspace({
   deleteConfirmTenantId: string;
   isLoading: boolean;
   lastAccountDeletion: AccountDeletionResult | null;
+  loginRedirect?: string;
   onDeleteAccount: (event: FormEvent<HTMLFormElement>) => Promise<void>;
   onRevoke: (clientId: string) => Promise<void>;
   onSaveProfile: (event: FormEvent<HTMLFormElement>) => Promise<void>;
@@ -176,6 +184,7 @@ export function AdminWorkspace({
   teamPanel: ReactNode;
 }>) {
   const baseUrl = cleanBaseUrl(apiUrl);
+  const loginHref = buildLoginHref(apiUrl, loginRedirect);
   const plan = account?.plan ?? "free";
   const limits = account?.limits;
   const usage = account?.usage;
@@ -205,7 +214,13 @@ export function AdminWorkspace({
         <div className="status-strip">
           <UserRound aria-hidden="true" />
           <span>
-            <strong>{sessionUser ? sessionUser.email : tenantId}</strong>
+            <strong>
+              {sessionUser
+                ? sessionUser.email
+                : usesLocalTenant
+                  ? tenantId
+                  : "Not signed in"}
+            </strong>
             <small>
               {sessionUser
                 ? sessionUser.id
@@ -229,7 +244,7 @@ export function AdminWorkspace({
               <p>Sign in or create an account with a one-time email code.</p>
               <a
                 className="inline-flex h-9 w-fit items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90"
-                href={`${baseUrl}/login`}
+                href={loginHref}
               >
                 Sign in to OpenMemory
               </a>
@@ -327,10 +342,16 @@ export function AdminWorkspace({
             <UserRound aria-hidden="true" />
             <span>
               <strong>
-                {account?.user.name ?? sessionUser?.name ?? "Local user"}
+                {account?.user.name ??
+                  sessionUser?.name ??
+                  (usesLocalTenant ? "Local user" : "Not signed in")}
               </strong>
               <small>
-                {account?.user.email ?? sessionUser?.email ?? tenantId}
+                {account?.user.email ??
+                  sessionUser?.email ??
+                  (usesLocalTenant
+                    ? tenantId
+                    : "Sign in to manage your profile")}
               </small>
             </span>
           </div>
@@ -576,6 +597,20 @@ function RuntimeRow({
       <strong>{value}</strong>
     </div>
   );
+}
+
+export function buildLoginHref(apiUrl: string, redirectPath?: string) {
+  const base = `${cleanBaseUrl(apiUrl)}/login`;
+  if (
+    !redirectPath ||
+    !redirectPath.startsWith("/") ||
+    /^\/[\\/]/.test(redirectPath) ||
+    /[\r\n\t]/.test(redirectPath) ||
+    redirectPath === "/"
+  ) {
+    return base;
+  }
+  return `${base}?redirect=${encodeURIComponent(redirectPath)}`;
 }
 
 function cleanBaseUrl(apiUrl: string) {
