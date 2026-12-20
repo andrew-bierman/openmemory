@@ -1,15 +1,22 @@
 import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, test } from "vitest";
+import { corsHeaders } from "../src/cors";
 import type { Env } from "../src/env";
 import {
   authenticateOperatorRequest,
   clearOperatorJwksCache,
   handleOperatorRequest,
   isOperatorRoute,
+  type listOperatorAudit,
+  type listOperatorTenants,
   normalizeCloudflareAccessTeamDomain,
   parseOperatorAuditAction,
 } from "../src/operator-admin";
+
+type TenantList = Awaited<ReturnType<typeof listOperatorTenants>>;
+type AuditList = Awaited<ReturnType<typeof listOperatorAudit>>;
+type JsonBody = Record<string, unknown>;
 
 const TEAM = "biermancollective";
 const ISSUER = `https://${TEAM}.cloudflareaccess.com`;
@@ -367,6 +374,80 @@ describe("Cloudflare Access JWT verification", () => {
     expect((await patch({ origin: PROD })).ok).toBe(true);
   });
 
+  test("treats cookie-authenticated OPTIONS as unsafe but HEAD as a read", async () => {
+    const key = await makeKey("k1");
+    const { fetchFn } = jwksFetch(() => [key]);
+    const { env } = makeEnv(accessEnv());
+    const cookie = `CF_Authorization=${await signJwt(key, {})}`;
+    const auth = (method: string) =>
+      authenticateOperatorRequest(
+        req("/v1/operator/tenants", { method, headers: { cookie } }),
+        env,
+        { fetchFn, now: NOW },
+      );
+    expect((await auth("HEAD")).ok).toBe(true);
+    expect(await auth("OPTIONS")).toMatchObject({ status: 403 });
+  });
+
+  test("rejects empty segments and unsupported critical header parameters", async () => {
+    const key = await makeKey("k1");
+    const { fetchFn, calls } = jwksFetch(() => [key]);
+    const { env } = makeEnv(accessEnv());
+    const auth = async (token: string) =>
+      authenticateOperatorRequest(
+        req("/v1/operator/me", {
+          headers: { "cf-access-jwt-assertion": token },
+        }),
+        env,
+        { fetchFn, now: NOW },
+      );
+    const [, body, signature] = (await signJwt(key, {})).split(".");
+    expect(await auth(`.${body}.${signature}`)).toMatchObject({ status: 401 });
+    expect(
+      await auth(await signJwt(key, {}, { crit: ["exp"], exp: NOW_S + 60 })),
+    ).toMatchObject({ status: 401 });
+    expect(calls).toHaveLength(0);
+  });
+
+  test("does not cache an empty or failed JWKS response", async () => {
+    const key = await makeKey("k1");
+    let mode: "empty" | "error" | "ok" = "empty";
+    let cancelled = 0;
+    const calls: string[] = [];
+    const fetchFn = (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      if (mode === "error") {
+        const stream = new ReadableStream({
+          cancel() {
+            cancelled += 1;
+          },
+        });
+        return new Response(stream, { status: 500 });
+      }
+      return new Response(
+        JSON.stringify({ keys: mode === "ok" ? [key.jwk] : [] }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    const { env } = makeEnv(accessEnv());
+    const token = await signJwt(key, {});
+    const auth = (now: number) =>
+      authenticateOperatorRequest(
+        req("/v1/operator/me", {
+          headers: { "cf-access-jwt-assertion": token },
+        }),
+        env,
+        { fetchFn, now },
+      );
+    expect(await auth(NOW)).toMatchObject({ status: 503 });
+    mode = "error";
+    expect(await auth(NOW + 1000)).toMatchObject({ status: 503 });
+    expect(cancelled).toBe(1);
+    mode = "ok";
+    expect((await auth(NOW + 2000)).ok).toBe(true);
+    expect(calls).toHaveLength(3);
+  });
+
   test.each([
     ["expired", { exp: NOW_S - 1 }],
     ["missing exp", { exp: undefined }],
@@ -496,6 +577,16 @@ describe("operator secret fallback", () => {
       });
   });
 
+  test("trims surrounding whitespace from the configured secret", async () => {
+    const { env } = makeEnv({ OPENMEMORY_OPERATOR_SECRET: `  ${SECRET}\n` });
+    expect(
+      await authenticateOperatorRequest(
+        req("/v1/operator/me", { headers: secretHeaders }),
+        env,
+      ),
+    ).toMatchObject({ ok: true, authMethod: "operator_secret" });
+  });
+
   test("rejects a wrong secret and missing credentials", async () => {
     const { env } = makeEnv({ OPENMEMORY_OPERATOR_SECRET: SECRET });
     const attempts: Record<string, string>[] = [
@@ -613,7 +704,7 @@ describe("unconfigured and local development access", () => {
 });
 
 describe("operator routes", () => {
-  const call = async (
+  const call = async <T = JsonBody>(
     env: Env,
     path: string,
     init: RequestInit = {},
@@ -627,7 +718,7 @@ describe("operator routes", () => {
       }),
       { now },
     );
-    return { status: response.status, body: (await response.json()) as any };
+    return { status: response.status, body: (await response.json()) as T };
   };
   const patchPlan = (env: Env, workspaceId: string, body: unknown, now = NOW) =>
     call(
@@ -671,12 +762,15 @@ describe("operator routes", () => {
       OPENMEMORY_OPERATOR_SECRET: SECRET,
       OPENMEMORY_PRO_EMAILS: "Carol@example.com",
     });
-    const { status, body } = await call(env, "/v1/operator/tenants");
+    const { status, body } = await call<TenantList>(
+      env,
+      "/v1/operator/tenants",
+    );
     expect(status).toBe(200);
     expect(body.total).toBe(3);
     expect(body.limit).toBe(50);
     expect(body.offset).toBe(0);
-    expect(body.tenants.map((t: any) => t.workspaceId)).toEqual([
+    expect(body.tenants.map((t) => t.workspaceId)).toEqual([
       "ws-carol",
       "ws-bob",
       "ws-alice",
@@ -712,20 +806,21 @@ describe("operator routes", () => {
       OPENMEMORY_PRO_EMAILS: "carol@example.com",
     });
     const ids = async (query: string) =>
-      (await call(env, `/v1/operator/tenants${query}`)).body.tenants.map(
-        (t: any) => t.workspaceId,
-      );
+      (
+        await call<TenantList>(env, `/v1/operator/tenants${query}`)
+      ).body.tenants.map((t) => t.workspaceId);
     expect(await ids("?q=BUILDERS")).toEqual(["ws-bob"]);
     expect(await ids("?q=alice%40example")).toEqual(["ws-alice"]);
     expect(await ids("?q=ws-car")).toEqual(["ws-carol"]);
     expect(await ids("?q=%25")).toHaveLength(3);
     expect(await ids("?plan=pro")).toEqual(["ws-carol", "ws-bob"]);
     expect(await ids("?plan=free")).toEqual(["ws-alice"]);
-    const page = await call(env, "/v1/operator/tenants?limit=1&offset=1");
+    const page = await call<TenantList>(
+      env,
+      "/v1/operator/tenants?limit=1&offset=1",
+    );
     expect(page.body).toMatchObject({ total: 3, limit: 1, offset: 1 });
-    expect(page.body.tenants.map((t: any) => t.workspaceId)).toEqual([
-      "ws-bob",
-    ]);
+    expect(page.body.tenants.map((t) => t.workspaceId)).toEqual(["ws-bob"]);
   });
 
   test("GET /v1/operator/tenants validates query params", async () => {
@@ -854,11 +949,11 @@ describe("operator routes", () => {
     await patchPlan(env, "ws-carol", { plan: "pro" }, NOW + 1);
     await patchPlan(env, "ws-alice", { plan: "free" }, NOW + 2);
 
-    const { status, body } = await call(env, "/v1/operator/audit");
+    const { status, body } = await call<AuditList>(env, "/v1/operator/audit");
     expect(status).toBe(200);
     expect(body.limit).toBe(50);
     expect(
-      body.entries.map((e: any) => [e.workspaceId, e.fromPlan, e.toPlan]),
+      body.entries.map((e) => [e.workspaceId, e.fromPlan, e.toPlan]),
     ).toEqual([
       ["ws-alice", "pro", "free"],
       ["ws-carol", "free", "pro"],
@@ -871,7 +966,7 @@ describe("operator routes", () => {
       actorEmail: "operator-secret",
       reason: "trial",
     });
-    const limited = await call(env, "/v1/operator/audit?limit=1");
+    const limited = await call<AuditList>(env, "/v1/operator/audit?limit=1");
     expect(limited.body.entries).toHaveLength(1);
     expect((await call(env, "/v1/operator/audit?limit=0")).status).toBe(400);
   });
@@ -882,5 +977,147 @@ describe("operator routes", () => {
     expect(
       (await call(env, "/v1/operator/tenants", { method: "DELETE" })).status,
     ).toBe(404);
+  });
+
+  test("GET /v1/operator/tenants treats empty limit/offset as defaults", async () => {
+    const { env } = makeEnv({ OPENMEMORY_OPERATOR_SECRET: SECRET });
+    const { status, body } = await call<TenantList>(
+      env,
+      "/v1/operator/tenants?limit=&offset=",
+    );
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ total: 3, limit: 50, offset: 0 });
+    const audit = await call<AuditList>(env, "/v1/operator/audit?limit=");
+    expect(audit.status).toBe(200);
+    expect(audit.body.limit).toBe(50);
+  });
+
+  test("GET /v1/operator/tenants matches the pro allowlist case-insensitively", async () => {
+    const { env, sqlite } = makeEnv({
+      OPENMEMORY_OPERATOR_SECRET: SECRET,
+      OPENMEMORY_PRO_EMAILS: "carol@example.com",
+    });
+    sqlite
+      .prepare("UPDATE user SET email=? WHERE id='carol'")
+      .run(" Carol@Example.com ");
+    const ids = async (query: string) =>
+      (
+        await call<TenantList>(env, `/v1/operator/tenants${query}`)
+      ).body.tenants.map((t) => t.workspaceId);
+    expect(await ids("?plan=pro")).toEqual(["ws-carol", "ws-bob"]);
+    expect(await ids("?plan=free")).toEqual(["ws-alice"]);
+  });
+
+  test("GET /v1/operator/tenants keeps member-count lookups under D1's bound-parameter cap", async () => {
+    const sqlite = database();
+    for (let i = 0; i < 150; i++)
+      sqlite
+        .prepare(
+          "INSERT INTO workspace(id,owner_user_id,name,plan,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+        )
+        .run(`ws-bulk-${i}`, "dave", `Bulk ${i}`, "free", 1000 + i, 1000 + i);
+    sqlite
+      .prepare(
+        "INSERT INTO workspace_member(id,workspace_id,user_id,email,role,status,accepted_at,created_at,updated_at) VALUES('mb','ws-bulk-0','alice','alice@example.com','member','active',1,1,1)",
+      )
+      .run();
+    const db = d1(sqlite);
+    const maxBound = { value: 0 };
+    const guarded = {
+      ...db,
+      prepare(query: string) {
+        const statement = db.prepare(query);
+        const bind = statement.bind.bind(statement);
+        statement.bind = (...values: (string | number | null)[]) => {
+          maxBound.value = Math.max(maxBound.value, values.length);
+          if (values.length > 100)
+            throw new Error(`too many SQL variables: ${values.length}`);
+          return bind(...values);
+        };
+        return statement;
+      },
+    };
+    const env = {
+      AUTH_DB: guarded,
+      OPENMEMORY_OPERATOR_SECRET: SECRET,
+    } as unknown as Env;
+    const { status, body } = await call<TenantList>(
+      env,
+      "/v1/operator/tenants?limit=200",
+    );
+    expect(status).toBe(200);
+    expect(body.total).toBe(153);
+    expect(body.tenants).toHaveLength(153);
+    expect(maxBound.value).toBeLessThanOrEqual(100);
+    const counts = new Map(
+      body.tenants.map((t) => [t.workspaceId, t.memberCount]),
+    );
+    expect(counts.get("ws-bulk-0")).toBe(1);
+    expect(counts.get("ws-alice")).toBe(2);
+    expect(counts.get("ws-bob")).toBe(1);
+  });
+
+  test("PATCH rejects malformed percent-encoding in the workspace id", async () => {
+    const { env } = makeEnv({ OPENMEMORY_OPERATOR_SECRET: SECRET });
+    expect(await patchPlan(env, "%ZZ", { plan: "pro" })).toEqual({
+      status: 400,
+      body: { error: "invalid_request" },
+    });
+  });
+
+  test("PATCH returns 409 without auditing when the plan changes concurrently", async () => {
+    const sqlite = database();
+    const db = d1(sqlite);
+    const racing = {
+      ...db,
+      prepare(query: string) {
+        // Simulate another operator committing between the read and the write.
+        if (/^update\s+"workspace"/i.test(query))
+          sqlite.exec("UPDATE workspace SET plan='pro' WHERE id='ws-alice'");
+        return db.prepare(query);
+      },
+    };
+    const env = {
+      AUTH_DB: racing,
+      OPENMEMORY_OPERATOR_SECRET: SECRET,
+    } as unknown as Env;
+    expect(await patchPlan(env, "ws-alice", { plan: "pro" })).toEqual({
+      status: 409,
+      body: { error: "conflict" },
+    });
+    expect(
+      sqlite
+        .prepare(
+          "SELECT count(*) AS n FROM workspace_audit WHERE action LIKE 'operator.%'",
+        )
+        .get(),
+    ).toEqual({ n: 0 });
+  });
+
+  test("CORS preflight for operator routes allows operator credential headers", () => {
+    const { env } = makeEnv();
+    const headers = corsHeaders(
+      req("/v1/operator/tenants", {
+        method: "OPTIONS",
+        headers: {
+          origin: PROD,
+          "access-control-request-method": "PATCH",
+          "access-control-request-headers":
+            "x-openmemory-operator-secret, cf-access-jwt-assertion",
+        },
+      }),
+      env,
+    );
+    expect(headers.get("access-control-allow-origin")).toBe(PROD);
+    const allowed = (headers.get("access-control-allow-headers") ?? "")
+      .split(",")
+      .map((value) => value.trim());
+    expect(allowed).toEqual(
+      expect.arrayContaining([
+        "x-openmemory-operator-secret",
+        "x-openmemory-operator-email",
+        "cf-access-jwt-assertion",
+      ]),
+    );
   });
 });

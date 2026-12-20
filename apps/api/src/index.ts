@@ -30,6 +30,7 @@ import {
   updateAccountProfile,
 } from "./account";
 import { runScheduledHealthMonitor } from "./alerting";
+import { corsHeaders } from "./cors";
 import {
   getGraph,
   type HeaderSource,
@@ -122,7 +123,7 @@ import {
   WorkspaceAccessError,
 } from "./workspace-access";
 import { handleWorkspaceRequest, isWorkspaceRoute } from "./workspace-routes";
-import { isLocalHostname, isRecord } from "./utils";
+import { isRecord } from "./utils";
 
 export { MemoryGraph };
 
@@ -2200,65 +2201,6 @@ async function withCors(
     statusText: resolved.statusText,
     headers,
   });
-}
-
-function normalizeOrigin(value: string | undefined): string | null {
-  if (!value) return null;
-  try {
-    return new URL(value.trim()).origin;
-  } catch {
-    return null;
-  }
-}
-
-function isAllowedCorsOrigin(
-  request: Request,
-  requestEnv: Env,
-  origin: string,
-): boolean {
-  const allowed = new Set<string>([new URL(request.url).origin]);
-  for (const candidate of [
-    requestEnv.BETTER_AUTH_URL,
-    requestEnv.OPENMEMORY_BASE_URL,
-    ...(requestEnv.OPENMEMORY_CORS_ALLOWED_ORIGINS ?? "").split(","),
-  ]) {
-    const normalized = normalizeOrigin(candidate);
-    if (normalized) allowed.add(normalized);
-  }
-  if (allowed.has(origin)) return true;
-
-  if (isLocalDevelopmentRequest(request)) {
-    try {
-      const parsed = new URL(origin);
-      return (
-        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-        parsed.origin === origin &&
-        isLocalHostname(parsed.hostname)
-      );
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
-function corsHeaders(request: Request, requestEnv: Env) {
-  const headers = new Headers({ vary: "Origin" });
-  const origin = request.headers.get("origin");
-  if (origin && isAllowedCorsOrigin(request, requestEnv, origin)) {
-    headers.set("access-control-allow-origin", origin);
-    headers.set("access-control-allow-credentials", "true");
-    headers.set(
-      "access-control-allow-headers",
-      "authorization, content-type, x-openmemory-user-id",
-    );
-    headers.set(
-      "access-control-allow-methods",
-      "GET, POST, PATCH, DELETE, OPTIONS",
-    );
-    headers.set("access-control-expose-headers", "x-total-count, x-has-more");
-  }
-  return headers;
 }
 
 const PAGE_STYLE = `

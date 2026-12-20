@@ -9,6 +9,7 @@ import {
   notInArray,
   or,
   type SQL,
+  sql,
 } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { z } from "zod";
@@ -58,6 +59,8 @@ const JWKS_UNKNOWN_KID_REFRESH_MIN_MS = 30_000;
 const JWKS_FETCH_TIMEOUT_MS = 5_000;
 const NBF_SKEW_SECONDS = 30;
 const MAX_JWT_LENGTH = 16_384;
+// D1 caps bound parameters at 100 per statement; leave headroom for filters.
+const D1_IN_CHUNK_SIZE = 80;
 const AUDIT_ACTION_PREFIX = "operator.";
 const PLAN_AUDIT_ACTION = "operator.plan_updated";
 
@@ -103,7 +106,7 @@ function cloudflareAccessConfig(env: Env) {
 }
 
 function operatorSecret(env: Env) {
-  const secret = env.OPENMEMORY_OPERATOR_SECRET;
+  const secret = env.OPENMEMORY_OPERATOR_SECRET?.trim();
   return secret && secret.length >= OPERATOR_SECRET_MIN_LENGTH
     ? secret
     : undefined;
@@ -225,8 +228,8 @@ function readCookie(header: string | null, name: string): string | undefined {
 }
 
 function cookieRequestOriginAllowed(env: Env, request: Request) {
-  if (!["POST", "PATCH", "PUT", "DELETE"].includes(request.method)) return true;
-  // Browsers always send Origin on these methods; its absence means a
+  if (request.method === "GET" || request.method === "HEAD") return true;
+  // Browsers always send Origin on unsafe methods; its absence means a
   // non-browser client replaying the cookie, which must use the header instead.
   if (!request.headers.get("origin")) return false;
   try {
@@ -293,6 +296,8 @@ async function verifyCloudflareAccessJwt(
     return jwtFailure("Access token is invalid.");
   if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid)
     return jwtFailure("Access token algorithm is not accepted.");
+  // RFC 7515 §4.1.11: unknown critical extensions must be rejected.
+  if (header.crit !== undefined) return jwtFailure("Access token is invalid.");
 
   let key: CryptoKey | undefined;
   try {
@@ -369,7 +374,10 @@ async function fetchJwks(
     redirect: "manual",
     signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(`jwks_fetch_failed:${response.status}`);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`jwks_fetch_failed:${response.status}`);
+  }
   const body = (await response.json()) as { keys?: unknown };
   const keys = new Map<string, CryptoKey>();
   for (const jwk of Array.isArray(body.keys) ? body.keys : []) {
@@ -402,11 +410,13 @@ async function fetchJwks(
       // Skip malformed keys; other keys in the set may still be valid.
     }
   }
+  // Never cache an empty key set: it would reject every token until the TTL.
+  if (keys.size === 0) throw new Error("jwks_empty");
   return keys;
 }
 
 function decodeBase64Url(segment: string): Uint8Array<ArrayBuffer> | undefined {
-  if (!/^[A-Za-z0-9_-]*$/.test(segment)) return undefined;
+  if (!/^[A-Za-z0-9_-]+$/.test(segment)) return undefined;
   try {
     const base64 = segment.replace(/-/g, "+").replace(/_/g, "/");
     const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
@@ -508,16 +518,24 @@ export async function listOperatorTenants(
   }
   // The plan filter matches the effective plan, which is what operators see.
   const allowlist = proAllowlist(env);
+  // Allowlist entries are lowercased, so normalize stored emails to match.
+  const normalizedOwnerEmail = sql`lower(trim(${authUser.email}))`;
   if (query.plan === "pro")
     filters.push(
       (allowlist.length
-        ? or(eq(workspace.plan, "pro"), inArray(authUser.email, allowlist))
+        ? or(
+            eq(workspace.plan, "pro"),
+            inArray(normalizedOwnerEmail, allowlist),
+          )
         : eq(workspace.plan, "pro")) as SQL,
     );
   if (query.plan === "free")
     filters.push(
       (allowlist.length
-        ? and(eq(workspace.plan, "free"), notInArray(authUser.email, allowlist))
+        ? and(
+            eq(workspace.plan, "free"),
+            notInArray(normalizedOwnerEmail, allowlist),
+          )
         : eq(workspace.plan, "free")) as SQL,
     );
   const where = filters.length ? and(...filters) : undefined;
@@ -549,16 +567,15 @@ export async function listOperatorTenants(
   ]);
 
   const memberCounts = new Map<string, number>();
-  if (rows.length) {
+  const workspaceIds = rows.map((row) => row.workspaceId);
+  for (let i = 0; i < workspaceIds.length; i += D1_IN_CHUNK_SIZE) {
+    const chunk = workspaceIds.slice(i, i + D1_IN_CHUNK_SIZE);
     const counts = await db
       .select({ workspaceId: workspaceMember.workspaceId, members: count() })
       .from(workspaceMember)
       .where(
         and(
-          inArray(
-            workspaceMember.workspaceId,
-            rows.map((row) => row.workspaceId),
-          ),
+          inArray(workspaceMember.workspaceId, chunk),
           eq(workspaceMember.status, "active"),
           isNotNull(workspaceMember.acceptedAt),
         ),
@@ -662,25 +679,27 @@ export async function updateOperatorTenantPlan(
   let updatedAt = existing.updatedAt;
   if (changed) {
     updatedAt = new Date(now);
-    await db.batch([
-      db
-        .update(workspace)
-        .set({ plan: body.plan, updatedAt })
-        .where(eq(workspace.id, id)),
-      db.insert(workspaceAudit).values({
-        id: auditId(now),
-        workspaceId: id,
-        subjectUserId: existing.ownerUserId,
-        memberId: null,
-        action: encodePlanAuditAction(
-          previousPlan,
-          body.plan,
-          actorEmail,
-          body.reason || undefined,
-        ),
-        createdAt: new Date(now),
-      }),
-    ]);
+    // Compare-and-set on the plan we read, so a concurrent change is not
+    // silently overwritten or audited with the wrong previous plan.
+    const updated = await db
+      .update(workspace)
+      .set({ plan: body.plan, updatedAt })
+      .where(and(eq(workspace.id, id), eq(workspace.plan, existing.plan)))
+      .returning({ id: workspace.id });
+    if (updated.length === 0) throw new OperatorRouteError(409, "conflict");
+    await db.insert(workspaceAudit).values({
+      id: auditId(now),
+      workspaceId: id,
+      subjectUserId: existing.ownerUserId,
+      memberId: null,
+      action: encodePlanAuditAction(
+        previousPlan,
+        body.plan,
+        actorEmail,
+        body.reason || undefined,
+      ),
+      createdAt: new Date(now),
+    });
     console.info(
       JSON.stringify({
         event: "openmemory.operator.plan_updated",
@@ -760,6 +779,16 @@ export function isOperatorRoute(path: string) {
   return /^\/v1\/operator(\/|$)/.test(path);
 }
 
+function decodeWorkspaceIdSegment(segment: string) {
+  try {
+    return decodeURIComponent(segment);
+  } catch (error) {
+    if (error instanceof URIError)
+      throw new OperatorRouteError(400, "invalid_request");
+    throw error;
+  }
+}
+
 function respond(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -796,8 +825,8 @@ export async function handleOperatorRequest(
         await listOperatorTenants(env, {
           q: url.searchParams.get("q") ?? undefined,
           plan: (url.searchParams.get("plan") || undefined) as Plan | undefined,
-          limit: url.searchParams.get("limit") ?? undefined,
-          offset: url.searchParams.get("offset") ?? undefined,
+          limit: url.searchParams.get("limit") || undefined,
+          offset: url.searchParams.get("offset") || undefined,
         } as z.input<typeof tenantQuerySchema>),
       );
 
@@ -824,7 +853,7 @@ export async function handleOperatorRequest(
         await updateOperatorTenantPlan(
           env,
           auth.actorEmail,
-          decodeURIComponent(parts[3]),
+          decodeWorkspaceIdSegment(parts[3]),
           body,
           options.now,
         ),
@@ -834,7 +863,7 @@ export async function handleOperatorRequest(
     if (resource === "audit" && parts.length === 3 && method === "GET")
       return respond(
         await listOperatorAudit(env, {
-          limit: url.searchParams.get("limit") ?? undefined,
+          limit: url.searchParams.get("limit") || undefined,
         } as z.input<typeof auditQuerySchema>),
       );
 
