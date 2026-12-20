@@ -17,6 +17,10 @@ async function loginPage(
   redirect = "/consent?client_id=test",
   failedPath?: string,
   failedPayload: unknown = { success: true },
+  {
+    search,
+    payloads,
+  }: { search?: string; payloads?: Record<string, object> } = {},
 ) {
   type Element = {
     value: string;
@@ -53,7 +57,7 @@ async function loginPage(
   const location = {
     origin: "https://memory.example",
     protocol: "https:",
-    search: `?redirect=${encodeURIComponent(redirect)}`,
+    search: search ?? `?redirect=${encodeURIComponent(redirect)}`,
     href: "",
   };
   const fetch = vi.fn(async (path: string, _options?: { body: string }) => ({
@@ -63,7 +67,7 @@ async function loginPage(
         ? failedPayload
         : path.endsWith("capabilities")
           ? capabilities
-          : { success: true },
+          : (payloads?.[path] ?? { success: true }),
   }));
   runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? "", {
     document: { querySelector: element, createElement: () => ({}) },
@@ -197,5 +201,86 @@ describe("passwordless login page", () => {
       email: "invited@example.com",
       otp: "123456",
     });
+  });
+
+  // What /api/auth/oauth2/authorize appends when a client arrives signed out.
+  const oauthQuery = (exp = Math.floor(Date.now() / 1000) + 600) =>
+    `?response_type=code&client_id=abc&redirect_uri=http%3A%2F%2F127.0.0.1%2Fcb&state=s&exp=${exp}&sig=signed`;
+  const resume = "https://memory.example/consent?client_id=abc";
+
+  test("resumes a pending OAuth authorization after email sign-in", async () => {
+    const page = await loginPage(
+      { emailOTP: true, socialProviders: [] },
+      "/",
+      undefined,
+      undefined,
+      {
+        search: oauthQuery(),
+        payloads: {
+          "/api/auth/sign-in/email-otp": { redirect: true, url: resume },
+        },
+      },
+    );
+    await vi.waitFor(() =>
+      expect(page.element("#sendCode").disabled).toBe(false),
+    );
+    page.element("#email").value = "invited@example.com";
+    await page.element("#authForm").onsubmit({ preventDefault() {} });
+    page.element("#otp").value = "123456";
+    await page.element("#verifyForm").onsubmit({ preventDefault() {} });
+    expect(JSON.parse(page.fetch.mock.calls[2][1]?.body ?? "null")).toEqual({
+      email: "invited@example.com",
+      otp: "123456",
+      oauth_query: oauthQuery().slice(1),
+    });
+    expect(page.location.href).toBe(resume);
+  });
+  test("carries a pending OAuth authorization into GitHub sign-in", async () => {
+    const page = await loginPage(
+      { emailOTP: false, socialProviders: ["github"] },
+      "/",
+      undefined,
+      undefined,
+      {
+        search: oauthQuery(),
+        payloads: {
+          "/api/auth/sign-in/social": { url: "https://github.example/start" },
+        },
+      },
+    );
+    await vi.waitFor(() =>
+      expect(page.element("#providers").children).toHaveLength(1),
+    );
+    await (
+      page.element("#providers").children[0] as unknown as {
+        onclick(): Promise<void>;
+      }
+    ).onclick();
+    expect(
+      JSON.parse(page.fetch.mock.calls[1][1]?.body ?? "null"),
+    ).toMatchObject({ provider: "github", oauth_query: oauthQuery().slice(1) });
+    expect(page.location.href).toBe("https://github.example/start");
+  });
+  test("says an expired OAuth request must be restarted, and still signs in", async () => {
+    const page = await loginPage(
+      { emailOTP: true, socialProviders: [] },
+      "/",
+      undefined,
+      undefined,
+      { search: oauthQuery(1) },
+    );
+    expect(page.element("#error").textContent).toContain("expired");
+    await vi.waitFor(() =>
+      expect(page.element("#sendCode").disabled).toBe(false),
+    );
+    page.element("#email").value = "invited@example.com";
+    await page.element("#authForm").onsubmit({ preventDefault() {} });
+    page.element("#otp").value = "123456";
+    await page.element("#verifyForm").onsubmit({ preventDefault() {} });
+    expect(JSON.parse(page.fetch.mock.calls[2][1]?.body ?? "null")).toEqual({
+      email: "invited@example.com",
+      otp: "123456",
+    });
+    expect(page.location.href).toBe("https://memory.example/");
   });
 });
