@@ -2,6 +2,7 @@ import { Slot } from "@radix-ui/react-slot";
 import { cva, type VariantProps } from "class-variance-authority";
 import { PanelLeft } from "lucide-react";
 import * as React from "react";
+import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useIsMobile } from "../hooks/use-mobile";
 import { cn } from "../lib/utils";
 import { Button } from "./button";
@@ -40,7 +41,7 @@ type SidebarContextValue = {
 const SidebarContext = React.createContext<SidebarContextValue | null>(null);
 
 export function useSidebar() {
-  const context = React.useContext(SidebarContext);
+  const context = useContext(SidebarContext);
   if (!context) {
     throw new Error("useSidebar must be used within a SidebarProvider.");
   }
@@ -61,10 +62,10 @@ export function SidebarProvider({
   open?: boolean;
 }) {
   const isMobile = useIsMobile();
-  const [openMobile, setOpenMobile] = React.useState(false);
-  const [internalOpen, setInternalOpen] = React.useState(defaultOpen);
+  const [openMobile, setOpenMobile] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const open = openProp ?? internalOpen;
-  const setOpen = React.useCallback(
+  const setOpen = useCallback(
     (value: boolean) => {
       if (setOpenProp) {
         setOpenProp(value);
@@ -74,7 +75,7 @@ export function SidebarProvider({
     },
     [setOpenProp],
   );
-  const toggleSidebar = React.useCallback(() => {
+  const toggleSidebar = useCallback(() => {
     if (isMobile) {
       setOpenMobile((previous) => !previous);
     } else {
@@ -82,7 +83,7 @@ export function SidebarProvider({
     }
   }, [isMobile, open, setOpen]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
         event.key === SIDEBAR_KEYBOARD_SHORTCUT &&
@@ -97,7 +98,7 @@ export function SidebarProvider({
   }, [toggleSidebar]);
 
   const state = open ? "expanded" : "collapsed";
-  const contextValue = React.useMemo<SidebarContextValue>(
+  const contextValue = useMemo<SidebarContextValue>(
     () => ({
       isMobile,
       open,

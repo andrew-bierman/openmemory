@@ -25,6 +25,7 @@ import {
   TooltipTrigger,
 } from "@openmemory/ui";
 import {
+  type CellContext,
   type ColumnDef,
   flexRender,
   getCoreRowModel,
@@ -76,14 +77,25 @@ const ROW_ESTIMATE_PX = 56;
 function useWindowRows(count: number) {
   const bodyRef = useRef<HTMLTableSectionElement | null>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
+  const hasRows = count > 0;
+  // Re-measure the table's page offset whenever anything above it resizes
+  // (analytics panel, banners), so the visible window stays aligned.
   useLayoutEffect(() => {
     const body = bodyRef.current;
-    if (!body) {
+    if (!hasRows || !body) {
       return;
     }
-    const next = Math.round(body.getBoundingClientRect().top + window.scrollY);
-    setScrollMargin((previous) => (previous === next ? previous : next));
-  });
+    const measure = () => {
+      const next = Math.round(
+        body.getBoundingClientRect().top + window.scrollY,
+      );
+      setScrollMargin((previous) => (previous === next ? previous : next));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(document.body);
+    return () => observer.disconnect();
+  }, [hasRows]);
   const virtualizer = useWindowVirtualizer({
     count,
     estimateSize: () => ROW_ESTIMATE_PX,
@@ -133,6 +145,108 @@ function RowAction({
     </Tooltip>
   );
 }
+
+type MemoryTableMeta = {
+  onForget: (id: string) => Promise<void>;
+  onInspect: (id: string) => Promise<void>;
+};
+
+type MemoryCellProps = CellContext<Memory, unknown>;
+
+const tableMeta = (context: MemoryCellProps) =>
+  context.table.options.meta as MemoryTableMeta;
+
+function ContentCell(context: MemoryCellProps) {
+  const memory = context.row.original;
+  return (
+    <button
+      className="line-clamp-3 cursor-pointer break-words border-0 bg-transparent p-0 text-left text-[13px] font-medium leading-snug text-foreground transition-colors hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={() => void tableMeta(context).onInspect(memory.id)}
+      type="button"
+    >
+      {memory.content}
+    </button>
+  );
+}
+
+function StatusCell({ row }: MemoryCellProps) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      <StatusDot tone={row.original.status === "active" ? "ok" : "idle"} />
+      {row.original.status}
+    </span>
+  );
+}
+
+function SignalsCell({ getValue }: MemoryCellProps) {
+  return (
+    <span className="text-xs text-muted-foreground tabular-nums">
+      {Number(getValue())}
+    </span>
+  );
+}
+
+function UpdatedCell({ row }: MemoryCellProps) {
+  return (
+    <time
+      className="whitespace-nowrap text-xs text-muted-foreground tabular-nums"
+      dateTime={row.original.updatedAt}
+    >
+      {formatShortDate(row.original.updatedAt)}
+    </time>
+  );
+}
+
+function ActionsCell(context: MemoryCellProps) {
+  const { onForget, onInspect } = tableMeta(context);
+  const id = context.row.original.id;
+  return (
+    <div className="flex flex-nowrap items-center justify-end">
+      <RowAction
+        icon={<Eye aria-hidden="true" className="size-4" />}
+        label="Inspect"
+        onClick={() => void onInspect(id)}
+      />
+      <RowAction
+        icon={<Trash2 aria-hidden="true" className="size-4" />}
+        label="Forget"
+        onClick={() => void onForget(id)}
+      />
+    </div>
+  );
+}
+
+function TypeCell({ row }: MemoryCellProps) {
+  return <Badge>{row.original.type}</Badge>;
+}
+
+function ActionsHeader() {
+  return <span className="sr-only">Actions</span>;
+}
+
+const MEMORY_COLUMNS: ColumnDef<Memory>[] = [
+  { accessorKey: "type", cell: TypeCell, header: "Type" },
+  { accessorKey: "content", cell: ContentCell, header: "Memory" },
+  { accessorKey: "status", cell: StatusCell, header: "Status" },
+  {
+    accessorFn: (memory) => memory.tags.length + memory.entityIds.length,
+    cell: SignalsCell,
+    header: "Signals",
+    id: "signals",
+  },
+  {
+    accessorKey: "updatedAt",
+    cell: UpdatedCell,
+    header: "Updated",
+    sortDescFirst: true,
+  },
+  {
+    cell: ActionsCell,
+    enableSorting: false,
+    header: ActionsHeader,
+    id: "actions",
+  },
+];
 
 export function MemoryDataTable({
   globalFilter,
@@ -192,86 +306,14 @@ export function MemoryDataTable({
   // Typing stays responsive: the input reflects every keystroke while the
   // table filters against a deferred copy of the query.
   const deferredGlobalFilter = useDeferredValue(globalFilter);
-  const columns = useMemo<ColumnDef<Memory>[]>(
-    () => [
-      {
-        accessorKey: "type",
-        header: "Type",
-        cell: ({ row }) => <Badge>{row.original.type}</Badge>,
-      },
-      {
-        accessorKey: "content",
-        header: "Memory",
-        cell: ({ row }) => (
-          <button
-            className="line-clamp-3 cursor-pointer break-words border-0 bg-transparent p-0 text-left text-[13px] font-medium leading-snug text-foreground transition-colors hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => void onInspect(row.original.id)}
-            type="button"
-          >
-            {row.original.content}
-          </button>
-        ),
-      },
-      {
-        accessorKey: "status",
-        header: "Status",
-        cell: ({ row }) => (
-          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-            <StatusDot
-              tone={row.original.status === "active" ? "ok" : "idle"}
-            />
-            {row.original.status}
-          </span>
-        ),
-      },
-      {
-        id: "signals",
-        accessorFn: (memory) => memory.tags.length + memory.entityIds.length,
-        header: "Signals",
-        cell: ({ getValue }) => (
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {getValue<number>()}
-          </span>
-        ),
-      },
-      {
-        accessorKey: "updatedAt",
-        header: "Updated",
-        sortDescFirst: true,
-        cell: ({ row }) => (
-          <time
-            className="whitespace-nowrap text-xs text-muted-foreground tabular-nums"
-            dateTime={row.original.updatedAt}
-          >
-            {formatShortDate(row.original.updatedAt)}
-          </time>
-        ),
-      },
-      {
-        id: "actions",
-        enableSorting: false,
-        header: () => <span className="sr-only">Actions</span>,
-        cell: ({ row }) => (
-          <div className="flex flex-nowrap items-center justify-end">
-            <RowAction
-              icon={<Eye aria-hidden="true" className="size-4" />}
-              label="Inspect"
-              onClick={() => void onInspect(row.original.id)}
-            />
-            <RowAction
-              icon={<Trash2 aria-hidden="true" className="size-4" />}
-              label="Forget"
-              onClick={() => void onForget(row.original.id)}
-            />
-          </div>
-        ),
-      },
-    ],
+  const meta = useMemo<MemoryTableMeta>(
+    () => ({ onForget, onInspect }),
     [onForget, onInspect],
   );
   const table = useReactTable({
-    columns,
+    columns: MEMORY_COLUMNS,
     data: filteredMemories,
+    meta,
     getFilteredRowModel: getFilteredRowModel(),
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
