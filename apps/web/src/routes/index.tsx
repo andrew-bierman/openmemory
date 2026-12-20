@@ -319,7 +319,7 @@ function Home() {
   const memoriesQuery = useQuery({
     enabled: canQueryTenant,
     queryKey: ["openmemory", "memories", ...queryScope],
-    queryFn: () => api.listMemories(),
+    queryFn: () => api.listAllMemories(),
   });
   const profileQuery = useQuery({
     enabled: canQueryTenant,
@@ -335,6 +335,11 @@ function Home() {
     enabled: canQueryTenant && view === "graph",
     queryKey: ["openmemory", "graph-relationships", ...queryScope],
     queryFn: () => api.getGraphRelationships(),
+  });
+  const graphEdgesQuery = useQuery({
+    enabled: canQueryTenant && view === "graph",
+    queryKey: ["openmemory", "graph-edges", ...queryScope],
+    queryFn: () => api.listAllGraphEdges(),
   });
   const selectedMemoryQuery = useQuery({
     enabled: canQueryTenant && Boolean(memoryId),
@@ -386,6 +391,26 @@ function Home() {
   const memories = memoriesQuery.data ?? [];
   const selectedMemory = selectedMemoryQuery.data ?? null;
   const neighbors = neighborsQuery.data ?? [];
+  const allGraphEdges = useMemo(() => {
+    const graphEdges = graphEdgesQuery.data ?? [];
+    const selectedNeighbors = neighborsQuery.data ?? [];
+    if (graphEdges.length === 0) {
+      return selectedNeighbors;
+    }
+    if (selectedNeighbors.length === 0) {
+      return graphEdges;
+    }
+    const merged: GraphEdge[] = [];
+    const seen = new Set<string>();
+    for (const edge of [...graphEdges, ...selectedNeighbors]) {
+      const key = `${edge.sourceId}:${edge.relationship}:${edge.targetId}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push(edge);
+      }
+    }
+    return merged;
+  }, [graphEdgesQuery.data, neighborsQuery.data]);
   const graphStats = graphStatsQuery.data ?? null;
   const graphRelationships = graphRelationshipsQuery.data ?? [];
   const oauthConnections = oauthConnectionsQuery.data ?? [];
@@ -458,6 +483,9 @@ function Home() {
       queryClient.invalidateQueries({ queryKey: ["openmemory", "profile"] }),
       queryClient.invalidateQueries({
         queryKey: ["openmemory", "graph-stats"],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["openmemory", "graph-edges"],
       }),
       queryClient.invalidateQueries({
         queryKey: ["openmemory", "oauth-connections"],
@@ -774,6 +802,7 @@ function Home() {
     profileQuery.isFetching ||
     graphStatsQuery.isFetching ||
     graphRelationshipsQuery.isFetching ||
+    graphEdgesQuery.isFetching ||
     selectedMemoryQuery.isFetching ||
     neighborsQuery.isFetching ||
     accountQuery.isFetching ||
@@ -1384,7 +1413,7 @@ function Home() {
                   graphType={graphTypeFilter}
                   memories={memories}
                   memoryLabConfig={memoryLab.config}
-                  neighbors={neighbors}
+                  neighbors={allGraphEdges}
                   onGraphRelationshipChange={updateGraphRelationship}
                   onGraphSearchChange={updateGraphSearch}
                   onGraphTypeChange={updateGraphType}

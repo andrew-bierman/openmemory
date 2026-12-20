@@ -365,19 +365,15 @@ export function BrainKnowledgeMap({
   );
   const rawGraph = useMemo(
     () =>
-      getKnowledgeMap(timeFilteredMemories, neighbors, selectedMemoryId, {
-        relationship: graphRelationship,
-        search: graphSearch,
-        type: graphType,
-      }),
-    [
-      graphRelationship,
-      graphSearch,
-      graphType,
-      neighbors,
-      selectedMemoryId,
-      timeFilteredMemories,
-    ],
+      graphRelationship === "all"
+        ? baseGraph
+        : {
+            nodes: baseGraph.nodes,
+            links: baseGraph.links.filter(
+              (link) => link.relationship === graphRelationship,
+            ),
+          },
+    [baseGraph, graphRelationship],
   );
 
   // Compute degree map & orphan filter
