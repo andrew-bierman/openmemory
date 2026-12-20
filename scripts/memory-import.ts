@@ -5,6 +5,7 @@
  *   bun scripts/memory-import.ts login                 # one-time browser OAuth (PKCE, dynamic client)
  *   bun scripts/memory-import.ts import memories.jsonl # idempotent, resumable
  *   bun scripts/memory-import.ts import memories.jsonl --dry-run
+ *   bun scripts/memory-import.ts undo memories.jsonl   # forget everything that import created
  *
  * Each JSONL line: {"content": string, "type"?: MemoryType, "tags"?: string[], "metadata"?: object}
  * Any other fields (importance, observed_at, evidence, ...) are kept in metadata.
@@ -274,11 +275,7 @@ async function importFile(
 ) {
   const records = parseRecords(readFileSync(path, "utf8"));
   const statePath = `${path}.imported`;
-  const done = new Set(
-    existsSync(statePath)
-      ? readFileSync(statePath, "utf8").split("\n").filter(Boolean)
-      : [],
-  );
+  const done = new Set(readState(statePath).map((entry) => entry.key));
   const pending = records.filter((record) => !done.has(recordKey(record)));
   console.log(
     `${records.length} records, ${records.length - pending.length} already imported, ${pending.length} to go`,
@@ -303,7 +300,14 @@ async function importFile(
             },
           });
           if (result.isError) throw new Error(JSON.stringify(result.content));
-          writeFileSync(statePath, `${recordKey(record)}\n`, { flag: "a" });
+          const id = storedId(result.content);
+          writeFileSync(
+            statePath,
+            `${recordKey(record)}${id ? ` ${id}` : ""}\n`,
+            {
+              flag: "a",
+            },
+          );
           done.add(recordKey(record));
           if (done.size % 25 === 0)
             console.log(`imported ${done.size}/${records.length}`);
@@ -331,6 +335,62 @@ async function importFile(
   if (failures) process.exitCode = 1;
 }
 
+export type StateEntry = { key: string; id?: string };
+
+/** State lines are "<content key>[ <memory id>]"; older files hold only the key. */
+export function parseState(text: string): StateEntry[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([key]) => key)
+    .map(([key, id]) => (id ? { key, id } : { key }));
+}
+
+function readState(path: string) {
+  return existsSync(path) ? parseState(readFileSync(path, "utf8")) : [];
+}
+
+/** Pull the memory id out of the remember tool's "Stored <id>: ..." reply. */
+export function storedId(content: unknown) {
+  const text = Array.isArray(content)
+    ? content.map((part) => (part as { text?: string }).text ?? "").join("\n")
+    : String(content ?? "");
+  return text.match(/\bStored (mem_[\w-]+)/)?.[1];
+}
+
+/** Forget every memory a previous import of this file created, then drop them from its state. */
+async function undoFile(path: string, options: { dryRun: boolean }) {
+  const statePath = `${path}.imported`;
+  const entries = readState(statePath);
+  const withIds = entries.filter((entry) => entry.id);
+  console.log(
+    `${entries.length} imported, ${withIds.length} with recorded ids to forget` +
+      (entries.length > withIds.length
+        ? `, ${entries.length - withIds.length} imported before ids were recorded (forget those from the dashboard)`
+        : ""),
+  );
+  if (options.dryRun || !withIds.length) return;
+  const client = await connect();
+  const forgotten = new Set<string>();
+  for (const entry of withIds) {
+    const result = await client.callTool({
+      name: "forget",
+      arguments: { id: entry.id!, reason: `undo import of ${path}` },
+    });
+    if (!result.isError) forgotten.add(entry.key);
+  }
+  await client.close();
+  const remaining = entries.filter((entry) => !forgotten.has(entry.key));
+  writeFileSync(
+    statePath,
+    remaining
+      .map((entry) => [entry.key, entry.id].filter(Boolean).join(" "))
+      .join("\n") + (remaining.length ? "\n" : ""),
+  );
+  console.log(`forgot ${forgotten.size}/${withIds.length}`);
+  if (forgotten.size < withIds.length) process.exitCode = 1;
+}
+
 if (import.meta.main) {
   const [command, file, ...rest] = process.argv.slice(2);
   const concurrencyFlag = rest.find((arg) => arg.startsWith("--concurrency="));
@@ -340,9 +400,11 @@ if (import.meta.main) {
       dryRun: rest.includes("--dry-run"),
       concurrency: concurrencyFlag ? Number(concurrencyFlag.split("=")[1]) : 4,
     });
+  } else if (command === "undo" && file) {
+    await undoFile(file, { dryRun: rest.includes("--dry-run") });
   } else {
     console.error(
-      "usage: memory-import.ts login | import <file.jsonl> [--dry-run] [--concurrency=N]",
+      "usage: memory-import.ts login | import <file.jsonl> [--dry-run] [--concurrency=N] | undo <file.jsonl> [--dry-run]",
     );
     process.exitCode = 2;
   }

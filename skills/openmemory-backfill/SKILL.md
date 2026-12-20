@@ -60,7 +60,9 @@ bun scripts/memory-import.ts import memories.jsonl --dry-run
 bun scripts/memory-import.ts import memories.jsonl --concurrency=4
 ```
 
-Fields other than `content`, `type`, `tags` and `metadata` are kept in metadata. The import is idempotent: progress is recorded in `<file>.imported`, so a rerun skips what already landed.
+Fields other than `content`, `type`, `tags` and `metadata` are kept in metadata. The import is idempotent: progress (content key and new memory id) is recorded in `<file>.imported`, so a rerun skips what already landed.
+
+To take a batch back out, run `bun scripts/memory-import.ts undo memories.jsonl`. It forgets every memory that import created (a soft forget, hidden from recall) and clears them from the state file. Tag every batch distinctly (for example `backfill`, `chatgpt-export`) so it can also be found by tag in search.
 
 When the browser runs on a different machine from the CLI, the `127.0.0.1` callback page won't load. Copy that URL from the address bar and request it from the CLI's machine (`curl '<url>'`).
 

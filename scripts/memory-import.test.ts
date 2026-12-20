@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseRecords, recordKey } from "./memory-import";
+import { parseRecords, parseState, recordKey, storedId } from "./memory-import";
 
 describe("memory-import", () => {
   test("parses JSONL records and skips blank lines", () => {
@@ -49,5 +49,23 @@ describe("memory-import", () => {
     expect(recordKey({ content: "Andrew uses Rex" })).not.toBe(
       recordKey({ content: "Andrew uses cmux" }),
     );
+  });
+
+  test("reads state written before and after ids were recorded", () => {
+    expect(parseState("abc\ndef mem_1\n\n")).toEqual([
+      { key: "abc" },
+      { key: "def", id: "mem_1" },
+    ]);
+  });
+
+  test("extracts the memory id from the remember reply", () => {
+    expect(
+      storedId([
+        { type: "text", text: "Stored mem_4ebc-2cef: Andrew uses Rex" },
+      ]),
+    ).toBe("mem_4ebc-2cef");
+    expect(
+      storedId([{ type: "text", text: "Memory not stored" }]),
+    ).toBeUndefined();
   });
 });
