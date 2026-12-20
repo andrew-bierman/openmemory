@@ -73,7 +73,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
     "active",
   );
   await expect(page.locator("tbody tr")).toHaveCount(4);
-  await expect(page.getByText("4 of 4 rows")).toBeVisible();
+  await expect(page.getByTestId("memory-count")).toHaveText("4 memories");
   await page.screenshot({
     fullPage: true,
     path: `${screenshotDir}/01-recall-dashboard.png`,
@@ -101,7 +101,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await page.getByLabel("Search memory records").fill("graph");
   await expect(page).toHaveURL(/memorySearch=graph/);
   await expect(page.locator("tbody tr")).toHaveCount(3);
-  await expect(page.getByText("3 of 4 rows")).toBeVisible();
+  await expect(page.getByTestId("memory-count")).toHaveText("3 memories");
   await page.reload({ waitUntil: "networkidle" });
   await expect(page.getByLabel("Search memory records")).toHaveValue("graph");
   await expect(page.locator("tbody tr")).toHaveCount(3);
@@ -111,7 +111,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await page.getByRole("option", { name: "decision" }).click();
   await expect(page).toHaveURL(/memoryType=decision/);
   await expect(page.locator("tbody tr")).toHaveCount(1);
-  await expect(page.getByText("1 of 4 rows")).toBeVisible();
+  await expect(page.getByTestId("memory-count")).toHaveText("1 memory");
   await page.getByRole("button", { name: /Updated/ }).click();
   await expect(page).toHaveURL(/memorySort=updatedAt\.asc/);
   await page.reload({ waitUntil: "networkidle" });
@@ -130,9 +130,9 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
     "insight",
   );
   await expect(page.locator("tbody tr")).toHaveCount(1);
-  await expect(page.getByText("1 of 4 rows")).toBeVisible();
+  await expect(page.getByTestId("memory-count")).toHaveText("1 memory");
   await page.goto("/", { waitUntil: "networkidle" });
-  await expect(page.getByText("4 of 4 rows")).toBeVisible();
+  await expect(page.getByTestId("memory-count")).toHaveText("4 memories");
   await expect(page.locator("tbody tr")).toHaveCount(4);
 
   await nav.getByRole("link", { name: "Brain", exact: true }).click();
