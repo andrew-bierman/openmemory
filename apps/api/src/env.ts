@@ -16,6 +16,14 @@ export type Env = {
   OPENMEMORY_AUTH_ALLOWED_EMAILS?: string;
   OPENMEMORY_ALLOW_SIGN_UP?: string;
   OPENMEMORY_PRO_EMAILS?: string;
+  /** Cloudflare Access team name or `<team>.cloudflareaccess.com`. */
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  /** Cloudflare Access application audience (AUD) tag for the operator app. */
+  CF_ACCESS_AUD?: string;
+  /** Comma-separated operator email allowlist; required for Access auth. */
+  OPENMEMORY_OPERATOR_EMAILS?: string;
+  /** Break-glass operator secret (>= 24 chars); shorter values are ignored. */
+  OPENMEMORY_OPERATOR_SECRET?: string;
   OPENMEMORY_SUPPORT_REPO?: string;
   OPENMEMORY_LOCAL_PLAN?: string;
   OPENMEMORY_DAILY_OTP_EMAIL_CAP?: string;

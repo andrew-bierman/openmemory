@@ -121,6 +121,25 @@ Optional machine-token fallback:
 bun --cwd apps/api wrangler secret put OPENMEMORY_API_TOKEN
 ```
 
+### Operator admin access
+
+`/v1/operator/*` lets an operator inspect tenants and move workspaces between
+`free` and `pro`. It fails closed (`503 operator_not_configured`) until one of
+these is configured:
+
+- **Cloudflare Access (preferred):** protect `/v1/operator/*` with an Access
+  application, then set `CF_ACCESS_TEAM_DOMAIN` (team name or
+  `<team>.cloudflareaccess.com`; anything else is rejected), `CF_ACCESS_AUD`
+  (the application's audience tag), and `OPENMEMORY_OPERATOR_EMAILS`
+  (comma-separated allowlist; `OPENMEMORY_PRO_EMAILS` is never used here).
+- **Break-glass secret:** `bun --cwd apps/api wrangler secret put
+  OPENMEMORY_OPERATOR_SECRET` with at least 24 random characters (shorter values
+  are ignored). Send it as `X-OpenMemory-Operator-Secret` or
+  `Authorization: Bearer`; audit rows record the actor as `operator-secret`.
+
+On `localhost` with neither configured, `X-OpenMemory-Operator-Email` grants
+local-only access for development.
+
 Optional operational controls can be set as Cloudflare environment variables or
 dashboard-managed secrets. `OPENMEMORY_RATE_LIMIT_PER_MINUTE` defaults to `600`
 and is enforced globally through a dedicated `MemoryGraph` Durable Object

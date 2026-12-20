@@ -1,0 +1,74 @@
+import { isLocalDevelopmentRequest } from "./auth";
+import type { Env } from "./env";
+import {
+  OPERATOR_LOCAL_EMAIL_HEADER,
+  OPERATOR_SECRET_HEADER,
+} from "./operator-admin";
+import { isLocalHostname } from "./utils";
+
+// Operator credentials travel in custom headers, so browsers must be allowed
+// to send them on the preflighted /v1/operator/* requests.
+const CORS_ALLOW_HEADERS = [
+  "authorization",
+  "content-type",
+  "x-openmemory-user-id",
+  OPERATOR_SECRET_HEADER,
+  OPERATOR_LOCAL_EMAIL_HEADER,
+  "cf-access-jwt-assertion",
+].join(", ");
+
+function normalizeOrigin(value: string | undefined): string | null {
+  if (!value) return null;
+  try {
+    return new URL(value.trim()).origin;
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedCorsOrigin(
+  request: Request,
+  requestEnv: Env,
+  origin: string,
+): boolean {
+  const allowed = new Set<string>([new URL(request.url).origin]);
+  for (const candidate of [
+    requestEnv.BETTER_AUTH_URL,
+    requestEnv.OPENMEMORY_BASE_URL,
+    ...(requestEnv.OPENMEMORY_CORS_ALLOWED_ORIGINS ?? "").split(","),
+  ]) {
+    const normalized = normalizeOrigin(candidate);
+    if (normalized) allowed.add(normalized);
+  }
+  if (allowed.has(origin)) return true;
+
+  if (isLocalDevelopmentRequest(request)) {
+    try {
+      const parsed = new URL(origin);
+      return (
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        parsed.origin === origin &&
+        isLocalHostname(parsed.hostname)
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function corsHeaders(request: Request, requestEnv: Env) {
+  const headers = new Headers({ vary: "Origin" });
+  const origin = request.headers.get("origin");
+  if (origin && isAllowedCorsOrigin(request, requestEnv, origin)) {
+    headers.set("access-control-allow-origin", origin);
+    headers.set("access-control-allow-credentials", "true");
+    headers.set("access-control-allow-headers", CORS_ALLOW_HEADERS);
+    headers.set(
+      "access-control-allow-methods",
+      "GET, POST, PATCH, DELETE, OPTIONS",
+    );
+    headers.set("access-control-expose-headers", "x-total-count, x-has-more");
+  }
+  return headers;
+}
