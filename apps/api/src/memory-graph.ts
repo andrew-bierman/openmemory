@@ -1757,8 +1757,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
     this.sqlState.storage.sql.exec(`
       create index if not exists memories_status_latest_idx on memories(status, is_latest);
+      create index if not exists memories_visible_order_idx on memories(status, is_latest, created_at desc, id desc);
       create index if not exists memories_type_idx on memories(type);
       create index if not exists memories_valid_until_idx on memories(valid_until);
+      create index if not exists edges_weight_order_idx on edges(weight desc, created_at desc, source_id asc, relationship asc, target_id asc);
 
       create table if not exists memory_tags (
         memory_id text not null,

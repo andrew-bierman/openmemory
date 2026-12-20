@@ -626,16 +626,18 @@ export function createOpenMemoryClient(
     includeHistorical?: boolean;
     pageSize?: number;
   }): Promise<Memory[]> => {
-    const pageSize = Math.max(
-      1,
-      Math.min(Math.trunc(options?.pageSize ?? 500), 1000),
-    );
+    const rawPageSize = options?.pageSize;
+    const pageSize =
+      typeof rawPageSize === "number" && Number.isFinite(rawPageSize)
+        ? Math.max(1, Math.min(Math.trunc(rawPageSize), 1000))
+        : 200;
     const includeHistorical = options?.includeHistorical ?? true;
     const all: Memory[] = [];
     const seen = new Set<string>();
+    const maxPages = 200;
     let offset = 0;
 
-    while (true) {
+    for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
       const page = await listMemories(pageSize, {
         includeHistorical,
         offset,
@@ -648,7 +650,7 @@ export function createOpenMemoryClient(
           added += 1;
         }
       }
-      if (page.length < pageSize || (offset > 0 && added === 0)) {
+      if (page.length === 0 || page.length < pageSize || added === 0) {
         break;
       }
       offset += page.length;
@@ -681,16 +683,18 @@ export function createOpenMemoryClient(
     includeHistorical?: boolean;
     pageSize?: number;
   }): Promise<GraphEdge[]> => {
-    const pageSize = Math.max(
-      1,
-      Math.min(Math.trunc(options?.pageSize ?? 1000), 5000),
-    );
+    const rawPageSize = options?.pageSize;
+    const pageSize =
+      typeof rawPageSize === "number" && Number.isFinite(rawPageSize)
+        ? Math.max(1, Math.min(Math.trunc(rawPageSize), 5000))
+        : 1000;
     const includeHistorical = options?.includeHistorical ?? true;
     const all: GraphEdge[] = [];
     const seen = new Set<string>();
+    const maxPages = 200;
     let offset = 0;
 
-    while (true) {
+    for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
       const page = await listGraphEdges({
         limit: pageSize,
         offset,
@@ -705,7 +709,7 @@ export function createOpenMemoryClient(
           added += 1;
         }
       }
-      if (page.length < pageSize || (offset > 0 && added === 0)) {
+      if (page.length === 0 || page.length < pageSize || added === 0) {
         break;
       }
       offset += page.length;

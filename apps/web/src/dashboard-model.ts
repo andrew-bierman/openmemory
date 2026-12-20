@@ -595,12 +595,12 @@ export function getKnowledgeMap(
 
   const nodesBySignal = new Map<string, KnowledgeNode[]>();
   for (const node of nodes) {
-    const signals = new Set([...node.memory.tags, ...node.memory.entityIds]);
-    for (const signal of signals) {
-      const normalized = signal.trim();
-      if (!normalized) {
-        continue;
-      }
+    const signals = new Set(
+      [...node.memory.tags, ...node.memory.entityIds]
+        .map((signal) => signal.trim())
+        .filter(Boolean),
+    );
+    for (const normalized of signals) {
       const bucket = nodesBySignal.get(normalized);
       if (bucket) {
         bucket.push(node);
@@ -636,7 +636,7 @@ export function getKnowledgeMap(
         nextIndex += 1
       ) {
         const target = eligible[nextIndex];
-        if (!target) {
+        if (!target || source.id === target.id) {
           continue;
         }
         const targetDegree = syntheticDegree.get(target.id) ?? 0;
