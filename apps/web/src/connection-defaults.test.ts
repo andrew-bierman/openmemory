@@ -12,6 +12,9 @@ describe("connection defaults", () => {
     expect(DEFAULT_API_URL).toBe("http://127.0.0.1:54150");
     expect(isLocalApiUrl(DEFAULT_API_URL)).toBe(true);
     expect(isLocalApiUrl("http://[::1]:54150")).toBe(true);
+    expect(isLocalApiUrl("https://my-branch.openmemory.localhost")).toBe(true);
+    expect(isLocalApiUrl("http://api.openmemory.localhost:1355")).toBe(true);
+    expect(isLocalApiUrl("https://localhost.example.com")).toBe(false);
     expect(
       getProductionDefaultApiUrl({
         hostname: "127.0.0.1",
@@ -26,6 +29,20 @@ describe("connection defaults", () => {
         protocol: "https:",
       }),
     ).toBeNull();
+    expect(
+      getProductionDefaultApiUrl({
+        hostname: "my-branch.openmemory.localhost",
+        origin: "https://my-branch.openmemory.localhost",
+        protocol: "https:",
+      }),
+    ).toBeNull();
+    expect(
+      resolveBrowserApiUrl(null, {
+        hostname: "my-branch.openmemory.localhost",
+        origin: "https://my-branch.openmemory.localhost",
+        protocol: "https:",
+      }),
+    ).toBe(DEFAULT_API_URL);
     expect(
       resolveBrowserApiUrl(null, {
         hostname: "127.0.0.1",
@@ -59,6 +76,12 @@ describe("connection defaults", () => {
     expect(resolveBrowserApiUrl("http://[::1]:54150", hostedLocation)).toBe(
       "https://openmemory.biermancollective.com",
     );
+    expect(
+      resolveBrowserApiUrl(
+        "https://api.my-branch.openmemory.localhost",
+        hostedLocation,
+      ),
+    ).toBe("https://openmemory.biermancollective.com");
     expect(
       resolveBrowserApiUrl("https://api.example.com", hostedLocation),
     ).toBe("https://api.example.com");
