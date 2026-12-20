@@ -62,7 +62,9 @@ bun run db:migrate:local
 bun run dev
 ```
 
-The API and MCP endpoint run on `http://127.0.0.1:54150` and the dashboard on `http://127.0.0.1:54152`. Local requests act as `x-openmemory-user-id: local-user`; production rejects that header.
+The API and MCP endpoint run on `http://127.0.0.1:54150` and the dashboard on `http://127.0.0.1:54152`. The local dashboard acts as `local-user` by sending `x-openmemory-user-id: local-user`; your own requests to `/mcp` and `/v1/*` must send that header too or they get `401 missing_tenant`. Production rejects it.
+
+Two things to expect locally: email sign-in reports that it is unavailable because no email provider is configured, and each write logs a `Binding AI needs to be run remotely` error while still succeeding.
 
 ### Self-host on Cloudflare
 
