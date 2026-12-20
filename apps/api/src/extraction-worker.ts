@@ -1,6 +1,8 @@
+import { normalizeTenantId } from "@openmemory/core";
 import { parseWorkGeneration } from "./background-work";
 import type { Env } from "./env";
 import { extractMemorySignals } from "./memory-signals";
+import { isRecord } from "./utils";
 
 export const MEMORY_EXTRACTION_QUEUE_NAME = "openmemory-memory-extraction";
 
@@ -97,11 +99,18 @@ export function parseMemoryExtractionMessage(
   if (!isRecord(value)) {
     throw new Error("Invalid memory extraction queue message.");
   }
+  const memoryId =
+    typeof value.memoryId === "string" ? value.memoryId.trim() : "";
+  const tenantId =
+    typeof value.tenantId === "string" ? value.tenantId.trim() : "";
+  if (!memoryId || !tenantId || !normalizeTenantId(tenantId)) {
+    throw new Error("Memory extraction identifiers are required.");
+  }
   return {
     version: 1,
     generation: parseWorkGeneration(value.generation),
-    memoryId: String(value.memoryId),
-    tenantId: String(value.tenantId),
+    memoryId,
+    tenantId,
     requestedAt:
       typeof value.requestedAt === "string"
         ? value.requestedAt
@@ -117,8 +126,4 @@ function parseExtractionReason(
     return value;
   }
   return "create";
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }

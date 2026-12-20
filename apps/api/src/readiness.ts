@@ -19,6 +19,7 @@ import {
   getSemanticIndexDiagnostic,
   type SemanticIndexDiagnostic,
 } from "./semantic-index";
+import { parsePositiveInteger, resolveResourceBaseUrl } from "./utils";
 
 type GraphReadiness = {
   getIndexInventory(): Promise<IndexInventory>;
@@ -94,7 +95,16 @@ export type ReadinessSnapshot = {
     endpoint: string;
     authorizationServer: string;
     protectedResource: string;
-    tools: Array<"remember" | "recall" | "profile" | "forget">;
+    tools: Array<
+      | "remember"
+      | "recall"
+      | "profile"
+      | "forget"
+      | "shared_workspaces"
+      | "shared_list"
+      | "shared_read"
+      | "shared_search"
+    >;
   };
   rateLimit: {
     enabled: boolean;
@@ -220,7 +230,16 @@ export async function getReadinessSnapshot({
       endpoint: `${resourceBaseUrl}/mcp`,
       authorizationServer: `${authBaseUrl}/.well-known/oauth-authorization-server/api/auth`,
       protectedResource: `${resourceBaseUrl}/.well-known/oauth-protected-resource/mcp`,
-      tools: ["remember", "recall", "profile", "forget"],
+      tools: [
+        "remember",
+        "recall",
+        "profile",
+        "forget",
+        "shared_workspaces",
+        "shared_list",
+        "shared_read",
+        "shared_search",
+      ],
     },
     rateLimit: {
       enabled: rateLimit.enabled,
@@ -353,15 +372,4 @@ function getRerankReadiness(env: Env): RerankReadiness {
 function normalizeOptionalEnv(value: string | undefined) {
   const normalized = value?.trim();
   return normalized ? normalized : undefined;
-}
-
-function parsePositiveInteger(value: string | undefined, fallback: number) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : fallback;
-}
-
-function resolveResourceBaseUrl(authBaseURL: string) {
-  return authBaseURL.endsWith("/api/auth")
-    ? authBaseURL.slice(0, -"/api/auth".length)
-    : authBaseURL;
 }

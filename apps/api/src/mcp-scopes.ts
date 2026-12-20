@@ -1,3 +1,5 @@
+import { isRecord } from "./utils";
+
 const MCP_READ_SCOPE = "memory:read";
 const MCP_WRITE_SCOPE = "memory:write";
 const MCP_SHARED_TOOLS = new Set([
@@ -46,8 +48,4 @@ export function getRequiredMcpScopesForPayload(payload: unknown) {
   }
 
   return requiredScopes;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }

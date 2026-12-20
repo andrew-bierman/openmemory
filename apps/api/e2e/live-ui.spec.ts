@@ -107,6 +107,10 @@ test("hosted UI uses an approved session, stores memory, and recalls context", a
     "recall",
     "profile",
     "forget",
+    "shared_workspaces",
+    "shared_list",
+    "shared_read",
+    "shared_search",
   ]);
 
   const accountResponse = await page.request.get("/v1/account");
