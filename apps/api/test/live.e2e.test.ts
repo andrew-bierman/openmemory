@@ -338,6 +338,10 @@ describe.runIf(runLiveE2E)("live production e2e", () => {
         "recall",
         "profile",
         "forget",
+        "shared_workspaces",
+        "shared_list",
+        "shared_read",
+        "shared_search",
       ]);
       expect(readiness.rateLimit.enabled).toBe(true);
       expect(readiness.rateLimit.limitPerMinute).toBeGreaterThan(0);

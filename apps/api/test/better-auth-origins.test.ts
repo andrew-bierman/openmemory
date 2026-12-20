@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vitest";
-import { resolveAuthBaseUrl, resolveTrustedOrigins } from "../src/better-auth";
+import {
+  getSessionToken,
+  handleOpenMemoryAuthRequest,
+  resolveAuthBaseUrl,
+  resolveTrustedOrigins,
+} from "../src/better-auth";
 import type { Env } from "../src/env";
 
 describe("better-auth custom domain origins", () => {
@@ -39,5 +44,40 @@ describe("better-auth custom domain origins", () => {
       "https://openmemory.biermancollective.com",
       "https://app.biermancollective.com",
     ]);
+  });
+
+  test("handles malformed percent-encoded session cookies without throwing URIError", async () => {
+    const headers = new Headers({
+      cookie: "better-auth.session_token=%E0%A4%A.signature",
+    });
+    expect(getSessionToken(headers)).toBeUndefined();
+
+    const response = await handleOpenMemoryAuthRequest(
+      { BETTER_AUTH_SECRET: "test-secret-that-is-long-enough" } as Env,
+      new Request("https://openmemory.test/api/auth/get-session", {
+        headers,
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toBeNull();
+  });
+
+  test("fails closed with 503 when BETTER_AUTH_SECRET is missing on non-local origins", async () => {
+    const response = await handleOpenMemoryAuthRequest(
+      {} as Env,
+      new Request("https://openmemory.test/api/auth/get-session"),
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: "auth_not_configured",
+    });
+
+    // Local development still works with an ephemeral per-isolate secret.
+    const localResponse = await handleOpenMemoryAuthRequest(
+      {} as Env,
+      new Request("http://127.0.0.1:8787/api/auth/get-session"),
+    );
+    expect(localResponse.status).toBe(200);
+    expect(await localResponse.json()).toBeNull();
   });
 });

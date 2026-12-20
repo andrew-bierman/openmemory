@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { writeScheduledHealthAnalytics } from "./observability";
+import { isRecord } from "./utils";
 
 type ScheduledHealthCheck = {
   name: string;
@@ -27,7 +28,7 @@ type MonitorDeps = {
   now: () => Date;
 };
 
-const DEFAULT_BASE_URL = "https://openmemory.biermancollective.com";
+const DEFAULT_BASE_URL = "http://127.0.0.1:8787";
 const PAGERDUTY_EVENTS_URL = "https://events.pagerduty.com/v2/enqueue";
 
 export async function runScheduledHealthMonitor(
@@ -91,13 +92,19 @@ export async function runScheduledHealthMonitor(
 }
 
 function resolveMonitorBaseUrl(env: Env) {
-  const raw =
-    env.OPENMEMORY_BASE_URL ?? env.BETTER_AUTH_URL ?? DEFAULT_BASE_URL;
-  const url = new URL(raw);
-  url.pathname = "";
-  url.search = "";
-  url.hash = "";
-  return url.toString().replace(/\/$/, "");
+  for (const candidate of [env.OPENMEMORY_BASE_URL, env.BETTER_AUTH_URL]) {
+    const trimmed = candidate?.trim();
+    if (!trimmed) continue;
+    try {
+      const url = new URL(trimmed);
+      if (url.protocol === "http:" || url.protocol === "https:") {
+        return url.origin;
+      }
+    } catch {
+      // Fall back to next configured URL or safe local default.
+    }
+  }
+  return DEFAULT_BASE_URL;
 }
 
 async function checkHealth(
@@ -262,8 +269,4 @@ async function postJson(
   if (!response.ok) {
     throw new Error(`alert_destination_failed:${response.status}`);
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
 }

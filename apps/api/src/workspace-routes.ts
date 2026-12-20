@@ -215,6 +215,13 @@ export async function handleWorkspaceRequest(
       ].includes(error.message)
     )
       return respond({ error: "share_unavailable" }, 409);
+    console.error(
+      JSON.stringify({
+        event: "openmemory.workspace_route_error",
+        method: request.method,
+        message: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
     return respond({ error: "workspace_unavailable" }, 503);
   }
 }

@@ -28,15 +28,19 @@ describe("operational controls", () => {
       remaining: 1,
       scope: "isolate",
     });
-    expect(checkRateLimit(request, env, 2_000)).toMatchObject({
+    const allowed = checkRateLimit(request, env, 2_000);
+    expect(allowed).toMatchObject({
       limited: false,
       remaining: 0,
     });
-    expect(checkRateLimit(request, env, 3_000)).toMatchObject({
+    expect(allowed.headers["retry-after"]).toBeUndefined();
+    const blocked = checkRateLimit(request, env, 3_000);
+    expect(blocked).toMatchObject({
       limited: true,
       remaining: 0,
       retryAfterSeconds: 58,
     });
+    expect(blocked.headers["retry-after"]).toBe("58");
     expect(checkRateLimit(request, env, 62_000)).toMatchObject({
       limited: false,
       remaining: 1,
@@ -95,6 +99,56 @@ describe("operational controls", () => {
       limited: true,
       remaining: 0,
     });
+  });
+
+  test("ignores spoofed forwarding headers and random credentials in bucket keys", () => {
+    const env = {
+      EMBEDDING_MODEL: "@cf/test/embedding",
+      OPENMEMORY_RATE_LIMIT_PER_MINUTE: "1",
+    } as unknown as Env;
+
+    const first = new Request("https://openmemory.test/v1/memories", {
+      headers: {
+        authorization: "Bearer random-token-1",
+        cookie: "better-auth.session_token=random-cookie-1",
+        "cf-connecting-ip": "203.0.113.99",
+        "x-forwarded-for": "198.51.100.1",
+        "x-real-ip": "198.51.100.2",
+      },
+    });
+    const second = new Request("https://openmemory.test/v1/memories", {
+      headers: {
+        authorization: "Bearer random-token-2",
+        cookie: "better-auth.session_token=random-cookie-2",
+        "cf-connecting-ip": "203.0.113.99",
+        "x-forwarded-for": "198.51.100.99",
+        "x-real-ip": "198.51.100.100",
+      },
+    });
+
+    const firstResult = checkRateLimit(first, env, 50_000);
+    expect(firstResult.limited).toBe(false);
+    expect(firstResult.headers["retry-after"]).toBeUndefined();
+
+    const secondResult = checkRateLimit(second, env, 51_000);
+    expect(secondResult.limited).toBe(true);
+    expect(secondResult.headers["retry-after"]).toBe("59");
+
+    // Without cf-connecting-ip, spoofed x-forwarded-for / x-real-ip cannot split buckets.
+    const noCfFirst = new Request("https://openmemory.test/v1/memories", {
+      headers: {
+        "x-forwarded-for": "198.51.100.10",
+        "x-real-ip": "198.51.100.11",
+      },
+    });
+    const noCfSecond = new Request("https://openmemory.test/v1/memories", {
+      headers: {
+        "x-forwarded-for": "198.51.100.20",
+        "x-real-ip": "198.51.100.21",
+      },
+    });
+    expect(checkRateLimit(noCfFirst, env, 52_000).limited).toBe(false);
+    expect(checkRateLimit(noCfSecond, env, 53_000).limited).toBe(true);
   });
 
   test("uses global limiter binding without incrementing isolate fallback", async () => {

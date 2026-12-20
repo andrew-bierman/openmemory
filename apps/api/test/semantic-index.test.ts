@@ -176,6 +176,34 @@ describe("semantic index provider contracts", () => {
       error: "invalid_memory_shape",
     });
     expect(isMemoryForIndex({ id: "mem_1" })).toBe(false);
+    expect(
+      isMemoryForIndex({
+        id: "mem_1",
+        content: "hello",
+        source: "api",
+        tags: [],
+      }),
+    ).toBe(false);
+    expect(
+      isMemoryForIndex({
+        id: "mem_1",
+        content: "hello",
+        source: "api",
+        tags: [],
+        status: "active",
+        isLatest: "true",
+      }),
+    ).toBe(false);
+    expect(
+      isMemoryForIndex({
+        id: "mem_1",
+        content: "hello",
+        source: "api",
+        tags: [],
+        status: "active",
+        isLatest: true,
+      }),
+    ).toBe(true);
   });
 
   test("diagnoses missing and stale vector samples from graph inventory", async () => {
