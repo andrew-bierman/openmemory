@@ -112,6 +112,24 @@ function run(command: string[]) {
   return result.exitCode === 0 ? result.stdout.toString() : undefined;
 }
 
+type CountRow = { n: number };
+type GitHubRepo = {
+  name: string;
+  description: string | null;
+  primaryLanguage: { name: string } | null;
+  createdAt: string;
+  pushedAt: string;
+  isFork: boolean;
+  isArchived: boolean;
+  isPrivate: boolean;
+  repositoryTopics: { name: string }[] | null;
+};
+type GitHubPr = {
+  repository: { nameWithOwner: string };
+  title: string;
+  closedAt: string;
+};
+
 function collectThreads(out: string) {
   const raw = run([
     "atuin",
@@ -153,25 +171,25 @@ function collectShell(out: string) {
   const lines = [
     "# hosts",
     ...db
-      .query(
+      .query<CountRow & { h: string }, []>(
         "select hostname h, count(*) n from history where deleted_at is null group by h order by n desc",
       )
       .all()
-      .map((r: any) => `${r.h}: ${r.n}`),
+      .map((r) => `${r.h}: ${r.n}`),
     "# most-used commands",
     ...db
-      .query(
+      .query<CountRow & { c: string }, []>(
         `select substr(command,1,160) c, count(*) n from history where ${human} group by command order by n desc limit 250`,
       )
       .all()
-      .map((r: any) => `${r.n}x  ${r.c}`),
+      .map((r) => `${r.n}x  ${r.c}`),
     "# cwd hotspots",
     ...db
-      .query(
+      .query<CountRow & { cwd: string }, []>(
         `select cwd, count(*) n from history where ${human} group by cwd order by n desc limit 40`,
       )
       .all()
-      .map((r: any) => `${r.n} ${normalizeCwd(r.cwd)}`),
+      .map((r) => `${r.n} ${normalizeCwd(r.cwd)}`),
   ];
   writeFileSync(
     join(out, "shell-habits.txt"),
@@ -193,7 +211,7 @@ function collectGitHub(out: string, user: string) {
   ]);
   if (!repos)
     return console.log("skip github: gh unavailable or not logged in");
-  const list = (JSON.parse(repos) as any[])
+  const list = (JSON.parse(repos) as GitHubRepo[])
     .filter((r) => !r.isFork)
     .sort((a, b) => b.pushedAt.localeCompare(a.pushedAt));
   writeFileSync(
@@ -206,7 +224,7 @@ function collectGitHub(out: string, user: string) {
           `pushed ${r.pushedAt.slice(0, 10)}`,
           r.primaryLanguage?.name ?? "",
           `${r.isArchived ? "archived " : ""}${r.isPrivate ? "private" : "public"}`,
-          (r.repositoryTopics ?? []).map((t: any) => t.name).join(" "),
+          (r.repositoryTopics ?? []).map((t) => t.name).join(" "),
           (r.description ?? "").slice(0, 200),
         ].join(" | "),
       )
@@ -225,7 +243,7 @@ function collectGitHub(out: string, user: string) {
       "--json",
       "repository,title,closedAt",
     ]) ?? "[]",
-  ) as any[];
+  ) as GitHubPr[];
   const byRepo = new Map<string, string[]>();
   for (const pr of prs.sort((a, b) => b.closedAt.localeCompare(a.closedAt))) {
     const repo = pr.repository.nameWithOwner;
