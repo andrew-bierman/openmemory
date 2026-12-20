@@ -7,8 +7,13 @@
  * only shows up in the production build. That is how the 3D Brain shipped
  * broken behind a silent fallback: `TypeError: j is not a function` while
  * evaluating the graph vendor chunk. This check runs on the real build output.
+ *
+ * Chunks are served from disk through Playwright request interception on a
+ * fake origin, so no listening socket is opened. A real local server (and the
+ * ephemeral client ports Chromium used to reach it) collided with the fixed
+ * ports 54150/54152 that the E2E web servers bind right afterwards.
  */
-import { readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
 
@@ -25,6 +30,8 @@ const CONTENT_TYPES: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
+const ORIGIN = "http://chunks.invalid";
+
 const chunks = (await readdir(assetsDir))
   .filter((name) => name.endsWith(".js"))
   .sort();
@@ -32,29 +39,6 @@ if (chunks.length === 0) {
   console.error(`No JS chunks in ${assetsDir}; run the web build first.`);
   process.exit(1);
 }
-
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  async fetch(request) {
-    const { pathname } = new URL(request.url);
-    if (pathname === "/") {
-      return new Response("<!doctype html><title>chunks</title>", {
-        headers: { "content-type": "text/html" },
-      });
-    }
-    const file = Bun.file(join(clientDir, pathname));
-    if (!pathname.startsWith("/assets/") || !(await file.exists())) {
-      return new Response("not found", { status: 404 });
-    }
-    return new Response(file, {
-      headers: {
-        "content-type":
-          CONTENT_TYPES[extname(pathname)] ?? "application/octet-stream",
-      },
-    });
-  },
-});
 
 const browser = await chromium.launch({
   args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
@@ -67,7 +51,29 @@ try {
     const page = await browser.newPage();
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
-    await page.goto(`http://127.0.0.1:${server.port}/`);
+    await page.route(`${ORIGIN}/**`, async (route) => {
+      const { pathname } = new URL(route.request().url());
+      if (pathname === "/") {
+        await route.fulfill({
+          body: "<!doctype html><title>chunks</title>",
+          contentType: "text/html",
+        });
+        return;
+      }
+      try {
+        if (!pathname.startsWith("/assets/") || pathname.includes("..")) {
+          throw new Error("outside assets");
+        }
+        await route.fulfill({
+          body: await readFile(join(clientDir, pathname)),
+          contentType:
+            CONTENT_TYPES[extname(pathname)] ?? "application/octet-stream",
+        });
+      } catch {
+        await route.fulfill({ body: "not found", status: 404 });
+      }
+    });
+    await page.goto(`${ORIGIN}/`);
     const result = await page.evaluate(async (url) => {
       try {
         await import(url);
@@ -90,7 +96,6 @@ try {
   }
 } finally {
   await browser.close();
-  server.stop(true);
 }
 
 if (failures.length > 0) {
