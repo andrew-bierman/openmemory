@@ -17,7 +17,7 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
       !message.text().includes("Unauthorized") &&
       !message.text().includes("Failed to load resource") &&
       !message.text().includes("has been blocked by CORS policy") &&
-      !message.text().includes("WebGL")
+      !message.text().includes("Error creating WebGL context")
     ) {
       consoleErrors.push(message.text());
     }
@@ -123,18 +123,22 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
     .getByRole("button", { name: "3D Brain", exact: true })
     .click();
 
-  await expect
-    .poll(
-      async () => {
-        const hasCanvas =
-          (await page.locator(".force-graph-frame canvas").count()) > 0;
-        const hasFallback =
-          (await page.locator(".brain-webgl-fallback").count()) > 0;
-        return hasCanvas || hasFallback;
-      },
-      { message: "expected 3D WebGL canvas or graceful 2D fallback notice" },
-    )
-    .toBe(true);
+  const hasWebGL = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
+    if (!gl) {
+      return false;
+    }
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return true;
+  });
+
+  if (hasWebGL) {
+    await expect(page.locator(".brain-frame-3d canvas")).toHaveCount(1);
+    await expect(page.locator(".brain-webgl-fallback")).toHaveCount(0);
+  } else {
+    await expect(page.locator(".brain-webgl-fallback")).toHaveCount(1);
+  }
 
   expect(pageErrors).toEqual([]);
   expect(consoleErrors).toEqual([]);

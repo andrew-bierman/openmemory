@@ -990,9 +990,11 @@ export function BrainKnowledgeMap({
         >
           {shouldRender3D && ForceGraph3DView ? (
             <WebGLErrorBoundary
-              onError={() =>
+              onError={(reason) =>
                 setWebglFallbackReason(
-                  "WebGL context failed in this browser — showing 2D Brain fallback.",
+                  reason && !reason.toLowerCase().includes("webgl")
+                    ? `3D Brain renderer error (${reason}) — showing 2D Brain fallback.`
+                    : "WebGL context failed in this browser — showing 2D Brain fallback.",
                 )
               }
             >
