@@ -176,6 +176,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      issues: write
     steps:
       - name: Check for 3 consecutive Live Smoke failures
         env:
@@ -197,6 +198,17 @@ jobs:
 
           if [ "${prev_failures:-0}" -ge 2 ]; then
             echo "::error::Live Smoke has failed 3 consecutive runs — investigate immediately."
+            # A red badge in the Actions tab goes unnoticed; open (or bump)
+            # one tracking issue so the failure reaches a person.
+            title="Live Smoke failing in production"
+            run_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${CURRENT_RUN_ID}"
+            body="Live Smoke has failed 3+ consecutive runs. Latest: ${run_url}"$'\n\n'"contract=${CONTRACT_RESULT} ui=${UI_SMOKE_RESULT} api-fixture=${API_FIXTURE_RESULT} ui-fixture=${UI_FIXTURE_RESULT}"
+            existing=$(gh issue list --repo "${{ github.repository }}" --state open --search "\"${title}\" in:title" --json number --jq '.[0].number // empty')
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --repo "${{ github.repository }}" --body "$body"
+            else
+              gh issue create --repo "${{ github.repository }}" --title "$title" --body "$body"
+            fi
             exit 1
           fi
           echo "::warning::Current Live Smoke run failed (previous consecutive failures: ${prev_failures:-0})."
