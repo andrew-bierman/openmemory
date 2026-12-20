@@ -1,7 +1,7 @@
 import { normalizeTenantId } from "@openmemory/core";
-import { and, asc, eq, gt, or } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { workspaceShareDirectory } from "./db/schema";
+import { workspaceMember, workspaceShareDirectory } from "./db/schema";
 import type { Env } from "./env";
 import { getWorkspaceAccess, WorkspaceAccessError } from "./workspace-access";
 
@@ -101,23 +101,31 @@ export async function createSharedMemory(
   const current = await requireMembership(env, actorId, workspaceId);
   if (current.memberId !== access.memberId)
     throw new WorkspaceAccessError(409, "membership_changed");
-  await database(env)
-    .prepare(
-      `INSERT INTO workspace_share_directory(share_id,owner_user_id,workspace_id,memory_id,created_at)
-    SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM workspace_member WHERE id=? AND workspace_id=? AND user_id=? AND status='active' AND accepted_at IS NOT NULL)
-    ON CONFLICT(share_id) DO NOTHING`,
+  await drizzle(database(env))
+    .insert(workspaceShareDirectory)
+    .select((qb) =>
+      qb
+        .select({
+          shareId: sql<string>`${grant.shareId}`.as("share_id"),
+          ownerUserId: sql<string>`${actorId}`.as("owner_user_id"),
+          workspaceId: sql<string>`${workspaceId}`.as("workspace_id"),
+          memoryId: sql<string>`${grant.memoryId}`.as("memory_id"),
+          createdAt: sql<Date>`${Math.floor(Date.now() / 1000)}`.as(
+            "created_at",
+          ),
+        })
+        .from(workspaceMember)
+        .where(
+          and(
+            eq(workspaceMember.id, access.memberId),
+            eq(workspaceMember.workspaceId, workspaceId),
+            eq(workspaceMember.userId, actorId),
+            eq(workspaceMember.status, "active"),
+            isNotNull(workspaceMember.acceptedAt),
+          ),
+        ),
     )
-    .bind(
-      grant.shareId,
-      actorId,
-      workspaceId,
-      grant.memoryId,
-      Math.floor(Date.now() / 1000),
-      access.memberId,
-      workspaceId,
-      actorId,
-    )
-    .run();
+    .onConflictDoNothing({ target: workspaceShareDirectory.shareId });
   const item = await readSharedMemory(env, actorId, workspaceId, grant.shareId);
   if (!item) throw new WorkspaceAccessError(409, "share_unavailable");
   return item;

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, count, eq, gt, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { z } from "zod";
 import {
@@ -6,6 +6,7 @@ import {
   resolveOpenMemorySession,
 } from "./better-auth";
 import {
+  authUser,
   oauthAccessToken,
   oauthClient,
   oauthConsent,
@@ -112,36 +113,54 @@ export async function createOAuthClient(env: Env, request: Request) {
     source: DASHBOARD_CLIENT_SOURCE,
     kind: "mcp",
   });
-  const inserted = await env.AUTH_DB.prepare(
-    `INSERT INTO oauth_client (
-       id, client_id, client_secret, name, redirect_uris,
-       token_endpoint_auth_method, grant_types, response_types, scopes,
-       public, disabled, skip_consent, require_pkce, reference_id,
-       metadata, user_id, created_at, updated_at
-     )
-     SELECT ?, ?, NULL, ?, ?, 'none', ?, ?, ?, 1, 0, 0, 1, NULL, ?, ?, ?, ?
-     WHERE (
-       SELECT count(*) FROM oauth_client
-       WHERE user_id = ? AND coalesce(disabled, 0) = 0
-     ) < ?
-     RETURNING client_id`,
-  )
-    .bind(
-      crypto.randomUUID(),
-      clientId,
-      parsed.name,
-      redirectUrisJson,
-      grantTypesJson,
-      responseTypesJson,
-      scopesText,
-      metadataJson,
-      session.user.id,
-      nowEpoch,
-      nowEpoch,
-      session.user.id,
-      limits.maxOAuthClients,
+  const db = drizzle(env.AUTH_DB);
+  // One statement keeps the quota check and the insert atomic.
+  const [inserted] = await db
+    .insert(oauthClient)
+    .select((qb) =>
+      qb
+        .select({
+          id: sql<string>`${crypto.randomUUID()}`.as("id"),
+          clientId: sql<string>`${clientId}`.as("client_id"),
+          clientSecret: sql<string | null>`NULL`.as("client_secret"),
+          name: sql<string>`${parsed.name}`.as("name"),
+          redirectUris: sql<string>`${redirectUrisJson}`.as("redirect_uris"),
+          tokenEndpointAuthMethod: sql<string>`'none'`.as(
+            "token_endpoint_auth_method",
+          ),
+          grantTypes: sql<string>`${grantTypesJson}`.as("grant_types"),
+          responseTypes: sql<string>`${responseTypesJson}`.as("response_types"),
+          scopes: sql<string>`${scopesText}`.as("scopes"),
+          public: sql<boolean>`1`.as("public"),
+          disabled: sql<boolean>`0`.as("disabled"),
+          skipConsent: sql<boolean>`0`.as("skip_consent"),
+          requirePKCE: sql<boolean>`1`.as("require_pkce"),
+          referenceId: sql<string | null>`NULL`.as("reference_id"),
+          metadata: sql<string>`${metadataJson}`.as("metadata"),
+          userId: authUser.id,
+          createdAt: sql<Date>`${nowEpoch}`.as("created_at"),
+          updatedAt: sql<Date>`${nowEpoch}`.as("updated_at"),
+        })
+        .from(authUser)
+        .where(
+          and(
+            eq(authUser.id, session.user.id),
+            gt(
+              sql`${limits.maxOAuthClients}`,
+              qb
+                .select({ active: count() })
+                .from(oauthClient)
+                .where(
+                  and(
+                    eq(oauthClient.userId, session.user.id),
+                    eq(sql`coalesce(${oauthClient.disabled}, 0)`, 0),
+                  ),
+                ),
+            ),
+          ),
+        ),
     )
-    .first<{ client_id: string }>();
+    .returning({ clientId: oauthClient.clientId });
 
   if (!inserted) {
     const quotaError = new PlanQuotaError({
@@ -158,7 +177,7 @@ export async function createOAuthClient(env: Env, request: Request) {
   return {
     status: 201,
     body: serializeOAuthClient({
-      clientId: inserted.client_id,
+      clientId: inserted.clientId,
       name: parsed.name,
       redirectUris: redirectUrisJson,
       tokenEndpointAuthMethod: "none",

@@ -3,12 +3,16 @@ import {
   asc,
   count,
   eq,
+  exists,
   gt,
   inArray,
   isNotNull,
   isNull,
   ne,
+  notExists,
   or,
+  type SQL,
+  type SQLWrapper,
   sql,
 } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
@@ -87,9 +91,47 @@ async function requireAccess(env: Env, actorId: string, workspaceId: string) {
   return access;
 }
 // Repeated inside mutation statements: preflight reads alone cannot authorize a write.
-const authority = `EXISTS(SELECT 1 FROM workspace w JOIN user owner ON owner.id=w.owner_user_id JOIN workspace_member a ON a.workspace_id=w.id JOIN user au ON au.id=a.user_id
- WHERE w.id=? AND a.user_id=? AND a.id=? AND a.status='active' AND a.accepted_at IS NOT NULL
- AND (w.owner_user_id=a.user_id OR (a.role='admin' AND ?='member')))`;
+const authorityWorkspace = alias(workspace, "w");
+const authorityActor = alias(workspaceMember, "a");
+const authorityActorUser = alias(authUser, "au");
+type Orm = ReturnType<typeof drizzle>;
+function authorityExists(
+  orm: Orm,
+  actor: { workspaceId: SQLWrapper | string; userId: string; memberId: string },
+  // What lets a non-owner act, e.g. an admin over a plain member.
+  delegate: SQL,
+) {
+  return exists(
+    orm
+      .select({ one: sql`1` })
+      .from(authorityWorkspace)
+      .innerJoin(ownerUser, eq(ownerUser.id, authorityWorkspace.ownerUserId))
+      .innerJoin(
+        authorityActor,
+        eq(authorityActor.workspaceId, authorityWorkspace.id),
+      )
+      .innerJoin(
+        authorityActorUser,
+        eq(authorityActorUser.id, authorityActor.userId),
+      )
+      .where(
+        and(
+          eq(authorityWorkspace.id, actor.workspaceId),
+          eq(authorityActor.userId, actor.userId),
+          eq(authorityActor.id, actor.memberId),
+          eq(authorityActor.status, "active"),
+          isNotNull(authorityActor.acceptedAt),
+          or(
+            eq(authorityWorkspace.ownerUserId, authorityActor.userId),
+            delegate,
+          ),
+        ),
+      ),
+  );
+}
+// An admin may act only when the target row's role is "member".
+const adminOver = (targetRole: string | SQLWrapper) =>
+  and(eq(authorityActor.role, "admin"), sql`${targetRole} = 'member'`)!;
 function requireRole(role: string): asserts role is "admin" | "member" {
   if (role !== "admin" && role !== "member")
     throw new WorkspaceAccessError(400, "invalid_role");
@@ -299,53 +341,112 @@ export async function createWorkspaceInvitation(
   ).join("");
   const hash = await digest(token),
     expires = now + 7 * 86400;
-  const guards = `${authority} AND NOT EXISTS(SELECT 1 FROM workspace_invitation pending JOIN workspace pw ON pw.id=pending.workspace_id WHERE pending.workspace_id=? AND pending.email=? AND pending.role='admin' AND pw.owner_user_id<>?) AND NOT EXISTS(SELECT 1 FROM workspace_member WHERE workspace_id=? AND lower(email)=? AND accepted_at IS NOT NULL)`;
-  const args = [
-    workspaceId,
-    actorId,
-    access.memberId,
-    role,
-    workspaceId,
-    email,
-    actorId,
-    workspaceId,
-    email,
-  ];
-  const seatGuard = `((SELECT count(*) FROM workspace_member WHERE workspace_id=? AND accepted_at IS NOT NULL) + (SELECT count(*) FROM workspace_invitation WHERE workspace_id=? AND accepted_at IS NULL AND expires_at > ? AND lower(email) <> ?)) < ?`;
-  const seatArgs = [
-    workspaceId,
-    workspaceId,
-    now,
-    email,
-    limits.maxWorkspaceMembers,
-  ];
-  const result = await db.batch([
-    db
-      .prepare(
-        `DELETE FROM workspace_invitation WHERE workspace_id=? AND email=? AND accepted_at IS NULL AND ${guards}`,
-      )
-      .bind(workspaceId, email, ...args),
-    db
-      .prepare(
-        `INSERT INTO workspace_invitation(id,workspace_id,email,role,token_hash,inviter_user_id,inviter_member_id,target_user_id,expires_at,created_at)
- SELECT ?,?,?,?,?,?,?,(SELECT id FROM user WHERE lower(email)=?),?,? WHERE ${guards} AND ${seatGuard} RETURNING id`,
-      )
-      .bind(
-        invitationId,
-        workspaceId,
-        email,
-        role,
-        hash,
-        actorId,
-        access.memberId,
-        email,
-        expires,
-        now,
-        ...args,
-        ...seatArgs,
+  const pendingAdmin = alias(workspaceInvitation, "pending");
+  const pendingWorkspace = alias(workspace, "pw");
+  const guards = and(
+    authorityExists(
+      orm,
+      { workspaceId, userId: actorId, memberId: access.memberId },
+      adminOver(role),
+    ),
+    notExists(
+      orm
+        .select({ one: sql`1` })
+        .from(pendingAdmin)
+        .innerJoin(
+          pendingWorkspace,
+          eq(pendingWorkspace.id, pendingAdmin.workspaceId),
+        )
+        .where(
+          and(
+            eq(pendingAdmin.workspaceId, workspaceId),
+            eq(pendingAdmin.email, email),
+            eq(pendingAdmin.role, "admin"),
+            ne(pendingWorkspace.ownerUserId, actorId),
+          ),
+        ),
+    ),
+    notExists(
+      orm
+        .select({ one: sql`1` })
+        .from(workspaceMember)
+        .where(
+          and(
+            eq(workspaceMember.workspaceId, workspaceId),
+            eq(sql`lower(${workspaceMember.email})`, email),
+            isNotNull(workspaceMember.acceptedAt),
+          ),
+        ),
+    ),
+  );
+  const acceptedSeats = orm
+    .select({ n: count() })
+    .from(workspaceMember)
+    .where(
+      and(
+        eq(workspaceMember.workspaceId, workspaceId),
+        isNotNull(workspaceMember.acceptedAt),
       ),
+    );
+  const pendingSeats = orm
+    .select({ n: count() })
+    .from(workspaceInvitation)
+    .where(
+      and(
+        eq(workspaceInvitation.workspaceId, workspaceId),
+        isNull(workspaceInvitation.acceptedAt),
+        gt(workspaceInvitation.expiresAt, nowDate),
+        ne(sql`lower(${workspaceInvitation.email})`, email),
+      ),
+    );
+  const seatGuard = gt(
+    sql`${limits.maxWorkspaceMembers}`,
+    sql`(${acceptedSeats}) + (${pendingSeats})`,
+  );
+  // Both statements run in one D1 batch, so the replace stays atomic.
+  const result = await orm.batch([
+    orm
+      .delete(workspaceInvitation)
+      .where(
+        and(
+          eq(workspaceInvitation.workspaceId, workspaceId),
+          eq(workspaceInvitation.email, email),
+          isNull(workspaceInvitation.acceptedAt),
+          guards,
+        ),
+      ),
+    orm
+      .insert(workspaceInvitation)
+      .select((qb) =>
+        qb
+          .select({
+            id: sql<string>`${invitationId}`.as("id"),
+            workspaceId: sql<string>`${workspaceId}`.as("workspace_id"),
+            email: sql<string>`${email}`.as("email"),
+            role: sql<string>`${role}`.as("role"),
+            tokenHash: sql<string>`${hash}`.as("token_hash"),
+            inviterUserId: sql<string>`${actorId}`.as("inviter_user_id"),
+            inviterMemberId: sql<string>`${access.memberId}`.as(
+              "inviter_member_id",
+            ),
+            targetUserId: sql<string | null>`(${qb
+              .select({ id: authUser.id })
+              .from(authUser)
+              .where(eq(sql`lower(${authUser.email})`, email))})`.as(
+              "target_user_id",
+            ),
+            expiresAt: sql<Date>`${expires}`.as("expires_at"),
+            createdAt: sql<Date>`${now}`.as("created_at"),
+            acceptedAt: sql<Date | null>`NULL`.as("accepted_at"),
+            acceptedUserId: sql<string | null>`NULL`.as("accepted_user_id"),
+            acceptedMemberId: sql<string | null>`NULL`.as("accepted_member_id"),
+          })
+          .from(workspace)
+          .where(and(eq(workspace.id, workspaceId), guards, seatGuard)),
+      )
+      .returning({ id: workspaceInvitation.id }),
   ]);
-  if (!result[1].results.length) {
+  if (!result[1].length) {
     const currentSeats = await countWorkspaceSeats(
       orm,
       workspaceId,
@@ -387,19 +488,82 @@ export async function acceptWorkspaceInvitation(
   const hash = await digest(token),
     memberId = crypto.randomUUID(),
     now = Math.floor(Date.now() / 1000);
-  const row = await primary(env)
-    .prepare(
-      `UPDATE workspace_invitation SET accepted_at=?,accepted_user_id=?,accepted_member_id=?
- WHERE id=? AND token_hash=? AND accepted_at IS NULL AND expires_at>?
- AND EXISTS(SELECT 1 FROM user u WHERE u.id=? AND lower(u.email)=workspace_invitation.email AND (target_user_id IS NULL OR target_user_id=u.id))
- AND EXISTS(SELECT 1 FROM workspace w JOIN user owner ON owner.id=w.owner_user_id JOIN workspace_member a ON a.workspace_id=w.id JOIN user au ON au.id=a.user_id
- WHERE w.id=workspace_invitation.workspace_id AND a.id=inviter_member_id AND a.user_id=inviter_user_id AND a.accepted_at IS NOT NULL AND a.status='active'
- AND (w.owner_user_id=a.user_id OR (a.role='admin' AND workspace_invitation.role='member')))
- AND NOT EXISTS(SELECT 1 FROM workspace_member m WHERE m.workspace_id=workspace_invitation.workspace_id AND m.user_id=? AND m.accepted_at IS NOT NULL)
- RETURNING workspace_id AS workspaceId`,
+  const orm = drizzle(primary(env));
+  const invitee = alias(authUser, "u");
+  const inviter = alias(workspaceMember, "a");
+  const inviterUser = alias(authUser, "au");
+  const inviterWorkspace = alias(workspace, "w");
+  const existingMember = alias(workspaceMember, "m");
+  const [row] = await orm
+    .update(workspaceInvitation)
+    .set({
+      acceptedAt: new Date(now * 1000),
+      acceptedUserId: actorId,
+      acceptedMemberId: memberId,
+    })
+    .where(
+      and(
+        eq(workspaceInvitation.id, invitationId),
+        eq(workspaceInvitation.tokenHash, hash),
+        isNull(workspaceInvitation.acceptedAt),
+        gt(workspaceInvitation.expiresAt, new Date(now * 1000)),
+        exists(
+          orm
+            .select({ one: sql`1` })
+            .from(invitee)
+            .where(
+              and(
+                eq(invitee.id, actorId),
+                eq(sql`lower(${invitee.email})`, workspaceInvitation.email),
+                or(
+                  isNull(workspaceInvitation.targetUserId),
+                  eq(workspaceInvitation.targetUserId, invitee.id),
+                ),
+              ),
+            ),
+        ),
+        exists(
+          orm
+            .select({ one: sql`1` })
+            .from(inviterWorkspace)
+            .innerJoin(
+              ownerUser,
+              eq(ownerUser.id, inviterWorkspace.ownerUserId),
+            )
+            .innerJoin(inviter, eq(inviter.workspaceId, inviterWorkspace.id))
+            .innerJoin(inviterUser, eq(inviterUser.id, inviter.userId))
+            .where(
+              and(
+                eq(inviterWorkspace.id, workspaceInvitation.workspaceId),
+                eq(inviter.id, workspaceInvitation.inviterMemberId),
+                eq(inviter.userId, workspaceInvitation.inviterUserId),
+                isNotNull(inviter.acceptedAt),
+                eq(inviter.status, "active"),
+                or(
+                  eq(inviterWorkspace.ownerUserId, inviter.userId),
+                  and(
+                    eq(inviter.role, "admin"),
+                    eq(workspaceInvitation.role, "member"),
+                  ),
+                ),
+              ),
+            ),
+        ),
+        notExists(
+          orm
+            .select({ one: sql`1` })
+            .from(existingMember)
+            .where(
+              and(
+                eq(existingMember.workspaceId, workspaceInvitation.workspaceId),
+                eq(existingMember.userId, actorId),
+                isNotNull(existingMember.acceptedAt),
+              ),
+            ),
+        ),
+      ),
     )
-    .bind(now, actorId, memberId, invitationId, hash, now, actorId, actorId)
-    .first<{ workspaceId: string }>();
+    .returning({ workspaceId: workspaceInvitation.workspaceId });
   if (!row) throw new WorkspaceAccessError(404, "not_found");
   const access = await getWorkspaceAccess(env, actorId, row.workspaceId);
   if (!access || access.memberId !== memberId)
@@ -413,12 +577,22 @@ export async function revokeWorkspaceInvitation(
   invitationId: string,
 ) {
   const access = await requireAccess(env, actorId, workspaceId);
-  const row = await primary(env)
-    .prepare(
-      `DELETE FROM workspace_invitation WHERE id=? AND workspace_id=? AND accepted_at IS NULL AND ${authority.replace("?='member'", "workspace_invitation.role='member'")} RETURNING id`,
+  const orm = drizzle(primary(env));
+  const [row] = await orm
+    .delete(workspaceInvitation)
+    .where(
+      and(
+        eq(workspaceInvitation.id, invitationId),
+        eq(workspaceInvitation.workspaceId, workspaceId),
+        isNull(workspaceInvitation.acceptedAt),
+        authorityExists(
+          orm,
+          { workspaceId, userId: actorId, memberId: access.memberId },
+          adminOver(workspaceInvitation.role),
+        ),
+      ),
     )
-    .bind(invitationId, workspaceId, workspaceId, actorId, access.memberId)
-    .first();
+    .returning({ id: workspaceInvitation.id });
   if (!row) throw new WorkspaceAccessError(404, "not_found");
   return { revoked: true };
 }
@@ -432,23 +606,31 @@ export async function changeWorkspaceMemberRole(
   requireRole(role);
   const access = await requireAccess(env, actorId, workspaceId);
   if (access.role !== "owner") throw new WorkspaceAccessError(403, "forbidden");
-  const row = await primary(env)
-    .prepare(
-      `UPDATE workspace_member SET role=?,updated_at=unixepoch() WHERE id=? AND workspace_id=? AND accepted_at IS NOT NULL
- AND user_id<>(SELECT owner_user_id FROM workspace WHERE id=?) AND ${authority}`,
+  const orm = drizzle(primary(env));
+  const updated = await orm
+    .update(workspaceMember)
+    .set({ role, updatedAt: sql`unixepoch()` })
+    .where(
+      and(
+        eq(workspaceMember.id, memberId),
+        eq(workspaceMember.workspaceId, workspaceId),
+        isNotNull(workspaceMember.acceptedAt),
+        ne(
+          workspaceMember.userId,
+          orm
+            .select({ ownerUserId: workspace.ownerUserId })
+            .from(workspace)
+            .where(eq(workspace.id, workspaceId)),
+        ),
+        authorityExists(
+          orm,
+          { workspaceId, userId: actorId, memberId: access.memberId },
+          adminOver("admin"),
+        ),
+      ),
     )
-    .bind(
-      role,
-      memberId,
-      workspaceId,
-      workspaceId,
-      workspaceId,
-      actorId,
-      access.memberId,
-      "admin",
-    )
-    .run();
-  if (!row.meta.changes)
+    .returning({ id: workspaceMember.id });
+  if (!updated.length)
     throw new WorkspaceAccessError(403, "owner_member_required");
   return { updated: true };
 }
@@ -459,26 +641,37 @@ export async function removeWorkspaceMembership(
   memberId: string,
 ) {
   const access = await requireAccess(env, actorId, workspaceId);
-  const row = await primary(env)
-    .prepare(
-      `DELETE FROM workspace_member WHERE id=? AND workspace_id=?
- AND COALESCE(user_id,'')<>(SELECT owner_user_id FROM workspace WHERE id=?)
- AND (${authority.replace("?='member'", "workspace_member.role='member'")} OR (id=? AND user_id=? AND ${authority.replace("(a.role='admin' AND ?='member')", "a.role IN ('admin','member')")})) RETURNING id`,
+  const orm = drizzle(primary(env));
+  const actor = { workspaceId, userId: actorId, memberId: access.memberId };
+  const [row] = await orm
+    .delete(workspaceMember)
+    .where(
+      and(
+        eq(workspaceMember.id, memberId),
+        eq(workspaceMember.workspaceId, workspaceId),
+        ne(
+          sql`COALESCE(${workspaceMember.userId}, '')`,
+          orm
+            .select({ ownerUserId: workspace.ownerUserId })
+            .from(workspace)
+            .where(eq(workspace.id, workspaceId)),
+        ),
+        or(
+          authorityExists(orm, actor, adminOver(workspaceMember.role)),
+          and(
+            eq(workspaceMember.id, access.memberId),
+            eq(workspaceMember.userId, actorId),
+            // Members may leave: any accepted active role is enough to remove oneself.
+            authorityExists(
+              orm,
+              actor,
+              inArray(authorityActor.role, ["admin", "member"]),
+            ),
+          ),
+        ),
+      ),
     )
-    .bind(
-      memberId,
-      workspaceId,
-      workspaceId,
-      workspaceId,
-      actorId,
-      access.memberId,
-      access.memberId,
-      actorId,
-      workspaceId,
-      actorId,
-      access.memberId,
-    )
-    .first();
+    .returning({ id: workspaceMember.id });
   if (!row) throw new WorkspaceAccessError(403, "owner_member_required");
   return { removed: true };
 }
@@ -492,20 +685,22 @@ export async function deleteWorkspace(
   if (access.role !== "owner") throw new WorkspaceAccessError(403, "forbidden");
   if (input.confirmWorkspaceId !== workspaceId)
     throw new WorkspaceAccessError(409, "workspace_confirmation_mismatch");
-  const row = await primary(env)
-    .prepare(
-      `DELETE FROM workspace WHERE id=? AND name=? AND owner_user_id=? AND ${authority} RETURNING id`,
+  const orm = drizzle(primary(env));
+  const [row] = await orm
+    .delete(workspace)
+    .where(
+      and(
+        eq(workspace.id, workspaceId),
+        eq(workspace.name, input.confirmName),
+        eq(workspace.ownerUserId, actorId),
+        authorityExists(
+          orm,
+          { workspaceId, userId: actorId, memberId: access.memberId },
+          adminOver("admin"),
+        ),
+      ),
     )
-    .bind(
-      workspaceId,
-      input.confirmName,
-      actorId,
-      workspaceId,
-      actorId,
-      access.memberId,
-      "admin",
-    )
-    .first();
+    .returning({ id: workspace.id });
   if (!row)
     throw new WorkspaceAccessError(409, "workspace_confirmation_mismatch");
   return { deleted: true, workspaceId };

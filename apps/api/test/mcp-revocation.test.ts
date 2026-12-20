@@ -111,17 +111,19 @@ function fixture() {
             }),
           };
         }
-        if (sql.includes("from jwks")) {
+        if (sql.includes('from "jwks"')) {
           return {
-            all: async () => ({
-              results: [{ id: "test-key", public_key: publicKey }],
-            }),
+            bind() {
+              return this;
+            },
+            raw: async () => [["test-key", publicKey]],
           };
         }
         return {
           bind(userId: string, requestedClient: string) {
             return {
-              first: async () => {
+              // Drizzle reads selected fields through `.raw()`; column order is the select order.
+              raw: async () => {
                 if (
                   !state.userExists ||
                   !state.clientExists ||
@@ -129,14 +131,16 @@ function fixture() {
                   userId !== state.consentUserId ||
                   requestedClient !== state.consentClientId
                 )
-                  return null;
-                return {
-                  id: state.grantId,
-                  grant_version: state.grantVersion,
-                  disabled: Number(state.disabled),
-                  scopes: state.scopes,
-                  created_at: state.createdAt,
-                };
+                  return [];
+                return [
+                  [
+                    state.grantId,
+                    state.grantVersion,
+                    Number(state.disabled),
+                    state.scopes,
+                    state.createdAt,
+                  ],
+                ];
               },
             };
           },

@@ -1,7 +1,7 @@
-export interface BudgetStatement {
-  bind(...values: (string | number)[]): BudgetStatement;
-  first<T>(): Promise<T | null>;
-}
+import type { D1Database } from "@cloudflare/workers-types";
+import { and, eq, gt, lt, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
+import { sendBudget } from "./db/schema";
 
 export interface EmailSender {
   send(message: {
@@ -20,8 +20,8 @@ export interface EmailDeliveryEnv {
   EMAIL_RUN_EXPIRES_AT?: string;
   OPENMEMORY_ALLOW_SIGN_UP?: string;
   OPENMEMORY_AUTH_ALLOWED_EMAILS?: string;
-  SEND_BUDGET_DB?: { prepare(query: string): BudgetStatement };
-  AUTH_DB?: { prepare(query: string): BudgetStatement };
+  SEND_BUDGET_DB?: D1Database;
+  AUTH_DB?: D1Database;
 }
 
 export interface OtpEmailInput {
@@ -34,11 +34,37 @@ export interface OtpEmailInput {
 export type EmailDeliveryResult =
   { ok: true; status: 204 } | { ok: false; status: 400 | 429 | 502 | 503 };
 
-export const RESERVE_ATTEMPT_SQL = `INSERT INTO send_budget (run_id, attempts, expires_at)
-SELECT ?, 1, ? WHERE ? < ?
-ON CONFLICT(run_id) DO UPDATE SET attempts = attempts + 1
-WHERE attempts < 12 AND expires_at = excluded.expires_at AND expires_at > ?
-RETURNING attempts`;
+const MAX_SEND_ATTEMPTS = 12;
+
+/**
+ * Atomically counts one send attempt against the run's budget. A first attempt
+ * inserts the row, later ones increment it while it stays under the cap, keeps
+ * the original expiry, and has not expired. Returns the new attempt count, or
+ * undefined when the budget refuses the send.
+ */
+async function reserveAttempt(
+  db: D1Database | undefined,
+  runId: string,
+  expiry: number,
+  time: number,
+): Promise<{ attempts: number } | undefined> {
+  // A run that is already past its cutoff (or has no valid cutoff) never starts.
+  if (!db || !(time < expiry)) return undefined;
+  const [reserved] = await drizzle(db)
+    .insert(sendBudget)
+    .values({ runId, attempts: 1, expiresAt: expiry })
+    .onConflictDoUpdate({
+      target: sendBudget.runId,
+      set: { attempts: sql`${sendBudget.attempts} + 1` },
+      setWhere: and(
+        lt(sendBudget.attempts, MAX_SEND_ATTEMPTS),
+        eq(sendBudget.expiresAt, sql`excluded.expires_at`),
+        gt(sendBudget.expiresAt, time),
+      ),
+    })
+    .returning({ attempts: sendBudget.attempts });
+  return reserved;
+}
 
 const emailPattern =
   /^[a-zA-Z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/;
@@ -163,10 +189,12 @@ export async function sendOtpEmail(
     return await withinDeadline(async (signal) => {
       if (budgetEnforced) {
         const time = now();
-        const reserved = await db
-          ?.prepare(RESERVE_ATTEMPT_SQL)
-          .bind(env.EMAIL_RUN_ID ?? "", expiry, time, expiry, time)
-          .first<{ attempts: number }>();
+        const reserved = await reserveAttempt(
+          db,
+          env.EMAIL_RUN_ID ?? "",
+          expiry,
+          time,
+        );
         if (!reserved || signal.aborted || now() >= expiry) {
           return { ok: false, status: 429 as const };
         }

@@ -4,7 +4,7 @@ import {
   type PlanLimits,
   type PlanUsageSnapshot,
 } from "@openmemory/core";
-import { and, asc, count, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, isNull, notExists, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { getGraph } from "./auth";
@@ -549,16 +549,57 @@ async function ensureOwnerMember(
   }
 
   // Match migration repair atomically: never bypass a historical email collision.
-  const inserted = await db.run(sql`
-    INSERT INTO workspace_member
-      (id,workspace_id,user_id,email,role,status,created_at,updated_at,accepted_at)
-    SELECT ${crypto.randomUUID()},w.id,u.id,lower(u.email),'owner','active',unixepoch(),unixepoch(),unixepoch()
-    FROM workspace w JOIN user u ON u.id=w.owner_user_id
-    WHERE w.id=${workspaceId} AND u.id=${user.userId}
-      AND NOT EXISTS(SELECT 1 FROM workspace_member m WHERE m.workspace_id=w.id AND m.user_id=u.id)
-      AND NOT EXISTS(SELECT 1 FROM workspace_member m WHERE m.workspace_id=w.id AND lower(m.email)=lower(u.email))
-  `);
-  if (!inserted.meta.changes) {
+  const inserted = await db
+    .insert(workspaceMember)
+    .select((qb) =>
+      qb
+        .select({
+          id: sql<string>`${crypto.randomUUID()}`.as("id"),
+          workspaceId: workspace.id,
+          userId: authUser.id,
+          email: sql<string>`lower(${authUser.email})`.as("email"),
+          role: sql<string>`'owner'`.as("role"),
+          status: sql<string>`'active'`.as("status"),
+          acceptedAt: sql<Date>`unixepoch()`.as("accepted_at"),
+          createdAt: sql<Date>`unixepoch()`.as("created_at"),
+          updatedAt: sql<Date>`unixepoch()`.as("updated_at"),
+        })
+        .from(workspace)
+        .innerJoin(authUser, eq(authUser.id, workspace.ownerUserId))
+        .where(
+          and(
+            eq(workspace.id, workspaceId),
+            eq(authUser.id, user.userId),
+            notExists(
+              qb
+                .select({ one: sql`1` })
+                .from(workspaceMember)
+                .where(
+                  and(
+                    eq(workspaceMember.workspaceId, workspace.id),
+                    eq(workspaceMember.userId, authUser.id),
+                  ),
+                ),
+            ),
+            notExists(
+              qb
+                .select({ one: sql`1` })
+                .from(workspaceMember)
+                .where(
+                  and(
+                    eq(workspaceMember.workspaceId, workspace.id),
+                    eq(
+                      sql`lower(${workspaceMember.email})`,
+                      sql`lower(${authUser.email})`,
+                    ),
+                  ),
+                ),
+            ),
+          ),
+        ),
+    )
+    .returning({ id: workspaceMember.id });
+  if (!inserted.length) {
     throw new WorkspaceAccessError(409, "owner_membership_conflict");
   }
 }
