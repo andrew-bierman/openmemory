@@ -38,6 +38,8 @@ export type GraphEdge = {
   relationship: string;
   weight: number;
   metadata: Record<string, unknown>;
+  createdAt?: string;
+  updatedAt?: string;
 };
 
 export type GraphRelationshipDefinition = {
@@ -954,6 +956,60 @@ export type OpenMemoryClientOptions = {
 export const SANDBOX_HEADER = "x-openmemory-sandbox";
 
 /** Per-call options for read requests; `signal` cancels the underlying fetch. */
+export type MemoryListSort = "updated" | "created" | "signals" | "type";
+/**
+ * `historical` = every memory except forgotten ones (the legacy
+ * `includeHistorical=true` set). `all` also includes forgotten memories.
+ */
+export type MemoryListStatus =
+  "active" | "superseded" | "archived" | "forgotten" | "historical" | "all";
+
+export type MemoryPageQuery = {
+  /** Opaque cursor from the previous page's `nextCursor`. */
+  cursor?: string;
+  /** Page size; default 50, values above 200 are clamped to 200. */
+  limit?: number;
+  /** Case-insensitive substring search over content, tags and title. */
+  q?: string;
+  /** One of the core memory types, e.g. `fact` or `decision`. */
+  type?: string;
+  /** Defaults to `active`. */
+  status?: MemoryListStatus;
+  /** Defaults to `updated`. */
+  sort?: MemoryListSort;
+  /** Defaults to `desc`. */
+  order?: "asc" | "desc";
+  /** Exact tag match. */
+  tag?: string;
+};
+
+export type MemoryPage = {
+  items: Memory[];
+  /** Pass back as `cursor` for the next page; `null` on the last page. */
+  nextCursor: string | null;
+  /** Matching memory count, returned on the first page only. */
+  totalEstimate?: number;
+};
+
+export type GraphEdgePageQuery = {
+  cursor?: string;
+  /** Page size; default 1000, values above 5000 are clamped. */
+  limit?: number;
+  includeHistorical?: boolean;
+};
+
+export type GraphEdgePage = {
+  items: GraphEdge[];
+  nextCursor: string | null;
+  totalEstimate?: number;
+};
+
+export type GraphNeighborPage = {
+  items: GraphEdge[];
+  /** True when the memory has more edges than `limit`. */
+  truncated: boolean;
+};
+
 export type RequestOptions = {
   signal?: AbortSignal;
 };
@@ -1143,6 +1199,58 @@ export function createOpenMemoryClient(
       client.v1.memories.get(edenOptions(normalizedOptions, query)),
     );
   };
+  const listMemoriesPage = async (
+    input: MemoryPageQuery = {},
+    requestOptions?: RequestOptions,
+  ): Promise<MemoryPage> => {
+    const query: Record<string, string> = { format: "page" };
+    for (const key of [
+      "cursor",
+      "q",
+      "type",
+      "status",
+      "sort",
+      "order",
+      "tag",
+    ] as const) {
+      const value = input[key];
+      if (value !== undefined && value !== "") query[key] = value;
+    }
+    if (input.limit !== undefined) query.limit = String(input.limit);
+    const data = await unwrap<MemoryPage | Memory[]>(
+      client.v1.memories.get(edenOptions(requestOptions, query)),
+    );
+    // A server without cursor support answers with the legacy array.
+    return Array.isArray(data) ? { items: data, nextCursor: null } : data;
+  };
+  /** Yields every page for a query, following `nextCursor` until the end. */
+  async function* iterateMemoryPages(
+    input: Omit<MemoryPageQuery, "cursor"> = {},
+    requestOptions?: RequestOptions,
+  ): AsyncGenerator<MemoryPage> {
+    let cursor: string | undefined;
+    const seenCursors = new Set<string>();
+    while (true) {
+      const page = await listMemoriesPage({ ...input, cursor }, requestOptions);
+      yield page;
+      if (!page.nextCursor || seenCursors.has(page.nextCursor)) return;
+      seenCursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    }
+  }
+  /** Yields every memory matching a query, one page at a time. */
+  async function* iterateMemories(
+    input: Omit<MemoryPageQuery, "cursor"> = {},
+    requestOptions?: RequestOptions,
+  ): AsyncGenerator<Memory> {
+    for await (const page of iterateMemoryPages(input, requestOptions)) {
+      yield* page.items;
+    }
+  }
+  /**
+   * Loads every memory (newest first). Prefer {@link listMemoriesPage} for
+   * UI tables; this follows cursors to the end with no page cap.
+   */
   const listAllMemories = async (
     options?: {
       includeHistorical?: boolean;
@@ -1152,34 +1260,25 @@ export function createOpenMemoryClient(
     const rawPageSize = options?.pageSize;
     const pageSize =
       typeof rawPageSize === "number" && Number.isFinite(rawPageSize)
-        ? Math.max(1, Math.min(Math.trunc(rawPageSize), 1000))
+        ? Math.max(1, Math.min(Math.trunc(rawPageSize), 200))
         : 200;
     const includeHistorical = options?.includeHistorical ?? true;
     const all: Memory[] = [];
     const seen = new Set<string>();
-    const maxPages = 200;
-    let offset = 0;
-
-    for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
-      const page = await listMemories(pageSize, {
-        includeHistorical,
-        offset,
-        signal: options?.signal,
-      });
-      let added = 0;
-      for (const memory of page) {
-        if (!seen.has(memory.id)) {
-          seen.add(memory.id);
-          all.push(memory);
-          added += 1;
-        }
+    for await (const memory of iterateMemories(
+      {
+        limit: pageSize,
+        sort: "created",
+        order: "desc",
+        status: includeHistorical ? "historical" : "active",
+      },
+      options,
+    )) {
+      if (!seen.has(memory.id)) {
+        seen.add(memory.id);
+        all.push(memory);
       }
-      if (page.length === 0 || page.length < pageSize || added === 0) {
-        break;
-      }
-      offset += page.length;
     }
-
     return all;
   };
   const listGraphEdges = (
@@ -1205,6 +1304,43 @@ export function createOpenMemoryClient(
       ),
     );
   };
+  const listGraphEdgesPage = async (
+    input: GraphEdgePageQuery = {},
+    requestOptions?: RequestOptions,
+  ): Promise<GraphEdgePage> => {
+    const query: Record<string, string> = { format: "page" };
+    if (input.cursor) query.cursor = input.cursor;
+    if (input.limit !== undefined) query.limit = String(input.limit);
+    if (input.includeHistorical !== undefined) {
+      query.includeHistorical = String(input.includeHistorical);
+    }
+    const data = await unwrap<GraphEdgePage | GraphEdge[]>(
+      client.v1.graph.edges.get(edenOptions(requestOptions, query)),
+    );
+    return Array.isArray(data) ? { items: data, nextCursor: null } : data;
+  };
+  /** Yields every visible graph edge, following `nextCursor` to the end. */
+  async function* iterateGraphEdges(
+    input: Omit<GraphEdgePageQuery, "cursor"> = {},
+    requestOptions?: RequestOptions,
+  ): AsyncGenerator<GraphEdge> {
+    let cursor: string | undefined;
+    const seenCursors = new Set<string>();
+    while (true) {
+      const page = await listGraphEdgesPage(
+        { ...input, cursor },
+        requestOptions,
+      );
+      yield* page.items;
+      if (!page.nextCursor || seenCursors.has(page.nextCursor)) return;
+      seenCursors.add(page.nextCursor);
+      cursor = page.nextCursor;
+    }
+  }
+  /**
+   * Loads every visible edge with no page cap, sorted strongest first
+   * (weight desc, newest first, then key) like the legacy listing.
+   */
   const listAllGraphEdges = async (
     options?: {
       includeHistorical?: boolean;
@@ -1219,32 +1355,17 @@ export function createOpenMemoryClient(
     const includeHistorical = options?.includeHistorical ?? true;
     const all: GraphEdge[] = [];
     const seen = new Set<string>();
-    const maxPages = 200;
-    let offset = 0;
-
-    for (let pageIndex = 0; pageIndex < maxPages; pageIndex += 1) {
-      const page = await listGraphEdges({
-        limit: pageSize,
-        offset,
-        includeHistorical,
-        signal: options?.signal,
-      });
-      let added = 0;
-      for (const edge of page) {
-        const key = `${edge.sourceId}:${edge.relationship}:${edge.targetId}`;
-        if (!seen.has(key)) {
-          seen.add(key);
-          all.push(edge);
-          added += 1;
-        }
+    for await (const edge of iterateGraphEdges(
+      { limit: pageSize, includeHistorical },
+      options,
+    )) {
+      const key = `${edge.sourceId}:${edge.relationship}:${edge.targetId}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        all.push(edge);
       }
-      if (page.length === 0 || page.length < pageSize || added === 0) {
-        break;
-      }
-      offset += page.length;
     }
-
-    return all;
+    return all.sort(compareEdgesByStrength);
   };
   const getSession = async (
     requestOptions?: RequestOptions,
@@ -1415,12 +1536,33 @@ export function createOpenMemoryClient(
       unwrap<GraphEdge[]>(
         client.v1.graph({ id }).neighbors.get(edenOptions(requestOptions)),
       ),
+    /**
+     * One-hop edges with an explicit cap (default 100, max 500) and a
+     * `truncated` flag when the memory has more.
+     */
+    getNeighborsPage: (
+      id: string,
+      input: { limit?: number } = {},
+      requestOptions?: RequestOptions,
+    ) =>
+      unwrap<GraphNeighborPage>(
+        client.v1.graph({ id }).neighbors.get(
+          edenOptions(requestOptions, {
+            format: "page",
+            ...(input.limit !== undefined
+              ? { limit: String(input.limit) }
+              : {}),
+          }),
+        ),
+      ),
     /** Alias of {@link getNeighbors}. */
     getGraphNeighbors: (id: string, requestOptions?: RequestOptions) =>
       unwrap<GraphEdge[]>(
         client.v1.graph({ id }).neighbors.get(edenOptions(requestOptions)),
       ),
     listGraphEdges,
+    listGraphEdgesPage,
+    iterateGraphEdges,
     listAllGraphEdges,
     getGraphStats: (requestOptions?: RequestOptions) =>
       unwrap<GraphStats>(
@@ -1678,6 +1820,9 @@ export function createOpenMemoryClient(
     getProfile: (requestOptions?: RequestOptions) =>
       unwrap<Profile>(client.v1.profile.get(edenOptions(requestOptions))),
     listMemories,
+    listMemoriesPage,
+    iterateMemoryPages,
+    iterateMemories,
     listAllMemories,
     search: (q: string, searchOptions?: SearchOptions & RequestOptions) =>
       unwrap<SearchResult[]>(
@@ -1889,6 +2034,16 @@ type EdenClient = {
     };
   };
 };
+
+function compareEdgesByStrength(left: GraphEdge, right: GraphEdge) {
+  return (
+    (right.weight ?? 0) - (left.weight ?? 0) ||
+    (right.createdAt ?? "").localeCompare(left.createdAt ?? "") ||
+    left.sourceId.localeCompare(right.sourceId) ||
+    left.relationship.localeCompare(right.relationship) ||
+    left.targetId.localeCompare(right.targetId)
+  );
+}
 
 async function unwrap<T>(resultPromise: EdenResult) {
   const result = await resultPromise;
