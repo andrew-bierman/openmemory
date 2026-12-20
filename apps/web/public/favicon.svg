@@ -1,7 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#18212f"/>
-  <path d="M18 40V24l14 8 14-8v16" fill="none" stroke="#f6f7f9" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="18" cy="24" r="4" fill="#3fb7a3"/>
-  <circle cx="46" cy="24" r="4" fill="#e3b341"/>
-  <circle cx="32" cy="32" r="4" fill="#f6f7f9"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="om-apex" x1="25" y1="10" x2="39" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="#09090b"/>
+  <g stroke="#fafafa" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="32" y1="17" x2="14.5" y2="29"/>
+    <line x1="32" y1="17" x2="49.5" y2="29"/>
+    <line x1="14.5" y1="29" x2="21.5" y2="48.5"/>
+    <line x1="49.5" y1="29" x2="42.5" y2="48.5"/>
+    <line x1="21.5" y1="48.5" x2="42.5" y2="48.5"/>
+    <line x1="32" y1="17" x2="21.5" y2="48.5"/>
+    <line x1="32" y1="17" x2="42.5" y2="48.5"/>
+  </g>
+  <circle cx="14.5" cy="29" r="5" fill="#fafafa"/>
+  <circle cx="49.5" cy="29" r="5" fill="#fafafa"/>
+  <circle cx="21.5" cy="48.5" r="5" fill="#fafafa"/>
+  <circle cx="42.5" cy="48.5" r="5" fill="#fafafa"/>
+  <circle cx="32" cy="17" r="5.2" fill="url(#om-apex)"/>
 </svg>
