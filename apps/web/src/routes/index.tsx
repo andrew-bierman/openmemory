@@ -22,6 +22,7 @@ import {
   Card,
   Input,
   Label,
+  OpenMemoryLogo,
   Select,
   TabsList,
   TabsTrigger,
@@ -42,6 +43,7 @@ import {
   Send,
   ServerCog,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import {
@@ -83,15 +85,37 @@ import {
   getSourceIngestSummary,
   getTypeDistribution,
 } from "../dashboard-model";
+import { MemoryPresetPill, useMemoryLabConfig } from "../memory-lab-store";
 import { TeamPanel } from "../team-components";
 import { Route as rootRoute } from "./__root";
 
 const INITIAL_ACTIVITY_NOW = new Date("2026-01-07T00:00:00.000Z");
 
 const DashboardOverview = lazy(() =>
-  import("../dashboard-overview").then((module) => ({
-    default: module.DashboardOverview,
-  })),
+  import("../dashboard-overview")
+    .then((module) => ({
+      default: module.DashboardOverview,
+    }))
+    .catch(() => ({
+      default: () => (
+        <div className="error">
+          Unable to load overview charts. Try refreshing the page.
+        </div>
+      ),
+    })),
+);
+const MemoryLabPanel = lazy(() =>
+  import("../memory-lab")
+    .then((module) => ({
+      default: module.MemoryLabPanel,
+    }))
+    .catch(() => ({
+      default: () => (
+        <div className="error">
+          Unable to load Memory Lab. Try refreshing the page.
+        </div>
+      ),
+    })),
 );
 const OVERVIEW_SKELETON_TILES = [
   "active",
@@ -127,6 +151,7 @@ const VIEW_LABELS = {
   recall: "Recall",
   ingest: "Ingest",
   graph: "Knowledge Map",
+  lab: "Memory Lab",
   mcp: "MCP",
   operations: "Operations",
   admin: "Admin",
@@ -191,8 +216,9 @@ function Home() {
     "conversation",
   );
   const [ingestConversationId, setIngestConversationId] = useState(
-    `conversation-${crypto.randomUUID()}`,
+    () => `conversation-${crypto.randomUUID()}`,
   );
+  const memoryLab = useMemoryLabConfig();
   const [ingestSource, setIngestSource] = useState("conversation");
   const [workspaceName, setWorkspaceName] = useState("");
   const [profileName, setProfileName] = useState("");
@@ -356,8 +382,20 @@ function Home() {
   });
   const contextQuery = useQuery({
     enabled: canQueryTenant && Boolean(recallQuery),
-    queryKey: ["openmemory", "context", recallQuery, ...queryScope],
-    queryFn: () => api.getContext(recallQuery ?? ""),
+    queryKey: [
+      "openmemory",
+      "context",
+      recallQuery,
+      memoryLab.config.retrieval.resultLimit,
+      memoryLab.config.evolution.showSuperseded,
+      ...queryScope,
+    ],
+    queryFn: () =>
+      api.getContext(recallQuery ?? "", {
+        limit: memoryLab.config.retrieval.resultLimit,
+        includeHistorical: memoryLab.config.evolution.showSuperseded,
+        includeProfile: true,
+      }),
   });
   const memories = memoriesQuery.data ?? [];
   const selectedMemory = selectedMemoryQuery.data ?? null;
@@ -419,6 +457,12 @@ function Home() {
   useEffect(() => {
     setActivityNow(new Date());
   }, []);
+
+  useEffect(() => {
+    if (memoryLab.hasLoaded) {
+      setType(memoryLab.config.capture.defaultType);
+    }
+  }, [memoryLab.config.capture.defaultType, memoryLab.hasLoaded]);
 
   const invalidateDashboard = useCallback(async () => {
     await Promise.all([
@@ -757,13 +801,17 @@ function Home() {
 
   async function remember(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    await createMemoryMutation.mutateAsync({
-      content,
-      type,
-      tags: parseTags(tags),
-    });
-    setContent("");
-    setTags("");
+    try {
+      await createMemoryMutation.mutateAsync({
+        content,
+        type,
+        tags: parseTags(tags),
+      });
+      setContent("");
+      setTags("");
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function recall(event?: FormEvent<HTMLFormElement>) {
@@ -773,18 +821,22 @@ function Home() {
 
   async function ingest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const result = await ingestSourceMutation.mutateAsync({
-      content: ingestContent,
-      conversationId: ingestConversationId,
-      mode: ingestMode,
-      source: ingestSource,
-      tags: parseTags(tags),
-    });
-    setIngestContent("");
-    if (ingestMode === "conversation") {
-      setIngestConversationId(`conversation-${crypto.randomUUID()}`);
+    try {
+      const result = await ingestSourceMutation.mutateAsync({
+        content: ingestContent,
+        conversationId: ingestConversationId,
+        mode: ingestMode,
+        source: ingestSource,
+        tags: parseTags(tags),
+      });
+      setIngestContent("");
+      if (ingestMode === "conversation") {
+        setIngestConversationId(`conversation-${crypto.randomUUID()}`);
+      }
+      setLastSourceIngest(result);
+    } catch {
+      // Handled by mutation onError.
     }
-    setLastSourceIngest(result);
   }
 
   async function inspectMemory(id: string) {
@@ -792,52 +844,72 @@ function Home() {
   }
 
   async function forget(id: string) {
-    await forgetMemoryMutation.mutateAsync(id);
+    try {
+      await forgetMemoryMutation.mutateAsync(id);
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function signOut() {
-    await authMutation.mutateAsync({
-      path: "/api/auth/sign-out",
-      body: {},
-    });
-    queryClient.setQueryData(["openmemory", "session", apiBaseUrl], null);
-    queryClient.setQueryData(["openmemory", "memories", ...queryScope], []);
-    queryClient.setQueryData(["openmemory", "profile", ...queryScope], {
-      summary: "",
-    });
-    queryClient.setQueryData(
-      ["openmemory", "oauth-connections", ...queryScope],
-      [],
-    );
-    queryClient.setQueryData(
-      ["openmemory", "oauth-clients", ...queryScope],
-      [],
-    );
-    queryClient.setQueryData(["openmemory", "account", ...queryScope], null);
-    queryClient.removeQueries({ queryKey: ["openmemory", "context"] });
+    try {
+      await authMutation.mutateAsync({
+        path: "/api/auth/sign-out",
+        body: {},
+      });
+      queryClient.setQueryData(["openmemory", "session", apiBaseUrl], null);
+      queryClient.setQueryData(["openmemory", "memories", ...queryScope], []);
+      queryClient.setQueryData(["openmemory", "profile", ...queryScope], {
+        summary: "",
+      });
+      queryClient.setQueryData(
+        ["openmemory", "oauth-connections", ...queryScope],
+        [],
+      );
+      queryClient.setQueryData(
+        ["openmemory", "oauth-clients", ...queryScope],
+        [],
+      );
+      queryClient.setQueryData(["openmemory", "account", ...queryScope], null);
+      queryClient.removeQueries({ queryKey: ["openmemory", "context"] });
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function revokeOAuthConnection(clientId: string) {
-    await revokeOAuthMutation.mutateAsync(clientId);
+    try {
+      await revokeOAuthMutation.mutateAsync(clientId);
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function createManagedOAuthClient(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    await createOAuthClientMutation.mutateAsync({
-      name: oauthClientName.trim() || "OpenMemory MCP Client",
-      redirectUris: parseRedirectUris(oauthRedirectUris),
-      scopes: [
-        "openid",
-        "profile",
-        "memory:read",
-        "memory:write",
-        ...(sharedReadAccess ? ["memory:shared:read"] : []),
-      ],
-    });
+    try {
+      await createOAuthClientMutation.mutateAsync({
+        name: oauthClientName.trim() || "OpenMemory MCP Client",
+        redirectUris: parseRedirectUris(oauthRedirectUris),
+        scopes: [
+          "openid",
+          "profile",
+          "memory:read",
+          "memory:write",
+          ...(sharedReadAccess ? ["memory:shared:read"] : []),
+        ],
+      });
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function deleteManagedOAuthClient(clientId: string) {
-    await deleteOAuthClientMutation.mutateAsync(clientId);
+    try {
+      await deleteOAuthClientMutation.mutateAsync(clientId);
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function renameCurrentWorkspace(event: FormEvent<HTMLFormElement>) {
@@ -847,7 +919,11 @@ function Home() {
       return;
     }
 
-    await renameWorkspaceMutation.mutateAsync(nextName);
+    try {
+      await renameWorkspaceMutation.mutateAsync(nextName);
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function saveCurrentProfile(event: FormEvent<HTMLFormElement>) {
@@ -857,7 +933,11 @@ function Home() {
       return;
     }
 
-    await updateProfileMutation.mutateAsync(nextName);
+    try {
+      await updateProfileMutation.mutateAsync(nextName);
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function deleteCurrentAccount(event: FormEvent<HTMLFormElement>) {
@@ -866,14 +946,22 @@ function Home() {
       return;
     }
 
-    await deleteAccountMutation.mutateAsync({
-      confirmEmail: deleteConfirmEmail,
-      confirmTenantId: deleteConfirmTenantId,
-    });
+    try {
+      await deleteAccountMutation.mutateAsync({
+        confirmEmail: deleteConfirmEmail,
+        confirmTenantId: deleteConfirmTenantId,
+      });
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function exportGraph() {
-    await exportGraphMutation.mutateAsync();
+    try {
+      await exportGraphMutation.mutateAsync();
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function previewImportGraph(event: FormEvent<HTMLFormElement>) {
@@ -883,12 +971,16 @@ function Home() {
       return;
     }
 
-    await importPreviewMutation.mutateAsync({
-      confirmTenantId: importConfirmTenantId.trim(),
-      conflictPolicy: importConflictPolicy,
-      export: graphExport,
-      mode: importMode,
-    });
+    try {
+      await importPreviewMutation.mutateAsync({
+        confirmTenantId: importConfirmTenantId.trim(),
+        conflictPolicy: importConflictPolicy,
+        export: graphExport,
+        mode: importMode,
+      });
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function importGraph() {
@@ -897,16 +989,24 @@ function Home() {
       return;
     }
 
-    await importGraphMutation.mutateAsync({
-      confirmTenantId: importConfirmTenantId.trim(),
-      conflictPolicy: importConflictPolicy,
-      export: graphExport,
-      mode: importMode,
-    });
+    try {
+      await importGraphMutation.mutateAsync({
+        confirmTenantId: importConfirmTenantId.trim(),
+        conflictPolicy: importConflictPolicy,
+        export: graphExport,
+        mode: importMode,
+      });
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   async function repairIndex() {
-    await repairIndexMutation.mutateAsync();
+    try {
+      await repairIndexMutation.mutateAsync();
+    } catch {
+      // Handled by mutation onError.
+    }
   }
 
   function parseImportPayload(value: string) {
@@ -919,18 +1019,20 @@ function Home() {
     }
   }
 
-  const queryError = contextQuery.error
-    ? formatError(contextQuery.error)
-    : accountQuery.error
-      ? formatError(accountQuery.error)
-      : null;
+  const firstQueryError =
+    contextQuery.error ??
+    accountQuery.error ??
+    memoriesQuery.error ??
+    profileQuery.error ??
+    graphStatsQuery.error;
+  const queryError = firstQueryError ? formatError(firstQueryError) : null;
 
   return (
     <main className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            OM
+          <div className="brand-mark" aria-label="OpenMemory logo">
+            <OpenMemoryLogo size={42} />
           </div>
           <div>
             <h1>OpenMemory</h1>
@@ -1064,6 +1166,11 @@ function Home() {
             ) : null}
           </div>
           <div className="header-actions">
+            <MemoryPresetPill
+              config={memoryLab.config}
+              onOpenLab={() => selectView("lab")}
+              onSelectPreset={memoryLab.selectPreset}
+            />
             <div className="runtime-pill">
               <span>{usesLocalTenant ? "Local worker" : "Hosted worker"}</span>
               <strong>
@@ -1136,7 +1243,15 @@ function Home() {
 
         <TabsList aria-label="Workspace views" className="tabs">
           {(
-            ["recall", "ingest", "graph", "mcp", "operations", "admin"] as const
+            [
+              "recall",
+              "ingest",
+              "graph",
+              "lab",
+              "mcp",
+              "operations",
+              "admin",
+            ] as const
           ).map((item) => (
             <TabsTrigger
               active={view === item}
@@ -1169,7 +1284,7 @@ function Home() {
 
         <div
           className={
-            view === "admin" || view === "graph"
+            view === "admin" || view === "graph" || view === "lab"
               ? "workspace workspace-wide"
               : "workspace"
           }
@@ -1269,13 +1384,15 @@ function Home() {
                   graphRelationship={graphRelationshipFilter}
                   graphSearch={graphGlobalFilter}
                   graphType={graphTypeFilter}
-                  relationshipCatalog={graphRelationships}
                   memories={memories}
+                  memoryLabConfig={memoryLab.config}
                   neighbors={neighbors}
                   onGraphRelationshipChange={updateGraphRelationship}
                   onGraphSearchChange={updateGraphSearch}
                   onGraphTypeChange={updateGraphType}
                   onInspect={inspectMemory}
+                  onUpdateMemoryLabConfig={memoryLab.updateConfig}
+                  relationshipCatalog={graphRelationships}
                   selectedMemoryId={selectedMemory?.id ?? null}
                 />
                 <div className="row">
@@ -1348,6 +1465,22 @@ function Home() {
                   onInspect={inspectMemory}
                 />
               </div>
+            ) : view === "lab" ? (
+              <Suspense
+                fallback={
+                  <div className="brain-loading">
+                    <p className="muted">Loading Memory Lab...</p>
+                  </div>
+                }
+              >
+                <MemoryLabPanel
+                  config={memoryLab.config}
+                  onImportJson={memoryLab.importJson}
+                  onReset={memoryLab.resetConfig}
+                  onSelectPreset={memoryLab.selectPreset}
+                  onUpdateConfig={memoryLab.updateConfig}
+                />
+              </Suspense>
             ) : view === "mcp" ? (
               <McpSetup
                 apiUrl={apiUrl}
@@ -1449,7 +1582,7 @@ function Home() {
             )}
           </div>
 
-          {view === "admin" ? null : (
+          {view === "admin" || view === "lab" ? null : (
             <div className="stack">
               <div className="panel">
                 <div className="panel-title compact">
@@ -1868,8 +2001,14 @@ function SidebarNav({
     {
       view: "graph",
       label: "Knowledge Map",
-      description: "Graph inspection and repair",
+      description: "2D/3D brain map and repair",
       icon: <Network aria-hidden="true" />,
+    },
+    {
+      view: "lab",
+      label: "Memory Lab",
+      description: "Presets and pipeline config",
+      icon: <SlidersHorizontal aria-hidden="true" />,
     },
     {
       view: "operations",

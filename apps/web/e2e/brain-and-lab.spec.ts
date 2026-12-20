@@ -1,0 +1,215 @@
+import { expect, test } from "@playwright/test";
+
+const API_URL = "http://127.0.0.1:54150";
+
+test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel scrubber work end-to-end", async ({
+  page,
+}) => {
+  const tenant = `brain-lab-e2e-${crypto.randomUUID()}`;
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("console", (message) => {
+    if (
+      message.type() === "error" &&
+      !message.text().includes("401") &&
+      !message.text().includes("Unauthorized") &&
+      !message.text().includes("Failed to load resource") &&
+      !message.text().includes("has been blocked by CORS policy") &&
+      !message.text().includes("WebGL")
+    ) {
+      consoleErrors.push(message.text());
+    }
+  });
+
+  await seedBrainMemories(tenant);
+
+  await page.goto("/");
+  await page.evaluate(
+    ({ apiUrl, tenantId }) => {
+      window.localStorage.setItem("openmemory:apiUrl", apiUrl);
+      window.localStorage.setItem("openmemory:tenantId", tenantId);
+      window.localStorage.removeItem("openmemory:memoryLabConfig");
+    },
+    { apiUrl: API_URL, tenantId: tenant },
+  );
+  await page.reload({ waitUntil: "networkidle" });
+
+  // 1. Brand logo renders cleanly in the sidebar.
+  const brandLogo = page.locator(".brand-mark svg");
+  await expect(brandLogo).toBeVisible();
+  const logoBox = await brandLogo.boundingBox();
+  expect(logoBox?.width ?? 0).toBeGreaterThanOrEqual(36);
+  expect(logoBox?.height ?? 0).toBeGreaterThanOrEqual(36);
+
+  // 2. Open Memory Lab and test preset switching + persistence across reload.
+  await page
+    .locator(".tabs")
+    .getByRole("button", { name: "Memory Lab", exact: true })
+    .click();
+  await expect(page).toHaveURL(/view=lab/);
+  await expect(page.getByRole("heading", { name: "Memory Lab" })).toBeVisible();
+
+  const hopSlider = page.locator("#labHopDepth");
+  const limitSlider = page.locator("#labResultLimit");
+  const repulsionSlider = page.locator("#labRepulsionStrength");
+
+  // Default Balanced preset values.
+  await expect(hopSlider).toHaveValue("2");
+  await expect(limitSlider).toHaveValue("8");
+
+  // Switch to Deep Research & Multi-Hop.
+  await page.getByRole("button", { name: /Deep Research & Multi-Hop/ }).click();
+  await expect(hopSlider).toHaveValue("3");
+  await expect(limitSlider).toHaveValue("18");
+  await expect(repulsionSlider).toHaveValue("210");
+
+  // Switch to Coding & Decisions.
+  await page.getByRole("button", { name: /Coding & Decisions/ }).click();
+  await expect(hopSlider).toHaveValue("1");
+  await expect(limitSlider).toHaveValue("10");
+  await expect(repulsionSlider).toHaveValue("180");
+
+  // Verify persistence across full reload.
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(page.locator("#labHopDepth")).toHaveValue("1");
+  await expect(page.locator("#labResultLimit")).toHaveValue("10");
+  await expect(page.locator("#labDefaultType")).toHaveValue("decision");
+
+  // Reset to Balanced so Knowledge Map opens in default 2D mode.
+  await page.getByRole("button", { name: "Reset defaults" }).click();
+  await expect(page.locator("#labHopDepth")).toHaveValue("2");
+  await expect(page.locator("#labDefaultRenderer")).toHaveValue("2d");
+
+  // 3. Knowledge Map: 2D Canvas -> Brain Region coloring -> Time-Travel Scrubber -> 3D Brain toggle.
+  await page
+    .locator(".tabs")
+    .getByRole("button", { name: "Knowledge Map", exact: true })
+    .click();
+  await expect(page).toHaveURL(/view=graph/);
+  await expect(page.locator(".force-graph-frame canvas")).toHaveCount(1);
+  await expect(page.locator(".graph-node-card")).toHaveCount(4);
+
+  // Switch color-by mode to Brain Region.
+  await page
+    .getByRole("group", { name: "Color brain nodes by" })
+    .getByRole("button", { name: "Brain Region", exact: true })
+    .click();
+  const legend = page.getByLabel("Brain color legend");
+  await expect(legend).toContainText("Episodic");
+  await expect(legend).toContainText("Semantic");
+  await expect(legend).toContainText("Procedural");
+
+  // Scrub Time-Travel slider down to 2 memories and verify live filtering.
+  const timelineSlider = page.getByLabel("Time-travel timeline");
+  await expect(timelineSlider).toBeVisible();
+  await timelineSlider.fill("2");
+  await expect(page.locator(".graph-node-card")).toHaveCount(2);
+  await expect(page.getByLabel("Time-travel scrubber")).toContainText(
+    "2 of 4 memories",
+  );
+
+  // Return to Live timeline state.
+  await page
+    .getByLabel("Time-travel scrubber")
+    .getByRole("button", { name: "Live", exact: true })
+    .click();
+  await expect(page.locator(".graph-node-card")).toHaveCount(4);
+
+  // Toggle to 3D Brain and verify either WebGL canvas OR graceful fallback notice with zero uncaught errors.
+  await page
+    .getByRole("group", { name: "Brain renderer mode" })
+    .getByRole("button", { name: "3D Brain", exact: true })
+    .click();
+
+  await expect
+    .poll(
+      async () => {
+        const hasCanvas =
+          (await page.locator(".force-graph-frame canvas").count()) > 0;
+        const hasFallback =
+          (await page.locator(".brain-webgl-fallback").count()) > 0;
+        return hasCanvas || hasFallback;
+      },
+      { message: "expected 3D WebGL canvas or graceful 2D fallback notice" },
+    )
+    .toBe(true);
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
+
+async function seedBrainMemories(tenant: string) {
+  const specs = [
+    {
+      type: "fact",
+      tags: ["cloudflare", "storage"],
+      content: "OpenMemory stores tenant graphs inside Durable Objects SQLite.",
+    },
+    {
+      type: "decision",
+      tags: ["architecture", "cloudflare"],
+      content:
+        "Use hybrid Vectorize + keyword + graph traversal for memory recall.",
+    },
+    {
+      type: "episode",
+      tags: ["session", "lab"],
+      content:
+        "Ran a Memory Lab benchmark comparing 1-hop coding vs 3-hop research presets.",
+    },
+    {
+      type: "insight",
+      tags: ["graph", "lab"],
+      content:
+        "Grouping memories into episodic, semantic, and procedural regions clarifies clusters.",
+    },
+  ];
+
+  const created: Array<{ id: string }> = [];
+  for (const spec of specs) {
+    const response = await fetch(`${API_URL}/v1/memories`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-openmemory-user-id": tenant,
+      },
+      body: JSON.stringify(spec),
+    });
+    if (!response.ok) {
+      throw new Error(`Seed memory failed: ${await response.text()}`);
+    }
+    created.push((await response.json()) as { id: string });
+  }
+
+  await fetch(`${API_URL}/v1/graph/edges`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-openmemory-user-id": tenant,
+    },
+    body: JSON.stringify({
+      sourceId: created[1].id,
+      targetId: created[0].id,
+      relationship: "supports",
+      weight: 0.9,
+      metadata: { seededBy: "brain-and-lab-e2e" },
+    }),
+  });
+
+  await fetch(`${API_URL}/v1/graph/edges`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-openmemory-user-id": tenant,
+    },
+    body: JSON.stringify({
+      sourceId: created[3].id,
+      targetId: created[2].id,
+      relationship: "derives",
+      weight: 0.85,
+      metadata: { seededBy: "brain-and-lab-e2e" },
+    }),
+  });
+}
