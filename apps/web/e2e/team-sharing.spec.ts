@@ -117,6 +117,8 @@ test("accepted teammates see only explicitly shared versions and lose revoked ac
     const results = member.page.getByLabel("Shared memory results");
     await expect(results).toContainText(sharedText);
     await expect(results).not.toContainText(privateText);
+    await expect(results).toContainText("Owner Owner · Read-only");
+    await expect(results).not.toContainText(accounts[0]!.tenantId);
     await expect(
       results.getByRole("button", { name: "Revoke share" }),
     ).toHaveCount(0);
