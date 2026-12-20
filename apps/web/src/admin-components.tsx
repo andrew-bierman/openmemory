@@ -600,7 +600,11 @@ function RuntimeRow({
 }
 
 export function buildLoginHref(apiUrl: string, redirectPath?: string) {
-  const base = `${cleanBaseUrl(apiUrl)}/login`;
+  const cleaned = cleanBaseUrl(apiUrl);
+  const sameOrigin =
+    !cleaned ||
+    (typeof window !== "undefined" && cleaned === window.location.origin);
+  const base = sameOrigin ? "/login" : `${cleaned}/login`;
   if (
     !redirectPath ||
     !redirectPath.startsWith("/") ||

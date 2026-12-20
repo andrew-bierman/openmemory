@@ -41,6 +41,14 @@ for (const expected of [
   }
 }
 
+for (const forbidden of ["127.0.0.1", "localhost:"]) {
+  if (html.includes(forbidden)) {
+    throw new Error(
+      `Rendered TanStack web shell must not embed loopback URL "${forbidden}".`,
+    );
+  }
+}
+
 const webHeadersPath = join(repoRoot, "apps/web/dist/client/_headers");
 const ASSET_SECURITY_HEADERS = `/*
   Content-Security-Policy: frame-ancestors 'none'
