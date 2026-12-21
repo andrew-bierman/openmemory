@@ -32,7 +32,7 @@
     "@openmemory/core": "workspace:*",
     "agents": "^0.14.4",
     "better-auth": "^1.7.31",
-    "drizzle-orm": "^0.45.2",
+    "drizzle-orm": "^0.45.4",
     "elysia": "^1.4.0",
     "jose": "^6.2.3",
     "zod": "^3.25.76"
