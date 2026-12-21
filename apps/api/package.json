@@ -42,7 +42,7 @@
     "@openmemory/typescript-config": "workspace:*",
     "@types/bun": "^1.2.17",
     "typescript": "^5.9.2",
-    "vitest": "^4.1.8",
+    "vitest": "^4.1.12",
     "wrangler": "^4.21.2"
   }
 }
