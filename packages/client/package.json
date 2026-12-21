@@ -14,9 +14,9 @@
     "test": "bun test"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260601.0",
+    "@cloudflare/workers-types": "^4.20260702.1",
     "@openmemory/typescript-config": "workspace:*",
-    "@types/bun": "^1.2.17",
+    "@types/bun": "^1.5.0",
     "typescript": "^5.9.2",
     "vitest": "^4.1.12"
   }
