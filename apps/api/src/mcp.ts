@@ -11,7 +11,7 @@ import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { verifyJwsAccessToken } from "better-auth/oauth2";
 import type { JSONWebKeySet, JWTPayload } from "jose";
-import * as z from "zod/v3";
+import { z } from "zod";
 import {
   constantTimeEqual,
   getGraph,

@@ -25,7 +25,7 @@ import {
 } from "@openmemory/core";
 import { Elysia, t } from "elysia";
 import { CloudflareAdapter } from "elysia/adapter/cloudflare-worker";
-import { ZodError } from "zod/v3";
+import { ZodError } from "zod";
 import {
   deleteAccountControlPlane,
   getAccount,
