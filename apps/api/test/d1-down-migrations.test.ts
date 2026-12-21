@@ -123,7 +123,7 @@ describe("generated D1 down migrations", () => {
   }
 
   test("db:down plans the latest reversible migration locally and refuses remote without break-glass", () => {
-    const latest = entries[entries.length - 1]!;
+    const latest = entries.at(-1)!;
     if (irreversible.some((e) => e.tag === latest.tag)) return;
     const local = planDown(repoRoot, { env: {} });
     expect(local.remote).toBe(false);
@@ -170,7 +170,7 @@ describe("down files never sit where Wrangler applies them", () => {
         expect(dir).not.toBe(downDir);
         expect(path.relative(dir, downDir).startsWith("..")).toBe(true);
         const offenders = allFiles(dir).filter(
-          (f) => /\.down\.sql$/.test(f) || f.includes(`${DOWN_DIR_NAME}${path.sep}`),
+          (f) => f.endsWith(".down.sql") || f.includes(`${DOWN_DIR_NAME}${path.sep}`),
         );
         expect(offenders).toEqual([]);
       }
