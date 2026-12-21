@@ -2960,6 +2960,7 @@ const CONSENT_HTML = `<!doctype html>
     <div class="panel auth-card">
       <div class="stack">
         <h2>Authorize client</h2>
+        <p class="meta" id="clientSiteRow" style="overflow-wrap:anywhere;font-size:1.05rem" hidden>Identified by the website: <strong><bdi id="clientSite"></bdi></strong>. Anyone can publish a client at any address, so only allow it if you trust this site.</p>
         <p class="meta" style="overflow-wrap:anywhere">App name (chosen by the app, not verified): <strong><bdi id="clientName">Loading...</bdi></strong></p>
         <p class="meta" style="overflow-wrap:anywhere">Sends you back to: <strong><bdi id="redirectHost"></bdi></strong></p>
         <p class="meta" id="details"></p>
@@ -2973,6 +2974,15 @@ const CONSENT_HTML = `<!doctype html>
     const scope = params.get("scope") || "";
     details.textContent = "Requested access: " + (scope || "default OpenMemory access");
     // Anyone can register a client, so both values are rendered as text only.
+    // A client_id that is an https URL names the site the app's metadata came
+    // from. The parsed hostname, not the raw string, is what the user sees.
+    try {
+      const site = new URL(params.get("client_id") || "");
+      if (site.protocol === "https:") {
+        clientSite.textContent = site.hostname;
+        clientSiteRow.hidden = false;
+      }
+    } catch {}
     try {
       const target = new URL(params.get("redirect_uri"));
       redirectHost.textContent = target.host || target.protocol;

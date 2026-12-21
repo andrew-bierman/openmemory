@@ -89,6 +89,8 @@
     "@cloudflare/vitest-pool-workers": "^0.9.8",
     "@cloudflare/workers-types": "^4.20260601.0",
     "@elysia/eden": "^1.4.10",
+    "@better-auth/cimd": "^1.7.31",
+    "@better-auth/core": "^1.7.31",
     "@better-auth/drizzle-adapter": "1.7.31",
     "@better-auth/memory-adapter": "1.7.31",
     "@better-auth/oauth-provider": "^1.7.31",

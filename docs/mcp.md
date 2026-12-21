@@ -40,6 +40,37 @@ https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mc
 
 Dynamic client registration (`POST /api/auth/oauth2/register`) answers `201`. It does not fail with `invalid_scope` for scopes OpenMemory does not offer (RFC 7591 section 2): they are dropped, and a registration that asks only for unknown scopes is treated as one without a `scope`. Since Better Auth 1.7 every registered client is stored with every scope listed above, whatever it asked for; the consent screen and the scopes an authorization requests decide what a token carries. The registered scope in the response shows what the client was given. A registration that omits `application_type` is native when its redirect URIs are `http://127.0.0.1`, `http://localhost`, `http://[::1]` or a custom scheme, and web otherwise, so a web client needs an `https` redirect URI.
 
+## Client ID Metadata Documents (CIMD)
+
+OpenMemory supports [OAuth Client ID Metadata Documents](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/), the MCP authorization default for clients the server has never seen. The authorization server metadata advertises `client_id_metadata_document_supported: true`. A client skips registration and uses an `https` URL as its `client_id`; the URL serves a JSON document describing the client:
+
+```json
+{
+  "client_id": "https://app.example.com/oauth/client.json",
+  "client_name": "Example App",
+  "redirect_uris": ["http://127.0.0.1:33419/callback"],
+  "token_endpoint_auth_method": "none",
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"]
+}
+```
+
+`client_id` must equal the URL the document was fetched from, and `client_name` and `redirect_uris` are required. The MCP TypeScript SDK does this when its provider sets `clientMetadataUrl`. Registration (`POST /api/auth/oauth2/register`) keeps working for clients that do not publish a document.
+
+CIMD is open: any `https` URL is accepted, with no allowlist, so a client can connect from anywhere. The consent screen therefore shows the hostname of the `client_id` next to the app name, which the app chooses and OpenMemory does not verify. A CIMD client never skips consent, and its `redirect_uri` must be one the document lists.
+
+### Limits on the fetch
+
+OpenMemory fetches the document server-side, from a URL an unauthenticated caller chose, so the fetch is restricted:
+
+- `https` only, no credentials in the URL, and the default port only. Redirects are never followed; a document that redirects is refused.
+- The URL host is judged before the request and refused when it is a private, loopback, link-local, carrier-grade NAT, multicast or otherwise non-public address, or a name such as `localhost`, `*.local`, `*.internal` or `metadata.google.internal`. The URL is parsed first, so decimal, octal and hex IPv4 (`2130706433`, `0177.0.0.1`, `0x7f000001`) and IPv4-mapped IPv6 (`[::ffff:7f00:1]`) are judged as the address they mean.
+- The response must be `application/json`, at most 5 KB, and arrive within 5 seconds.
+- The document's `client_id` must equal the URL. A document that fails validation is refused and never stored, and a failed fetch is not remembered, so the next request tries again. Cache freshness is bounded at 30 minutes, and shorter when `Cache-Control` says so (`no-store` and `private` are not cached), but the cache lives in one request's auth instance: each authorize, consent and token request for a URL client fetches its document again, so one authorization costs a few fetches.
+- Fetches are rate-limited per caller IP (60 a minute), per target origin (300) and in total (1,200), through the same Durable Object limiter as the rest of the API. A request over a limit is refused, and the document is not fetched.
+
+DNS rebinding: the Better Auth plugin asks its transport to resolve the host once, check every address, and pin the connection. A Cloudflare Worker cannot: `fetch()` resolves and connects inside the runtime, so no address is visible to check or pin. OpenMemory checks the URL (the host as written, which covers every IP-literal encoding) and relies on Cloudflare's egress for the rest: Workers cannot connect to private IP space, and Cloudflare refuses requests to its own internal and loopback addresses. We have not verified that behaviour from here, so a public name that resolves to a private address is refused by the platform, not by OpenMemory. The Node transport that ships with the plugin uses `node:dns` and `node:http`, which do not run on Workers.
+
 ## Browser-based clients (CORS)
 
 The public OAuth endpoints answer any origin with `access-control-allow-origin: *` and no credentials, so a browser-based MCP client can discover, register and exchange a code: `/.well-known/oauth-authorization-server*`, `/.well-known/openid-configuration*`, `/.well-known/oauth-protected-resource*`, `/api/auth/oauth2/register`, `/api/auth/oauth2/token` and `/api/auth/jwks`. Preflights allow `GET`, `POST`, `authorization`, `content-type` and `mcp-protocol-version`. Every other route, including `/api/auth/get-session`, sign-in, consent and `/v1/*`, keeps the origin allowlist (`OPENMEMORY_CORS_ALLOWED_ORIGINS`) with credentials.

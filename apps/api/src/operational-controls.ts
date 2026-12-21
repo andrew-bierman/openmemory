@@ -95,8 +95,15 @@ function checkIsolateRateLimit(
   limit: number,
   now: number,
 ): RateLimitResult {
+  return checkIsolateBucket(rateLimitKey(request), limit, now);
+}
+
+function checkIsolateBucket(
+  key: string,
+  limit: number,
+  now: number,
+): RateLimitResult {
   cleanupExpiredBuckets(now);
-  const key = rateLimitKey(request);
   const bucket = buckets.get(key);
   const current =
     bucket && bucket.resetAt > now
@@ -120,6 +127,46 @@ function checkIsolateRateLimit(
     retryAfterSeconds,
     scope: "isolate",
   });
+}
+
+// Each metadata document is a server-side fetch to a URL an unauthenticated
+// caller chose, so it spends a budget per caller, per target origin, and in
+// total, per minute. Every authorize, consent and token request for a URL
+// client fetches its document again, so a flow costs a few; the caller limit
+// leaves room for several users behind one address.
+const CIMD_FETCH_LIMITS = { caller: 60, origin: 300, global: 1200 };
+
+export async function allowCimdMetadataFetch(
+  env: Env,
+  request: Request,
+  clientIdUrl: string,
+  now = Date.now(),
+): Promise<boolean> {
+  let origin: string;
+  try {
+    origin = new URL(clientIdUrl).origin;
+  } catch {
+    return false;
+  }
+  const caller = request.headers.get("cf-connecting-ip")?.trim() || "no-ip";
+  for (const [key, limit] of [
+    [`cimd:caller:${caller}`, CIMD_FETCH_LIMITS.caller],
+    [`cimd:origin:${origin}`, CIMD_FETCH_LIMITS.origin],
+    ["cimd:global", CIMD_FETCH_LIMITS.global],
+  ] as const) {
+    const result = env.MEMORY_GRAPHS
+      ? await env.MEMORY_GRAPHS.get(
+          env.MEMORY_GRAPHS.idFromName("__openmemory_global_rate_limiter"),
+        ).checkRateLimit({ key, limit, now })
+      : checkIsolateBucket(key, limit, now);
+    if (result.limited) {
+      console.warn(
+        JSON.stringify({ event: "openmemory.cimd_fetch_limited", key }),
+      );
+      return false;
+    }
+  }
+  return true;
 }
 
 export function jsonResponse(
