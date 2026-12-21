@@ -99,7 +99,7 @@ function beforeAuthRequest(env: Env) {
       ctx.path === "/oauth2/register" &&
       typeof ctx.body?.scope === "string"
     ) {
-      const requested = ctx.body.scope.split(/\s+/).filter(Boolean);
+      const requested: string[] = ctx.body.scope.split(/\s+/).filter(Boolean);
       const offered = requested.filter((value) =>
         OFFERED_SCOPES.includes(value),
       );
