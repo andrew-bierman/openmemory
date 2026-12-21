@@ -30,7 +30,7 @@
     "@elysia/eden": "^1.4.10",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@openmemory/core": "workspace:*",
-    "agents": "^0.14.4",
+    "agents": "^0.14.5",
     "better-auth": "^1.7.31",
     "drizzle-orm": "^0.45.4",
     "elysia": "^1.4.34",
