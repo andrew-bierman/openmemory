@@ -70,6 +70,13 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Changed
 
+- **Auth schema expanded for Better Auth 1.7** (migration `0010`): adds the
+  `oauth_resource`, `oauth_client_resource` and `oauth_client_assertion`
+  tables and nullable or defaulted columns on `oauth_client`,
+  `oauth_access_token`, `oauth_refresh_token`, `oauth_consent` and `jwks`.
+  Nothing is dropped; the dependency bump follows in a later release. Apply
+  the migration to production right after merge (see
+  [docs/deployment.md](docs/deployment.md#d1-migrations-drizzle-orm--ci-only-production-gate)).
 - **No raw SQL for the D1 auth database**: the last 16 raw D1 SQL sites
   (account, OAuth client creation, MCP grant and JWKS reads, workspace
   invitations and membership, share directory, send budget, readiness probe)

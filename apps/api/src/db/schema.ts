@@ -71,6 +71,8 @@ export const jwks = sqliteTable("jwks", {
   privateKey: text("private_key").notNull(),
   createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
   expiresAt: integer("expires_at", { mode: "timestamp" }),
+  alg: text("alg"),
+  crv: text("crv"),
 });
 
 // Better Auth reads string lists as JSON. Dashboard clients created before
@@ -107,34 +109,136 @@ export const oauthClient = sqliteTable("oauth_client", {
   }),
   createdAt: integer("created_at", { mode: "timestamp" }),
   updatedAt: integer("updated_at", { mode: "timestamp" }),
+  // Columns below are read by Better Auth 1.7. Every one is nullable or has a
+  // default so inserts from 1.6.x, which do not know them, keep working. The
+  // legacy `public` column above is kept until a later contract migration.
+  clientDiscoveryId: text("client_discovery_id"),
+  enableEndSession: integer("enable_end_session", { mode: "boolean" }),
+  subjectType: text("subject_type"),
+  clientCredentialsScopes: text("client_credentials_scopes").default("[]"),
+  uri: text("uri"),
+  icon: text("icon"),
+  contacts: text("contacts"),
+  tos: text("tos"),
+  policy: text("policy"),
+  softwareId: text("software_id"),
+  softwareVersion: text("software_version"),
+  softwareStatement: text("software_statement"),
+  postLogoutRedirectUris: text("post_logout_redirect_uris"),
+  backchannelLogoutUri: text("backchannel_logout_uri"),
+  backchannelLogoutSessionRequired: integer(
+    "backchannel_logout_session_required",
+    { mode: "boolean" },
+  ),
+  applicationType: text("application_type"),
+  jwks: text("jwks"),
+  jwksUri: text("jwks_uri"),
+  dpopBoundAccessTokens: integer("dpop_bound_access_tokens", {
+    mode: "boolean",
+  }).default(false),
 });
 
-export const oauthAccessToken = sqliteTable("oauth_access_token", {
+export const oauthResource = sqliteTable("oauth_resource", {
   id: text("id").primaryKey(),
-  token: text("token").notNull().unique(),
-  clientId: text("client_id").notNull(),
-  sessionId: text("session_id"),
-  userId: text("user_id"),
-  referenceId: text("reference_id"),
-  refreshId: text("refresh_id"),
-  expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
-  createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
-  scopes: text("scopes").notNull(),
+  identifier: text("identifier").notNull().unique(),
+  name: text("name").notNull(),
+  accessTokenTtl: integer("access_token_ttl"),
+  refreshTokenTtl: integer("refresh_token_ttl"),
+  signingAlgorithm: text("signing_algorithm"),
+  signingKeyId: text("signing_key_id"),
+  allowedScopes: text("allowed_scopes"),
+  customClaims: text("custom_claims"),
+  dpopBoundAccessTokensRequired: integer("dpop_bound_access_tokens_required", {
+    mode: "boolean",
+  }).default(false),
+  disabled: integer("disabled", { mode: "boolean" }).default(false),
+  createdAt: integer("created_at", { mode: "timestamp" }),
+  updatedAt: integer("updated_at", { mode: "timestamp" }),
+  policyVersion: integer("policy_version").default(1),
+  metadata: text("metadata"),
 });
 
-export const oauthRefreshToken = sqliteTable("oauth_refresh_token", {
+export const oauthClientResource = sqliteTable(
+  "oauth_client_resource",
+  {
+    id: text("id").primaryKey(),
+    clientId: text("client_id")
+      .notNull()
+      .references(() => oauthClient.clientId, { onDelete: "cascade" }),
+    resourceId: text("resource_id")
+      .notNull()
+      .references(() => oauthResource.identifier, { onDelete: "cascade" }),
+    metadata: text("metadata"),
+    createdAt: integer("created_at", { mode: "timestamp" }),
+  },
+  (table) => [
+    index("oauth_client_resource_client_id_idx").on(table.clientId),
+    index("oauth_client_resource_resource_id_idx").on(table.resourceId),
+  ],
+);
+
+// Single-use record of private_key_jwt client assertion `jti` digests.
+export const oauthClientAssertion = sqliteTable("oauth_client_assertion", {
   id: text("id").primaryKey(),
-  token: text("token").notNull().unique(),
-  clientId: text("client_id").notNull(),
-  sessionId: text("session_id"),
-  userId: text("user_id").notNull(),
-  referenceId: text("reference_id"),
   expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
-  createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
-  revoked: integer("revoked", { mode: "timestamp" }),
-  authTime: integer("auth_time", { mode: "timestamp" }),
-  scopes: text("scopes").notNull(),
 });
+
+export const oauthAccessToken = sqliteTable(
+  "oauth_access_token",
+  {
+    id: text("id").primaryKey(),
+    token: text("token").notNull().unique(),
+    clientId: text("client_id").notNull(),
+    sessionId: text("session_id"),
+    userId: text("user_id"),
+    referenceId: text("reference_id"),
+    refreshId: text("refresh_id"),
+    expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+    scopes: text("scopes").notNull(),
+    authorizationCodeId: text("authorization_code_id"),
+    resources: text("resources"),
+    requestedUserInfoClaims: text("requested_user_info_claims"),
+    revoked: integer("revoked", { mode: "timestamp" }),
+    confirmation: text("confirmation"),
+  },
+  (table) => [
+    index("oauth_access_token_authorization_code_id_idx").on(
+      table.authorizationCodeId,
+    ),
+  ],
+);
+
+export const oauthRefreshToken = sqliteTable(
+  "oauth_refresh_token",
+  {
+    id: text("id").primaryKey(),
+    token: text("token").notNull().unique(),
+    clientId: text("client_id").notNull(),
+    sessionId: text("session_id"),
+    userId: text("user_id").notNull(),
+    referenceId: text("reference_id"),
+    expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+    revoked: integer("revoked", { mode: "timestamp" }),
+    authTime: integer("auth_time", { mode: "timestamp" }),
+    scopes: text("scopes").notNull(),
+    authorizationCodeId: text("authorization_code_id"),
+    resources: text("resources"),
+    requestedUserInfoClaims: text("requested_user_info_claims"),
+    rotatedAt: integer("rotated_at", { mode: "timestamp" }),
+    rotationReplayResponse: text("rotation_replay_response"),
+    rotationReplayExpiresAt: integer("rotation_replay_expires_at", {
+      mode: "timestamp",
+    }),
+    confirmation: text("confirmation"),
+  },
+  (table) => [
+    index("oauth_refresh_token_authorization_code_id_idx").on(
+      table.authorizationCodeId,
+    ),
+  ],
+);
 
 export const oauthConsent = sqliteTable(
   "oauth_consent",
@@ -147,6 +251,8 @@ export const oauthConsent = sqliteTable(
     scopes: text("scopes").notNull(),
     createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
+    resources: text("resources"),
+    requestedUserInfoClaims: text("requested_user_info_claims"),
   },
   (table) => [
     index("oauth_consent_user_client_idx").on(table.userId, table.clientId),

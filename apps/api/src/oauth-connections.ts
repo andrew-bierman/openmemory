@@ -140,6 +140,35 @@ export async function createOAuthClient(env: Env, request: Request) {
           userId: authUser.id,
           createdAt: sql<Date>`${nowEpoch}`.as("created_at"),
           updatedAt: sql<Date>`${nowEpoch}`.as("updated_at"),
+          // Insert-select must list every column in table order. These are the
+          // Better Auth 1.7 columns, left at their defaults.
+          clientDiscoveryId: sql<string | null>`NULL`.as("client_discovery_id"),
+          enableEndSession: sql<boolean | null>`NULL`.as("enable_end_session"),
+          subjectType: sql<string | null>`NULL`.as("subject_type"),
+          clientCredentialsScopes: sql<string>`'[]'`.as(
+            "client_credentials_scopes",
+          ),
+          uri: sql<string | null>`NULL`.as("uri"),
+          icon: sql<string | null>`NULL`.as("icon"),
+          contacts: sql<string | null>`NULL`.as("contacts"),
+          tos: sql<string | null>`NULL`.as("tos"),
+          policy: sql<string | null>`NULL`.as("policy"),
+          softwareId: sql<string | null>`NULL`.as("software_id"),
+          softwareVersion: sql<string | null>`NULL`.as("software_version"),
+          softwareStatement: sql<string | null>`NULL`.as("software_statement"),
+          postLogoutRedirectUris: sql<string | null>`NULL`.as(
+            "post_logout_redirect_uris",
+          ),
+          backchannelLogoutUri: sql<string | null>`NULL`.as(
+            "backchannel_logout_uri",
+          ),
+          backchannelLogoutSessionRequired: sql<boolean | null>`NULL`.as(
+            "backchannel_logout_session_required",
+          ),
+          applicationType: sql<string | null>`NULL`.as("application_type"),
+          jwks: sql<string | null>`NULL`.as("jwks"),
+          jwksUri: sql<string | null>`NULL`.as("jwks_uri"),
+          dpopBoundAccessTokens: sql<boolean>`0`.as("dpop_bound_access_tokens"),
         })
         .from(authUser)
         .where(
