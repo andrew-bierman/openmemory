@@ -36,8 +36,10 @@ function readUp(tag: string) {
 async function schemaAfter(upTo: number, downTag?: string) {
   const db = await openMemorySqlite();
   try {
-    for (const e of entries.filter((x) => x.idx <= upTo)) db.exec(readUp(e.tag));
-    if (downTag) db.exec(readFileSync(path.join(downDir, downFileName(downTag)), "utf8"));
+    for (const e of entries.filter((x) => x.idx <= upTo))
+      db.exec(readUp(e.tag));
+    if (downTag)
+      db.exec(readFileSync(path.join(downDir, downFileName(downTag)), "utf8"));
     return introspectSqlite(db);
   } finally {
     db.close();
@@ -51,7 +53,10 @@ interface SnapshotTable {
 
 function snapshotShape(idx: number) {
   const snapshot = JSON.parse(
-    readFileSync(path.join(upDir, "meta", `${String(idx).padStart(4, "0")}_snapshot.json`), "utf8"),
+    readFileSync(
+      path.join(upDir, "meta", `${String(idx).padStart(4, "0")}_snapshot.json`),
+      "utf8",
+    ),
   ) as { tables: Record<string, SnapshotTable> };
   return Object.fromEntries(
     Object.entries(snapshot.tables)
@@ -84,8 +89,13 @@ describe("generated D1 down migrations", () => {
   test("every up migration has a down file or an explicit irreversible marker", () => {
     for (const e of entries) {
       const hasDown = existsSync(path.join(downDir, downFileName(e.tag)));
-      const hasMarker = existsSync(path.join(downDir, irreversibleFileName(e.tag)));
-      expect(hasDown !== hasMarker, `${e.tag}: exactly one of down file / marker`).toBe(true);
+      const hasMarker = existsSync(
+        path.join(downDir, irreversibleFileName(e.tag)),
+      );
+      expect(
+        hasDown !== hasMarker,
+        `${e.tag}: exactly one of down file / marker`,
+      ).toBe(true);
     }
   });
 
@@ -130,13 +140,19 @@ describe("generated D1 down migrations", () => {
     const flat = local.commands.map((c) => c.argv.join(" ")).join("\n");
     expect(flat).toContain("--local");
     expect(flat).not.toContain("--remote");
-    expect(() => planDown(repoRoot, { remote: true, env: {} })).toThrow(/break-glass/);
+    expect(() => planDown(repoRoot, { remote: true, env: {} })).toThrow(
+      /break-glass/,
+    );
     const remote = planDown(repoRoot, {
       remote: true,
       env: { OPENMEMORY_ALLOW_MANUAL_PROD_D1_MIGRATION: "1" },
     });
-    expect(remote.commands[0]!.argv.join(" ")).toContain("check-d1-recovery-point.sh");
-    expect(remote.commands.slice(1).every((c) => c.argv.includes("--remote"))).toBe(true);
+    expect(remote.commands[0]!.argv.join(" ")).toContain(
+      "check-d1-recovery-point.sh",
+    );
+    expect(
+      remote.commands.slice(1).every((c) => c.argv.includes("--remote")),
+    ).toBe(true);
   });
 
   test("the ratchet keeps rejecting remote D1 commands outside its allowlist", () => {
@@ -162,15 +178,20 @@ describe("down files never sit where Wrangler applies them", () => {
   for (const manifest of manifests) {
     test(`${manifest} migrations_dir contains no down file`, () => {
       const raw = readFileSync(path.join(repoRoot, manifest), "utf8");
-      const dirs = [...raw.matchAll(/"migrations_dir"\s*:\s*"([^"]+)"/g)].map((m) =>
-        path.resolve(path.dirname(path.join(repoRoot, manifest)), m[1]!),
+      const dirs = [...raw.matchAll(/"migrations_dir"\s*:\s*"([^"]+)"/g)].map(
+        (m) => path.resolve(path.dirname(path.join(repoRoot, manifest)), m[1]!),
       );
-      expect(dirs.length, `${manifest} declares a migrations_dir`).toBeGreaterThan(0);
+      expect(
+        dirs.length,
+        `${manifest} declares a migrations_dir`,
+      ).toBeGreaterThan(0);
       for (const dir of dirs) {
         expect(dir).not.toBe(downDir);
         expect(path.relative(dir, downDir).startsWith("..")).toBe(true);
         const offenders = allFiles(dir).filter(
-          (f) => f.endsWith(".down.sql") || f.includes(`${DOWN_DIR_NAME}${path.sep}`),
+          (f) =>
+            f.endsWith(".down.sql") ||
+            f.includes(`${DOWN_DIR_NAME}${path.sep}`),
         );
         expect(offenders).toEqual([]);
       }

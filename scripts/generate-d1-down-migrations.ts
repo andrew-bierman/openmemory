@@ -18,7 +18,14 @@
  *   bun scripts/generate-d1-down-migrations.ts          # write files
  *   bun scripts/generate-d1-down-migrations.ts --check  # fail if files are stale
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateSQLiteMigration } from "drizzle-kit/api";
@@ -61,7 +68,9 @@ export function readJournalTags(upDir: string): JournalEntry[] {
 
 function readSnapshot(upDir: string, idx: number): Snapshot {
   const name = `${String(idx).padStart(4, "0")}_snapshot.json`;
-  return JSON.parse(readFileSync(path.join(upDir, "meta", name), "utf8")) as Snapshot;
+  return JSON.parse(
+    readFileSync(path.join(upDir, "meta", name), "utf8"),
+  ) as Snapshot;
 }
 
 /** Why drizzle's snapshots cannot reverse this up migration, or null if they can. */
@@ -92,7 +101,9 @@ export function irreversibleFileName(tag: string): string {
   return `${tag}.irreversible.json`;
 }
 
-export async function buildDownArtifacts(repoRoot: string): Promise<DownArtifact[]> {
+export async function buildDownArtifacts(
+  repoRoot: string,
+): Promise<DownArtifact[]> {
   const { upDir } = resolveDrizzleDirs(repoRoot);
   const artifacts: DownArtifact[] = [];
   for (const entry of readJournalTags(upDir)) {
@@ -156,7 +167,9 @@ export async function checkDownDirectory(repoRoot: string): Promise<string[]> {
   return problems;
 }
 
-export async function writeDownDirectory(repoRoot: string): Promise<DownArtifact[]> {
+export async function writeDownDirectory(
+  repoRoot: string,
+): Promise<DownArtifact[]> {
   const { downDir } = resolveDrizzleDirs(repoRoot);
   const artifacts = await buildDownArtifacts(repoRoot);
   mkdirSync(downDir, { recursive: true });
@@ -179,14 +192,20 @@ if (isMain) {
   if (process.argv.includes("--check")) {
     const problems = await checkDownDirectory(repoRoot);
     if (problems.length > 0) {
-      console.error(`D1 down migration check failed:\n- ${problems.join("\n- ")}`);
+      console.error(
+        `D1 down migration check failed:\n- ${problems.join("\n- ")}`,
+      );
       process.exit(1);
     }
     const count = (await buildDownArtifacts(repoRoot)).length;
-    console.log(`D1 down migration check passed (${count} migrations have a down file or irreversible marker, zero drift).`);
+    console.log(
+      `D1 down migration check passed (${count} migrations have a down file or irreversible marker, zero drift).`,
+    );
   } else {
     const artifacts = await writeDownDirectory(repoRoot);
-    const irreversible = artifacts.filter((a) => a.file.endsWith(".irreversible.json")).length;
+    const irreversible = artifacts.filter((a) =>
+      a.file.endsWith(".irreversible.json"),
+    ).length;
     console.log(
       `Wrote ${artifacts.length - irreversible} down file(s) and ${irreversible} irreversible marker(s) to apps/api/${DOWN_DIR_NAME}/.`,
     );
