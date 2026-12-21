@@ -218,6 +218,16 @@ D1 schema authority lives in `apps/api/src/db/schema.ts` (Drizzle ORM), and migr
 - **Required CI secrets**: the `D1 migrations (production)` job on `main` needs the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets (repository or `production` environment). Without them the job fails and new migrations never reach production while Workers Builds still ships the code that needs them; `/health/ready` then reports `authSchema: false` (issue #156).
 - **Deploy guard**: `bun run deploy` runs `scripts/require-d1-migrations-applied.sh` first and refuses to deploy while production D1 has unapplied migrations.
 
+### D1 down migrations
+
+Drizzle Kit only generates up migrations. Downs are generated from the same snapshots, never written by hand:
+
+- Create migrations only with `bun run db:generate`; create downs only with `bun run db:generate:down`. Never hand-write SQL.
+- `db:generate:down` diffs snapshot N against snapshot N-1 through `drizzle-kit/api` (`generateSQLiteMigration`) and writes `apps/api/drizzle-down/<tag>.down.sql`. The directory is a sibling of the Wrangler `migrations_dir` on purpose: Wrangler applies every `.sql` file in `apps/api/drizzle` as an up migration, so a down placed there would run in production. A test fails if any down file lands under a manifest's `migrations_dir`.
+- Migrations that snapshots cannot represent are recorded as `<tag>.irreversible.json` with the reason instead of being guessed: the `0000` baseline, and any migration with triggers or data backfills (`0005`, `0006`). `bun run db:down:check` (part of `bun run verify`) fails when an up migration has neither a down file nor a marker, or when regenerating would change a file.
+- `bun run db:down` applies the latest down to **local** D1 only (`--local`). `--dry-run` prints the plan. `--remote` additionally needs `OPENMEMORY_ALLOW_MANUAL_PROD_D1_MIGRATION=1` and first runs `scripts/check-d1-recovery-point.sh`; it refuses irreversible migrations. It also removes the migration's row from Wrangler's `d1_migrations` table so the up can be re-applied.
+- A down restores the schema, not the data. Rows in dropped tables or columns are gone: use D1 Time Travel to recover data.
+
 ## GitHub Actions
 
 The default CI workflow runs:

@@ -30,6 +30,9 @@ export const EXCLUDED_API_SRC_FILES = new Set([
 
 export const REMOTE_WRANGLER_D1_ALLOWLIST = new Set([
   "scripts/apply-d1-migrations-remote.sh",
+  // Break-glass remote rollback: refuses without OPENMEMORY_ALLOW_MANUAL_PROD_D1_MIGRATION=1
+  // and runs scripts/check-d1-recovery-point.sh first.
+  "scripts/d1-down.ts",
   ".github/workflows/live-smoke.yml",
 ]);
 
