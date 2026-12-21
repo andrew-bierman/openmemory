@@ -8,6 +8,15 @@
     "openmemory-web-ssr": "./apps/web/dist/server/server.js"
   },
   "workers_dev": false,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true,
+      "persist": true
+    }
+  },
   "preview_urls": false,
   "routes": [
     {
