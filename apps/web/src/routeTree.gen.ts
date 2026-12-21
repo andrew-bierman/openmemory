@@ -11,18 +11,18 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as WorkspaceRouteImport } from './routes/_workspace'
 import { Route as WorkspaceIndexRouteImport } from './routes/_workspace/index'
-import { Route as WorkspaceSettingsRouteImport } from './routes/_workspace/settings'
-import { Route as WorkspaceOperatorRouteImport } from './routes/_workspace/operator'
-import { Route as WorkspaceOperationsRouteImport } from './routes/_workspace/operations'
-import { Route as WorkspaceLabRouteImport } from './routes/_workspace/lab'
-import { Route as WorkspaceIngestRouteImport } from './routes/_workspace/ingest'
-import { Route as WorkspaceHistoryRouteImport } from './routes/_workspace/history'
-import { Route as WorkspaceConnectRouteImport } from './routes/_workspace/connect'
 import { Route as WorkspaceBrainRouteImport } from './routes/_workspace/brain'
-import { Route as WorkspaceMemoriesMemoryIdRouteImport } from './routes/_workspace/memories.$memoryId'
-import { Route as WorkspaceLabPresetRouteImport } from './routes/_workspace/lab.$preset'
-import { Route as WorkspaceConnectClientRouteImport } from './routes/_workspace/connect.$client'
+import { Route as WorkspaceConnectRouteImport } from './routes/_workspace/connect'
+import { Route as WorkspaceHistoryRouteImport } from './routes/_workspace/history'
+import { Route as WorkspaceIngestRouteImport } from './routes/_workspace/ingest'
+import { Route as WorkspaceLabRouteImport } from './routes/_workspace/lab'
+import { Route as WorkspaceOperationsRouteImport } from './routes/_workspace/operations'
+import { Route as WorkspaceOperatorRouteImport } from './routes/_workspace/operator'
+import { Route as WorkspaceSettingsRouteImport } from './routes/_workspace/settings'
 import { Route as WorkspaceBrainMemoryIdRouteImport } from './routes/_workspace/brain.$memoryId'
+import { Route as WorkspaceConnectClientRouteImport } from './routes/_workspace/connect.$client'
+import { Route as WorkspaceLabPresetRouteImport } from './routes/_workspace/lab.$preset'
+import { Route as WorkspaceMemoriesMemoryIdRouteImport } from './routes/_workspace/memories.$memoryId'
 
 const WorkspaceRoute = WorkspaceRouteImport.update({
   id: '/_workspace',
@@ -33,34 +33,9 @@ const WorkspaceIndexRoute = WorkspaceIndexRouteImport.update({
   path: '/',
   getParentRoute: () => WorkspaceRoute,
 } as any)
-const WorkspaceSettingsRoute = WorkspaceSettingsRouteImport.update({
-  id: '/settings',
-  path: '/settings',
-  getParentRoute: () => WorkspaceRoute,
-} as any)
-const WorkspaceOperatorRoute = WorkspaceOperatorRouteImport.update({
-  id: '/operator',
-  path: '/operator',
-  getParentRoute: () => WorkspaceRoute,
-} as any)
-const WorkspaceOperationsRoute = WorkspaceOperationsRouteImport.update({
-  id: '/operations',
-  path: '/operations',
-  getParentRoute: () => WorkspaceRoute,
-} as any)
-const WorkspaceLabRoute = WorkspaceLabRouteImport.update({
-  id: '/lab',
-  path: '/lab',
-  getParentRoute: () => WorkspaceRoute,
-} as any)
-const WorkspaceIngestRoute = WorkspaceIngestRouteImport.update({
-  id: '/ingest',
-  path: '/ingest',
-  getParentRoute: () => WorkspaceRoute,
-} as any)
-const WorkspaceHistoryRoute = WorkspaceHistoryRouteImport.update({
-  id: '/history',
-  path: '/history',
+const WorkspaceBrainRoute = WorkspaceBrainRouteImport.update({
+  id: '/brain',
+  path: '/brain',
   getParentRoute: () => WorkspaceRoute,
 } as any)
 const WorkspaceConnectRoute = WorkspaceConnectRouteImport.update({
@@ -68,10 +43,50 @@ const WorkspaceConnectRoute = WorkspaceConnectRouteImport.update({
   path: '/connect',
   getParentRoute: () => WorkspaceRoute,
 } as any)
-const WorkspaceBrainRoute = WorkspaceBrainRouteImport.update({
-  id: '/brain',
-  path: '/brain',
+const WorkspaceHistoryRoute = WorkspaceHistoryRouteImport.update({
+  id: '/history',
+  path: '/history',
   getParentRoute: () => WorkspaceRoute,
+} as any)
+const WorkspaceIngestRoute = WorkspaceIngestRouteImport.update({
+  id: '/ingest',
+  path: '/ingest',
+  getParentRoute: () => WorkspaceRoute,
+} as any)
+const WorkspaceLabRoute = WorkspaceLabRouteImport.update({
+  id: '/lab',
+  path: '/lab',
+  getParentRoute: () => WorkspaceRoute,
+} as any)
+const WorkspaceOperationsRoute = WorkspaceOperationsRouteImport.update({
+  id: '/operations',
+  path: '/operations',
+  getParentRoute: () => WorkspaceRoute,
+} as any)
+const WorkspaceOperatorRoute = WorkspaceOperatorRouteImport.update({
+  id: '/operator',
+  path: '/operator',
+  getParentRoute: () => WorkspaceRoute,
+} as any)
+const WorkspaceSettingsRoute = WorkspaceSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => WorkspaceRoute,
+} as any)
+const WorkspaceBrainMemoryIdRoute = WorkspaceBrainMemoryIdRouteImport.update({
+  id: '/$memoryId',
+  path: '/$memoryId',
+  getParentRoute: () => WorkspaceBrainRoute,
+} as any)
+const WorkspaceConnectClientRoute = WorkspaceConnectClientRouteImport.update({
+  id: '/$client',
+  path: '/$client',
+  getParentRoute: () => WorkspaceConnectRoute,
+} as any)
+const WorkspaceLabPresetRoute = WorkspaceLabPresetRouteImport.update({
+  id: '/$preset',
+  path: '/$preset',
+  getParentRoute: () => WorkspaceLabRoute,
 } as any)
 const WorkspaceMemoriesMemoryIdRoute =
   WorkspaceMemoriesMemoryIdRouteImport.update({
@@ -79,21 +94,6 @@ const WorkspaceMemoriesMemoryIdRoute =
     path: '/memories/$memoryId',
     getParentRoute: () => WorkspaceRoute,
   } as any)
-const WorkspaceLabPresetRoute = WorkspaceLabPresetRouteImport.update({
-  id: '/$preset',
-  path: '/$preset',
-  getParentRoute: () => WorkspaceLabRoute,
-} as any)
-const WorkspaceConnectClientRoute = WorkspaceConnectClientRouteImport.update({
-  id: '/$client',
-  path: '/$client',
-  getParentRoute: () => WorkspaceConnectRoute,
-} as any)
-const WorkspaceBrainMemoryIdRoute = WorkspaceBrainMemoryIdRouteImport.update({
-  id: '/$memoryId',
-  path: '/$memoryId',
-  getParentRoute: () => WorkspaceBrainRoute,
-} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof WorkspaceIndexRoute
@@ -211,46 +211,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WorkspaceIndexRouteImport
       parentRoute: typeof WorkspaceRoute
     }
-    '/_workspace/settings': {
-      id: '/_workspace/settings'
-      path: '/settings'
-      fullPath: '/settings'
-      preLoaderRoute: typeof WorkspaceSettingsRouteImport
-      parentRoute: typeof WorkspaceRoute
-    }
-    '/_workspace/operator': {
-      id: '/_workspace/operator'
-      path: '/operator'
-      fullPath: '/operator'
-      preLoaderRoute: typeof WorkspaceOperatorRouteImport
-      parentRoute: typeof WorkspaceRoute
-    }
-    '/_workspace/operations': {
-      id: '/_workspace/operations'
-      path: '/operations'
-      fullPath: '/operations'
-      preLoaderRoute: typeof WorkspaceOperationsRouteImport
-      parentRoute: typeof WorkspaceRoute
-    }
-    '/_workspace/lab': {
-      id: '/_workspace/lab'
-      path: '/lab'
-      fullPath: '/lab'
-      preLoaderRoute: typeof WorkspaceLabRouteImport
-      parentRoute: typeof WorkspaceRoute
-    }
-    '/_workspace/ingest': {
-      id: '/_workspace/ingest'
-      path: '/ingest'
-      fullPath: '/ingest'
-      preLoaderRoute: typeof WorkspaceIngestRouteImport
-      parentRoute: typeof WorkspaceRoute
-    }
-    '/_workspace/history': {
-      id: '/_workspace/history'
-      path: '/history'
-      fullPath: '/history'
-      preLoaderRoute: typeof WorkspaceHistoryRouteImport
+    '/_workspace/brain': {
+      id: '/_workspace/brain'
+      path: '/brain'
+      fullPath: '/brain'
+      preLoaderRoute: typeof WorkspaceBrainRouteImport
       parentRoute: typeof WorkspaceRoute
     }
     '/_workspace/connect': {
@@ -260,26 +225,54 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WorkspaceConnectRouteImport
       parentRoute: typeof WorkspaceRoute
     }
-    '/_workspace/brain': {
-      id: '/_workspace/brain'
-      path: '/brain'
-      fullPath: '/brain'
-      preLoaderRoute: typeof WorkspaceBrainRouteImport
+    '/_workspace/history': {
+      id: '/_workspace/history'
+      path: '/history'
+      fullPath: '/history'
+      preLoaderRoute: typeof WorkspaceHistoryRouteImport
       parentRoute: typeof WorkspaceRoute
     }
-    '/_workspace/memories/$memoryId': {
-      id: '/_workspace/memories/$memoryId'
-      path: '/memories/$memoryId'
-      fullPath: '/memories/$memoryId'
-      preLoaderRoute: typeof WorkspaceMemoriesMemoryIdRouteImport
+    '/_workspace/ingest': {
+      id: '/_workspace/ingest'
+      path: '/ingest'
+      fullPath: '/ingest'
+      preLoaderRoute: typeof WorkspaceIngestRouteImport
       parentRoute: typeof WorkspaceRoute
     }
-    '/_workspace/lab/$preset': {
-      id: '/_workspace/lab/$preset'
-      path: '/$preset'
-      fullPath: '/lab/$preset'
-      preLoaderRoute: typeof WorkspaceLabPresetRouteImport
-      parentRoute: typeof WorkspaceLabRoute
+    '/_workspace/lab': {
+      id: '/_workspace/lab'
+      path: '/lab'
+      fullPath: '/lab'
+      preLoaderRoute: typeof WorkspaceLabRouteImport
+      parentRoute: typeof WorkspaceRoute
+    }
+    '/_workspace/operations': {
+      id: '/_workspace/operations'
+      path: '/operations'
+      fullPath: '/operations'
+      preLoaderRoute: typeof WorkspaceOperationsRouteImport
+      parentRoute: typeof WorkspaceRoute
+    }
+    '/_workspace/operator': {
+      id: '/_workspace/operator'
+      path: '/operator'
+      fullPath: '/operator'
+      preLoaderRoute: typeof WorkspaceOperatorRouteImport
+      parentRoute: typeof WorkspaceRoute
+    }
+    '/_workspace/settings': {
+      id: '/_workspace/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof WorkspaceSettingsRouteImport
+      parentRoute: typeof WorkspaceRoute
+    }
+    '/_workspace/brain/$memoryId': {
+      id: '/_workspace/brain/$memoryId'
+      path: '/$memoryId'
+      fullPath: '/brain/$memoryId'
+      preLoaderRoute: typeof WorkspaceBrainMemoryIdRouteImport
+      parentRoute: typeof WorkspaceBrainRoute
     }
     '/_workspace/connect/$client': {
       id: '/_workspace/connect/$client'
@@ -288,12 +281,19 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WorkspaceConnectClientRouteImport
       parentRoute: typeof WorkspaceConnectRoute
     }
-    '/_workspace/brain/$memoryId': {
-      id: '/_workspace/brain/$memoryId'
-      path: '/$memoryId'
-      fullPath: '/brain/$memoryId'
-      preLoaderRoute: typeof WorkspaceBrainMemoryIdRouteImport
-      parentRoute: typeof WorkspaceBrainRoute
+    '/_workspace/lab/$preset': {
+      id: '/_workspace/lab/$preset'
+      path: '/$preset'
+      fullPath: '/lab/$preset'
+      preLoaderRoute: typeof WorkspaceLabPresetRouteImport
+      parentRoute: typeof WorkspaceLabRoute
+    }
+    '/_workspace/memories/$memoryId': {
+      id: '/_workspace/memories/$memoryId'
+      path: '/memories/$memoryId'
+      fullPath: '/memories/$memoryId'
+      preLoaderRoute: typeof WorkspaceMemoriesMemoryIdRouteImport
+      parentRoute: typeof WorkspaceRoute
     }
   }
 }
