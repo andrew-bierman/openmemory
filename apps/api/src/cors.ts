@@ -58,9 +58,46 @@ function isAllowedCorsOrigin(
   return false;
 }
 
+// Browser-based MCP clients on any origin read OAuth metadata, register, and
+// exchange codes with these endpoints. None of them reads a cookie or session,
+// so they answer any origin without credentials. Everything else under
+// /api/auth (get-session, sign-in, consent) stays on the allowlist.
+const PUBLIC_OAUTH_PREFIXES = [
+  "/.well-known/oauth-authorization-server",
+  "/.well-known/openid-configuration",
+  "/.well-known/oauth-protected-resource",
+];
+const PUBLIC_OAUTH_PATHS = new Set([
+  "/api/auth/oauth2/register",
+  "/api/auth/oauth2/token",
+  "/api/auth/jwks",
+]);
+
+export function isPublicOAuthPath(pathname: string) {
+  return (
+    PUBLIC_OAUTH_PATHS.has(pathname) ||
+    PUBLIC_OAUTH_PREFIXES.some(
+      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+    )
+  );
+}
+
 export function corsHeaders(request: Request, requestEnv: Env) {
   const headers = new Headers({ vary: "Origin" });
   const origin = request.headers.get("origin");
+  if (
+    !(origin && isAllowedCorsOrigin(request, requestEnv, origin)) &&
+    isPublicOAuthPath(new URL(request.url).pathname)
+  ) {
+    headers.set("access-control-allow-origin", "*");
+    headers.set("access-control-allow-methods", "GET, POST, OPTIONS");
+    headers.set(
+      "access-control-allow-headers",
+      "authorization, content-type, mcp-protocol-version",
+    );
+    headers.set("access-control-max-age", "86400");
+    return headers;
+  }
   if (origin && isAllowedCorsOrigin(request, requestEnv, origin)) {
     headers.set("access-control-allow-origin", origin);
     headers.set("access-control-allow-credentials", "true");

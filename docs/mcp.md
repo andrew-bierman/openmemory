@@ -38,6 +38,12 @@ https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mc
 - `memory:write`: write or soft-forget personal memories (`remember`, `forget`)
 - `memory:shared:read`: read-only access to explicitly shared memories in accepted workspaces (`shared_workspaces`, `shared_list`, `shared_read`, `shared_search`)
 
+Dynamic client registration (`POST /api/auth/oauth2/register`) narrows a requested `scope` to the scopes above (RFC 7591 section 2) instead of failing with `invalid_scope`. A registration that asks only for scopes OpenMemory does not offer is treated as one without a `scope`, and gets every scope listed. The registered scope in the response shows what the client was given.
+
+## Browser-based clients (CORS)
+
+The public OAuth endpoints answer any origin with `access-control-allow-origin: *` and no credentials, so a browser-based MCP client can discover, register and exchange a code: `/.well-known/oauth-authorization-server*`, `/.well-known/openid-configuration*`, `/.well-known/oauth-protected-resource*`, `/api/auth/oauth2/register`, `/api/auth/oauth2/token` and `/api/auth/jwks`. Preflights allow `GET`, `POST`, `authorization`, `content-type` and `mcp-protocol-version`. Every other route, including `/api/auth/get-session`, sign-in, consent and `/v1/*`, keeps the origin allowlist (`OPENMEMORY_CORS_ALLOWED_ORIGINS`) with credentials.
+
 ## Tools (10 Total)
 
 ### Personal Memory Graph (`memory:read` / `memory:write`)

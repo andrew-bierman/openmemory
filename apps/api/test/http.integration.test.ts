@@ -92,6 +92,31 @@ test("worker API isolates tenants and supports memory recall plus graph edges", 
   expect(oauthClient.client_id).toBeTruthy();
   expect(oauthClient.token_endpoint_auth_method).toBe("none");
 
+  // Browser-based MCP clients register and exchange codes from their own origin.
+  const browserPreflight = await worker.fetch("/api/auth/oauth2/register", {
+    method: "OPTIONS",
+    headers: {
+      origin: "https://claude.ai",
+      "access-control-request-method": "POST",
+      "access-control-request-headers": "content-type",
+    },
+  });
+  expect(browserPreflight.status).toBe(204);
+  expect(browserPreflight.headers.get("access-control-allow-origin")).toBe("*");
+  expect(
+    browserPreflight.headers.get("access-control-allow-credentials"),
+  ).toBeNull();
+  const sessionPreflight = await worker.fetch("/api/auth/get-session", {
+    method: "OPTIONS",
+    headers: {
+      origin: "https://claude.ai",
+      "access-control-request-method": "GET",
+    },
+  });
+  expect(
+    sessionPreflight.headers.get("access-control-allow-origin"),
+  ).toBeNull();
+
   const unauthorized = await worker.fetch("/v1/memories");
   expect(unauthorized.status).toBe(401);
   expect(await unauthorized.json()).toMatchObject({
