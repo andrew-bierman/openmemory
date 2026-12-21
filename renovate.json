@@ -8,7 +8,10 @@
   "semanticCommits": "disabled",
   "commitMessagePrefix": "⬆️",
   "enabledManagers": ["npm", "bun", "github-actions"],
-  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on the first day of the month"] },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on the first day of the month"]
+  },
   "packageRules": [
     {
       "description": "The auth stack must move together: the provider, adapters and plugins are version-matched to better-auth.",

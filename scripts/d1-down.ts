@@ -53,11 +53,14 @@ export function planDown(
   const { upDir, downDir } = resolveDrizzleDirs(repoRoot);
   const entries = readJournalTags(upDir);
   const latest = entries.at(-1);
-  if (!latest) throw new DownRefusedError("No migrations in the drizzle journal.");
+  if (!latest)
+    throw new DownRefusedError("No migrations in the drizzle journal.");
 
   const markerPath = path.join(downDir, irreversibleFileName(latest.tag));
   if (existsSync(markerPath)) {
-    const marker = JSON.parse(readFileSync(markerPath, "utf8")) as IrreversibleMarker;
+    const marker = JSON.parse(
+      readFileSync(markerPath, "utf8"),
+    ) as IrreversibleMarker;
     throw new DownRefusedError(
       `Refusing to roll back ${latest.tag}: it is irreversible. ${marker.reason}`,
     );
@@ -76,7 +79,18 @@ export function planDown(
 
   const apiDir = path.join(repoRoot, "apps", "api");
   const target = remote ? "--remote" : "--local";
-  const wrangler = (args: string[]) => ["bun", "run", "wrangler", "d1", "execute", D1_DATABASE, target, "--config", "wrangler.jsonc", ...args];
+  const wrangler = (args: string[]) => [
+    "bun",
+    "run",
+    "wrangler",
+    "d1",
+    "execute",
+    D1_DATABASE,
+    target,
+    "--config",
+    "wrangler.jsonc",
+    ...args,
+  ];
   const commands: PlannedCommand[] = [];
   if (remote) {
     commands.push({
@@ -93,7 +107,10 @@ export function planDown(
   // Wrangler's own bookkeeping row, so `d1 migrations apply` can re-run the up.
   commands.push({
     cwd: apiDir,
-    argv: wrangler(["--command", `DELETE FROM d1_migrations WHERE name = '${latest.tag}.sql'`]),
+    argv: wrangler([
+      "--command",
+      `DELETE FROM d1_migrations WHERE name = '${latest.tag}.sql'`,
+    ]),
     label: `forget ${latest.tag}.sql in wrangler's d1_migrations table`,
   });
   return { tag: latest.tag, remote, commands };
@@ -113,17 +130,23 @@ function main(): number {
     throw error;
   }
 
-  console.log(`Rolling back ${plan.tag} on ${plan.remote ? "REMOTE" : "local"} D1.`);
+  console.log(
+    `Rolling back ${plan.tag} on ${plan.remote ? "REMOTE" : "local"} D1.`,
+  );
   console.log(DATA_NOTICE);
   for (const command of plan.commands) {
-    console.log(`${dryRun ? "[dry-run] " : ""}${command.label}: ${command.argv.join(" ")}`);
+    console.log(
+      `${dryRun ? "[dry-run] " : ""}${command.label}: ${command.argv.join(" ")}`,
+    );
     if (dryRun) continue;
     const result = spawnSync(command.argv[0]!, command.argv.slice(1), {
       cwd: command.cwd,
       stdio: "inherit",
     });
     if (result.status !== 0) {
-      console.error(`Step failed (exit ${result.status ?? "unknown"}); stopping.`);
+      console.error(
+        `Step failed (exit ${result.status ?? "unknown"}); stopping.`,
+      );
       return result.status ?? 1;
     }
   }
