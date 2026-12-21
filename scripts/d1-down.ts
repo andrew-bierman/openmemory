@@ -52,7 +52,7 @@ export function planDown(
   const env = options.env ?? process.env;
   const { upDir, downDir } = resolveDrizzleDirs(repoRoot);
   const entries = readJournalTags(upDir);
-  const latest = entries[entries.length - 1];
+  const latest = entries.at(-1);
   if (!latest) throw new DownRefusedError("No migrations in the drizzle journal.");
 
   const markerPath = path.join(downDir, irreversibleFileName(latest.tag));
@@ -100,11 +100,11 @@ export function planDown(
 }
 
 function main(): number {
-  const args = process.argv.slice(2);
-  const dryRun = args.includes("--dry-run");
+  const args = new Set(process.argv.slice(2));
+  const dryRun = args.has("--dry-run");
   let plan: DownPlan;
   try {
-    plan = planDown(process.cwd(), { remote: args.includes("--remote") });
+    plan = planDown(process.cwd(), { remote: args.has("--remote") });
   } catch (error) {
     if (error instanceof DownRefusedError) {
       console.error(error.message);
