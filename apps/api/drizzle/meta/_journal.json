@@ -71,6 +71,13 @@
       "when": 1797744717983,
       "tag": "0009_workspace_plan",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797827139493,
+      "tag": "0010_auth_schema_better_auth_1_7",
+      "breakpoints": true
     }
   ]
 }

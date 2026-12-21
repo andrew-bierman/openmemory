@@ -1,0 +1,674 @@
+{
+  "_source": "getAuthTables() from better-auth@1.7.31 with emailOTP, jwt, @better-auth/oauth-provider@1.7.31 and @better-auth/cimd@1.7.31. Regenerate when bumping Better Auth.",
+  "tables": {
+    "user": {
+      "name": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "email": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "emailVerified": {
+        "type": "boolean",
+        "required": true,
+        "hasDefault": true
+      },
+      "image": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "createdAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": true
+      },
+      "updatedAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": true
+      }
+    },
+    "session": {
+      "expiresAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": false
+      },
+      "token": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "createdAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": true
+      },
+      "updatedAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": false
+      },
+      "ipAddress": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "userAgent": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "userId": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      }
+    },
+    "account": {
+      "accountId": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "providerId": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "userId": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "accessToken": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "refreshToken": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "idToken": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "accessTokenExpiresAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "refreshTokenExpiresAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "scope": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "password": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "createdAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": true
+      },
+      "updatedAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": false
+      }
+    },
+    "verification": {
+      "identifier": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "value": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "expiresAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": false
+      },
+      "createdAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": true
+      },
+      "updatedAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": true
+      }
+    },
+    "jwks": {
+      "publicKey": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "privateKey": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "createdAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": false
+      },
+      "expiresAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "alg": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "crv": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      }
+    },
+    "oauthClient": {
+      "clientId": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "clientSecret": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "clientDiscoveryId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "disabled": {
+        "type": "boolean",
+        "required": false,
+        "hasDefault": true
+      },
+      "skipConsent": {
+        "type": "boolean",
+        "required": false,
+        "hasDefault": false
+      },
+      "enableEndSession": {
+        "type": "boolean",
+        "required": false,
+        "hasDefault": false
+      },
+      "subjectType": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "scopes": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "clientCredentialsScopes": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": true
+      },
+      "userId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "createdAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "updatedAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "name": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "uri": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "icon": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "contacts": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "tos": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "policy": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "softwareId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "softwareVersion": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "softwareStatement": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "redirectUris": {
+        "type": "string[]",
+        "required": true,
+        "hasDefault": false
+      },
+      "postLogoutRedirectUris": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "backchannelLogoutUri": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "backchannelLogoutSessionRequired": {
+        "type": "boolean",
+        "required": false,
+        "hasDefault": false
+      },
+      "tokenEndpointAuthMethod": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "applicationType": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "jwks": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "jwksUri": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "grantTypes": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "responseTypes": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "requirePKCE": {
+        "type": "boolean",
+        "required": false,
+        "hasDefault": false
+      },
+      "dpopBoundAccessTokens": {
+        "type": "boolean",
+        "required": false,
+        "hasDefault": true
+      },
+      "referenceId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "metadata": {
+        "type": "json",
+        "required": false,
+        "hasDefault": false
+      }
+    },
+    "oauthResource": {
+      "identifier": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "name": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "accessTokenTtl": {
+        "type": "number",
+        "required": false,
+        "hasDefault": false
+      },
+      "refreshTokenTtl": {
+        "type": "number",
+        "required": false,
+        "hasDefault": false
+      },
+      "signingAlgorithm": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "signingKeyId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "allowedScopes": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "customClaims": {
+        "type": "json",
+        "required": false,
+        "hasDefault": false
+      },
+      "dpopBoundAccessTokensRequired": {
+        "type": "boolean",
+        "required": false,
+        "hasDefault": true
+      },
+      "disabled": {
+        "type": "boolean",
+        "required": false,
+        "hasDefault": true
+      },
+      "createdAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "updatedAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "policyVersion": {
+        "type": "number",
+        "required": false,
+        "hasDefault": true
+      },
+      "metadata": {
+        "type": "json",
+        "required": false,
+        "hasDefault": false
+      }
+    },
+    "oauthClientResource": {
+      "clientId": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "resourceId": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "metadata": {
+        "type": "json",
+        "required": false,
+        "hasDefault": false
+      },
+      "createdAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      }
+    },
+    "oauthRefreshToken": {
+      "token": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "clientId": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "sessionId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "userId": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "referenceId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "authorizationCodeId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "resources": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "requestedUserInfoClaims": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "expiresAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "createdAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "revoked": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "rotatedAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "rotationReplayResponse": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "rotationReplayExpiresAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "authTime": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "confirmation": {
+        "type": "json",
+        "required": false,
+        "hasDefault": false
+      },
+      "scopes": {
+        "type": "string[]",
+        "required": true,
+        "hasDefault": false
+      }
+    },
+    "oauthAccessToken": {
+      "token": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "clientId": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "sessionId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "userId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "referenceId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "authorizationCodeId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "resources": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "requestedUserInfoClaims": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "refreshId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "expiresAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "createdAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "revoked": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "confirmation": {
+        "type": "json",
+        "required": false,
+        "hasDefault": false
+      },
+      "scopes": {
+        "type": "string[]",
+        "required": true,
+        "hasDefault": false
+      }
+    },
+    "oauthConsent": {
+      "clientId": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "userId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "referenceId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "resources": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "requestedUserInfoClaims": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "scopes": {
+        "type": "string[]",
+        "required": true,
+        "hasDefault": false
+      },
+      "createdAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "updatedAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      }
+    },
+    "oauthClientAssertion": {
+      "expiresAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": false
+      }
+    }
+  }
+}
