@@ -9,6 +9,13 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **OAuth Client ID Metadata Documents** ([docs](docs/mcp.md#client-id-metadata-documents-cimd)):
+  an MCP client can use an `https` URL as its `client_id` and skip
+  registration. Open to any URL, with no allowlist. The fetch refuses
+  non-public hosts and every IP encoding of them, redirects, bodies over
+  5 KB, and slow responses, and is rate-limited per caller, per origin and in
+  total. The consent screen shows the `client_id` hostname. The metadata
+  endpoints advertise `client_id_metadata_document_supported`.
 - **Server-side memory pagination** ([docs](docs/api.md#listing-memories)):
   `GET /v1/memories` takes `cursor`, `limit` (default 50, max 200), `q`,
   `type`, `status`, `sort`, `order` and `tag`, and returns

@@ -11,6 +11,7 @@ import { jwt } from "better-auth/plugins";
 import { github, google } from "better-auth/social-providers";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
+import { type CimdTransport, openMemoryCimd } from "./cimd";
 import {
   authAccount,
   authSession,
@@ -53,6 +54,11 @@ const OFFERED_SCOPES = [
   "memory:shared:read",
 ];
 const memoryDb: MemoryDB = {};
+
+export type OpenMemoryAuthOptions = {
+  // Replaces the network under Client ID Metadata Documents. Tests only.
+  cimdFetch?: CimdTransport;
+};
 let localDevSecret: string | undefined;
 
 export class AuthConfigurationError extends Error {
@@ -164,7 +170,11 @@ const retireOverbroadGrant = createAuthMiddleware(async (ctx) => {
     });
 });
 
-export function createOpenMemoryAuth(env: Env, request: Request) {
+export function createOpenMemoryAuth(
+  env: Env,
+  request: Request,
+  options: OpenMemoryAuthOptions = {},
+) {
   const baseURL = resolveAuthBaseUrl(env, request);
   const secret = resolveAuthSecret(env, request, baseURL);
   const trustedOrigins = resolveTrustedOrigins(env, baseURL);
@@ -292,6 +302,7 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
           "https://openmemory.dev/tenant_id": user.id,
         }),
       }),
+      openMemoryCimd(env, request, options.cimdFetch),
     ],
   } satisfies BetterAuthOptions);
   // Better Auth exposes setPassword only through auth.api, without a
@@ -312,7 +323,11 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
   };
 }
 
-export function handleOpenMemoryAuthRequest(env: Env, request: Request) {
+export function handleOpenMemoryAuthRequest(
+  env: Env,
+  request: Request,
+  options?: OpenMemoryAuthOptions,
+) {
   const pathname = new URL(request.url).pathname;
   if (pathname === `${AUTH_BASE_PATH}/capabilities`) {
     return json({
@@ -323,7 +338,7 @@ export function handleOpenMemoryAuthRequest(env: Env, request: Request) {
 
   let auth: ReturnType<typeof createOpenMemoryAuth>;
   try {
-    auth = createOpenMemoryAuth(env, request);
+    auth = createOpenMemoryAuth(env, request, options);
   } catch (error) {
     if (error instanceof AuthConfigurationError) {
       return json(

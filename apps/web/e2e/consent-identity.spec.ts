@@ -58,3 +58,24 @@ test("consent page names the client and redirect host instead of the client id",
   await expect(details).not.toContainText(clientId);
   await expect(page.locator("#injected")).toHaveCount(0);
 });
+
+test("consent page shows the hostname of a URL client id, as text", async ({
+  page,
+}) => {
+  const consent = (clientId: string) =>
+    `${API_URL}/consent?${new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: "http://127.0.0.1:33419/callback",
+      scope: "openid memory:read",
+    })}`;
+
+  // The parsed hostname is shown, never the raw string, and never as markup.
+  await page.goto(consent("https://Client.Example.COM/<b id=x>/metadata.json"));
+  await expect(page.locator("#clientSiteRow")).toBeVisible();
+  await expect(page.locator("#clientSite")).toHaveText("client.example.com");
+  await expect(page.locator("#x")).toHaveCount(0);
+
+  // An ordinary client id names no website.
+  await page.goto(consent("abc123"));
+  await expect(page.locator("#clientSiteRow")).toBeHidden();
+});
