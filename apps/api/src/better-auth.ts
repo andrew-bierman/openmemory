@@ -40,6 +40,15 @@ import { isLocalHostname, resolveResourceBaseUrl } from "./utils";
 const AUTH_BASE_PATH = "/api/auth";
 export const DASHBOARD_CLIENT_SOURCE = "openmemory-dashboard";
 const DEFAULT_LOCAL_AUTH_URL = "http://127.0.0.1:8787";
+const OFFERED_SCOPES = [
+  "openid",
+  "profile",
+  "email",
+  "offline_access",
+  "memory:read",
+  "memory:write",
+  "memory:shared:read",
+];
 const memoryDb: MemoryDB = {};
 let localDevSecret: string | undefined;
 
@@ -82,6 +91,28 @@ function beforeAuthRequest(env: Env) {
   const guard = passwordlessGuard(env);
   return createAuthMiddleware(async (ctx) => {
     await guard(ctx);
+    // RFC 7591 section 2 lets the server narrow a registration to what it
+    // offers. Clients often ask for scopes from other servers, and rejecting
+    // them with invalid_scope blocks the connection. With nothing left, register
+    // as if no scope was sent, which is every scope offered.
+    if (
+      ctx.path === "/oauth2/register" &&
+      typeof ctx.body?.scope === "string"
+    ) {
+      const requested: string[] = ctx.body.scope.split(/\s+/).filter(Boolean);
+      const offered = requested.filter((value) =>
+        OFFERED_SCOPES.includes(value),
+      );
+      if (offered.length === requested.length) return;
+      return {
+        context: {
+          body: {
+            ...ctx.body,
+            scope: (offered.length ? offered : OFFERED_SCOPES).join(" "),
+          },
+        },
+      };
+    }
     // MCP SDK clients request every advertised scope, whatever they registered,
     // and one unregistered scope fails the whole authorization. Narrow to the
     // registration for dashboard clients, which choose a subset. Others only
@@ -202,15 +233,7 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
       passwordlessPlugin(env),
       jwt(),
       oauthProvider({
-        scopes: [
-          "openid",
-          "profile",
-          "email",
-          "offline_access",
-          "memory:read",
-          "memory:write",
-          "memory:shared:read",
-        ],
+        scopes: OFFERED_SCOPES,
         validAudiences: [baseURL, `${baseURL}/mcp`],
         allowDynamicClientRegistration: true,
         allowUnauthenticatedClientRegistration: true,

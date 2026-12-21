@@ -81,6 +81,20 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 - Graph import / restore now runs on an XState v5 state machine.
 
+### Fixed
+
+- **Dynamic client registration narrows unknown scopes**: a registration that
+  requests scopes OpenMemory does not offer now succeeds with the scopes it
+  does offer (RFC 7591 section 2) instead of failing with `invalid_scope`
+  ([docs](docs/mcp.md#oauth-scopes)).
+- **CORS for browser-based MCP clients**: the public OAuth endpoints
+  (`/.well-known/oauth-authorization-server*`, `/.well-known/openid-configuration*`,
+  `/.well-known/oauth-protected-resource*`, `/api/auth/oauth2/register`,
+  `/api/auth/oauth2/token`, `/api/auth/jwks`) answer any origin with
+  `access-control-allow-origin: *` and no credentials, preflights included.
+  Session, sign-in, consent and `/v1/*` routes keep the origin allowlist
+  ([docs](docs/mcp.md#browser-based-clients-cors)).
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

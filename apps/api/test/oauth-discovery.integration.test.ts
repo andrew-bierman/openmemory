@@ -190,6 +190,38 @@ describe("OAuth discovery for MCP clients", () => {
     expect(client.state.tokens?.refresh_token).toBeUndefined();
   });
 
+  // RFC 7591 section 2: the server may ignore or narrow what it does not offer.
+  test("registers a client that asks for scopes this server does not offer", async () => {
+    const registration = await post("/oauth2/register", {
+      client_name: "Wants everything",
+      redirect_uris: [redirectUri],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      scope: "openid memory:read mcp:tools admin:all",
+    });
+    expect(registration.status).toBe(200);
+    const body = (await registration.json()) as {
+      client_id: string;
+      scope: string;
+    };
+    expect(body.scope).toBe("openid memory:read");
+  });
+
+  test("registers a client whose scopes are all unknown with the defaults", async () => {
+    const registration = await post("/oauth2/register", {
+      client_name: "Only unknown",
+      redirect_uris: [redirectUri],
+      token_endpoint_auth_method: "none",
+      scope: "mcp:tools",
+    });
+    const text = await registration.clone().text();
+    expect(registration.status, text).toBe(200);
+    expect(((await registration.json()) as { scope: string }).scope).toContain(
+      "memory:read",
+    );
+  });
+
   // These are stored by our own insert, not by Better Auth's registration.
   test("still authorizes a client created in the dashboard", async () => {
     const created = await createOAuthClient(
