@@ -19,8 +19,11 @@ import {
   jwks,
   oauthAccessToken,
   oauthClient,
+  oauthClientAssertion,
+  oauthClientResource,
   oauthConsent,
   oauthRefreshToken,
+  oauthResource,
 } from "./db/schema";
 import type { Env } from "./env";
 import {
@@ -94,7 +97,9 @@ function beforeAuthRequest(env: Env) {
     // RFC 7591 section 2 lets the server narrow a registration to what it
     // offers. Clients often ask for scopes from other servers, and rejecting
     // them with invalid_scope blocks the connection. With nothing left, register
-    // as if no scope was sent, which is every scope offered.
+    // as if no scope was sent, which is every scope offered. 1.7 stores every
+    // dynamic client with all offered scopes whatever it asked for, so this only
+    // keeps unknown ones from failing the registration.
     if (
       ctx.path === "/oauth2/register" &&
       typeof ctx.body?.scope === "string"
@@ -234,9 +239,17 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
       jwt(),
       oauthProvider({
         scopes: OFFERED_SCOPES,
-        validAudiences: [baseURL, `${baseURL}/mcp`],
+        resources: [baseURL, `${baseURL}/mcp`],
+        // Every client may request either resource, as validAudiences allowed.
+        // Clients registered before 1.7 have no oauth_client_resource rows.
+        enforcePerClientResources: false,
+        resourceSeedScope: "process",
         allowDynamicClientRegistration: true,
         allowUnauthenticatedClientRegistration: true,
+        // 1.7 reads an omitted application_type as "web", which refuses the
+        // http://127.0.0.1 callbacks MCP SDK clients register. "infer" treats
+        // loopback and custom-scheme callbacks as native, web stays strict.
+        clientRegistrationDefaultApplicationType: "infer",
         loginPage: "/login",
         consentPage: "/consent",
         prefix: {
@@ -278,14 +291,10 @@ export function createOpenMemoryAuth(env: Env, request: Request) {
         customIdTokenClaims: ({ user }) => ({
           "https://openmemory.dev/tenant_id": user.id,
         }),
-        silenceWarnings: {
-          oauthAuthServerConfig: true,
-          openidConfig: true,
-        },
       }),
     ],
   } satisfies BetterAuthOptions);
-  // Better Auth 1.6.14 exposes setPassword only through auth.api, without a
+  // Better Auth exposes setPassword only through auth.api, without a
   // route path. A path-based before hook therefore cannot block this method.
   return {
     ...auth,
@@ -475,6 +484,9 @@ function createAuthDatabase(env: Env): BetterAuthOptions["database"] {
       verification: authVerification,
       jwks,
       oauthClient,
+      oauthResource,
+      oauthClientResource,
+      oauthClientAssertion,
       oauthAccessToken,
       oauthRefreshToken,
       oauthConsent,

@@ -95,6 +95,9 @@ export function corsHeaders(request: Request, requestEnv: Env) {
       "access-control-allow-headers",
       "authorization, content-type, mcp-protocol-version",
     );
+    // Better Auth 1.7.23 puts WWW-Authenticate in its own expose list; a
+    // custom list has to keep it for browser clients reading challenges.
+    headers.set("access-control-expose-headers", "www-authenticate");
     headers.set("access-control-max-age", "86400");
     return headers;
   }
@@ -108,7 +111,7 @@ export function corsHeaders(request: Request, requestEnv: Env) {
     );
     headers.set(
       "access-control-expose-headers",
-      "x-total-count, x-has-more, x-openmemory-truncated, x-openmemory-safety-snapshot, x-openmemory-safety-snapshot-warning",
+      "x-total-count, x-has-more, x-openmemory-truncated, x-openmemory-safety-snapshot, x-openmemory-safety-snapshot-warning, www-authenticate",
     );
   }
   return headers;

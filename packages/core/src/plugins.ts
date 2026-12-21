@@ -1,4 +1,4 @@
-import * as z from "zod/v3";
+import { z } from "zod";
 // `./index` re-exports this module, so every schema imported from it is
 // referenced lazily to stay safe under ES module cycle evaluation order.
 import {

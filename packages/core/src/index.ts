@@ -1,4 +1,8 @@
-import * as z from "zod/v3";
+// Import zod from "zod", not "zod/v3". Better Auth 1.7 pulls in a lazily loaded
+// module that imports the zod root, which makes esbuild wrap the v3 tree. A
+// namespace import of "zod/v3" then loses its init call and the Worker crashes at
+// startup ("enumType is not a function").
+import { z } from "zod";
 
 export const MemoryMetadataSchema = z.record(z.unknown()).default({});
 

@@ -1,6 +1,6 @@
 {
   "name": "@openmemory/api",
-  "version": "0.5.9",
+  "version": "0.5.10",
   "private": true,
   "type": "module",
   "exports": {
@@ -22,14 +22,14 @@
     "test:live:benchmark": "OPENMEMORY_LIVE_BENCHMARK=true vitest run test/live.e2e.test.ts"
   },
   "dependencies": {
-    "@better-auth/drizzle-adapter": "1.6.14",
-    "@better-auth/memory-adapter": "1.6.14",
-    "@better-auth/oauth-provider": "^1.6.14",
+    "@better-auth/drizzle-adapter": "1.7.31",
+    "@better-auth/memory-adapter": "1.7.31",
+    "@better-auth/oauth-provider": "^1.7.31",
     "@elysia/eden": "^1.4.10",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@openmemory/core": "workspace:*",
     "agents": "^0.14.4",
-    "better-auth": "^1.6.14",
+    "better-auth": "^1.7.31",
     "drizzle-orm": "^0.45.2",
     "elysia": "^1.4.0",
     "jose": "^6.2.3",

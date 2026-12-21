@@ -319,11 +319,14 @@ export function passwordlessPlugin(env: Env) {
               : await ctx.context.internalAdapter.updateUser(found.user.id, {
                   emailVerified: true,
                 })
-            : await ctx.context.internalAdapter.createUser({
-                email,
-                name: email.split("@")[0],
-                emailVerified: true,
-              });
+            : await ctx.context.internalAdapter.createUser(
+                {
+                  email,
+                  name: email.split("@")[0],
+                  emailVerified: true,
+                },
+                { method: "email-otp" },
+              );
           const session = await ctx.context.internalAdapter.createSession(
             user.id,
           );

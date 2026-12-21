@@ -38,7 +38,7 @@ https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mc
 - `memory:write`: write or soft-forget personal memories (`remember`, `forget`)
 - `memory:shared:read`: read-only access to explicitly shared memories in accepted workspaces (`shared_workspaces`, `shared_list`, `shared_read`, `shared_search`)
 
-Dynamic client registration (`POST /api/auth/oauth2/register`) narrows a requested `scope` to the scopes above (RFC 7591 section 2) instead of failing with `invalid_scope`. A registration that asks only for scopes OpenMemory does not offer is treated as one without a `scope`, and gets every scope listed. The registered scope in the response shows what the client was given.
+Dynamic client registration (`POST /api/auth/oauth2/register`) answers `201`. It does not fail with `invalid_scope` for scopes OpenMemory does not offer (RFC 7591 section 2): they are dropped, and a registration that asks only for unknown scopes is treated as one without a `scope`. Since Better Auth 1.7 every registered client is stored with every scope listed above, whatever it asked for; the consent screen and the scopes an authorization requests decide what a token carries. The registered scope in the response shows what the client was given. A registration that omits `application_type` is native when its redirect URIs are `http://127.0.0.1`, `http://localhost`, `http://[::1]` or a custom scheme, and web otherwise, so a web client needs an `https` redirect URI.
 
 ## Browser-based clients (CORS)
 

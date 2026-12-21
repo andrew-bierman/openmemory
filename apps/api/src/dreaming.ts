@@ -12,7 +12,7 @@ import {
   type MemoryRecord,
   type OpenMemoryPlan,
 } from "@openmemory/core";
-import * as z from "zod/v3";
+import { z } from "zod";
 import type { Env } from "./env";
 import { parseIsoMs, tokenize } from "./frontier-ranking";
 import type { MemoryGraph } from "./memory-graph";

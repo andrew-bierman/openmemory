@@ -70,6 +70,13 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Changed
 
+- **Better Auth 1.7.31** (`better-auth`, `@better-auth/oauth-provider`,
+  `@better-auth/drizzle-adapter`, `@better-auth/memory-adapter`). The access
+  token audiences now come from the `resources` model, so the OAuth tables
+  added in migration 0010 are mapped in the adapter. Dynamic registration
+  answers `201` and registers every client with all offered scopes; a client
+  that omits `application_type` is treated as native when its callbacks are
+  loopback or custom-scheme. `WWW-Authenticate` is exposed to browser clients.
 - **Auth schema expanded for Better Auth 1.7** (migration `0010`): adds the
   `oauth_resource`, `oauth_client_resource` and `oauth_client_assertion`
   tables and nullable or defaulted columns on `oauth_client`,

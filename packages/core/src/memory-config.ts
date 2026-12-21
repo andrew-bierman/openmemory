@@ -1,4 +1,4 @@
-import * as z from "zod/v3";
+import { z } from "zod";
 
 export const MEMORY_LAB_STORAGE_KEY = "openmemory:memoryLabConfig";
 

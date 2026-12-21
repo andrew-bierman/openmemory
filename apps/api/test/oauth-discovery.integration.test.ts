@@ -79,6 +79,13 @@ afterAll(async () => {
   await mf?.dispose();
 });
 
+// Stores a client row as an earlier version wrote it.
+const storeAsBefore = (clientId: string, scopes: string) =>
+  (env.AUTH_DB as NonNullable<Env["AUTH_DB"]>)
+    .prepare("UPDATE oauth_client SET scopes = ? WHERE client_id = ?")
+    .bind(scopes, clientId)
+    .run();
+
 function mcpClient(registeredScope?: string, clientId?: string) {
   const state = {
     info: clientId ? { client_id: clientId } : undefined,
@@ -169,6 +176,8 @@ describe("OAuth discovery for MCP clients", () => {
     expect(client.state.tokens?.refresh_token).not.toBe(first?.refresh_token);
   });
 
+  // 1.7 registers every dynamic client with all offered scopes, so a client
+  // without offline_access is one stored before the upgrade.
   test("still authorizes a client registered without offline_access", async () => {
     const registration = await serve(`${origin}/api/auth/oauth2/register`, {
       method: "POST",
@@ -183,6 +192,7 @@ describe("OAuth discovery for MCP clients", () => {
       }),
     });
     const { client_id } = (await registration.json()) as { client_id: string };
+    await storeAsBefore(client_id, JSON.stringify(legacyScope.split(" ")));
     const client = mcpClient(undefined, client_id);
     expect(await client.start()).toBe("REDIRECT");
     expect(await client.finish()).toBe("AUTHORIZED");
@@ -200,12 +210,23 @@ describe("OAuth discovery for MCP clients", () => {
       response_types: ["code"],
       scope: "openid memory:read mcp:tools admin:all",
     });
-    expect(registration.status).toBe(200);
+    expect(registration.status).toBe(201);
     const body = (await registration.json()) as {
       client_id: string;
       scope: string;
     };
-    expect(body.scope).toBe("openid memory:read");
+    // Better Auth 1.7 registers every dynamic client with the full offered set.
+    expect(body.scope.split(" ").sort()).toEqual(
+      [
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+        "memory:read",
+        "memory:write",
+        "memory:shared:read",
+      ].sort(),
+    );
   });
 
   test("registers a client whose scopes are all unknown with the defaults", async () => {
@@ -216,7 +237,7 @@ describe("OAuth discovery for MCP clients", () => {
       scope: "mcp:tools",
     });
     const text = await registration.clone().text();
-    expect(registration.status, text).toBe(200);
+    expect(registration.status, text).toBe(201);
     expect(((await registration.json()) as { scope: string }).scope).toContain(
       "memory:read",
     );
@@ -240,7 +261,8 @@ describe("OAuth discovery for MCP clients", () => {
     expect(client.state.tokens?.access_token).toBeTruthy();
   });
 
-  // Unchanged by this metadata: every token here belongs to a user.
+  // Every token here belongs to a user. 1.7 refuses the grant earlier, at the
+  // client, instead of at the token claims.
   test("refuses client_credentials, which has no user", async () => {
     const registration = await post("/oauth2/register", {
       client_name: "Machine client",
@@ -259,7 +281,7 @@ describe("OAuth discovery for MCP clients", () => {
     });
     await expect(
       auth(provider, { serverUrl: `${origin}/mcp`, fetchFn: serve }),
-    ).rejects.toThrow(/403.*Sign-in is unavailable/s);
+    ).rejects.toThrow(/client has no authorized client_credentials/);
   });
 });
 
@@ -276,13 +298,6 @@ describe("dashboard-created clients", () => {
     expect(created.status, JSON.stringify(created.body)).toBe(201);
     return (created.body as { clientId: string }).clientId;
   }
-  // Rows written before scopes were stored as JSON.
-  const storeAsBefore = (clientId: string, scopes: string) =>
-    (env.AUTH_DB as NonNullable<Env["AUTH_DB"]>)
-      .prepare("UPDATE oauth_client SET scopes = ? WHERE client_id = ?")
-      .bind(scopes, clientId)
-      .run();
-
   async function authorize(clientId: string) {
     const client = mcpClient(undefined, clientId);
     expect(await client.start()).toBe("REDIRECT");
