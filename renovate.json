@@ -1,0 +1,37 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "America/Denver",
+  "schedule": ["before 6am on monday"],
+  "labels": ["dependencies"],
+  "prConcurrentLimit": 4,
+  "semanticCommits": "disabled",
+  "commitMessagePrefix": "⬆️",
+  "enabledManagers": ["npm", "bun", "github-actions"],
+  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on the first day of the month"] },
+  "packageRules": [
+    {
+      "description": "The auth stack must move together: the provider, adapters and plugins are version-matched to better-auth.",
+      "groupName": "better-auth",
+      "matchPackageNames": ["better-auth", "/^@better-auth\\//"],
+      "rangeStrategy": "pin",
+      "dependencyDashboardApproval": false
+    },
+    {
+      "description": "Everything else that is a patch or minor: one PR a week.",
+      "groupName": "minor and patch updates",
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchPackageNames": ["!better-auth", "!/^@better-auth\\//"]
+    },
+    {
+      "description": "Majors (TypeScript, vitest, ...) get their own PR and wait for approval on the dependency dashboard.",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "GitHub Actions: one weekly PR.",
+      "groupName": "github actions",
+      "matchManagers": ["github-actions"]
+    }
+  ]
+}
