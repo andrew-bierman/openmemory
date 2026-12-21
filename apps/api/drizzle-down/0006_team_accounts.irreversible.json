@@ -1,0 +1,4 @@
+{
+  "tag": "0006_team_accounts",
+  "reason": "This migration creates triggers, which drizzle snapshots do not model, so a generated down would leave them behind and backfills or rewrites data (INSERT/UPDATE/DELETE), which a schema diff cannot undo. Restore with D1 Time Travel instead."
+}

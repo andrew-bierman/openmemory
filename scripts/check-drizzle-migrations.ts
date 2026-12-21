@@ -32,7 +32,7 @@ interface SqlToken {
   line: number;
 }
 
-interface SqliteHandle {
+export interface SqliteHandle {
   exec(sql: string): void;
   all<T>(sql: string): T[];
   close(): void;
@@ -400,7 +400,7 @@ export function checkNewMigrationsForDml(
   return failures;
 }
 
-async function openMemorySqlite(): Promise<SqliteHandle> {
+export async function openMemorySqlite(): Promise<SqliteHandle> {
   if (typeof process !== "undefined" && "bun" in process.versions) {
     const specifier = "bun:sqlite";
     const mod = (await import(specifier)) as {
@@ -450,7 +450,7 @@ interface TableSchemaSnapshot {
   }>;
 }
 
-function introspectSqlite(
+export function introspectSqlite(
   db: SqliteHandle,
 ): Record<string, TableSchemaSnapshot> {
   const tables = db
