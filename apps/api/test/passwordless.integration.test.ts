@@ -771,4 +771,78 @@ describe("open signup gate over the auth API", () => {
       ).status,
     ).toBe(400);
   });
+
+  test("open gate reserves daily send budget for existing accounts", async () => {
+    const env = {
+      OPENMEMORY_ALLOW_SIGN_UP: "true",
+      OPENMEMORY_AUTH_ALLOWED_EMAILS: "",
+      OPENMEMORY_DAILY_SIGNUP_OTP_EMAIL_CAP: "3",
+    };
+    for (let i = 0; i < 3; i++)
+      expect(
+        (
+          await send(`signup${i}@example.test`, {
+            ip: `192.0.2.${i + 1}`,
+            env,
+          })
+        ).status,
+      ).toBe(200);
+    const refused = await send("signup-flood@example.test", {
+      ip: "192.0.2.4",
+      env,
+    });
+    expect(refused.status).toBe(429);
+    // The reserved share is exhausted, so returning users still get a code.
+    expect(
+      (await send("alice@example.test", { ip: "192.0.2.5", env })).status,
+    ).toBe(200);
+    const stillRefused = await send("signup-flood2@example.test", {
+      ip: "192.0.2.6",
+      env,
+    });
+    expect(stillRefused.status).toBe(429);
+    // Both daily buckets answer with the same generic refusal.
+    expect(await stillRefused.json()).toEqual(await refused.json());
+    expect(deliveries.map((delivery) => delivery.email)).toEqual([
+      "signup0@example.test",
+      "signup1@example.test",
+      "signup2@example.test",
+      "alice@example.test",
+    ]);
+  });
+
+  test("open gate keeps the total daily cap across known and unknown addresses", async () => {
+    const env = {
+      OPENMEMORY_ALLOW_SIGN_UP: "true",
+      OPENMEMORY_AUTH_ALLOWED_EMAILS: "",
+      OPENMEMORY_DAILY_OTP_EMAIL_CAP: "3",
+      OPENMEMORY_DAILY_SIGNUP_OTP_EMAIL_CAP: "2",
+    };
+    expect(
+      (await send("signup0@example.test", { ip: "192.0.2.1", env })).status,
+    ).toBe(200);
+    expect(
+      (await send("signup1@example.test", { ip: "192.0.2.2", env })).status,
+    ).toBe(200);
+    // A refused sign-up attempt must not spend the reserved total budget.
+    const signupRefused = await send("signup2@example.test", {
+      ip: "192.0.2.3",
+      env,
+    });
+    expect(signupRefused.status).toBe(429);
+    expect(
+      (await send("alice@example.test", { ip: "192.0.2.4", env })).status,
+    ).toBe(200);
+    const totalRefused = await send("bob@example.test", {
+      ip: "192.0.2.5",
+      env,
+    });
+    expect(totalRefused.status).toBe(429);
+    expect(await totalRefused.json()).toEqual(await signupRefused.json());
+    expect(deliveries.map((delivery) => delivery.email)).toEqual([
+      "signup0@example.test",
+      "signup1@example.test",
+      "alice@example.test",
+    ]);
+  });
 });
