@@ -90,6 +90,7 @@ import { writeErrorAnalytics, writeRequestAnalytics } from "./observability";
 import { handleOperatorRequest, isOperatorRoute } from "./operator-admin";
 import {
   checkGlobalRateLimit,
+  checkOAuthRegistrationRateLimit,
   jsonResponse,
   logRequest,
   type RateLimitResult,
@@ -2561,6 +2562,18 @@ async function handleWorkerFetch(
   const startedAt = Date.now();
   const requestId = crypto.randomUUID();
   const rateLimit = await checkGlobalRateLimit(request, requestEnv, startedAt);
+  // Unauthenticated client registration writes OAuth client rows, so it is
+  // limited here, before Better Auth sees the request.
+  const registrationRateLimit = await checkOAuthRegistrationRateLimit(
+    request,
+    requestEnv,
+    startedAt,
+  );
+  const rateLimited =
+    rateLimit.limited || registrationRateLimit?.limited === true;
+  const appliedRateLimit = registrationRateLimit?.limited
+    ? registrationRateLimit
+    : rateLimit;
   let response: Response;
 
   try {
@@ -2569,21 +2582,18 @@ async function handleWorkerFetch(
     if (request.method === "OPTIONS") {
       response = new Response(null, { status: 204 });
     } else if (rateLimit.limited) {
-      const formatted = formatLimitMessage(
+      response = rateLimitedResponse(
         requestEnv,
+        requestId,
         "Too many requests. Try again after the retry window.",
+        rateLimit,
       );
-      response = jsonResponse(
-        {
-          error: "rate_limited",
-          message: formatted.message,
-          ...(formatted.limitRequestUrl
-            ? { limitRequestUrl: formatted.limitRequestUrl }
-            : {}),
-          requestId,
-          retryAfterSeconds: rateLimit.retryAfterSeconds,
-        },
-        { status: 429 },
+    } else if (registrationRateLimit?.limited) {
+      response = rateLimitedResponse(
+        requestEnv,
+        requestId,
+        "Too many client registrations. Try again after the retry window.",
+        registrationRateLimit,
       );
     } else if (isAuthRoute(pathname)) {
       response = await handleOpenMemoryAuthRequest(requestEnv, request);
@@ -2633,24 +2643,45 @@ async function handleWorkerFetch(
 
   const finalized = await withCors(response, request, requestEnv, {
     requestId,
-    rateLimit,
+    rateLimit: appliedRateLimit,
   });
   logRequest({
     durationMs: Date.now() - startedAt,
-    rateLimited: rateLimit.limited,
+    rateLimited,
     request,
     requestId,
     response: finalized,
   });
   writeRequestAnalytics(requestEnv, {
     durationMs: Date.now() - startedAt,
-    rateLimited: rateLimit.limited,
+    rateLimited,
     request,
     requestId,
     response: finalized,
   });
 
   return finalized;
+}
+
+function rateLimitedResponse(
+  requestEnv: Env,
+  requestId: string,
+  message: string,
+  rateLimit: RateLimitResult,
+) {
+  const formatted = formatLimitMessage(requestEnv, message);
+  return jsonResponse(
+    {
+      error: "rate_limited",
+      message: formatted.message,
+      ...(formatted.limitRequestUrl
+        ? { limitRequestUrl: formatted.limitRequestUrl }
+        : {}),
+      requestId,
+      retryAfterSeconds: rateLimit.retryAfterSeconds,
+    },
+    { status: 429, headers: rateLimit.headers },
+  );
 }
 
 async function withCors(

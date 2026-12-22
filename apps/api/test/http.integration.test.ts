@@ -1386,6 +1386,59 @@ test("worker emits operational headers and rate limits repeated requests", async
   });
 }, 45_000);
 
+test("worker rate limits unauthenticated OAuth client registration per caller", async () => {
+  // Keep in step with OAUTH_REGISTRATION_LIMITS in src/operational-controls.ts.
+  const registrationsPerCallerPerMinute = 10;
+  const worker = await startWorker();
+  workers.push(worker);
+
+  const register = (clientIp: string) =>
+    worker.fetch("/api/auth/oauth2/register", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "cf-connecting-ip": clientIp,
+      },
+      body: JSON.stringify({
+        client_name: "Registration limiter",
+        redirect_uris: ["http://127.0.0.1/callback"],
+        token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        scope: "openid profile memory:read memory:write",
+      }),
+    });
+
+  // A client registering once, the way an MCP install does, still succeeds.
+  const first = await register("192.0.2.60");
+  expect(first.status).toBe(201);
+  expect(((await first.json()) as OAuthClientResponse).client_id).toBeTruthy();
+
+  let limited: Response | undefined;
+  for (
+    let attempt = 2;
+    attempt <= registrationsPerCallerPerMinute + 1;
+    attempt += 1
+  ) {
+    const response = await register("192.0.2.60");
+    if (response.status === 429) {
+      limited = response;
+      break;
+    }
+    expect(response.status, `attempt ${attempt}`).toBe(201);
+  }
+
+  expect(limited, "a caller over the registration budget").toBeDefined();
+  expect(limited?.headers.get("retry-after")).not.toBeNull();
+  expect(await limited?.json()).toMatchObject({
+    error: "rate_limited",
+    retryAfterSeconds: expect.any(Number),
+  });
+
+  // The caller bucket stopped it, not the endpoint-wide one.
+  expect((await register("192.0.2.61")).status).toBe(201);
+}, 45_000);
+
 test("worker API uses Better Auth session cookies as deployed tenant identity", async () => {
   const authOrigin = "http://openmemory.test";
   const localWorker = await startWorker({
