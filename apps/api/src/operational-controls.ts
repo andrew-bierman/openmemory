@@ -169,6 +169,57 @@ export async function allowCimdMetadataFetch(
   return true;
 }
 
+// Dynamic client registration is unauthenticated and writes OAuth client rows
+// on every call, so it spends a budget per caller and in total, per minute. A
+// client registers once per install, so the caller budget leaves room for a
+// handful of installs behind one address (an office NAT, a CI runner) while
+// keeping one anonymous caller far below the global per-IP request limit.
+export const OAUTH_REGISTRATION_LIMITS = { caller: 10, global: 60 };
+
+const OAUTH_REGISTRATION_PATH = "/api/auth/oauth2/register";
+
+export function isOAuthClientRegistrationRequest(request: Request) {
+  return (
+    request.method === "POST" &&
+    new URL(request.url).pathname === OAUTH_REGISTRATION_PATH
+  );
+}
+
+/** `undefined` when the request is not a client registration. */
+export async function checkOAuthRegistrationRateLimit(
+  request: Request,
+  env: Env,
+  now = Date.now(),
+): Promise<RateLimitResult | undefined> {
+  if (!isOAuthClientRegistrationRequest(request)) {
+    return undefined;
+  }
+
+  const caller = request.headers.get("cf-connecting-ip")?.trim() || "no-ip";
+  let result: RateLimitResult | undefined;
+  for (const [key, limit] of [
+    [`oauth-register:caller:${caller}`, OAUTH_REGISTRATION_LIMITS.caller],
+    ["oauth-register:global", OAUTH_REGISTRATION_LIMITS.global],
+  ] as const) {
+    result = env.MEMORY_GRAPHS
+      ? await env.MEMORY_GRAPHS.get(
+          env.MEMORY_GRAPHS.idFromName("__openmemory_global_rate_limiter"),
+        ).checkRateLimit({ key, limit, now })
+      : checkIsolateBucket(key, limit, now);
+    if (result.limited) {
+      console.warn(
+        JSON.stringify({
+          event: "openmemory.oauth_registration_limited",
+          key,
+        }),
+      );
+      return result;
+    }
+  }
+
+  return result;
+}
+
 export function jsonResponse(
   body: unknown,
   init: Omit<ResponseInit, "headers"> & {
