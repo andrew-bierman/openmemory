@@ -47,6 +47,19 @@ function parseDailyOtpCap(env: Env) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 200;
 }
 
+/**
+ * Daily sends charged to addresses that have no account yet. Clamped to the
+ * total cap so the reserved sign-up share can never widen daily email spend.
+ */
+export function parseDailySignupOtpCap(env: Env) {
+  const parsed = Number.parseInt(
+    env.OPENMEMORY_DAILY_SIGNUP_OTP_EMAIL_CAP ?? "",
+    10,
+  );
+  const requested = Number.isFinite(parsed) && parsed > 0 ? parsed : 100;
+  return Math.min(requested, parseDailyOtpCap(env));
+}
+
 export function passwordlessReady(env: Env) {
   return !!(
     env.AUTH_DB &&
@@ -86,6 +99,7 @@ async function throttle(
   headers: Headers | undefined,
   email: string,
   action: "send" | "verify",
+  knownAddress = false,
 ) {
   const db = env.AUTH_DB;
   if (!passwordlessReady(env) || !db) throw unavailable();
@@ -104,6 +118,17 @@ async function throttle(
     ["email", email, action === "send" ? 3 : 5, now + window],
   ];
   if (action === "send" && signUpAllowed(env)) {
+    // Unknown addresses spend a reserved share of the daily budget first, so a
+    // sign-up flood cannot exhaust what returning users need. It is charged
+    // before global_daily so a refused attempt spends none of the total budget.
+    if (!knownAddress) {
+      buckets.push([
+        "signup_daily",
+        utcDayKey(now),
+        parseDailySignupOtpCap(env),
+        Date.parse(nextUtcMidnightIso(now)),
+      ]);
+    }
     buckets.push([
       "global_daily",
       utcDayKey(now),
@@ -192,10 +217,20 @@ export function passwordlessPlugin(env: Env) {
         },
         async (ctx) => {
           const email = ctx.body.email.trim().toLowerCase();
-          const { orm } = await throttle(env, ctx.headers, email, "send");
+          // The address must be classified before throttling: unknown sign-ups
+          // spend only the reserved share of the daily budget. The readiness
+          // guard keeps an unconfigured deployment on the generic 503 path.
+          const user = passwordlessReady(env)
+            ? await ctx.context.internalAdapter.findUserByEmail(email)
+            : null;
+          const { orm } = await throttle(
+            env,
+            ctx.headers,
+            email,
+            "send",
+            !!user,
+          );
           if (!signUpAllowed(env)) {
-            const user =
-              await ctx.context.internalAdapter.findUserByEmail(email);
             if (!isAllowedAuthEmail(env, email) || !user)
               return ctx.json({ success: true });
           }

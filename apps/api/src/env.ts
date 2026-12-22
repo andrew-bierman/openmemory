@@ -29,6 +29,7 @@ export type Env = {
   OPENMEMORY_SUPPORT_REPO?: string;
   OPENMEMORY_LOCAL_PLAN?: string;
   OPENMEMORY_DAILY_OTP_EMAIL_CAP?: string;
+  OPENMEMORY_DAILY_SIGNUP_OTP_EMAIL_CAP?: string;
   EMAIL?: EmailSender;
   EMAIL_FROM?: string;
   EMAIL_MODE?: "staging" | "production";

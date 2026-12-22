@@ -104,6 +104,15 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- **Sign-up floods no longer lock out existing users**: in open multi-tenant
+  mode every OTP send — new address or returning user — spent one shared
+  `global_daily` bucket, so a single actor could exhaust the platform's daily
+  budget and block all sign-in until UTC midnight. Addresses with no account
+  now spend a reserved `signup_daily` share
+  (`OPENMEMORY_DAILY_SIGNUP_OTP_EMAIL_CAP`, default 100, clamped to
+  `OPENMEMORY_DAILY_OTP_EMAIL_CAP`), charged before the total bucket so a
+  refused attempt spends none of it. Total daily email spend, every other
+  bucket and the generic `429` response are unchanged.
 - **Dynamic client registration narrows unknown scopes**: a registration that
   requests scopes OpenMemory does not offer now succeeds with the scopes it
   does offer (RFC 7591 section 2) instead of failing with `invalid_scope`
