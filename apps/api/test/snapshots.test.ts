@@ -39,6 +39,7 @@ const {
   SANDBOX_SEED_INDEX_LIMIT,
 } = await import("../src/snapshots");
 const { enforceDailyQuota, enforceWriteQuota } = await import("../src/plans");
+const { createAndIndexMemory } = await import("../src/memory-lifecycle");
 const { prepareGraphImport, executeGraphImport } =
   await import("../src/graph-import");
 const { RouteError } = await import("../src/graph-import");
@@ -793,6 +794,66 @@ describe("review hardening", () => {
     await expect(
       enforceWriteQuota(second.target.graph, "free", limits, { writeCost: 1 }),
     ).rejects.toMatchObject({ code: "daily_write_limit_exceeded" });
+  });
+
+  test("memory-lifecycle writes through a sandbox spend the owner's daily writes", async () => {
+    const h = await createHarness();
+    const owner = await h.getGraph("user-a");
+    const prepare = owner.createSandboxRecord.bind(owner);
+    owner.createSandboxRecord = async (input, max) => {
+      await h.getGraph(sandboxTenantId("user-a", input.id));
+      return prepare(input, max);
+    };
+    await seed(owner, ["owner memory"]);
+    const created = await createSandbox({
+      env: h.env,
+      tenantId: "user-a",
+      graph: owner,
+      plan: "free",
+      limits: FREE,
+      name: "lifecycle",
+    });
+    const target = await resolveSandboxTarget(
+      h.env,
+      owner,
+      "user-a",
+      created.id,
+    );
+    if (!target.ok) throw new Error("sandbox missing");
+    const sandboxRaw = h.graphs.get(target.tenantId) as Graph;
+    const limits = { ...FREE, dailyWrites: 2 } as unknown as PlanLimits;
+
+    // POST /v1/memories and the MCP `remember` tool both land here.
+    const write = (content: string) =>
+      createAndIndexMemory({
+        env: h.env,
+        tenantId: target.tenantId,
+        graph: target.graph,
+        input: { content, tags: ["sandbox"] },
+        plan: "free",
+        limits,
+      });
+
+    await write("first sandbox note");
+    await write("second sandbox note");
+
+    // The owner's ledger paid for both writes; the data stayed in the sandbox.
+    expect((await owner.getUsageSnapshot()).dailyWrites).toBe(2);
+    expect((await owner.getUsageSnapshot()).activeMemories).toBe(1);
+    expect(await activeContents(sandboxRaw)).toEqual([
+      "first sandbox note",
+      "owner memory",
+      "second sandbox note",
+    ]);
+
+    // The owner's limit, not the sandbox's, blocks the next sandbox write.
+    await expect(write("third sandbox note")).rejects.toMatchObject({
+      code: "daily_write_limit_exceeded",
+    });
+    expect((await owner.getUsageSnapshot()).dailyWrites).toBe(2);
+    expect(await activeContents(sandboxRaw)).not.toContain(
+      "third sandbox note",
+    );
   });
 
   test("the active-memory cap is still checked on the sandbox itself", async () => {
