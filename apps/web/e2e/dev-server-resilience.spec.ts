@@ -129,7 +129,6 @@ test("dev server survives aborted requests", async () => {
   }
 
   async function midUploadAbort() {
-    const controller = new AbortController();
     let pushed = 0;
     const chunk = new Uint8Array(64 * 1024);
     const body = new ReadableStream<Uint8Array>({
@@ -142,13 +141,12 @@ test("dev server survives aborted requests", async () => {
         return new Promise<void>(() => {});
       },
     });
-    const timer = setTimeout(() => controller.abort(), 25);
     const init: RequestInit & { duplex?: "half" } = {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,
       duplex: "half",
-      signal: controller.signal,
+      signal: AbortSignal.timeout(25),
     };
     const label = "POST /health (aborted mid-upload)";
     try {
@@ -156,14 +154,19 @@ test("dev server survives aborted requests", async () => {
       const text = await response.text();
       if (text.includes("Network connection lost.")) recordDropped(label, text);
     } catch (error) {
-      if ((error as Error).name !== "AbortError") recordFailure(label, error);
-    } finally {
-      clearTimeout(timer);
+      // This client is the one that went away: a timeout signal rejects with
+      // TimeoutError, an explicit abort with AbortError. Anything else — a
+      // refused connection above all — still fails the test.
+      const name = (error as Error)?.name;
+      if (name !== "TimeoutError" && name !== "AbortError") {
+        recordFailure(label, error);
+      }
     }
   }
 
   async function loop() {
-    while (!stop && Date.now() < deadline) {
+    while (Date.now() < deadline) {
+      if (stop) break;
       await shot();
       await new Promise((resolve) => setTimeout(resolve, Math.random() * 40));
     }
@@ -171,7 +174,8 @@ test("dev server survives aborted requests", async () => {
 
   await Promise.all(Array.from({ length: CONCURRENCY }, loop));
 
-  for (let i = 0; i < MID_UPLOAD_ABORTS && !stop; i += 1) {
+  for (let i = 0; i < MID_UPLOAD_ABORTS; i += 1) {
+    if (stop) break;
     await midUploadAbort();
     await new Promise((resolve) => setTimeout(resolve, 40));
   }
