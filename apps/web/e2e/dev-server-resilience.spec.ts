@@ -1,23 +1,52 @@
 import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 
 const API_URL = "http://127.0.0.1:54150";
-const LOAD_SECONDS = 20;
+const LOAD_SECONDS = 15;
 const CONCURRENCY = 6;
 const MID_UPLOAD_ABORTS = 12;
 
-// The local E2E dev server used to die mid-suite. Wrangler 4.116 — the version
-// apps/api pins for dev and deploy — treats a dropped connection between its
-// dev proxy and the user worker as fatal: it prints an empty `✘ [ERROR]`,
-// exits, and every later request fails with ERR_CONNECTION_REFUSED
-// (cloudflare/workers-sdk#15203). Browsers abort in-flight requests whenever
-// they navigate away, and a client that goes away mid-upload is a documented
-// trigger, so the suite trips it. The E2E dev server now runs a Wrangler that
-// survives those drops (scripts/playwright-local-api-server.sh).
-//
-// This drives both abort patterns for a fixed budget and asserts the dev
-// server keeps answering. It never retries and never tolerates a dead server:
-// the first refused connection ends the load and fails the test. Every target
-// is side-effect free, so the load cannot disturb the specs that run after it.
+// Wrangler 4.116 — the version apps/api pins for dev and deploy — treats a
+// dropped connection between its dev proxy and the user worker as fatal: it
+// prints an empty `✘ [ERROR]`, exits, and every later request fails with
+// ERR_CONNECTION_REFUSED (cloudflare/workers-sdk#15203). Browsers abort
+// in-flight requests whenever they navigate away, so the local E2E suite used
+// to lose its dev server mid-run. Wrangler stopped exiting on a dropped
+// internal connection in 4.129.1, and the E2E dev server now pins a version
+// that has that fix (scripts/playwright-local-api-server.sh).
+
+// The pin is the deterministic guard: the death is a race, and no synthetic
+// load reproduced it reliably while this was investigated. This fails if the
+// E2E dev server ever goes back to a Wrangler that exits on that drop.
+test("E2E dev server pins a Wrangler that survives a dropped proxy connection", async () => {
+  const script = await readFile(
+    resolve(
+      import.meta.dirname,
+      "../../../scripts/playwright-local-api-server.sh",
+    ),
+    "utf8",
+  );
+  const version = script.match(/^WRANGLER_VERSION="([^"]+)"/m)?.[1];
+  expect(
+    version,
+    "the E2E dev server pins an explicit Wrangler version",
+  ).toBeTruthy();
+
+  const [major, minor] = String(version).split(".").map(Number);
+  const survivesDroppedConnections = major > 4 || (major === 4 && minor >= 129);
+  expect(
+    survivesDroppedConnections,
+    `Wrangler ${version} exits when its dev proxy loses the connection to the user worker`,
+  ).toBe(true);
+});
+
+// The runtime check. It drives the three ways a client goes away — before the
+// response starts, while the response body is streaming, and while its own
+// request body is still uploading — and asserts the dev server keeps
+// answering. It never retries and never tolerates a dead server: the first
+// refused connection ends the load and fails the test. Every target is
+// side-effect free, so the load cannot disturb the specs that run after it.
 // Only two things count as failures: a response the proxy answered after it
 // lost its internal connection, and a connection the dev server refused.
 test("dev server survives aborted requests", async () => {
@@ -39,8 +68,12 @@ test("dev server survives aborted requests", async () => {
     stop = true;
   }
 
+  // Server-rendered routes are the slow ones, so an abort lands while the
+  // worker is still answering.
   const targets = [
     () => ({ path: "/", init: {} as RequestInit }),
+    () => ({ path: "/brain", init: {} as RequestInit }),
+    () => ({ path: "/login", init: {} as RequestInit }),
     () => ({ path: "/health", init: {} as RequestInit }),
     () => ({
       path: "/health",
@@ -55,21 +88,39 @@ test("dev server survives aborted requests", async () => {
 
   async function shot() {
     const { path, init } = targets[sent++ % targets.length]();
-    const abort = sent % 2 === 0;
+    // 0 reads the whole response, 1 aborts before it starts, 2 aborts while
+    // the body is streaming.
+    const mode = sent % 3;
     const controller = new AbortController();
-    const timer = abort
-      ? setTimeout(() => controller.abort(), 5 + Math.random() * 120)
-      : undefined;
+    const timer =
+      mode === 1
+        ? setTimeout(() => controller.abort(), 5 + Math.random() * 120)
+        : undefined;
     const label = `${init.method ?? "GET"} ${path}`;
     try {
       const response = await fetch(`${API_URL}${path}`, {
         ...init,
         signal: controller.signal,
       });
+      const reader = mode === 2 ? response.body?.getReader() : undefined;
+      if (reader) {
+        const first = await reader.read();
+        const head = new TextDecoder().decode(first.value ?? new Uint8Array());
+        if (head.includes("Network connection lost.")) {
+          recordDropped(label, head);
+        }
+        controller.abort();
+        try {
+          await reader.read();
+        } catch {
+          // Expected: this client is the one that went away.
+        }
+        return;
+      }
       const body = await response.text();
       if (body.includes("Network connection lost.")) recordDropped(label, body);
     } catch (error) {
-      if (!abort || (error as Error).name !== "AbortError") {
+      if (mode === 0 || (error as Error).name !== "AbortError") {
         recordFailure(label, error);
       }
     } finally {
