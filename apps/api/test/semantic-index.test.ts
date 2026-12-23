@@ -7,6 +7,8 @@ import {
   indexMemory,
   isMemoryForIndex,
   semanticSearch,
+  semanticSearchMatches,
+  semanticTenantPartition,
   semanticVectorId,
 } from "../src/semantic-index";
 
@@ -241,16 +243,153 @@ describe("semantic index provider contracts", () => {
       semanticVectorId("tenant-a", "mem_old"),
     ]);
   });
+
+  test.each([
+    ["no data", async () => ({}), "embedding_unavailable"],
+    ["empty data", async () => ({ data: [] }), "embedding_unavailable"],
+    ["no response", async () => undefined, "semantic_index_failed"],
+    [
+      "a rejection",
+      async () => {
+        throw new Error("provider included private diagnostics");
+      },
+      "semantic_index_failed",
+    ],
+  ])(
+    "neither indexes nor queries when Workers AI returns %s",
+    async (_name, run, error) => {
+      const vectorUpsert = vi.fn(async () => {});
+      const vectorQuery = vi.fn(async () => ({
+        matches: [{ score: 0.9, metadata: { memoryId: "mem_1" } }],
+      }));
+      const env = fakeEnv({ aiRun: vi.fn(run), vectorQuery, vectorUpsert });
+
+      await expect(
+        indexMemory(env, "tenant-a", {
+          id: "mem_1",
+          content: "Graph memory uses Vectorize.",
+          source: "api",
+          tags: ["graph"],
+          status: "active",
+          isLatest: true,
+        }),
+      ).resolves.toEqual({
+        attempted: true,
+        indexed: false,
+        vectorId: semanticVectorId("tenant-a", "mem_1"),
+        error,
+      });
+      await expect(
+        semanticSearchMatches(env, "tenant-a", "graph recall", 5),
+      ).resolves.toEqual([]);
+      expect(vectorUpsert).not.toHaveBeenCalled();
+      expect(vectorQuery).not.toHaveBeenCalled();
+    },
+  );
+
+  test("returns no matches when the Vectorize query rejects", async () => {
+    const vectorQuery = vi.fn(async () => {
+      throw new Error("provider included private diagnostics");
+    });
+
+    await expect(
+      semanticSearchMatches(fakeEnv({ vectorQuery }), "tenant-a", "graph", 5),
+    ).resolves.toEqual([]);
+    expect(vectorQuery).toHaveBeenCalledTimes(1);
+  });
+
+  test("scopes the query to the tenant generation and drops matches without a memory id", async () => {
+    const vectorQuery = vi.fn(async () => ({
+      matches: [
+        { score: 0.9, metadata: { memoryId: "mem_a" } },
+        { score: 0.8, metadata: { memoryId: 42 } },
+        { score: 0.8, metadata: null },
+        { score: 0.8 },
+        { metadata: { memoryId: "mem_b" } },
+      ],
+    }));
+    const env = fakeEnv({ getIngestionGeneration: async () => 3, vectorQuery });
+
+    await expect(
+      semanticSearchMatches(env, "tenant-a", "graph recall", 5),
+    ).resolves.toEqual([
+      { id: "mem_a", score: 0.9 },
+      { id: "mem_b", score: undefined },
+    ]);
+    expect(vectorQuery).toHaveBeenCalledWith([0.1, 0.2, 0.3], {
+      topK: 15,
+      filter: {
+        tenantId: semanticTenantPartition("tenant-a", 3),
+        status: "active",
+        isLatest: true,
+      },
+      returnMetadata: true,
+    });
+  });
+
+  test("discards matches when the tenant generation changes during the query", async () => {
+    let generation = 0;
+    let generationAfterQuery = 0;
+    const vectorQuery = vi.fn(async () => {
+      generation = generationAfterQuery;
+      return { matches: [{ score: 0.9, metadata: { memoryId: "mem_a" } }] };
+    });
+    const env = fakeEnv({
+      getIngestionGeneration: async () => generation,
+      vectorQuery,
+    });
+    const search = () => semanticSearchMatches(env, "tenant-a", "graph", 5);
+
+    await expect(search()).resolves.toEqual([{ id: "mem_a", score: 0.9 }]);
+    generationAfterQuery = 1;
+    await expect(search()).resolves.toEqual([]);
+  });
+
+  test.each([
+    [0, false],
+    [1, true],
+  ])(
+    "reports an unchecked index when Vectorize lookups fail with %i purgeable memories",
+    async (purgeableMemories, repairRecommended) => {
+      const env = fakeEnv({
+        vectorGetByIds: vi.fn(async () => {
+          throw new Error("provider included private diagnostics");
+        }),
+      });
+
+      await expect(
+        getSemanticIndexDiagnostic(env, "tenant-a", {
+          indexableMemories: 1,
+          purgeableMemories,
+          indexableMemoryIds: ["mem_current"],
+          purgeableMemoryIds: purgeableMemories > 0 ? ["mem_old"] : [],
+        }),
+      ).resolves.toEqual({
+        checkedVectorSample: 0,
+        configured: true,
+        expectedVectors: 1,
+        missingVectorSample: [],
+        repairRecommended,
+        staleVectorCandidates: purgeableMemories,
+        staleVectorSample: [],
+        status: "unchecked",
+        vectorizeConfigured: true,
+        workersAiConfigured: true,
+      });
+    },
+  );
 });
 
 function fakeEnv({
   aiRun = vi.fn(async () => ({ data: [[0.1, 0.2, 0.3]] })),
+  getIngestionGeneration = async () => 0,
   vectorDeleteByIds = vi.fn(async () => ({ count: 0 })),
   vectorQuery = vi.fn(async () => ({ matches: [] })),
   vectorGetByIds = vi.fn(async () => []),
   vectorUpsert = vi.fn(async () => {}),
 }: {
   aiRun?: ReturnType<typeof vi.fn>;
+  getIngestionGeneration?: () => Promise<number>;
   vectorDeleteByIds?: ReturnType<typeof vi.fn>;
   vectorGetByIds?: ReturnType<typeof vi.fn>;
   vectorQuery?: ReturnType<typeof vi.fn>;
@@ -260,7 +399,7 @@ function fakeEnv({
     MEMORY_GRAPHS: {
       idFromName: (id: string) => id,
       get: () => ({
-        getIngestionGeneration: async () => 0,
+        getIngestionGeneration,
         getMemory: async (id: string) => ({
           id,
           content: "Graph memory uses Vectorize.",
