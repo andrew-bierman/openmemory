@@ -5,6 +5,7 @@ import {
 } from "@openmemory/core";
 import { describe, expect, test, vi } from "vitest";
 import { summarizeDreamProposals } from "../src/dreaming";
+import { parseMemoryPageQuery } from "../src/memory-pagination";
 import { createLocalMemoryGraph } from "./support/local-memory-graph";
 
 vi.mock("cloudflare:workers", () => ({
@@ -150,5 +151,97 @@ describe("background writers preserve memory updatedAt", () => {
     expect(keepAfterRevert?.tags).toEqual(["keep-tag"]);
     expect(keepAfterRevert?.entityIds).toEqual(["keep-entity"]);
     expect(keepAfterRevert?.metadata).toEqual({ origin: "keep" });
+  });
+
+  test("updated-sort paging returns every seeded memory once while extraction enriches rows between pages", async () => {
+    const { graph, sql } = await createLocalMemoryGraph(MemoryGraph);
+    const scope = "tenant-a";
+    const seededIds: string[] = [];
+    for (let index = 0; index < 7; index += 1) {
+      const memory = await graph.createMemory({
+        content: `Paged memory ${index}`,
+        tags: ["seed"],
+      });
+      const updatedAt = new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString();
+      sql.exec(
+        `update memories set updated_at = ? where id = ?`,
+        updatedAt,
+        memory.id,
+      );
+      seededIds.push(memory.id);
+    }
+
+    const expectedOrder = [...seededIds].reverse();
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    let bumpedSeenId: string | undefined;
+
+    for (let guard = 0; guard < 100; guard += 1) {
+      const parsed = parseMemoryPageQuery(
+        { limit: "2", ...(cursor ? { cursor } : {}) },
+        scope,
+      );
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+
+      const page = await graph.listMemoriesPage(parsed.value);
+      pages += 1;
+      seen.push(...page.items.map((memory) => memory.id));
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+
+      // Enrich a memory that has not been returned yet. Background extraction
+      // must keep its updated_at stable or updated-sort paging skips it.
+      const unvisitedId = seededIds.find((id) => !seen.includes(id));
+      expect(unvisitedId).toBeDefined();
+      if (unvisitedId) {
+        const before = await graph.getMemory(unvisitedId);
+        const tag = `enriched-${unvisitedId}`;
+        const entity = `entity-${unvisitedId}`;
+        const applied = await graph.applyExtractedSignals(unvisitedId, {
+          entityIds: [entity],
+          relationships: [],
+          tags: [tag],
+        });
+        expect(applied.applied).toBe(true);
+        const after = await graph.getMemory(unvisitedId);
+        expect(after?.updatedAt).toBe(before?.updatedAt);
+        expect(after?.tags).toContain(tag);
+        expect(after?.entityIds).toContain(entity);
+      }
+
+      // Bump updated_at on an already-returned row to prove a concurrent
+      // update does not make it reappear on a later page.
+      if (!bumpedSeenId) {
+        bumpedSeenId = page.items[0]?.id;
+        expect(bumpedSeenId).toBeDefined();
+        if (bumpedSeenId) {
+          const applied = await graph.applyExtractedSignals(bumpedSeenId, {
+            entityIds: ["entity-bumped"],
+            relationships: [],
+            tags: ["bumped-row"],
+          });
+          expect(applied.applied).toBe(true);
+          const bumpedAt = "2026-01-02T00:00:00.000Z";
+          sql.exec(
+            `update memories set updated_at = ? where id = ?`,
+            bumpedAt,
+            bumpedSeenId,
+          );
+          const after = await graph.getMemory(bumpedSeenId);
+          expect(after?.updatedAt).toBe(bumpedAt);
+          expect(after?.tags).toContain("bumped-row");
+        }
+      }
+    }
+
+    expect(pages).toBeGreaterThan(1);
+    expect(seen).toHaveLength(seededIds.length);
+    expect(new Set(seen).size).toBe(seededIds.length);
+    expect(seen).toEqual(expectedOrder);
+    for (const id of seededIds) {
+      expect(seen.filter((seenId) => seenId === id)).toHaveLength(1);
+    }
   });
 });
