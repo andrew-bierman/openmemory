@@ -1,6 +1,6 @@
 # 006 — Decouple Brain Graph selection from topology, eliminate effect chains, and paginate node list
 
-- **Status**: TODO
+- **Status**: PARTIAL (selection/topology decoupled and effect chains removed; helper extraction and node-list pagination remaining)
 - **Commit**: fb0f060
 - **Severity**: HIGH
 - **Category**: Performance

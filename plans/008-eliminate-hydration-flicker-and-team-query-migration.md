@@ -1,6 +1,6 @@
 # 008 — Eliminate SSR hydration flicker, migrate TeamPanel to TanStack Query, and adopt TanStack Form
 
-- **Status**: TODO
+- **Status**: PARTIAL (hydration/storage fixes and some TanStack Forms shipped; TeamPanel/TeamDetails Query migration, remaining forms, and Memory Lab effect/timer fixes remaining)
 - **Commit**: fb0f060
 - **Severity**: MEDIUM
 - **Category**: Bugs & correctness
