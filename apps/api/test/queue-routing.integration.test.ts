@@ -27,6 +27,35 @@ test("queue routing honors isolated names and rejects ambiguous or unknown deliv
     export default {
       async fetch(request) {
         if (new URL(request.url).pathname === "/health") return new Response("ok");
+        const { pathname } = new URL(request.url);
+        if (pathname.startsWith("/outage/")) {
+          const down = async () => {
+            throw new Error("Failed query: select private_column\\nparams: private-token");
+          };
+          const statement = { bind: () => statement, raw: down, all: down, first: down, run: down };
+          const session = pathname === "/outage/session";
+          return app.fetch(
+            new Request(
+              session
+                ? "https://openmemory.test/v1/memories"
+                : "http://localhost/v1/graph/stats",
+              { headers: session
+                ? { cookie: "better-auth.session_token=private-token" }
+                : { "x-openmemory-user-id": "synthetic" } },
+            ),
+            {
+              AUTH_DB: { prepare: () => statement },
+              MEMORY_GRAPHS: { idFromName: (name) => name, get: () => ({
+                checkRateLimit: async () => ({
+                  enabled: true, limited: false, limit: 100, remaining: 99,
+                  retryAfterSeconds: 0, scope: "global",
+                }),
+                getStats: down,
+              }) },
+            },
+            { waitUntil() {}, passThroughOnException() {} },
+          );
+        }
         const { queue, vars, fail } = await request.json();
         const calls = [];
         let acked = 0, retried = 0;
@@ -118,6 +147,18 @@ test("queue routing honors isolated names and rejects ambiguous or unknown deliv
       await delay(250);
     }
     if (!ready) throw new Error(`Queue probe startup failed: ${output}`);
+    // Failures inside the API routes, through the same Worker entry point.
+    for (const [path, status, error] of [
+      ["/outage/session", 503, "auth_unavailable"],
+      ["/outage/graph", 500, "internal_error"],
+    ] as const) {
+      const response = await request(path);
+      const body = await response.text();
+      expect(response.status, `${path}: ${body}`).toBe(status);
+      expect(JSON.parse(body)).toMatchObject({ error });
+      expect(body).not.toContain("private");
+      expect(body).not.toContain("Failed query");
+    }
     const check = async (
       queue: string,
       vars: Record<string, string> = {},

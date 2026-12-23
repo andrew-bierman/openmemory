@@ -4,6 +4,7 @@ import { getAccount } from "./account";
 import { getGraph } from "./auth";
 import { resolveOpenMemorySession } from "./better-auth";
 import type { Env } from "./env";
+import { loggableErrorMessage } from "./service-errors";
 import {
   enforceDailyQuota,
   enforceTenantRateLimit,
@@ -219,7 +220,7 @@ export async function handleWorkspaceRequest(
       JSON.stringify({
         event: "openmemory.workspace_route_error",
         method: request.method,
-        message: error instanceof Error ? error.message : "unknown_error",
+        message: loggableErrorMessage(error),
       }),
     );
     return respond({ error: "workspace_unavailable" }, 503);

@@ -31,6 +31,7 @@ import {
   resolveTenantPlan,
   userPlan,
   utcDayKey,
+  isMissingWorkspacePlanColumnError,
 } from "./plans";
 import {
   assertWorkspaceRequestOrigin,
@@ -392,27 +393,6 @@ async function getAccountContext(
     user: session.user,
     workspace: accountWorkspace,
   };
-}
-
-function isMissingWorkspacePlanColumnError(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current; depth += 1) {
-    const message =
-      current instanceof Error
-        ? current.message
-        : typeof current === "string"
-          ? current
-          : "";
-    if (
-      /(no such column|has no column named)/i.test(message) &&
-      /\bplan\b/i.test(message)
-    ) {
-      return true;
-    }
-    current =
-      current instanceof Error && "cause" in current ? current.cause : null;
-  }
-  return false;
 }
 
 // Pre-0009 Drizzle projection used only while a deploy races ahead of D1
