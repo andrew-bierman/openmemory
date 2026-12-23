@@ -406,10 +406,48 @@ export async function processSourceIngestionMessage(
   }
 }
 
+const MIN_CHUNK_ADVANCE_RATIO = 0.15;
+
+type ResolvedChunkOptions = {
+  chunkSize: number;
+  overlap: number;
+  minAdvance: number;
+};
+
+/**
+ * Clamps chunking options at the boundary so direct callers and schema callers
+ * behave the same way. Overlap above half of chunkSize is capped explicitly:
+ * an overlap equal to chunkSize would advance by one character (or zero) and
+ * turn one document into one memory per character.
+ */
+function resolveChunkOptions(options: {
+  chunkSize: number;
+  overlap: number;
+}): ResolvedChunkOptions {
+  const chunkSize = Math.floor(options.chunkSize);
+  if (!Number.isFinite(chunkSize) || chunkSize < 1) {
+    throw new Error("invalid_chunk_size");
+  }
+  const maxOverlap = Math.floor(chunkSize / 2);
+  const requestedOverlap = Number.isFinite(options.overlap)
+    ? Math.floor(options.overlap)
+    : 0;
+  const overlap = Math.min(Math.max(requestedOverlap, 0), maxOverlap);
+  // Boundary search can fall back to 65% of the window. With overlap capped at
+  // 50%, a full window advances by at least ~15% of chunkSize; keep a one
+  // character floor for tiny chunk sizes used by direct callers.
+  const minAdvance = Math.max(
+    1,
+    Math.floor(chunkSize * MIN_CHUNK_ADVANCE_RATIO),
+  );
+  return { chunkSize, overlap, minAdvance };
+}
+
 export function chunkConversationMessages(
   messages: ConversationMessageInput[],
   options: { chunkSize: number; overlap: number },
 ) {
+  const { chunkSize, overlap } = resolveChunkOptions(options);
   const normalizedMessages = messages.map((message, index) => ({
     ...message,
     content: message.content.replace(/\s+/g, " ").trim(),
@@ -430,11 +468,14 @@ export function chunkConversationMessages(
     const rendered = renderConversationMessage(message);
     const nextLength =
       currentLength + (currentMessages.length > 0 ? 1 : 0) + rendered.length;
-    if (currentMessages.length > 0 && nextLength > options.chunkSize) {
+    if (currentMessages.length > 0 && nextLength > chunkSize) {
       chunks.push(renderConversationChunk(currentMessages));
+      if (chunks.length > normalizedMessages.length) {
+        throw new Error("conversation_chunking_did_not_converge");
+      }
       currentMessages = carryOverConversationMessages(
         currentMessages,
-        options.overlap,
+        overlap,
       );
       currentLength = renderConversationMessages(currentMessages).length;
     }
@@ -457,8 +498,9 @@ export function chunkSourceContent(
   content: string,
   options: { chunkSize: number; overlap: number },
 ) {
+  const { chunkSize, overlap, minAdvance } = resolveChunkOptions(options);
   const normalized = content.replace(/\s+/g, " ").trim();
-  if (normalized.length <= options.chunkSize) {
+  if (normalized.length <= chunkSize) {
     return [
       {
         content: normalized,
@@ -475,13 +517,17 @@ export function chunkSourceContent(
     start: number;
     end: number;
   }> = [];
-  // An overlap near or above the chunk size would advance the window by only a
-  // character or so and turn one document into tens of thousands of chunks.
-  const overlap = Math.min(options.overlap, Math.floor(options.chunkSize / 2));
+  // Every full-window iteration advances by at least minAdvance characters,
+  // which bounds the chunk count well below one chunk per character.
+  const maxIterations = Math.ceil(normalized.length / minAdvance) + 1;
+  let iterations = 0;
   let start = 0;
 
   while (start < normalized.length) {
-    const hardEnd = Math.min(start + options.chunkSize, normalized.length);
+    if (++iterations > maxIterations) {
+      throw new Error("source_chunking_did_not_converge");
+    }
+    const hardEnd = Math.min(start + chunkSize, normalized.length);
     const end =
       hardEnd === normalized.length
         ? hardEnd
@@ -499,8 +545,9 @@ export function chunkSourceContent(
 
     // Continue from the real end. A boundary can fall short of `chunkSize`, and
     // a fixed step would skip the text in between. This always advances: chunks
-    // are at least 65% of `chunkSize` and overlap is at most 50%.
-    start = end - overlap;
+    // are at least 65% of `chunkSize` and overlap is at most 50%, with an
+    // explicit minimum advance as a final guard.
+    start = Math.max(end - overlap, start + minAdvance);
   }
 
   return chunks.filter((chunk) => chunk.content.length > 0);
@@ -510,7 +557,7 @@ function findChunkBoundary(content: string, start: number, hardEnd: number) {
   // Whitespace is already collapsed to single spaces. Search only the part of
   // the window that can hold a boundary, not back to the start of the document.
   const minEnd = start + Math.floor((hardEnd - start) * 0.65);
-  const offset = content.slice(minEnd + 1, hardEnd + 1).lastIndexOf(" ");
+  const offset = content.slice(minEnd + 1, hardEnd).lastIndexOf(" ");
   return offset >= 0 ? minEnd + offset + 2 : hardEnd;
 }
 

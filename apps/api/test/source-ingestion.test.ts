@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import type { Env } from "../src/env";
 import {
+  chunkConversationMessages,
   chunkSourceContent,
   enqueueSourceIngestion,
   type IngestionQueueMessage,
@@ -138,6 +139,56 @@ describe("source chunking", () => {
       overlap: 800,
     });
     expect(chunks.length).toBeLessThan(200);
+  });
+
+  test.each([400, 800, 10_000])(
+    "caps overlap %i to half of chunkSize with safe steps and bounded chunks",
+    (overlap) => {
+      const chunkSize = 400;
+      const content = Array.from({ length: 800 }, () => "x".repeat(60)).join(
+        " ",
+      );
+      const chunks = chunkSourceContent(content, { chunkSize, overlap });
+      // Boundary fallback can shorten a window to 65% of chunkSize, and overlap
+      // is capped at 50%, so every window must still advance by >= 15%.
+      const minAdvance = Math.max(1, Math.floor(chunkSize * 0.15));
+      expect(chunks[0]?.start).toBe(0);
+      expect(chunks.at(-1)?.end).toBe(content.length);
+      for (const [index, chunk] of chunks.entries()) {
+        const next = chunks[index + 1];
+        if (!next) continue;
+        expect(next.start).toBeLessThanOrEqual(chunk.end);
+        expect(next.start - chunk.start).toBeGreaterThanOrEqual(minAdvance);
+        // Never a 1-char step, even when overlap >= chunkSize was requested.
+        expect(next.start - chunk.start).toBeGreaterThan(1);
+      }
+      expect(chunks.length).toBeLessThanOrEqual(
+        Math.ceil(content.length / minAdvance) + 1,
+      );
+    },
+  );
+
+  test("conversation chunking caps overlap and keeps chunks bounded", () => {
+    const chunkSize = 400;
+    const messages = Array.from({ length: 40 }, (_, index) => ({
+      role: "user" as const,
+      content: `message-${index} ${"y".repeat(120)}`,
+    }));
+    const chunks = chunkConversationMessages(messages, {
+      chunkSize,
+      overlap: chunkSize,
+    });
+    expect(chunks.length).toBeLessThanOrEqual(messages.length);
+    expect(chunks[0]?.messageStartIndex).toBe(0);
+    expect(chunks.at(-1)?.messageEndIndex).toBe(messages.length - 1);
+    for (const [index, chunk] of chunks.entries()) {
+      // With overlap clamped to 200, a chunk holds at most a couple of ~139-char
+      // messages instead of duplicating the whole transcript.
+      expect(chunk.content.length).toBeLessThanOrEqual(chunkSize * 2);
+      const next = chunks[index + 1];
+      if (!next) continue;
+      expect(next.messageStartIndex).toBeGreaterThan(chunk.messageStartIndex);
+    }
   });
 });
 

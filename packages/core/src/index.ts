@@ -327,7 +327,17 @@ export const ContextSchema = z.object({
   asOf: z.string().datetime().optional(),
 });
 
-export const IngestSourceSchema = z.object({
+const chunkOverlapWithinHalfChunkSize = (value: {
+  chunkSize: number;
+  overlap: number;
+}) => value.overlap <= Math.floor(value.chunkSize / 2);
+
+const chunkOverlapValidation = {
+  message: "overlap must be less than or equal to half of chunkSize",
+  path: ["overlap"],
+};
+
+const IngestSourceBaseSchema = z.object({
   content: z.string().min(1).max(500_000),
   source: z.string().min(1).max(120).default("document"),
   conversationId: z.string().min(1).max(200).optional(),
@@ -338,6 +348,14 @@ export const IngestSourceSchema = z.object({
   overlap: z.number().int().min(0).max(800).default(180),
 });
 
+export const IngestSourceSchema = Object.assign(
+  IngestSourceBaseSchema.refine(
+    chunkOverlapWithinHalfChunkSize,
+    chunkOverlapValidation,
+  ),
+  { shape: IngestSourceBaseSchema.shape },
+);
+
 export const ConversationMessageSchema = z.object({
   role: z.enum(["system", "developer", "user", "assistant", "tool"]),
   content: z.string().min(1).max(200_000),
@@ -345,7 +363,7 @@ export const ConversationMessageSchema = z.object({
   timestamp: z.string().datetime().optional(),
 });
 
-export const IngestConversationSchema = z.object({
+const IngestConversationBaseSchema = z.object({
   conversationId: z.string().min(1).max(200),
   source: z.string().min(1).max(120).default("conversation"),
   title: z.string().min(1).max(200).optional(),
@@ -355,6 +373,14 @@ export const IngestConversationSchema = z.object({
   chunkSize: z.number().int().min(400).max(4_000).default(1_600),
   overlap: z.number().int().min(0).max(800).default(180),
 });
+
+export const IngestConversationSchema = Object.assign(
+  IngestConversationBaseSchema.refine(
+    chunkOverlapWithinHalfChunkSize,
+    chunkOverlapValidation,
+  ),
+  { shape: IngestConversationBaseSchema.shape },
+);
 
 export type CreateMemoryInput = z.infer<typeof CreateMemorySchema>;
 export type SearchInput = z.infer<typeof SearchSchema>;

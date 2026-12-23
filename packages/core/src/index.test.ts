@@ -14,6 +14,7 @@ import {
   GraphRelationshipCatalog,
   getGraphRelationshipDefinition,
   IngestConversationSchema,
+  IngestSourceSchema,
   importBenchmarkFixture,
   MEMORY_TYPES,
   MemoryFeedbackSchema,
@@ -72,6 +73,74 @@ describe("core contracts", () => {
       tags: [],
     });
     expect(parsed.messages).toHaveLength(2);
+  });
+
+  test("rejects ingestion overlap greater than half of chunkSize", () => {
+    expect(() =>
+      IngestSourceSchema.parse({
+        content: "Document body",
+        chunkSize: 400,
+        overlap: 201,
+      }),
+    ).toThrow(/overlap must be less than or equal to half of chunkSize/);
+    expect(() =>
+      IngestConversationSchema.parse({
+        conversationId: "chat-123",
+        messages: [{ role: "user", content: "Hello" }],
+        chunkSize: 401,
+        overlap: 201,
+      }),
+    ).toThrow(/overlap must be less than or equal to half of chunkSize/);
+    expect(() =>
+      IngestSourceSchema.parse({
+        content: "Document body",
+        chunkSize: 1600,
+        overlap: 1600,
+      }),
+    ).toThrow(/overlap must be less than or equal to half of chunkSize/);
+  });
+
+  test("accepts ingestion overlap equal to floor(chunkSize / 2) and preserves other validation", () => {
+    expect(
+      IngestSourceSchema.parse({ content: "Document body" }),
+    ).toMatchObject({ chunkSize: 1600, overlap: 180 });
+    expect(
+      IngestSourceSchema.parse({
+        content: "Document body",
+        chunkSize: 400,
+        overlap: 200,
+      }),
+    ).toMatchObject({ chunkSize: 400, overlap: 200 });
+    expect(
+      IngestConversationSchema.parse({
+        conversationId: "chat-123",
+        messages: [{ role: "user", content: "Hello" }],
+        chunkSize: 401,
+        overlap: 200,
+      }),
+    ).toMatchObject({ chunkSize: 401, overlap: 200 });
+
+    expect(() =>
+      IngestSourceSchema.parse({
+        content: "Document body",
+        chunkSize: 399,
+        overlap: 0,
+      }),
+    ).toThrow();
+    expect(() =>
+      IngestSourceSchema.parse({
+        content: "Document body",
+        chunkSize: 400,
+        overlap: -1,
+      }),
+    ).toThrow();
+    expect(() =>
+      IngestSourceSchema.parse({
+        content: "Document body",
+        chunkSize: 400,
+        overlap: 1.5,
+      }),
+    ).toThrow();
   });
 
   test("normalizes graph relationships into the canonical taxonomy", () => {
