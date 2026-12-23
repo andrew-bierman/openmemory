@@ -9,6 +9,11 @@ type MemoryResponse = {
   status: string;
   tags: string[];
   importance: number;
+  metadata?: {
+    extraction?: {
+      strategy?: string;
+    };
+  };
 };
 
 test("updating a memory supersedes the old row and deleting it moves it to forgotten", async ({
@@ -37,7 +42,7 @@ test("updating a memory supersedes the old row and deleting it moves it to forgo
       data: {
         content: updatedContent,
         relationship: "updates",
-        tags: ["updated", "checklist"],
+        tags: ["lifecycle-e2e-tag", "release-checklist-tag"],
         importance: 0.9,
       },
     },
@@ -47,7 +52,7 @@ test("updating a memory supersedes the old row and deleting it moves it to forgo
   expect(updated.id).not.toBe(created.id);
   expect(updated.content).toBe(updatedContent);
   expect(updated.tags).toEqual(
-    expect.arrayContaining(["updated", "checklist"]),
+    expect.arrayContaining(["lifecycle-e2e-tag", "release-checklist-tag"]),
   );
   expect(updated.importance).toBe(0.9);
 
@@ -60,6 +65,25 @@ test("updating a memory supersedes the old row and deleting it moves it to forgo
   expect(((await oldResponse.json()) as MemoryResponse).status).toBe(
     "superseded",
   );
+
+  // Wait for deterministic background extraction before rendering the detail
+  // view so the assertions below see the settled memory graph.
+  await expect
+    .poll(
+      async () => {
+        const response = await page.request.get(
+          `${API_URL}/v1/memories/${updated.id}`,
+          { headers },
+        );
+        if (!response.ok()) {
+          return `http-${response.status()}`;
+        }
+        const memory = (await response.json()) as MemoryResponse;
+        return memory.metadata?.extraction?.strategy;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe("deterministic-worker-v1");
 
   await page.goto("/");
   await page.evaluate(
@@ -89,10 +113,10 @@ test("updating a memory supersedes the old row and deleting it moves it to forgo
     detailArticle.getByText(updatedContent, { exact: true }),
   ).toBeVisible();
   await expect(
-    detailArticle.getByText("updated", { exact: true }),
+    detailArticle.getByText("lifecycle-e2e-tag", { exact: true }),
   ).toBeVisible();
   await expect(
-    detailArticle.getByText("checklist", { exact: true }),
+    detailArticle.getByText("release-checklist-tag", { exact: true }),
   ).toBeVisible();
   await expect(
     detailArticle.getByText("active", { exact: true }),
@@ -101,15 +125,18 @@ test("updating a memory supersedes the old row and deleting it moves it to forgo
   const neighbors = inspector.getByRole("list", {
     name: "Graph neighbor relationships",
   });
-  const supersededNeighbor = neighbors
+  // Background extraction can also add a shares_entity edge to the old memory,
+  // so select the superseding relationship explicitly.
+  const updatesNeighbor = neighbors
     .getByRole("listitem")
-    .filter({ hasText: originalContent });
-  await expect(supersededNeighbor).toBeVisible();
+    .filter({ hasText: originalContent })
+    .filter({ has: page.getByText("updates", { exact: true }) });
+  await expect(updatesNeighbor).toBeVisible();
   await expect(
-    supersededNeighbor.getByText(originalContent, { exact: true }),
+    updatesNeighbor.getByText(originalContent, { exact: true }),
   ).toBeVisible();
   await expect(
-    supersededNeighbor.getByText("updates", { exact: true }),
+    updatesNeighbor.getByText("updates", { exact: true }),
   ).toBeVisible();
 
   // The superseded filter still exposes the old row with its status.
@@ -119,7 +146,9 @@ test("updating a memory supersedes the old row and deleting it moves it to forgo
     hasText: originalContent,
   });
   await expect(supersededRow).toBeVisible();
-  await expect(supersededRow).toContainText("superseded");
+  await expect(
+    supersededRow.getByText("superseded", { exact: true }),
+  ).toBeVisible();
 
   // Forget the updated memory from its detail view.
   await page.goto(`/memories/${updated.id}`, { waitUntil: "networkidle" });
@@ -134,7 +163,9 @@ test("updating a memory supersedes the old row and deleting it moves it to forgo
       return ((await response.json()) as MemoryResponse).status;
     })
     .toBe("forgotten");
-  await expect(detailArticle).toContainText(updatedContent);
+  await expect(
+    detailArticle.getByText(updatedContent, { exact: true }),
+  ).toBeVisible();
   await expect(
     detailArticle.getByText("forgotten", { exact: true }),
   ).toBeVisible();
@@ -147,7 +178,9 @@ test("updating a memory supersedes the old row and deleting it moves it to forgo
   await expect(page.getByTestId("memory-count")).toContainText("1 memory");
   const forgottenRow = table.locator("tr").filter({ hasText: updatedContent });
   await expect(forgottenRow).toBeVisible();
-  await expect(forgottenRow).toContainText("forgotten");
+  await expect(
+    forgottenRow.getByText("forgotten", { exact: true }),
+  ).toBeVisible();
 
   await page.goto("/", { waitUntil: "networkidle" });
   await expect(
