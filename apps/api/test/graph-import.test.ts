@@ -1,0 +1,224 @@
+import {
+  type GraphExportPayload,
+  PLAN_LIMITS,
+  type PlanLimits,
+} from "@openmemory/core";
+import { describe, expect, test, vi } from "vitest";
+import type { Env } from "../src/env";
+import { PlanQuotaError } from "../src/plans";
+import { createLocalMemoryGraph } from "./support/local-memory-graph";
+
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class MockDurableObject {
+    protected ctx: unknown;
+    protected env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+const { MemoryGraph } = await import("../src/memory-graph");
+const { executeGraphImport, prepareGraphImport } =
+  await import("../src/graph-import");
+
+type Memory = GraphExportPayload["memories"][number];
+
+// Small version of the free plan limits so the tenant sits near maxMemories
+// while the daily write quota stays large enough for a full import.
+const LIMITS = {
+  ...PLAN_LIMITS.free,
+  maxMemories: 10,
+  dailyWrites: 100,
+} as unknown as PlanLimits;
+
+function memory(id: string, overrides: Partial<Memory> = {}): Memory {
+  return {
+    id,
+    content: `Content of ${id}`,
+    source: "test",
+    tags: [],
+    metadata: {},
+    type: "fact",
+    status: "active",
+    isLatest: true,
+    confidence: 0.8,
+    importance: 0.5,
+    entityIds: [],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function superseded(id: string): Memory {
+  return memory(id, {
+    status: "superseded",
+    isLatest: false,
+    supersededAt: "2026-01-02T00:00:00.000Z",
+  });
+}
+
+function forgotten(id: string): Memory {
+  return memory(id, {
+    status: "forgotten",
+    isLatest: false,
+    forgottenAt: "2026-01-02T00:00:00.000Z",
+    forgetReason: "test_history",
+  });
+}
+
+function graphExport(memories: Memory[]): GraphExportPayload {
+  return {
+    version: 1,
+    exportedAt: "2026-01-01T00:00:00.000Z",
+    memories,
+    edges: [],
+  };
+}
+
+function importContext(
+  graph: InstanceType<typeof MemoryGraph>,
+  memories: Memory[],
+  mode: "replace" | "merge",
+) {
+  return {
+    env: {} as Env,
+    tenantId: "tenant-near-limit",
+    graph,
+    plan: "free" as const,
+    limits: LIMITS,
+    graphExport: graphExport(memories),
+    mode,
+    conflictPolicy: "skip" as const,
+  };
+}
+
+async function expectMemoryLimitError(
+  context: ReturnType<typeof importContext>,
+  used: number,
+) {
+  const error = await prepareGraphImport(context).catch((caught) => caught);
+  expect(error).toBeInstanceOf(PlanQuotaError);
+  expect((error as PlanQuotaError).code).toBe("memory_limit_exceeded");
+  expect((error as PlanQuotaError).limit).toBe(LIMITS.maxMemories);
+  expect((error as PlanQuotaError).used).toBe(used);
+}
+
+/**
+ * Seeds a tenant one active memory below maxMemories, plus superseded and
+ * forgotten history rows that push the total row count above maxMemories.
+ */
+async function seededNearLimitGraph() {
+  const local = await createLocalMemoryGraph(MemoryGraph);
+  const seeded = [
+    ...Array.from({ length: 9 }, (_, index) =>
+      memory(`mem_active_${index}`),
+    ),
+    superseded("mem_superseded_1"),
+    superseded("mem_superseded_2"),
+    forgotten("mem_forgotten_1"),
+    forgotten("mem_forgotten_2"),
+  ];
+  await local.graph.restoreGraph(graphExport(seeded));
+  return local;
+}
+
+describe("prepareGraphImport memory limit accounting", () => {
+  test("merge allows an import that reaches maxMemories while active rows stay under it", async () => {
+    const { graph } = await seededNearLimitGraph();
+    const before = await graph.getIndexInventory();
+    expect(before).toMatchObject({
+      totalMemories: 13,
+      indexableMemories: 9,
+    });
+    expect(before.totalMemories).toBeGreaterThan(LIMITS.maxMemories);
+
+    // One new active memory takes active+latest to 10 (the limit). The extra
+    // superseded/forgotten rows take total rows to 18, above maxMemories.
+    const context = importContext(
+      graph,
+      [
+        memory("mem_new_active"),
+        superseded("mem_new_superseded_1"),
+        superseded("mem_new_superseded_2"),
+        forgotten("mem_new_forgotten_1"),
+        forgotten("mem_new_forgotten_2"),
+      ],
+      "merge",
+    );
+
+    await expect(prepareGraphImport(context)).resolves.toMatchObject({
+      mode: "merge",
+    });
+    await executeGraphImport(context);
+
+    const after = await graph.getIndexInventory();
+    expect(after).toMatchObject({
+      totalMemories: 18,
+      indexableMemories: 10,
+    });
+  });
+
+  test("merge still rejects when newly imported active memories exceed maxMemories", async () => {
+    const { graph } = await seededNearLimitGraph();
+    const context = importContext(
+      graph,
+      [
+        memory("mem_new_active_1"),
+        memory("mem_new_active_2"),
+        superseded("mem_new_superseded"),
+        forgotten("mem_new_forgotten"),
+      ],
+      "merge",
+    );
+
+    await expectMemoryLimitError(context, 11);
+    expect(await graph.getIndexInventory()).toMatchObject({
+      totalMemories: 13,
+      indexableMemories: 9,
+    });
+  });
+
+  test("replace allows a payload whose active+latest rows fit even with historical rows above the limit", async () => {
+    const { graph } = await seededNearLimitGraph();
+    const incoming = [
+      ...Array.from({ length: 10 }, (_, index) =>
+        memory(`mem_replacement_${index}`),
+      ),
+      superseded("mem_replacement_superseded_1"),
+      forgotten("mem_replacement_forgotten_1"),
+    ];
+    const context = importContext(graph, incoming, "replace");
+
+    await expect(prepareGraphImport(context)).resolves.toMatchObject({
+      mode: "replace",
+    });
+    await executeGraphImport(context);
+
+    const after = await graph.getIndexInventory();
+    expect(after).toMatchObject({
+      totalMemories: 12,
+      indexableMemories: 10,
+    });
+  });
+
+  test("replace still rejects when the payload's active+latest rows exceed maxMemories", async () => {
+    const { graph } = await seededNearLimitGraph();
+    const incoming = [
+      ...Array.from({ length: 11 }, (_, index) =>
+        memory(`mem_replacement_${index}`),
+      ),
+      superseded("mem_replacement_superseded_1"),
+      forgotten("mem_replacement_forgotten_1"),
+    ];
+    const context = importContext(graph, incoming, "replace");
+
+    await expectMemoryLimitError(context, 11);
+    expect(await graph.getIndexInventory()).toMatchObject({
+      totalMemories: 13,
+      indexableMemories: 9,
+    });
+  });
+});
