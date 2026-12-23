@@ -132,6 +132,10 @@ This uses `OPENMEMORY_LIVE_BASE_URL` when provided and otherwise targets the dep
 
 - Core schema/unit tests in `packages/core/src/index.test.ts`.
 - Worker integration test in `apps/api/test/http.integration.test.ts`.
+- Auth boundary tests in `apps/api/test/auth-boundaries.integration.test.ts`
+  cover sign-out replay, expired and revoked sessions, cookie attributes,
+  cross-origin mutations, team roles, operator routes, and MCP token scopes
+  against a local Worker with real D1 and Durable Object state.
 - Client request contract tests in `packages/client/src/index.test.ts`.
 - Opt-in production E2E smoke in `apps/api/test/live.e2e.test.ts`, including
   remote Workers AI and Vectorize semantic indexing/recall checks after
