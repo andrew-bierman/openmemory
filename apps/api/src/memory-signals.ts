@@ -1,3 +1,11 @@
+export type EnrichMemoryInputOptions = {
+  /**
+   * Keep `tags` undefined when the caller omitted them so update paths can
+   * merge extracted tags into existing tags instead of replacing them.
+   */
+  preserveOmittedTags?: boolean;
+};
+
 export function enrichMemoryInput<
   T extends {
     content?: string;
@@ -5,15 +13,26 @@ export function enrichMemoryInput<
     metadata?: Record<string, unknown>;
     entityIds?: string[];
   },
->(input: T) {
+>(
+  input: T,
+  options: EnrichMemoryInputOptions = {},
+): T & {
+  tags?: string[];
+  entityIds?: string[];
+  metadata?: Record<string, unknown>;
+} {
   if (!input.content) {
     return input;
   }
 
   const extracted = extractMemorySignals(input.content);
+  const tags =
+    options.preserveOmittedTags && input.tags === undefined
+      ? undefined
+      : mergeCapped(input.tags ?? [], extracted.tags, MEMORY_TAG_LIMIT);
   return {
     ...input,
-    tags: mergeCapped(input.tags ?? [], extracted.tags, MEMORY_TAG_LIMIT),
+    tags,
     entityIds: mergeCapped(
       input.entityIds ?? [],
       extracted.entityIds,
