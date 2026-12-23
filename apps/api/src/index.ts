@@ -1401,7 +1401,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const parsed = UpdateMemorySchema.parse(
-        enrichMemoryInput(stripPluginEnrichment({ metadata: {}, ...body })),
+        enrichMemoryInput(stripPluginEnrichment({ metadata: {}, ...body }), {
+          preserveOmittedTags: true,
+        }),
       );
       assertMemoryContentLength(plan, limits, parsed.content);
 
