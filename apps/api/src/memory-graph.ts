@@ -63,6 +63,7 @@ import {
   extractMemorySignals,
   MEMORY_ENTITY_LIMIT,
   MEMORY_TAG_LIMIT,
+  mergeCapped,
 } from "./memory-signals";
 import type { RateLimitResult } from "./operational-controls";
 import {
@@ -956,12 +957,15 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const nextValidUntil = isSupersedingUpdate
       ? normalizedValidUntil
       : (normalizedValidUntil ?? normalizeIsoTimestamp(current.validUntil));
+    const tags =
+      data.tags ??
+      mergeUpdateTags(current.tags, extractedTagsFromMetadata(data.metadata));
     const next: MemoryRecord = {
       ...current,
       id: createMemoryId(),
       content: data.content,
       source: data.source,
-      tags: data.tags ?? current.tags,
+      tags,
       metadata: { ...current.metadata, ...data.metadata },
       status: "active",
       isLatest: true,
@@ -5565,6 +5569,24 @@ function parseJson<T>(value: string, fallback: T): T {
 
 function mergeUnique(values: string[]) {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
+function extractedTagsFromMetadata(metadata: Record<string, unknown>) {
+  const extraction = metadata.extraction;
+  if (!extraction || typeof extraction !== "object") {
+    return [];
+  }
+  const tags = (extraction as { tags?: unknown }).tags;
+  if (!Array.isArray(tags)) {
+    return [];
+  }
+  return tags.filter((tag): tag is string => typeof tag === "string");
+}
+
+function mergeUpdateTags(existing: string[], extracted: string[]) {
+  return extracted.length > 0
+    ? mergeCapped(existing, extracted, MEMORY_TAG_LIMIT)
+    : existing;
 }
 
 function calculateGraphDensity(activeMemories: number, totalEdges: number) {

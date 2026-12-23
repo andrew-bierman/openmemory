@@ -65,6 +65,20 @@ describe("memory signal extraction", () => {
     ]);
   });
 
+  test("keeps omitted tags undefined while preserving extracted tags for merge", () => {
+    const enriched = enrichMemoryInput(
+      { content: "Graph Indexing supports RAG recall." },
+      { preserveOmittedTags: true },
+    );
+
+    expect(enriched.tags).toBeUndefined();
+    const metadata = enriched.metadata as Record<string, unknown>;
+    const extraction = metadata.extraction as Record<string, unknown>;
+    expect(extraction.tags).toEqual(
+      expect.arrayContaining(["graph", "rag"]),
+    );
+  });
+
   test("enriches input without overwriting explicit tags, entities, or metadata", () => {
     const enriched = enrichMemoryInput({
       content: "Graph Indexing supports RAG recall.",
