@@ -502,17 +502,15 @@ export async function listOperatorTenants(
   const query = tenantQuerySchema.parse(input);
   const db = database(env);
   const filters: SQL[] = [];
-  // `%` is stripped so a search cannot turn into a full wildcard scan; SQLite
-  // LIKE is ASCII case-insensitive, and `_` only widens matches harmlessly.
+  // `instr` rather than LIKE: D1 rejects LIKE patterns over 50 bytes, which is
+  // shorter than many email addresses. `lower` folds ASCII case only.
   const needle = query.q?.replace(/%/g, "").trim();
   if (needle) {
-    const pattern = `%${needle}%`;
     filters.push(
       or(
-        like(authUser.email, pattern),
-        like(authUser.name, pattern),
-        like(workspace.name, pattern),
-        like(workspace.id, pattern),
+        ...[authUser.email, authUser.name, workspace.name, workspace.id].map(
+          (column) => sql`instr(lower(${column}), lower(${needle})) > 0`,
+        ),
       ) as SQL,
     );
   }

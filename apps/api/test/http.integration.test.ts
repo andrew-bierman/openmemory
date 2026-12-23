@@ -4265,6 +4265,26 @@ test("paginates /v1/memories and /v1/graph/edges without silent truncation and f
     );
   }
 
+  // Durable Object SQLite rejects LIKE patterns over 50 bytes, which only shows
+  // up in workerd, so search for a longer phrase here.
+  const longPhrase =
+    "A Deliberately Long Phrase That Runs Well Past The Fifty Byte Pattern Limit";
+  const longMatch = await createMemory(worker, otherTenant, {
+    content: `Intro. ${longPhrase}. Outro.`,
+    tags: [],
+  });
+  for (const status of ["active", "all"]) {
+    const longSearchRes = await worker.fetch(
+      `/v1/memories?status=${status}&q=${encodeURIComponent(longPhrase.toLowerCase())}`,
+      { headers: tenantHeaders(otherTenant) },
+    );
+    expect(longSearchRes.status).toBe(200);
+    const longSearch = (await longSearchRes.json()) as {
+      items: MemoryResponse[];
+    };
+    expect(longSearch.items.map((item) => item.id)).toEqual([longMatch.id]);
+  }
+
   // Default GET /v1/memories returns all 30 (no 25-item truncation!) with pagination headers.
   const defaultMemoriesRes = await worker.fetch("/v1/memories", {
     headers: tenantHeaders(tenant),
