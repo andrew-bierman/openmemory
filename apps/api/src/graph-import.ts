@@ -18,6 +18,7 @@ export type GraphImportConflictPolicy = "skip" | "overwrite" | "semantic_merge";
 type ImportGraph = Pick<
   MemoryGraph,
   | "consumeWriteQuota"
+  | "getIndexInventory"
   | "getMemory"
   | "mergeGraph"
   | "previewGraphImport"
@@ -75,6 +76,13 @@ export async function previewGraphImport(
   }
 }
 
+/** Matches the active-memory accounting used by memory-graph quota checks. */
+function isActiveLatestMemory(
+  memory: GraphExportPayload["memories"][number],
+): boolean {
+  return memory.status === "active" && memory.isLatest;
+}
+
 /**
  * Validates an import against plan limits and charges the write quota.
  * Call it before any safety snapshot so a rejected import never snapshots.
@@ -82,7 +90,7 @@ export async function previewGraphImport(
 export async function prepareGraphImport(
   context: GraphImportContext,
 ): Promise<GraphImportPreview> {
-  const { graph, graphExport, plan, limits, mode } = context;
+  const { graph, graphExport, plan, limits, mode, conflictPolicy } = context;
   for (const memory of graphExport.memories) {
     assertMemoryContentLength(plan, limits, memory.content);
   }
@@ -99,18 +107,41 @@ export async function prepareGraphImport(
   }
 
   const preview = await previewGraphImport(context);
-  const resultingTotalMemories =
-    mode === "replace"
-      ? graphExport.memories.length
-      : preview.existing.memories + preview.impact.memoriesImported;
-  if (resultingTotalMemories > limits.maxMemories) {
+  // `maxMemories` counts only active, latest memories (`status = 'active'
+  // and is_latest = 1`), not superseded/forgotten history.
+  let resultingActiveMemories: number;
+  if (mode === "replace") {
+    resultingActiveMemories = graphExport.memories.filter(
+      isActiveLatestMemory,
+    ).length;
+  } else {
+    const inventory = await graph.getIndexInventory();
+    const activeExistingIds = new Set(inventory.indexableMemoryIds);
+    const inactiveExistingIds = new Set(inventory.purgeableMemoryIds);
+    resultingActiveMemories = inventory.indexableMemories;
+    for (const memory of graphExport.memories) {
+      const incomingActive = isActiveLatestMemory(memory);
+      const existingActive = activeExistingIds.has(memory.id);
+      const existing = existingActive || inactiveExistingIds.has(memory.id);
+      if (!existing) {
+        if (incomingActive) resultingActiveMemories += 1;
+      } else if (
+        conflictPolicy === "overwrite" &&
+        incomingActive !== existingActive
+      ) {
+        // Overwrite replaces the row; skip and semantic_merge keep its status.
+        resultingActiveMemories += incomingActive ? 1 : -1;
+      }
+    }
+  }
+  if (resultingActiveMemories > limits.maxMemories) {
     throw new PlanQuotaError({
       status: 429,
       code: "memory_limit_exceeded",
       message: `Memory limit (${limits.maxMemories}) reached for ${plan} plan.`,
       plan,
       limit: limits.maxMemories,
-      used: resultingTotalMemories,
+      used: resultingActiveMemories,
     });
   }
   const writtenCount =
