@@ -1,0 +1,151 @@
+import { PLAN_LIMITS } from "@openmemory/core";
+import { describe, expect, test, vi } from "vitest";
+import type { Env } from "../src/env";
+import { createFakeSemanticProviders } from "./support/fake-semantic-providers";
+import { createLocalMemoryGraph } from "./support/local-memory-graph";
+
+vi.mock("cloudflare:workers", () => ({
+  DurableObject: class MockDurableObject {
+    protected ctx: unknown;
+    protected env: unknown;
+    constructor(ctx: unknown, env: unknown) {
+      this.ctx = ctx;
+      this.env = env;
+    }
+  },
+}));
+
+const { MemoryGraph } = await import("../src/memory-graph");
+const { createAndIndexMemory } = await import("../src/memory-lifecycle");
+const { searchMemories } = await import("../src/recall");
+
+const TENANT = "tenant-a";
+const FOREIGN_TENANT = "tenant-b";
+const CONTENT = "Espresso machine descaling happens every March.";
+// Shares a concept with CONTENT in the fake embedding space, but no words.
+const SEMANTIC_QUERY = "caffeine appliance upkeep";
+const KEYWORD_QUERY = "machine descaling";
+
+async function createHarness() {
+  const { graph } = await createLocalMemoryGraph(MemoryGraph);
+  const { graph: foreignGraph } = await createLocalMemoryGraph(MemoryGraph);
+  const graphs = new Map([
+    [TENANT, graph],
+    [FOREIGN_TENANT, foreignGraph],
+  ]);
+  const providers = createFakeSemanticProviders();
+  const env = {
+    EMBEDDING_MODEL: "@cf/test/embedding",
+    MEMORY_GRAPHS: {
+      idFromName: (name: string) => name,
+      get: (name: string) => graphs.get(name),
+    },
+    AI: providers.AI,
+    MEMORY_VECTORS: providers.MEMORY_VECTORS,
+  } as unknown as Env;
+  const remember = async (content: string) => {
+    const { memory } = await createAndIndexMemory({
+      env,
+      tenantId: TENANT,
+      graph,
+      input: { content },
+      plan: "pro",
+      limits: PLAN_LIMITS.pro,
+    });
+    return memory;
+  };
+  const search = (q: string, options: { includeHistorical?: boolean } = {}) =>
+    searchMemories(env, TENANT, graph, { q, ...options });
+  return { env, foreignGraph, graph, providers, remember, search };
+}
+
+describe("semantic recall", () => {
+  test("finds a memory that shares no words with the query", async () => {
+    const h = await createHarness();
+    const memory = await h.remember(CONTENT);
+    await h.remember("The quarterly report is due on Friday.");
+
+    const results = await h.search(SEMANTIC_QUERY);
+
+    expect(results).toMatchObject([{ id: memory.id, reason: "semantic" }]);
+  });
+
+  test.each(["ai", "vectorize"] as const)(
+    "falls back to keyword recall when %s rejects",
+    async (provider) => {
+      const h = await createHarness();
+      const memory = await h.remember(CONTENT);
+      expect(await h.search(SEMANTIC_QUERY)).toHaveLength(1);
+
+      h.providers.modes[provider] = "fail";
+
+      expect(await h.search(SEMANTIC_QUERY)).toEqual([]);
+      expect(await h.search(KEYWORD_QUERY)).toMatchObject([
+        { id: memory.id, reason: "keyword" },
+      ]);
+    },
+  );
+
+  test("never returns forgotten, superseded, foreign or missing ids that Vectorize matches", async () => {
+    const h = await createHarness();
+    const superseded = await h.graph.createMemory({ content: CONTENT });
+    const live = await h.graph.updateMemory(superseded.id, {
+      content: "Espresso machine descaling happens every April.",
+    });
+    if (!live) throw new Error("update did not create a successor");
+    const forgotten = await h.graph.createMemory({ content: CONTENT });
+    await h.graph.forgetMemory(forgotten.id, {});
+    const foreign = await h.foreignGraph.createMemory({ content: CONTENT });
+    const missingId = "mem_missing";
+
+    const ids = [foreign.id, missingId, forgotten.id, superseded.id, live.id];
+    const query = vi.fn(async () => ({
+      matches: ids.map((memoryId) => ({ score: 0.99, metadata: { memoryId } })),
+    }));
+    Object.assign(h.env.MEMORY_VECTORS ?? {}, { query });
+
+    // Each excluded id is excluded for its own reason, not for being absent.
+    expect(await h.graph.getMemory(live.id)).toMatchObject({
+      status: "active",
+      isLatest: true,
+    });
+    expect(await h.graph.getMemory(superseded.id)).toMatchObject({
+      status: "superseded",
+    });
+    expect(await h.graph.getMemory(forgotten.id)).toMatchObject({
+      status: "forgotten",
+    });
+    expect(await h.foreignGraph.getMemory(foreign.id)).toMatchObject({
+      status: "active",
+      isLatest: true,
+    });
+    expect(await h.graph.getMemory(foreign.id)).toBeUndefined();
+    const unfiltered = await searchMemories(h.env, TENANT, h.graph, {
+      q: SEMANTIC_QUERY,
+      includeHistorical: true,
+      includeForgotten: true,
+    });
+    expect(unfiltered.map((result) => result.id).sort()).toEqual(
+      [live.id, superseded.id, forgotten.id].sort(),
+    );
+    const foreignResults = await searchMemories(
+      h.env,
+      FOREIGN_TENANT,
+      h.foreignGraph,
+      { q: SEMANTIC_QUERY },
+    );
+    expect(foreignResults.map((result) => result.id)).toEqual([foreign.id]);
+    query.mockClear();
+
+    const current = await h.search(SEMANTIC_QUERY);
+    expect(current).toMatchObject([{ id: live.id, reason: "semantic" }]);
+
+    const historical = await h.search(SEMANTIC_QUERY, {
+      includeHistorical: true,
+    });
+    expect(historical.map((result) => result.id).sort()).toEqual(
+      [live.id, superseded.id].sort(),
+    );
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+});

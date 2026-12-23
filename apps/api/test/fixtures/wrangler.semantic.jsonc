@@ -1,0 +1,14 @@
+{
+  "name": "openmemory-semantic-recall-test",
+  "main": "./semantic-worker.js",
+  "compatibility_date": "2026-06-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // No queue or workflow bindings: extraction then runs inline and no
+  // background work can outlive a request. No AI/Vectorize: the fixture injects
+  // fakes, so nothing can reach a hosted provider.
+  "durable_objects": {
+    "bindings": [{ "name": "MEMORY_GRAPHS", "class_name": "MemoryGraph" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MemoryGraph"] }],
+  "vars": { "EMBEDDING_MODEL": "@cf/test/embedding" }
+}

@@ -143,6 +143,12 @@ This uses `OPENMEMORY_LIVE_BASE_URL` when provided and otherwise targets the dep
   graph inspection, graph import preview, source ingest, MCP setup, operations,
   and screenshot capture.
 - Workers AI / Vectorize binding contract tests in `apps/api/test/semantic-index.test.ts`.
+- Semantic recall and its keyword fallback against the real `MemoryGraph` in
+  `apps/api/test/semantic-recall.test.ts`, and over local Wrangler HTTP with
+  in-memory AI/Vectorize fakes (including index repair) in
+  `apps/api/test/semantic-recall.integration.test.ts`.
+- HTTP validation, malformed-body, and not-found contracts in
+  `apps/api/test/api-errors.integration.test.ts`.
 
 ## Next Coverage Work
 
