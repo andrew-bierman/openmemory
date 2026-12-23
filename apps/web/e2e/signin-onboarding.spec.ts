@@ -5,6 +5,7 @@ const API_URL = "http://127.0.0.1:54150";
 
 test("sign-in preserves redirect, persists session across reload, runs core dashboard flows, and signs out", async ({
   page,
+  request,
 }) => {
   const email = `e2e-signin-${crypto.randomUUID()}@example.com`;
   const memoryText = `Sign-in E2E memory ${crypto.randomUUID()}`;
@@ -69,9 +70,30 @@ test("sign-in preserves redirect, persists session across reload, runs core dash
   await expect(page.getByText("1 / 250")).toBeVisible();
   await expect(page.getByText("1 / 50")).toBeVisible();
 
+  // `request` has its own cookie jar, so only this copied cookie identifies it.
+  const sessionCookie = (await page.context().cookies(API_URL)).find(
+    ({ name }) => name === "better-auth.session_token",
+  );
+  const replay = {
+    headers: { cookie: `${sessionCookie?.name}=${sessionCookie?.value}` },
+  };
+  const beforeSignOut = await request.get(`${API_URL}/v1/account`, replay);
+  expect(beforeSignOut.status()).toBe(200);
+  expect(await beforeSignOut.json()).toMatchObject({ user: { email } });
+
   await page.getByTestId("nav-user").click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
   await expect(page.getByTestId("nav-user-detail")).toHaveText(/^Tenant /);
+
+  // The server dropped the session, not just the browser's copy of the cookie.
+  expect((await request.get(`${API_URL}/v1/account`, replay)).status()).toBe(
+    401,
+  );
+  const replayedSession = await request.get(
+    `${API_URL}/api/auth/get-session`,
+    replay,
+  );
+  expect(await replayedSession.json()).toBeNull();
 
   await page.reload({ waitUntil: "networkidle" });
   await expect(page.getByTestId("nav-user-detail")).toHaveText(/^Tenant /);
