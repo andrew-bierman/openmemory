@@ -1,5 +1,4 @@
-// biome-ignore lint/suspicious/noTsIgnore: Cloudflare provides this runtime-only module inside workerd.
-// @ts-ignore
+// @ts-expect-error Cloudflare provides this runtime-only module inside workerd.
 import { DurableObject } from "cloudflare:workers";
 import bundle from "../../drizzle-do/migrations.js";
 import { adoptLegacyBaseline } from "../../src/db/do-adoption";
@@ -16,9 +15,9 @@ const ProbeBase = DurableObject as unknown as new (
 ) => { ctx: { storage: DurableObjectStorage } };
 
 type DurableObjectStorage = Parameters<typeof drizzle>[0];
-type Row = Record<string, any>;
+type Row = Record<string, unknown>;
 type Sql = {
-  exec(query: string, ...bindings: unknown[]): { toArray(): any[] };
+  exec(query: string, ...bindings: unknown[]): { toArray(): unknown[] };
 };
 
 const rows = (sql: Sql, query: string, ...bindings: unknown[]) =>
@@ -64,7 +63,7 @@ export function dumpSchema(storage: DurableObjectStorage) {
           .filter((c) => c.key === 1)
           .map(
             (c) =>
-              `${c.name}${c.desc ? " desc" : ""}${c.coll === "BINARY" ? "" : ` collate ${c.coll}`}`,
+              `${String(c.name)}${c.desc ? " desc" : ""}${c.coll === "BINARY" ? "" : ` collate ${String(c.coll)}`}`,
           );
         // Auto-indexes (pk / unique constraint) get engine-assigned names.
         const origin = String(i.origin);
@@ -96,7 +95,7 @@ export function dumpSchema(storage: DurableObjectStorage) {
   const standaloneIndexes = rows(
     sql,
     `select name, tbl_name from sqlite_master where type = 'index' and name not like 'sqlite_%' order by name`,
-  ).map((r) => `${r.tbl_name}.${r.name}`);
+  ).map((r) => `${String(r.tbl_name)}.${String(r.name)}`);
   const indexNames = Object.fromEntries(
     standaloneIndexes.map((n) => [n, true]),
   );
@@ -264,13 +263,18 @@ export class PartialProbe extends ProbeBase {
         tables: rows(
           this.ctx.storage.sql,
           `select name from sqlite_master where type = 'table' and name not like '_cf_%' and name not like '__miniflare%' order by name`,
-        ).map((r) => r.name),
+        ).map((r) => String(r.name)),
       };
     }
   }
 }
 
-type Env = Record<string, any>;
+type DurableObjectStub = Record<string, () => Promise<unknown>>;
+type DurableObjectNamespace = {
+  idFromName(name: string): string;
+  get(id: string): DurableObjectStub;
+};
+type Env = Record<string, DurableObjectNamespace>;
 
 export default {
   async fetch(request: Request, env: Env) {
@@ -282,7 +286,7 @@ export default {
       method: string;
     };
     const ns = env[binding];
-    const stub = ns.get(ns.idFromName(name)) as any;
+    const stub = ns.get(ns.idFromName(name));
     try {
       return Response.json({ result: (await stub[method]()) ?? null });
     } catch (error) {

@@ -85,14 +85,18 @@ test("generated DO baseline equals the legacy migrate() schema; adoption keeps d
   const state = await mkdtemp(`${tmpRoot}/openmemory-do-equivalence-`);
   const worker = await start(state);
   try {
-    const call = async (binding: string, name: string, method: string) => {
+    const call = async <T = unknown>(
+      binding: string,
+      name: string,
+      method: string,
+    ): Promise<T> => {
       const response = await worker.call({ binding, name, method });
       const body = (await response.json()) as {
         result?: unknown;
         error?: string;
       };
       if (body.error) throw new Error(body.error);
-      return body.result as any;
+      return body.result as T;
     };
 
     // 1. Structural equivalence: legacy migrate() vs baseline on an empty DO.
@@ -133,7 +137,11 @@ test("generated DO baseline equals the legacy migrate() schema; adoption keeps d
 
     // 5. Adoption on a populated legacy tenant: data untouched, baseline recorded.
     await call("LEGACY", "adopt", "seed");
-    const before = await call("LEGACY", "adopt", "data");
+    const before = await call<{ memories: unknown[] }>(
+      "LEGACY",
+      "adopt",
+      "data",
+    );
     const schemaBefore = await call("LEGACY", "adopt", "dump");
     expect(before.memories).toHaveLength(2);
     expect(await call("LEGACY", "adopt", "migrationRows")).toBeNull();
@@ -161,7 +169,11 @@ test("generated DO baseline equals the legacy migrate() schema; adoption keeps d
     expect(await call("LEGACY", "adopt", "data")).toEqual(before);
 
     // 6. Partially migrated tenants are refused, not guessed at.
-    const partial = await call("PARTIAL", "partial", "adopt");
+    const partial = await call<{
+      ok: boolean;
+      error?: string;
+      tables?: string[];
+    }>("PARTIAL", "partial", "adopt");
     expect(partial.ok).toBe(false);
     expect(partial.error).toMatch(/partially migrated/);
     // Nothing but the empty bookkeeping table was added; no baseline row recorded.
