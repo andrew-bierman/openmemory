@@ -692,7 +692,9 @@ describe("plain HTTP deployment", () => {
 });
 
 describe("HTTPS deployment", () => {
-  const httpsOrigin = "https://openmemory.test";
+  // Must differ from the request host: wrangler dev rewrites an Origin that
+  // matches it to its own http origin, which is rightly untrusted here.
+  const httpsOrigin = "https://app.example.test";
   let worker: WorkerProcess;
   let client: Client;
 
