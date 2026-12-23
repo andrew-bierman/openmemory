@@ -21,6 +21,8 @@ type DirectoryRow = {
   memoryId: string;
   createdAt: Date;
 };
+const SHARE_CHECK_CONCURRENCY = 6;
+const SHARE_SCAN_BATCH = 25;
 type SharedPageInput = { limit?: number; cursor?: string; q?: string };
 function database(env: Env) {
   if (!env.AUTH_DB) throw new WorkspaceAccessError(503, "auth_db_unavailable");
@@ -41,46 +43,95 @@ function ownerGraph(env: Env, ownerId: string) {
   return env.MEMORY_GRAPHS.get(env.MEMORY_GRAPHS.idFromName(tenantId));
 }
 
-async function authorizeRow(env: Env, actorId: string, row: DirectoryRow) {
-  const reader = await getWorkspaceAccess(env, actorId, row.workspaceId);
-  const owner = await getWorkspaceAccess(env, row.ownerUserId, row.workspaceId);
-  if (!reader || !owner) return undefined;
-  const graph = ownerGraph(env, row.ownerUserId);
-  const grant = await graph.readMemoryShare(row.shareId, row.workspaceId);
-  if (
-    !grant ||
-    grant.ownerMembershipId !== owner.memberId ||
-    grant.memoryId !== row.memoryId
-  )
-    return undefined;
-  const currentReader = await getWorkspaceAccess(env, actorId, row.workspaceId);
-  const currentOwner = await getWorkspaceAccess(
-    env,
-    row.ownerUserId,
-    row.workspaceId,
+async function mapBounded<T, R>(
+  items: T[],
+  run: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await run(items[index] as T, index);
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(SHARE_CHECK_CONCURRENCY, items.length) },
+      () => worker(),
+    ),
   );
-  if (
-    currentReader?.memberId !== reader.memberId ||
-    currentOwner?.memberId !== owner.memberId
-  )
-    return undefined;
-  const current = await graph.readMemoryShare(row.shareId, row.workspaceId);
-  if (
-    !current ||
-    current.ownerMembershipId !== owner.memberId ||
-    current.generation !== grant.generation ||
-    current.memoryId !== row.memoryId
-  )
-    return undefined;
-  return {
-    shareId: current.shareId,
-    workspaceId: current.workspaceId,
-    ownerUserId: row.ownerUserId,
-    memoryId: current.memoryId,
-    content: current.content,
-    type: current.type,
-    tags: current.tags,
-  } satisfies SharedMemory;
+  return results;
+}
+
+/**
+ * Authorizes directory rows of one workspace. Order matters: membership, then
+ * grant, then membership again, then grant again, so a removal or revocation
+ * that lands while the rows load still hides the content. Each step runs for
+ * all rows at once, and checks each member once rather than once per row.
+ */
+async function authorizeRows(
+  env: Env,
+  actorId: string,
+  workspaceId: string,
+  rows: DirectoryRow[],
+): Promise<Array<SharedMemory | undefined>> {
+  const denied = rows.map(() => undefined);
+  if (rows.length === 0) return denied;
+  const userIds = [...new Set([actorId, ...rows.map((r) => r.ownerUserId)])];
+  const readMembers = async () =>
+    new Map(
+      await mapBounded(
+        userIds,
+        async (userId) =>
+          [
+            userId,
+            (await getWorkspaceAccess(env, userId, workspaceId))?.memberId,
+          ] as const,
+      ),
+    );
+  const readGrant = async (row: DirectoryRow, ownerMemberId: string) => {
+    const grant = await ownerGraph(env, row.ownerUserId).readMemoryShare(
+      row.shareId,
+      workspaceId,
+    );
+    return grant &&
+      grant.ownerMembershipId === ownerMemberId &&
+      grant.memoryId === row.memoryId
+      ? grant
+      : undefined;
+  };
+
+  const members = await readMembers();
+  if (!members.get(actorId)) return denied;
+  const grants = await mapBounded(rows, async (row) => {
+    const ownerMemberId = members.get(row.ownerUserId);
+    return ownerMemberId ? readGrant(row, ownerMemberId) : undefined;
+  });
+
+  const currentMembers = await readMembers();
+  if (currentMembers.get(actorId) !== members.get(actorId)) return denied;
+  return mapBounded(rows, async (row, index) => {
+    const grant = grants[index];
+    const ownerMemberId = members.get(row.ownerUserId);
+    if (
+      !grant ||
+      !ownerMemberId ||
+      currentMembers.get(row.ownerUserId) !== ownerMemberId
+    )
+      return undefined;
+    const current = await readGrant(row, ownerMemberId);
+    if (!current || current.generation !== grant.generation) return undefined;
+    return {
+      shareId: current.shareId,
+      workspaceId: current.workspaceId,
+      ownerUserId: row.ownerUserId,
+      memoryId: current.memoryId,
+      content: current.content,
+      type: current.type,
+      tags: current.tags,
+    } satisfies SharedMemory;
+  });
 }
 
 export async function createSharedMemory(
@@ -173,7 +224,9 @@ export async function readSharedMemory(
       ),
     )
     .limit(1);
-  return row ? authorizeRow(env, actorId, row) : undefined;
+  if (!row) return undefined;
+  const [item] = await authorizeRows(env, actorId, workspaceId, [row]);
+  return item;
 }
 
 export async function listSharedMemories(
@@ -247,18 +300,24 @@ export async function listSharedMemories(
     .split(/\s+/)
     .filter(Boolean);
   let processed = 0;
-  for (const row of rows.slice(0, 100)) {
-    processed++;
-    const item = await authorizeRow(env, actorId, row);
-    if (item && matches(item, terms)) candidates.push(row);
-    if (candidates.length >= limit) break;
+  const scannable = rows.slice(0, 100);
+  while (processed < scannable.length && candidates.length < limit) {
+    const batch = scannable.slice(processed, processed + SHARE_SCAN_BATCH);
+    const items = await authorizeRows(env, actorId, workspaceId, batch);
+    for (const [index, row] of batch.entries()) {
+      // The cursor continues after the last row counted here.
+      processed++;
+      const item = items[index];
+      if (item && matches(item, terms)) candidates.push(row);
+      if (candidates.length >= limit) break;
+    }
   }
   // Earlier page entries may have been revoked while later entries were loading.
-  const fresh: SharedMemory[] = [];
-  for (const row of candidates) {
-    const item = await authorizeRow(env, actorId, row);
-    if (item && matches(item, terms)) fresh.push(item);
-  }
+  const fresh = (
+    await authorizeRows(env, actorId, workspaceId, candidates)
+  ).filter(
+    (item): item is SharedMemory => item !== undefined && matches(item, terms),
+  );
   const current = await requireMembership(env, actorId, workspaceId);
   if (current.memberId !== access.memberId)
     throw new WorkspaceAccessError(404, "not_found");

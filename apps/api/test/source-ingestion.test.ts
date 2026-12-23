@@ -1,6 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import type { Env } from "../src/env";
 import {
+  chunkSourceContent,
+  enqueueSourceIngestion,
   type IngestionQueueMessage,
   processSourceIngestionMessage,
 } from "../src/source-ingestion";
@@ -99,4 +101,72 @@ describe("source ingestion lifecycle", () => {
       }
     },
   );
+});
+
+describe("source chunking", () => {
+  const words = Array.from({ length: 2_000 }, (_, index) => `word${index}`);
+
+  test.each([
+    { chunkSize: 400, overlap: 0 },
+    { chunkSize: 400, overlap: 800 },
+    { chunkSize: 1_600, overlap: 180 },
+  ])(
+    "covers the whole document at $chunkSize/$overlap",
+    ({ chunkSize, overlap }) => {
+      const content = words.join(" ");
+      const chunks = chunkSourceContent(content, { chunkSize, overlap });
+      expect(chunks[0]?.start).toBe(0);
+      expect(chunks.at(-1)?.end).toBe(content.length);
+      for (const [index, chunk] of chunks.entries()) {
+        const next = chunks[index + 1];
+        if (!next) break;
+        expect(next.start).toBeLessThanOrEqual(chunk.end);
+        expect(next.start).toBeGreaterThan(chunk.start);
+      }
+      // Without overlap every word lands whole in exactly one chunk.
+      if (overlap === 0) {
+        expect(chunks.flatMap((chunk) => chunk.content.split(" "))).toEqual(
+          words,
+        );
+      }
+    },
+  );
+
+  test("an overlap larger than the chunk size cannot explode the chunk count", () => {
+    const chunks = chunkSourceContent("x".repeat(32_000), {
+      chunkSize: 400,
+      overlap: 800,
+    });
+    expect(chunks.length).toBeLessThan(200);
+  });
+});
+
+describe("queueing a source job", () => {
+  const message: IngestionQueueMessage = {
+    version: 1,
+    sourceId: "source-1",
+    tenantId: "tenant-a",
+    generation: 3,
+    requestedAt: "2026-10-17T00:00:00Z",
+  };
+
+  test("a rejected send fails the job instead of leaving it queued", async () => {
+    const failIngestionJob = vi.fn(async () => undefined);
+    const queue = {
+      send: vi.fn(async () => {
+        throw new Error("queue unavailable");
+      }),
+    } as unknown as NonNullable<Env["SOURCE_INGESTION_QUEUE"]>;
+    await expect(
+      enqueueSourceIngestion(queue, { failIngestionJob }, message),
+    ).rejects.toMatchObject({
+      status: 503,
+      code: "source_ingestion_queue_unavailable",
+    });
+    expect(failIngestionJob).toHaveBeenCalledWith(
+      "source-1",
+      { message: "source_ingestion_queue_unavailable" },
+      3,
+    );
+  });
 });

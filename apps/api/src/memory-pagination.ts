@@ -404,11 +404,6 @@ function fromBase64Url(value: string) {
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
-/** Escapes `%`, `_` and the escape char itself for `LIKE ... escape '\'`. */
-export function escapeLikePattern(value: string) {
-  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
-}
-
 /** Quotes a string as one FTS5 phrase; on a trigram table this is a substring match. */
 export function trigramPhrase(value: string) {
   return `"${value.replace(/"/g, '""')}"`;

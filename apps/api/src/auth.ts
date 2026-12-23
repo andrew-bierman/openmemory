@@ -1,6 +1,10 @@
 import { normalizeTenantId } from "@openmemory/core";
 import { resolveOpenMemorySession } from "./better-auth";
 import type { Env } from "./env";
+import {
+  loggableErrorMessage,
+  ServiceUnavailableError,
+} from "./service-errors";
 import { isLocalHostname } from "./utils";
 
 const USER_HEADER = "x-openmemory-user-id";
@@ -96,10 +100,11 @@ export async function resolveSessionTenant(env: Env, request: Request) {
     console.error(
       JSON.stringify({
         event: "openmemory.session_resolve_error",
-        message: error instanceof Error ? error.message : "unknown_error",
+        message: loggableErrorMessage(error),
       }),
     );
-    return undefined;
+    // Not `undefined`: that would tell a signed-in user to sign in again.
+    throw new ServiceUnavailableError("auth_unavailable", { cause: error });
   }
 }
 

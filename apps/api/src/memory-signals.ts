@@ -99,6 +99,23 @@ export function mergeCapped(
   return mergeUnique([...base, ...derived]).slice(0, cap);
 }
 
+/**
+ * Trims tag and entity lists to the schema limits. Extraction used to grow
+ * them past 50, which made exports holding those rows impossible to restore.
+ */
+export function clampMemoryLists<
+  T extends { tags?: unknown; entityIds?: unknown },
+>(memory: T): T {
+  const { tags, entityIds } = memory;
+  return {
+    ...memory,
+    ...(Array.isArray(tags) ? { tags: tags.slice(0, MEMORY_TAG_LIMIT) } : {}),
+    ...(Array.isArray(entityIds)
+      ? { entityIds: entityIds.slice(0, MEMORY_ENTITY_LIMIT) }
+      : {}),
+  };
+}
+
 export function mergeUnique(values: string[]) {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
 }

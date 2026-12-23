@@ -12,6 +12,7 @@ import {
   planErrorPayload,
   planRateLimitHeaders,
   resolveTenantPlan,
+  resolveWorkspaceOwnerPlan,
   userPlan,
 } from "../src/plans";
 import { rerankSearchResults } from "../src/recall";
@@ -120,6 +121,28 @@ describe("plan tier resolution and GitHub upgrade CTA", () => {
       "x-ratelimit-reset": "12",
       "x-ratelimit-scope": "tenant",
     });
+  });
+
+  test("a failed plan lookup is an outage, not a free plan", async () => {
+    const statement = {
+      bind: () => statement,
+      raw: async () => {
+        throw new Error("D1_ERROR: network connection lost");
+      },
+    };
+    const env = baseEnv({
+      AUTH_DB: { prepare: () => statement } as unknown as Env["AUTH_DB"],
+    });
+    const unavailable = { code: "plan_lookup_unavailable", status: 503 };
+    await expect(
+      resolveTenantPlan(env, { userId: "user-1", email: "a@example.com" }),
+    ).rejects.toMatchObject(unavailable);
+    await expect(
+      resolveTenantPlan(env, { userId: "user-1" }),
+    ).rejects.toMatchObject(unavailable);
+    await expect(resolveWorkspaceOwnerPlan(env, "ws-1")).rejects.toMatchObject(
+      unavailable,
+    );
   });
 
   test("builds a validated GitHub issue URL matching Pigeon's pattern", () => {

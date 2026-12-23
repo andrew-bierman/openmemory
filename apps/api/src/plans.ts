@@ -9,6 +9,7 @@ import { authUser, workspace } from "./db/schema";
 import type { Env } from "./env";
 import type { MemoryGraph } from "./memory-graph";
 import { getRateLimitSettings } from "./operational-controls";
+import { ServiceUnavailableError } from "./service-errors";
 
 const SUPPORT_REPO_PATTERN = /^[a-zA-Z0-9-]+\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/;
 const DAY_MS = 86_400_000;
@@ -66,6 +67,39 @@ export function limitRequestUrl(env: Env): string | undefined {
   return url.href;
 }
 
+export function isMissingWorkspacePlanColumnError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current; depth += 1) {
+    const message =
+      current instanceof Error
+        ? current.message
+        : typeof current === "string"
+          ? current
+          : "";
+    if (
+      /(no such column|has no column named)/i.test(message) &&
+      /\bplan\b/i.test(message)
+    ) {
+      return true;
+    }
+    current =
+      current instanceof Error && "cause" in current ? current.cause : null;
+  }
+  return false;
+}
+
+/**
+ * Only a database that predates `workspace.plan` means "no plan stored". Any
+ * other failure must not pass for the free plan: free retention would prune a
+ * Pro tenant's automatic snapshots.
+ */
+function rethrowPlanLookupFailure(error: unknown) {
+  if (isMissingWorkspacePlanColumnError(error)) return;
+  throw new ServiceUnavailableError("plan_lookup_unavailable", {
+    cause: error,
+  });
+}
+
 export async function resolveTenantPlan(
   env: Env,
   context: {
@@ -98,8 +132,8 @@ export async function resolveTenantPlan(
         if (userRow?.email && isProEmail(env, userRow.email)) {
           return "pro";
         }
-      } catch {
-        // Ignore user lookup failure in lightweight unit mocks.
+      } catch (error) {
+        rethrowPlanLookupFailure(error);
       }
     }
     try {
@@ -111,8 +145,8 @@ export async function resolveTenantPlan(
       if (workspaceRow?.plan === "pro") {
         return "pro";
       }
-    } catch {
-      // Tolerate unmigrated D1 or minimal unit mocks without workspace.plan.
+    } catch (error) {
+      rethrowPlanLookupFailure(error);
     }
   }
 
@@ -133,8 +167,8 @@ export async function resolveWorkspaceOwnerPlan(
       .where(eq(workspace.id, workspaceId))
       .limit(1);
     if (ownerRow?.email && isProEmail(env, ownerRow.email)) return "pro";
-  } catch {
-    // Continue to workspace plan check or default free.
+  } catch (error) {
+    rethrowPlanLookupFailure(error);
   }
   try {
     const [planRow] = await db
@@ -143,8 +177,8 @@ export async function resolveWorkspaceOwnerPlan(
       .where(eq(workspace.id, workspaceId))
       .limit(1);
     if (planRow?.plan === "pro") return "pro";
-  } catch {
-    // Default to free if workspace.plan is unavailable.
+  } catch (error) {
+    rethrowPlanLookupFailure(error);
   }
   return "free";
 }

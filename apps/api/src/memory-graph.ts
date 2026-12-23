@@ -58,15 +58,17 @@ import {
   updateUtilityQ,
 } from "./frontier-ranking";
 import {
+  clampMemoryLists,
   type ExtractedRelationship,
   extractMemorySignals,
+  MEMORY_ENTITY_LIMIT,
+  MEMORY_TAG_LIMIT,
 } from "./memory-signals";
 import type { RateLimitResult } from "./operational-controls";
 import {
   type EdgePageRequest,
   encodeEdgeCursor,
   encodeMemoryCursor,
-  escapeLikePattern,
   type MemoryPageRequest,
   trigramPhrase,
 } from "./memory-pagination";
@@ -748,8 +750,16 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       };
     }
 
-    const entityIds = mergeUnique([...memory.entityIds, ...input.entityIds]);
-    const tags = mergeUnique([...memory.tags, ...input.tags]);
+    // Existing values come first, so the caps only ever drop derived ones.
+    // Longer lists would fail schema validation when a snapshot is restored.
+    const entityIds = mergeUnique([
+      ...memory.entityIds,
+      ...input.entityIds,
+    ]).slice(0, MEMORY_ENTITY_LIMIT);
+    const tags = mergeUnique([...memory.tags, ...input.tags]).slice(
+      0,
+      MEMORY_TAG_LIMIT,
+    );
     const metadata = {
       ...memory.metadata,
       extraction: {
@@ -802,10 +812,31 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return closure();
   }
 
-  async createMemory(input: unknown, generation?: number) {
+  /**
+   * Runs a bulk graph write atomically. The search index flags live in memory,
+   * so a rollback has to put them back to match the restored tables.
+   */
+  private runGraphWriteSync<T>(closure: () => T): T {
+    const { fts5Available, searchIndexReady, searchIndexWritable } = this;
+    try {
+      return this.runTransactionSync(closure);
+    } catch (error) {
+      this.fts5Available = fts5Available;
+      this.searchIndexReady = searchIndexReady;
+      this.searchIndexWritable = searchIndexWritable;
+      throw error;
+    }
+  }
+
+  /**
+   * Pass `id` for work that may be retried: a repeated call returns the row
+   * the first one wrote instead of inserting a copy.
+   */
+  async createMemory(input: unknown, generation?: number, id?: string) {
     this.assertIngestionGeneration(generation);
     const data = CreateMemorySchema.parse(input);
-    return this.insertParsedMemory(data);
+    const existing = id ? this.readMemoryRecord(id) : undefined;
+    return existing ?? this.insertParsedMemory(data, id);
   }
 
   async createMemoryWithQuota(
@@ -833,10 +864,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
   private insertParsedMemory(
     data: ReturnType<typeof CreateMemorySchema.parse>,
+    id: string = createMemoryId(),
   ) {
     const now = new Date().toISOString();
     const memory: MemoryRecord = {
-      id: createMemoryId(),
+      id,
       content: data.content,
       source: data.source,
       conversationId: data.conversationId,
@@ -1233,29 +1265,29 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
   /**
    * Case-insensitive (ASCII) substring match on content, the space-joined
-   * tags, or `metadata.title`, each field matched separately. The escaped
-   * LIKE predicate defines the result on every path. When the trigram index
-   * is ready and covers the rows (3+ characters, no forgotten memories), it
-   * narrows candidates first; trigram matching folds case at least as
-   * broadly as LIKE, so it never drops a LIKE match.
+   * tags, or `metadata.title`, each field matched separately. The `instr`
+   * predicate defines the result on every path; LIKE is not usable because
+   * Durable Object SQLite rejects patterns over 50 bytes. When the trigram
+   * index is ready and covers the rows (3+ characters, no forgotten memories),
+   * it narrows candidates first; trigram matching folds case at least as
+   * broadly as `lower`, so it never drops a match.
    */
   private memorySearchPredicate(
     q: string,
     status: MemoryPageRequest["status"],
   ): { sql: string; bindings: unknown[] } {
-    const pattern = `%${escapeLikePattern(q)}%`;
-    const like = `(m.content like ? escape '\\'
-        or coalesce((select group_concat(value, ' ') from json_each(m.tags_json)), '') like ? escape '\\'
-        or coalesce(json_extract(m.metadata_json, '$.title'), '') like ? escape '\\')`;
-    const likeBindings = [pattern, pattern, pattern];
+    const contains = `(instr(lower(m.content), lower(?)) > 0
+        or instr(lower(coalesce((select group_concat(value, ' ') from json_each(m.tags_json)), '')), lower(?)) > 0
+        or instr(lower(coalesce(json_extract(m.metadata_json, '$.title'), '')), lower(?)) > 0)`;
+    const containsBindings = [q, q, q];
     const indexCoversStatus = status !== "forgotten" && status !== "all";
     if (this.searchIndexReady && indexCoversStatus && [...q].length >= 3) {
       return {
-        sql: `m.rowid in (select rowid from memories_search where memories_search match ?) and ${like}`,
-        bindings: [trigramPhrase(q), ...likeBindings],
+        sql: `m.rowid in (select rowid from memories_search where memories_search match ?) and ${contains}`,
+        bindings: [trigramPhrase(q), ...containsBindings],
       };
     }
-    return { sql: like, bindings: likeBindings };
+    return { sql: contains, bindings: containsBindings };
   }
 
   /** Test and diagnostics hook: search index state and query plans. */
@@ -1403,6 +1435,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       query: data.q,
       queryTerms,
       includeForgotten: data.includeForgotten,
+      // Mirrors isVisibleAtTime: only these queries can return older versions.
+      liveOnly: !data.includeHistorical && !isAsOfQuery,
+      tags: data.tags,
       memoryById,
       bm25Scores,
       coverageById,
@@ -1543,50 +1578,33 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const effectiveAsOf =
       asOf !== undefined ? (normalizeIsoTimestamp(asOf) ?? asOf) : undefined;
     const now = effectiveAsOf ?? new Date().toISOString();
-    const rows: MemoryRecord[] = effectiveAsOf
-      ? this.sqlState.storage.sql
-          .exec<MemoryRow>(
-            `select * from memories
-             where status != 'forgotten'
-               and type in ('fact', 'preference', 'decision', 'profile', 'episode', 'insight')
-             order by importance desc, updated_at desc
-             limit 500`,
-          )
-          .toArray()
-          .map(rowToMemory)
-          .filter((memory) =>
-            isVisibleAtTime(memory, {
-              includeHistorical: false,
-              includeForgotten: false,
-              now,
-              asOf: effectiveAsOf,
-            }),
-          )
-      : this.sqlState.storage.sql
-          .exec<MemoryRow>(
-            `select * from memories
-             where status = 'active' and is_latest = 1
-             order by importance desc, updated_at desc
-             limit 200`,
-          )
-          .toArray()
-          .map(rowToMemory)
-          .filter((memory) =>
-            isVisibleAtTime(memory, {
-              includeHistorical: false,
-              includeForgotten: false,
-              now,
-            }),
-          );
+    // Each section has its own row limit, so many important facts cannot push
+    // every recent episode out of the profile.
+    const readSection = (types: MemoryRecord["type"][]) =>
+      this.sqlState.storage.sql
+        .exec<MemoryRow>(
+          `select * from memories
+           where ${effectiveAsOf ? "status != 'forgotten'" : "status = 'active' and is_latest = 1"}
+             and type in (${types.map(() => "?").join(",")})
+           order by importance desc, updated_at desc
+           limit ?`,
+          ...types,
+          effectiveAsOf ? 500 : 200,
+        )
+        .toArray()
+        .map(rowToMemory)
+        .filter((memory) =>
+          isVisibleAtTime(memory, {
+            includeHistorical: false,
+            includeForgotten: false,
+            now,
+            asOf: effectiveAsOf,
+          }),
+        )
+        .slice(0, 12);
 
-    const stable = rows
-      .filter((memory) =>
-        ["fact", "preference", "decision", "profile"].includes(memory.type),
-      )
-      .slice(0, 12);
-    const current = rows
-      .filter((memory) => ["episode", "insight"].includes(memory.type))
-      .slice(0, 12);
+    const stable = readSection(["fact", "preference", "decision", "profile"]);
+    const current = readSection(["episode", "insight"]);
 
     return {
       stable,
@@ -1912,7 +1930,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const memories = this.sqlState.storage.sql
       .exec<MemoryRow>(`select * from memories order by created_at asc`)
       .toArray()
-      .map(rowToMemory);
+      .map((row) => clampMemoryLists(rowToMemory(row)));
     const edges = this.sqlState.storage.sql
       .exec<EdgeRow>(
         `select * from edges order by created_at asc, source_id asc, relationship asc`,
@@ -1932,6 +1950,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   async purgeTenantData(
     retire = false,
     options: { keepPlugins?: boolean } = {},
+  ) {
+    return this.purgeTenantDataSync(retire, options);
+  }
+
+  private purgeTenantDataSync(
+    retire: boolean,
+    options: { keepPlugins?: boolean },
   ) {
     const purgedGeneration = this.currentIngestionGeneration();
     if (retire)
@@ -2006,16 +2031,22 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       new Set(graphExport.memories.map((memory) => memory.id)),
     );
 
-    const purged = await this.purgeTenantData(false, { keepPlugins: true });
-    this.assertIngestionGeneration(purged.purgedGeneration + 1);
-    for (const memory of graphExport.memories) {
-      this.insertMemory(memory);
-      this.upsertTags(memory.id, memory.tags);
-      this.upsertEntities(memory.id, memory.entityIds);
-    }
-    for (const edge of graphExport.edges) {
-      this.insertEdge(edge);
-    }
+    assertUniqueMemoryIds(graphExport);
+
+    // The purge and the inserts commit together: a failed restore must leave
+    // the graph it was replacing in place.
+    const purged = this.runGraphWriteSync(() => {
+      const result = this.purgeTenantDataSync(false, { keepPlugins: true });
+      for (const memory of graphExport.memories) {
+        this.insertMemory(memory);
+        this.upsertTags(memory.id, memory.tags);
+        this.upsertEntities(memory.id, memory.entityIds);
+      }
+      for (const edge of graphExport.edges) {
+        this.insertEdge(edge);
+      }
+      return result;
+    });
 
     return {
       importedAt: new Date().toISOString(),
@@ -2049,6 +2080,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         ? new Set([...existingMemoryIds, ...incomingMemoryIds])
         : incomingMemoryIdSet;
     assertNoDanglingEdges(graphExport, allowedMemoryIds);
+    if (mode === "replace") assertUniqueMemoryIds(graphExport);
 
     const existingCounts = this.getImportPreviewExistingCounts();
     const skippedExistingMemoryIds = incomingMemoryIds.filter((id) =>
@@ -2169,52 +2201,54 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const importedMemoryIds: string[] = [];
     const overwrittenMemoryIds: string[] = [];
     const mergedMemoryIds: string[] = [];
-    for (const memory of graphExport.memories) {
-      if (existingMemoryIds.has(memory.id)) {
-        const existingMemory = existingMemoryById.get(memory.id);
-        const changedFields = existingMemory
-          ? diffMemoryFields(existingMemory, memory)
-          : [];
-        if (conflictPolicy === "overwrite" && changedFields.length > 0) {
-          this.upsertMemory(memory);
-          this.upsertTags(memory.id, memory.tags);
-          this.upsertEntities(memory.id, memory.entityIds);
-          memoriesOverwritten += 1;
-          overwrittenMemoryIds.push(memory.id);
-          continue;
-        }
-        if (conflictPolicy === "semantic_merge" && changedFields.length > 0) {
-          if (!existingMemory) {
-            memoriesSkipped += 1;
+    this.runGraphWriteSync(() => {
+      for (const memory of graphExport.memories) {
+        if (existingMemoryIds.has(memory.id)) {
+          const existingMemory = existingMemoryById.get(memory.id);
+          const changedFields = existingMemory
+            ? diffMemoryFields(existingMemory, memory)
+            : [];
+          if (conflictPolicy === "overwrite" && changedFields.length > 0) {
+            this.upsertMemory(memory);
+            this.upsertTags(memory.id, memory.tags);
+            this.upsertEntities(memory.id, memory.entityIds);
+            memoriesOverwritten += 1;
+            overwrittenMemoryIds.push(memory.id);
             continue;
           }
-          const mergedMemory = mergeDuplicateMemory(
-            existingMemory,
-            memory,
-            changedFields,
-            maxMemoryChars,
-          );
-          this.upsertMemory(mergedMemory);
-          this.upsertTags(mergedMemory.id, mergedMemory.tags);
-          this.upsertEntities(mergedMemory.id, mergedMemory.entityIds);
-          memoriesMerged += 1;
-          mergedMemoryIds.push(mergedMemory.id);
+          if (conflictPolicy === "semantic_merge" && changedFields.length > 0) {
+            if (!existingMemory) {
+              memoriesSkipped += 1;
+              continue;
+            }
+            const mergedMemory = mergeDuplicateMemory(
+              existingMemory,
+              memory,
+              changedFields,
+              maxMemoryChars,
+            );
+            this.upsertMemory(mergedMemory);
+            this.upsertTags(mergedMemory.id, mergedMemory.tags);
+            this.upsertEntities(mergedMemory.id, mergedMemory.entityIds);
+            memoriesMerged += 1;
+            mergedMemoryIds.push(mergedMemory.id);
+            continue;
+          }
+          memoriesSkipped += 1;
           continue;
         }
-        memoriesSkipped += 1;
-        continue;
+        this.insertMemory(memory);
+        this.upsertTags(memory.id, memory.tags);
+        this.upsertEntities(memory.id, memory.entityIds);
+        existingMemoryIds.add(memory.id);
+        memoriesImported += 1;
+        importedMemoryIds.push(memory.id);
       }
-      this.insertMemory(memory);
-      this.upsertTags(memory.id, memory.tags);
-      this.upsertEntities(memory.id, memory.entityIds);
-      existingMemoryIds.add(memory.id);
-      memoriesImported += 1;
-      importedMemoryIds.push(memory.id);
-    }
 
-    for (const edge of graphExport.edges) {
-      this.insertEdge(edge);
-    }
+      for (const edge of graphExport.edges) {
+        this.insertEdge(edge);
+      }
+    });
 
     return {
       importedAt: new Date().toISOString(),
@@ -2264,17 +2298,20 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       return [];
     }
 
+    // Rows written before the entity cap can hold more ids than a Durable
+    // Object statement can bind (100).
+    const entityIds = memory.entityIds.slice(0, MEMORY_ENTITY_LIMIT);
     const rows = this.sqlState.storage.sql
       .exec<MemoryRow>(
         `select distinct m.* from memories m
          join memory_entities e on e.memory_id = m.id
-         where e.entity_id in (${memory.entityIds.map(() => "?").join(",")})
+         where e.entity_id in (${entityIds.map(() => "?").join(",")})
            and m.id != ?
            and m.status = 'active'
            and m.is_latest = 1
          order by m.updated_at desc
          limit 12`,
-        ...memory.entityIds,
+        ...entityIds,
         id,
       )
       .toArray();
@@ -2637,7 +2674,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
    * meta row tracks its version and backfill progress, so startup only reads
    * one row: a new or changed index is filled in rowid batches by a DO alarm
    * (and small slices on listing reads). Until it is ready, `q` uses the
-   * LIKE path. Write hooks keep the index current during and after backfill.
+   * scan path. Write hooks keep the index current during and after backfill.
    */
   private initSearchIndex() {
     try {
@@ -2719,7 +2756,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   async alarm() {
-    if (!this.backfillSearchIndex(SEARCH_BACKFILL_ALARM_ROWS)) {
+    const done = this.backfillSearchIndex(SEARCH_BACKFILL_ALARM_ROWS);
+    // A failed backfill turns the index off until the next start, so another
+    // alarm would only fail again, immediately and forever.
+    if (!done && this.searchIndexWritable) {
       this.scheduleSearchBackfill();
     }
   }
@@ -2768,7 +2808,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         this.writeSearchIndexState("building", lastRowId);
       }
       return false;
-    } catch {
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: "openmemory.search_backfill_error",
+          message: error instanceof Error ? error.message : "unknown_error",
+        }),
+      );
       this.disableSearchIndex();
       return false;
     }
@@ -3149,6 +3195,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     query: string;
     queryTerms: string[];
     includeForgotten: boolean;
+    liveOnly: boolean;
+    tags: string[];
     memoryById: Map<string, MemoryRecord>;
     bm25Scores: Map<string, number>;
     coverageById: Map<string, number>;
@@ -3162,17 +3210,38 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       const ftsQuery = buildFts5MatchQuery(options.query);
       if (ftsQuery) {
         try {
-          const rows = this.sqlState.storage.sql
-            .exec<MemoryRow & { bm25_score: number }>(
-              `select m.*, bm25(memories_fts) as bm25_score
-               from memories_fts
-               join memories m on m.rowid = memories_fts.rowid and m.id = memories_fts.memory_id
-               where memories_fts match ?
-               order by bm25_score asc
-               limit 120`,
-              ftsQuery,
-            )
-            .toArray();
+          // Filter before the cutoff, or superseded versions and untagged
+          // matches can use up all 120 rows and hide the ones asked for.
+          const liveSql = options.liveOnly
+            ? "and m.status = 'active' and m.is_latest = 1"
+            : "";
+          const readTopMatches = (filterSql: string, bindings: string[]) =>
+            this.sqlState.storage.sql
+              .exec<MemoryRow & { bm25_score: number }>(
+                `select m.*, bm25(memories_fts) as bm25_score
+                 from memories_fts
+                 join memories m on m.rowid = memories_fts.rowid and m.id = memories_fts.memory_id
+                 where memories_fts match ? ${liveSql} ${filterSql}
+                 order by bm25_score asc
+                 limit 120`,
+                ftsQuery,
+                ...bindings,
+              )
+              .toArray();
+          // Untagged matches stay in: they can seed graph hops to tagged ones.
+          const rows = readTopMatches("", []);
+          if (options.tags.length > 0 && rows.length === 120) {
+            rows.push(
+              ...readTopMatches(
+                `and exists (
+                   select 1 from memory_tags t
+                   where t.memory_id = m.id
+                     and t.tag in (${options.tags.map(() => "?").join(",")})
+                 )`,
+                options.tags,
+              ),
+            );
+          }
           for (const row of rows) {
             const memory = rowToMemory(row);
             const coverage = computeTermCoverage(
@@ -5208,6 +5277,13 @@ function assertNoDanglingEdges(
   );
   if (danglingEdges.length > 0) {
     throw new Error("graph_export_contains_dangling_edges");
+  }
+}
+
+function assertUniqueMemoryIds(graphExport: GraphExportPayload) {
+  const ids = new Set(graphExport.memories.map((memory) => memory.id));
+  if (ids.size !== graphExport.memories.length) {
+    throw new Error("graph_export_contains_duplicate_memory_ids");
   }
 }
 

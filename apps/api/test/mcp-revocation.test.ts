@@ -220,6 +220,32 @@ describe("MCP live grant enforcement", () => {
     expect(f.getGraph).not.toHaveBeenCalled();
   });
 
+  test.each(["oauth_consent", "jwks"])(
+    "answers 503, not 401, when the %s lookup fails",
+    async (table) => {
+      const f = fixture();
+      const db = f.env.AUTH_DB as unknown as {
+        prepare(sql: string): unknown;
+      };
+      const prepare = db.prepare.bind(db);
+      db.prepare = (sql) => {
+        if (sql.includes(`from "${table}"`)) throw new Error("D1 is down");
+        return prepare(sql);
+      };
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const response = await f.request(await token());
+        expect(response.status).toBe(503);
+        expect(await response.json()).toMatchObject({
+          error: "auth_unavailable",
+        });
+        expect(f.getGraph).not.toHaveBeenCalled();
+      } finally {
+        errorSpy.mockRestore();
+      }
+    },
+  );
+
   test("old token stays revoked after same-second reconsent", async () => {
     const f = fixture();
     f.state.createdAt = issuedAt;

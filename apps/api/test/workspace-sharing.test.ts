@@ -1,5 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import type { Env } from "../src/env";
+import { getWorkspaceAccess } from "../src/workspace-access";
 import {
   createSharedMemory,
   listSharedMemories,
@@ -249,4 +250,70 @@ test("shared search ranks only authorized page entries by matching term frequenc
   });
   expect(result.items.map((item) => item.shareId)).toEqual(["high", "low"]);
   expect(result.nextCursor).toBeTruthy();
+});
+
+function directory(f: ReturnType<typeof fixture>, count: number) {
+  const ids = Array.from({ length: count }, (_, index) => `share-${index}`);
+  f.db.prepare.mockImplementation(() => ({
+    bind: vi.fn(() => ({
+      first: async () => null,
+      all: async () => ({ results: [] }),
+      raw: async () => ids.map((id) => [id, "owner", "team", id, 1]),
+      run: async () => ({ success: true, meta: { changes: 1 } }),
+    })),
+  }));
+  f.graph.readMemoryShare.mockImplementation(async (shareId = "") => ({
+    ...f.projection,
+    shareId,
+    memoryId: shareId,
+  }));
+  return ids;
+}
+
+test("listing a page checks each member once per step, not once per row", async () => {
+  const f = fixture();
+  directory(f, 25);
+  const readShare = f.graph.readMemoryShare.getMockImplementation();
+  let active = 0;
+  let peak = 0;
+  f.graph.readMemoryShare.mockImplementation(async (...args) => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return readShare?.(...args);
+  });
+  vi.mocked(getWorkspaceAccess).mockClear();
+
+  const page = await listSharedMemories(f.env, "reader", "team", {});
+  expect(page.items).toHaveLength(25);
+  // Two passes of two membership reads for reader and owner, plus the request's
+  // own check at each end. This used to be 202.
+  expect(getWorkspaceAccess).toHaveBeenCalledTimes(10);
+  expect(f.graph.readMemoryShare).toHaveBeenCalledTimes(100);
+  expect(peak).toBeGreaterThan(1);
+  expect(peak).toBeLessThanOrEqual(6);
+});
+
+test("a page shorter than the scan batch resumes after its last returned row", async () => {
+  const f = fixture();
+  const ids = directory(f, 5);
+  const page = await listSharedMemories(f.env, "reader", "team", { limit: 2 });
+  expect(page.items.map((item) => item.shareId)).toEqual(ids.slice(0, 2));
+  expect(JSON.parse(atob(page.nextCursor ?? ""))).toEqual([
+    "team",
+    1,
+    "share-1",
+  ]);
+});
+
+test("a reader removed while the page loads gets no content", async () => {
+  const f = fixture();
+  directory(f, 3);
+  f.graph.readMemoryShare.mockImplementationOnce(async (shareId = "") => {
+    state.members.delete("reader");
+    return { ...f.projection, shareId, memoryId: shareId };
+  });
+  await expect(
+    listSharedMemories(f.env, "reader", "team", {}),
+  ).rejects.toMatchObject({ status: 404 });
 });

@@ -153,6 +153,7 @@ import {
 import {
   chunkConversationMessages,
   chunkSourceContent,
+  enqueueSourceIngestion,
   getGraphForTenant,
   type IngestionQueueMessage,
   indexMemoryWithGeneration,
@@ -166,6 +167,10 @@ import {
   WorkspaceAccessError,
 } from "./workspace-access";
 import { handleWorkspaceRequest, isWorkspaceRoute } from "./workspace-routes";
+import {
+  loggableErrorMessage,
+  ServiceUnavailableError,
+} from "./service-errors";
 import { isRecord } from "./utils";
 import { isWebPageRequest, renderWebPage } from "./web-ssr";
 
@@ -487,7 +492,26 @@ function tenantScope(tenant: TenantContext["tenant"]) {
   return "tenantId" in tenant ? tenant.tenantId : "";
 }
 
-async function withTenant(
+const tenantContexts = new WeakMap<Request, Promise<TenantContext>>();
+
+/**
+ * Resolved once per request: the auth hook and the route handler both need the
+ * tenant, and each resolution costs two D1 queries plus a sandbox lookup.
+ */
+function withTenant(
+  requestEnv: Env,
+  request: Request,
+  headers: HeaderSource,
+): Promise<TenantContext> {
+  let context = tenantContexts.get(request);
+  if (!context) {
+    context = resolveTenantContext(requestEnv, request, headers);
+    tenantContexts.set(request, context);
+  }
+  return context;
+}
+
+async function resolveTenantContext(
   requestEnv: Env,
   request: Request,
   headers: HeaderSource,
@@ -638,11 +662,32 @@ class AuthGateError extends Error {
   }
 }
 
+/** Elysia's own request errors, which already map to 4xx responses. */
+const FRAMEWORK_ERROR_CODES = new Set([
+  "INVALID_COOKIE_SIGNATURE",
+  "INVALID_FILE_TYPE",
+  "NOT_FOUND",
+  "PARSE",
+  "VALIDATION",
+]);
+
+function reportRequestError(
+  requestEnv: Env,
+  request: Request,
+  error: unknown,
+  requestId?: string,
+) {
+  const event = "openmemory.request_error";
+  const message = loggableErrorMessage(error);
+  console.error(JSON.stringify({ event, requestId, message }));
+  writeErrorAnalytics(requestEnv, { event, message, request });
+}
+
 export const app = new Elysia({ adapter: CloudflareAdapter })
   .derive(({ request }) => ({
     requestEnv: getRequestEnv(request),
   }))
-  .onError(({ error, request, status }) => {
+  .onError(({ code, error, request, status }) => {
     if (error instanceof AuthGateError) {
       return status(error.statusCode, error.payload);
     }
@@ -666,6 +711,19 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         error: "invalid_request" as const,
         issues: error.issues,
       });
+    }
+    if (error instanceof Error && !FRAMEWORK_ERROR_CODES.has(String(code))) {
+      // Left alone, Elysia would send `error.message` to the client, and a
+      // failed query's message holds its SQL and bound values.
+      reportRequestError(getRequestEnv(request), request, error);
+      const unavailable = error instanceof ServiceUnavailableError;
+      return jsonResponse(
+        {
+          error: unavailable ? error.code : "internal_error",
+          message: "OpenMemory could not complete the request.",
+        },
+        { status: unavailable ? error.status : 500 },
+      );
     }
   })
   .onTransform(async ({ headers, request }) => {
@@ -1123,17 +1181,13 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
             SOURCE_INGESTION_QUEUE_NAME,
         },
       });
-      await requestEnv.SOURCE_INGESTION_QUEUE.send(
-        {
-          version: 1,
-          sourceId,
-          tenantId,
-          input,
-          requestedAt: job.createdAt,
-          generation: job.generation,
-        },
-        { contentType: "json" },
-      );
+      await enqueueSourceIngestion(requestEnv.SOURCE_INGESTION_QUEUE, graph, {
+        version: 1,
+        sourceId,
+        tenantId,
+        requestedAt: job.createdAt,
+        generation: job.generation,
+      });
 
       return status(202, job);
     },
@@ -1255,18 +1309,14 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
             SOURCE_INGESTION_QUEUE_NAME,
         },
       });
-      await requestEnv.SOURCE_INGESTION_QUEUE.send(
-        {
-          kind: "conversation",
-          version: 1,
-          sourceId,
-          tenantId,
-          input,
-          requestedAt: job.createdAt,
-          generation: job.generation,
-        },
-        { contentType: "json" },
-      );
+      await enqueueSourceIngestion(requestEnv.SOURCE_INGESTION_QUEUE, graph, {
+        kind: "conversation",
+        version: 1,
+        sourceId,
+        tenantId,
+        requestedAt: job.createdAt,
+        generation: job.generation,
+      });
 
       return status(202, job);
     },
@@ -2502,7 +2552,10 @@ function parseSourceIngestionMessage(value: unknown): IngestionQueueMessage {
       sourceId: value.sourceId,
       tenantId: value.tenantId,
       generation,
-      input: IngestConversationSchema.parse(value.input),
+      input:
+        value.input === undefined
+          ? undefined
+          : IngestConversationSchema.parse(value.input),
       requestedAt:
         typeof value.requestedAt === "string"
           ? value.requestedAt
@@ -2515,7 +2568,10 @@ function parseSourceIngestionMessage(value: unknown): IngestionQueueMessage {
     sourceId: value.sourceId,
     tenantId: value.tenantId,
     generation,
-    input: IngestSourceSchema.parse(value.input),
+    input:
+      value.input === undefined
+        ? undefined
+        : IngestSourceSchema.parse(value.input),
     requestedAt:
       typeof value.requestedAt === "string"
         ? value.requestedAt
@@ -2616,29 +2672,21 @@ async function handleWorkerFetch(
       }
     }
   } catch (error) {
+    const known =
+      error instanceof WorkspaceAccessError
+        ? { code: error.error, status: error.status }
+        : error instanceof ServiceUnavailableError
+          ? { code: error.code, status: error.status }
+          : { code: "internal_error", status: 500 };
     response = jsonResponse(
       {
-        error:
-          error instanceof WorkspaceAccessError
-            ? error.error
-            : "internal_error",
+        error: known.code,
         message: "OpenMemory could not complete the request.",
         requestId,
       },
-      { status: error instanceof WorkspaceAccessError ? error.status : 500 },
+      { status: known.status },
     );
-    console.error(
-      JSON.stringify({
-        event: "openmemory.request_error",
-        requestId,
-        message: error instanceof Error ? error.message : "unknown error",
-      }),
-    );
-    writeErrorAnalytics(requestEnv, {
-      event: "openmemory.request_error",
-      message: error instanceof Error ? error.message : "unknown error",
-      request,
-    });
+    reportRequestError(requestEnv, request, error, requestId);
   }
 
   const finalized = await withCors(response, request, requestEnv, {

@@ -15,6 +15,7 @@ import type { MemoryGraph } from "./memory-graph";
 import { enrichMemoryInput } from "./memory-signals";
 import { stripPluginEnrichment } from "./plugins";
 import { deleteTenantVectors, indexMemory } from "./semantic-index";
+import { ServiceUnavailableError } from "./service-errors";
 
 export const SOURCE_INGESTION_QUEUE_NAME = "openmemory-source-ingestion";
 
@@ -24,7 +25,8 @@ export type SourceIngestionMessage = {
   generation?: number;
   sourceId: string;
   tenantId: string;
-  input: IngestSourceInput;
+  /** Only on messages queued by older versions; the job row holds the input. */
+  input?: IngestSourceInput;
   requestedAt: string;
 };
 
@@ -34,7 +36,8 @@ export type ConversationIngestionMessage = {
   generation?: number;
   sourceId: string;
   tenantId: string;
-  input: IngestConversationInput;
+  /** Only on messages queued by older versions; the job row holds the input. */
+  input?: IngestConversationInput;
   requestedAt: string;
 };
 
@@ -47,6 +50,53 @@ export type SourceIngestionResult = {
   memories: Awaited<ReturnType<MemoryGraph["createMemory"]>>[];
   edges: Awaited<ReturnType<MemoryGraph["addEdge"]>>[];
 };
+
+/**
+ * Queues a stored ingestion job. The message carries only identifiers, because
+ * Queues rejects messages over 128 KB and sources can be larger than that.
+ */
+export async function enqueueSourceIngestion(
+  queue: NonNullable<Env["SOURCE_INGESTION_QUEUE"]>,
+  graph: Pick<MemoryGraph, "failIngestionJob">,
+  message: IngestionQueueMessage,
+) {
+  try {
+    await queue.send(message, { contentType: "json" });
+  } catch (error) {
+    // Nothing will pick the job up, so do not leave it "queued" forever.
+    await graph
+      .failIngestionJob(
+        message.sourceId,
+        { message: "source_ingestion_queue_unavailable" },
+        message.generation,
+      )
+      .catch(() => undefined);
+    throw new ServiceUnavailableError("source_ingestion_queue_unavailable", {
+      cause: error,
+    });
+  }
+}
+
+/**
+ * Ingestion jobs are retried from the first chunk. A stable id per chunk makes
+ * a retry reuse the memories that the failed attempt already wrote.
+ */
+async function chunkMemoryId(
+  sourceId: string,
+  generation: number,
+  chunkIndex: number,
+) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(
+      JSON.stringify([sourceId, generation, chunkIndex]),
+    ),
+  );
+  const hex = Array.from(new Uint8Array(digest).slice(0, 16), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return `mem_${hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5")}`;
+}
 
 export async function ingestSourceDocument(options: {
   env: Env;
@@ -94,6 +144,7 @@ export async function ingestSourceDocument(options: {
         }),
       ),
       generation,
+      await chunkMemoryId(options.sourceId, generation, chunk.index),
     );
     await indexMemoryWithGeneration(
       options.env,
@@ -175,7 +226,7 @@ export async function ingestConversationTranscript(options: {
   const memories: SourceIngestionResult["memories"] = [];
   const edges: SourceIngestionResult["edges"] = [];
 
-  for (const chunk of chunks) {
+  for (const [chunkIndex, chunk] of chunks.entries()) {
     const memory = await options.graph.createMemory(
       CreateMemorySchema.parse(
         enrichMemoryInput({
@@ -206,6 +257,7 @@ export async function ingestConversationTranscript(options: {
         }),
       ),
       generation,
+      await chunkMemoryId(options.sourceId, generation, chunkIndex),
     );
     await indexMemoryWithGeneration(
       options.env,
@@ -319,7 +371,7 @@ export async function processSourceIngestionMessage(
         ? await ingestConversationTranscript({
             env,
             graph,
-            input: message.input,
+            input: IngestConversationSchema.parse(message.input ?? job.input),
             sourceId: message.sourceId,
             tenantId: message.tenantId,
             generation: job.generation,
@@ -327,7 +379,7 @@ export async function processSourceIngestionMessage(
         : await ingestSourceDocument({
             env,
             graph,
-            input: message.input,
+            input: IngestSourceSchema.parse(message.input ?? job.input),
             sourceId: message.sourceId,
             tenantId: message.tenantId,
             generation: job.generation,
@@ -423,7 +475,9 @@ export function chunkSourceContent(
     start: number;
     end: number;
   }> = [];
-  const step = Math.max(1, options.chunkSize - options.overlap);
+  // An overlap near or above the chunk size would advance the window by only a
+  // character or so and turn one document into tens of thousands of chunks.
+  const overlap = Math.min(options.overlap, Math.floor(options.chunkSize / 2));
   let start = 0;
 
   while (start < normalized.length) {
@@ -443,20 +497,21 @@ export function chunkSourceContent(
       break;
     }
 
-    start = Math.max(end - options.overlap, start + step);
+    // Continue from the real end. A boundary can fall short of `chunkSize`, and
+    // a fixed step would skip the text in between. This always advances: chunks
+    // are at least 65% of `chunkSize` and overlap is at most 50%.
+    start = end - overlap;
   }
 
   return chunks.filter((chunk) => chunk.content.length > 0);
 }
 
 function findChunkBoundary(content: string, start: number, hardEnd: number) {
+  // Whitespace is already collapsed to single spaces. Search only the part of
+  // the window that can hold a boundary, not back to the start of the document.
   const minEnd = start + Math.floor((hardEnd - start) * 0.65);
-  const candidate = Math.max(
-    content.lastIndexOf(". ", hardEnd),
-    content.lastIndexOf("\n", hardEnd),
-    content.lastIndexOf(" ", hardEnd),
-  );
-  return candidate > minEnd ? candidate + 1 : hardEnd;
+  const offset = content.slice(minEnd + 1, hardEnd + 1).lastIndexOf(" ");
+  return offset >= 0 ? minEnd + offset + 2 : hardEnd;
 }
 
 function renderConversationChunk(

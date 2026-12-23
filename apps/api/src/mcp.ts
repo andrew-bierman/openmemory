@@ -46,6 +46,7 @@ import {
   resolveSandboxTarget,
   toPublicSnapshot,
 } from "./snapshots";
+import { loggableErrorMessage } from "./service-errors";
 import { resolveResourceBaseUrl } from "./utils";
 import { listWorkspaces } from "./workspace-access";
 import { listSharedMemories, readSharedMemory } from "./workspace-sharing";
@@ -631,9 +632,21 @@ async function verifyMcpBearerToken(
     };
   }
 
+  // A failed key or grant lookup says nothing about the token. Answering 401
+  // would make clients drop a valid connection and start OAuth again.
+  let dependencyFailed = false;
+  const lookup = async <T>(run: () => Promise<T>) => {
+    try {
+      return await run();
+    } catch (error) {
+      dependencyFailed = true;
+      throw error;
+    }
+  };
+
   try {
     const payload = await verifyJwsAccessToken(accessToken, {
-      jwksFetch: () => readJwks(env, issuer),
+      jwksFetch: () => lookup(() => readJwks(env, issuer)),
       verifyOptions: {
         issuer,
         audience: `${resourceBaseURL}/mcp`,
@@ -641,7 +654,7 @@ async function verifyMcpBearerToken(
     });
     // JWT access tokens are stateless in Better Auth. Signature validation alone
     // cannot observe a disconnected client or deleted account.
-    if (!(await hasCurrentMcpGrant(env, payload))) {
+    if (!(await lookup(() => hasCurrentMcpGrant(env, payload)))) {
       return {
         response: mcpUnauthorized(resourceBaseURL, "inactive OAuth grant"),
       };
@@ -669,9 +682,21 @@ async function verifyMcpBearerToken(
     console.error(
       JSON.stringify({
         event: "openmemory.mcp_token_verify_error",
-        message: error instanceof Error ? error.message : "unknown_error",
+        message: loggableErrorMessage(error),
       }),
     );
+    if (dependencyFailed) {
+      return {
+        response: json(
+          {
+            error: "auth_unavailable",
+            message: "Authorization could not be checked. Try again shortly.",
+          },
+          503,
+          { "retry-after": "5" },
+        ),
+      };
+    }
     return {
       response: mcpUnauthorized(resourceBaseURL, "invalid access token"),
     };

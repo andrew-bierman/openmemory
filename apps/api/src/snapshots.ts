@@ -31,6 +31,7 @@ import type {
   GraphSnapshotRecord,
   MemoryGraph,
 } from "./memory-graph";
+import { clampMemoryLists } from "./memory-signals";
 import { PlanQuotaError } from "./plans";
 import { invalidatePluginCache } from "./plugins";
 import { isRecord } from "./utils";
@@ -392,6 +393,12 @@ export async function loadSnapshotExport(
     raw = JSON.parse(await object.text());
   } catch {
     throw new RouteError(400, "invalid_graph_export");
+  }
+  // Snapshots stored before the list caps can hold oversized memories.
+  if (isRecord(raw) && Array.isArray(raw.memories)) {
+    raw.memories = raw.memories.map((memory: unknown) =>
+      isRecord(memory) ? clampMemoryLists(memory) : memory,
+    );
   }
   const parsed = GraphExportPayloadSchema.safeParse(raw);
   if (!parsed.success) {
