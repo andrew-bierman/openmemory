@@ -48,7 +48,7 @@ test("queue routing honors isolated names and rejects ambiguous or unknown deliv
               MEMORY_GRAPHS: { idFromName: (name) => name, get: () => ({
                 checkRateLimit: async () => ({
                   enabled: true, limited: false, limit: 100, remaining: 99,
-                  retryAfterSeconds: 0, scope: "global",
+                  retryAfterSeconds: 0, scope: "global", headers: {},
                 }),
                 getStats: down,
               }) },
