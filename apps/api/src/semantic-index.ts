@@ -36,6 +36,8 @@ export const DEFAULT_SEMANTIC_AUTOLINK_MIN_SCORE = 0.78;
 export const DEFAULT_SEMANTIC_AUTOLINK_TOP_K = 6;
 export const DEFAULT_SEMANTIC_AUTOLINK_MAX_LINKS = 3;
 export const DEFAULT_SEMANTIC_AUTOLINK_TIMEOUT_MS = 1_500;
+/** Recall answers from keyword and graph results after this long. */
+export const SEMANTIC_SEARCH_TIMEOUT_MS = 3_000;
 
 export type SemanticIndexDiagnostic = {
   configured: boolean;
@@ -306,27 +308,35 @@ export async function semanticSearchMatches(
   expectedGeneration?: number,
 ): Promise<Array<{ id: string; score?: number }>> {
   try {
-    if (!env.AI || !env.MEMORY_VECTORS) {
+    const vectors = env.MEMORY_VECTORS;
+    if (!env.AI || !vectors) {
       return [];
     }
 
     const graph = env.MEMORY_GRAPHS.get(env.MEMORY_GRAPHS.idFromName(tenantId));
     const generation =
       expectedGeneration ?? (await graph.getIngestionGeneration());
-    const embedding = await embed(env, q);
-    if (!embedding) {
+    const queryVectors = async () => {
+      const embedding = await embed(env, q);
+      if (!embedding) return undefined;
+      return vectors.query(embedding, {
+        topK: Math.min(limit * 3, 50),
+        filter: {
+          tenantId: semanticTenantPartition(tenantId, generation),
+          status: "active",
+          isLatest: true,
+        },
+        returnMetadata: true,
+      });
+    };
+    const matches = await raceVectorTimeout(
+      queryVectors(),
+      SEMANTIC_SEARCH_TIMEOUT_MS,
+      "semantic_search_timeout",
+    );
+    if (!matches) {
       return [];
     }
-
-    const matches = await env.MEMORY_VECTORS.query(embedding, {
-      topK: Math.min(limit * 3, 50),
-      filter: {
-        tenantId: semanticTenantPartition(tenantId, generation),
-        status: "active",
-        isLatest: true,
-      },
-      returnMetadata: true,
-    });
 
     if ((await graph.getIngestionGeneration()) !== generation) return [];
     const results: Array<{ id: string; score?: number }> = [];

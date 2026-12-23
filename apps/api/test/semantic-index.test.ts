@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Env } from "../src/env";
 import {
   deleteTenantVectors,
@@ -6,11 +6,34 @@ import {
   getSemanticIndexDiagnostic,
   indexMemory,
   isMemoryForIndex,
+  SEMANTIC_SEARCH_TIMEOUT_MS,
   semanticSearch,
   semanticVectorId,
 } from "../src/semantic-index";
 
 describe("semantic index provider contracts", () => {
+  afterEach(() => vi.useRealTimers());
+
+  test.each(["embedding", "vector query"])(
+    "recall stops waiting for a stalled %s",
+    async (stalled) => {
+      vi.useFakeTimers();
+      const never = vi.fn(() => new Promise(() => {}));
+      const env = fakeEnv(
+        stalled === "embedding" ? { aiRun: never } : { vectorQuery: never },
+      );
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const pending = semanticSearch(env, "tenant-a", "query", 5);
+        await vi.advanceTimersByTimeAsync(SEMANTIC_SEARCH_TIMEOUT_MS);
+        await expect(pending).resolves.toEqual([]);
+        expect(never).toHaveBeenCalledTimes(1);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    },
+  );
+
   test("embeds text through the configured Workers AI model", async () => {
     const aiRun = vi.fn(async () => ({ data: [[0.1, 0.2, 0.3]] }));
     const env = fakeEnv({ aiRun });

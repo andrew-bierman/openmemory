@@ -104,6 +104,30 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- **Replace imports and restores are atomic**: a payload that failed partway
+  (for example, one with a repeated memory ID) used to leave the graph wiped or
+  partial. Duplicate IDs are now rejected before the quota is charged, and a
+  failed import or merge rolls back.
+- **Snapshots stay restorable**: background extraction could grow a memory past
+  50 tags or entities, which made every snapshot holding it fail to restore.
+  Lists are capped, and existing rows and stored snapshots are trimmed on read.
+- **Memory search accepts long queries**: `q` over about 48 bytes failed because
+  Durable Object SQLite limits `LIKE` patterns to 50 bytes. Operator tenant
+  search had the same limit in D1.
+- **Recall and profile no longer drop matching memories**: superseded versions
+  and untagged matches could use up the 120-row keyword cutoff, and important
+  facts could push all episodes out of the profile.
+- **Source ingestion**: async sources over 128 KB can be queued, retries reuse
+  the chunks already written instead of duplicating them, chunking no longer
+  drops part of a word between chunks at low `overlap`, and an `overlap` above
+  half of `chunkSize` is reduced to half.
+- **Outages are reported as outages**: a D1 failure during sign-in or MCP grant
+  checks returns `503 auth_unavailable` instead of `401`, and a failed plan
+  lookup returns `503` instead of applying free limits. Unhandled `/v1` errors
+  return a JSON `internal_error` without SQL text and are counted in alerting.
+- **Fewer round trips**: listing 25 shared memories takes about 10 membership
+  checks instead of about 200, tenant and plan are resolved once per request,
+  and recall stops waiting for a stalled vector search after 3 seconds.
 - **Sign-up floods no longer lock out existing users**: in open multi-tenant
   mode every OTP send — new address or returning user — spent one shared
   `global_daily` bucket, so a single actor could exhaust the platform's daily

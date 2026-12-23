@@ -153,6 +153,7 @@ import {
 import {
   chunkConversationMessages,
   chunkSourceContent,
+  enqueueSourceIngestion,
   getGraphForTenant,
   type IngestionQueueMessage,
   indexMemoryWithGeneration,
@@ -1180,17 +1181,13 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
             SOURCE_INGESTION_QUEUE_NAME,
         },
       });
-      await requestEnv.SOURCE_INGESTION_QUEUE.send(
-        {
-          version: 1,
-          sourceId,
-          tenantId,
-          input,
-          requestedAt: job.createdAt,
-          generation: job.generation,
-        },
-        { contentType: "json" },
-      );
+      await enqueueSourceIngestion(requestEnv.SOURCE_INGESTION_QUEUE, graph, {
+        version: 1,
+        sourceId,
+        tenantId,
+        requestedAt: job.createdAt,
+        generation: job.generation,
+      });
 
       return status(202, job);
     },
@@ -1312,18 +1309,14 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
             SOURCE_INGESTION_QUEUE_NAME,
         },
       });
-      await requestEnv.SOURCE_INGESTION_QUEUE.send(
-        {
-          kind: "conversation",
-          version: 1,
-          sourceId,
-          tenantId,
-          input,
-          requestedAt: job.createdAt,
-          generation: job.generation,
-        },
-        { contentType: "json" },
-      );
+      await enqueueSourceIngestion(requestEnv.SOURCE_INGESTION_QUEUE, graph, {
+        kind: "conversation",
+        version: 1,
+        sourceId,
+        tenantId,
+        requestedAt: job.createdAt,
+        generation: job.generation,
+      });
 
       return status(202, job);
     },
@@ -2559,7 +2552,10 @@ function parseSourceIngestionMessage(value: unknown): IngestionQueueMessage {
       sourceId: value.sourceId,
       tenantId: value.tenantId,
       generation,
-      input: IngestConversationSchema.parse(value.input),
+      input:
+        value.input === undefined
+          ? undefined
+          : IngestConversationSchema.parse(value.input),
       requestedAt:
         typeof value.requestedAt === "string"
           ? value.requestedAt
@@ -2572,7 +2568,10 @@ function parseSourceIngestionMessage(value: unknown): IngestionQueueMessage {
     sourceId: value.sourceId,
     tenantId: value.tenantId,
     generation,
-    input: IngestSourceSchema.parse(value.input),
+    input:
+      value.input === undefined
+        ? undefined
+        : IngestSourceSchema.parse(value.input),
     requestedAt:
       typeof value.requestedAt === "string"
         ? value.requestedAt
