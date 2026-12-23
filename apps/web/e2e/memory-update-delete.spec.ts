@@ -74,17 +74,43 @@ test("updating a memory supersedes the old row and deleting it moves it to forgo
   await page.goto("/", { waitUntil: "networkidle" });
   await expect(page.getByTestId("memory-count")).toContainText("1 memory");
   const table = page.locator("tbody");
-  await expect(table.getByText(updatedContent)).toBeVisible();
+  const activeRow = table.locator("tr").filter({ hasText: updatedContent });
+  await expect(activeRow).toBeVisible();
+  await expect(
+    activeRow.getByText(updatedContent, { exact: true }),
+  ).toBeVisible();
   await expect(table.getByText(originalContent)).toHaveCount(0);
 
   // The detail view shows the updated content and tags plus the old neighbor.
   await page.goto(`/memories/${updated.id}`, { waitUntil: "networkidle" });
   const inspector = page.getByTestId("memory-inspector");
-  await expect(inspector).toContainText(updatedContent);
-  await expect(inspector.getByText("updated", { exact: true })).toBeVisible();
-  await expect(inspector).toContainText("active");
-  await expect(inspector).toContainText(originalContent);
-  await expect(inspector).toContainText("updates");
+  const detailArticle = inspector.locator("article");
+  await expect(
+    detailArticle.getByText(updatedContent, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    detailArticle.getByText("updated", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    detailArticle.getByText("checklist", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    detailArticle.getByText("active", { exact: true }),
+  ).toBeVisible();
+
+  const neighbors = inspector.getByRole("list", {
+    name: "Graph neighbor relationships",
+  });
+  const supersededNeighbor = neighbors
+    .getByRole("listitem")
+    .filter({ hasText: originalContent });
+  await expect(supersededNeighbor).toBeVisible();
+  await expect(
+    supersededNeighbor.getByText(originalContent, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    supersededNeighbor.getByText("updates", { exact: true }),
+  ).toBeVisible();
 
   // The superseded filter still exposes the old row with its status.
   await page.goto("/?memoryStatus=superseded", { waitUntil: "networkidle" });
@@ -108,19 +134,25 @@ test("updating a memory supersedes the old row and deleting it moves it to forgo
       return ((await response.json()) as MemoryResponse).status;
     })
     .toBe("forgotten");
-  await expect(inspector).toContainText(updatedContent);
-  await expect(inspector).toContainText("forgotten");
+  await expect(detailArticle).toContainText(updatedContent);
   await expect(
-    inspector.getByRole("button", { name: "Forget", exact: true }),
+    detailArticle.getByText("forgotten", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    detailArticle.getByRole("button", { name: "Forget", exact: true }),
   ).toHaveCount(0);
 
   // The forgotten filter shows it; the active list no longer does.
   await page.goto("/?memoryStatus=forgotten", { waitUntil: "networkidle" });
   await expect(page.getByTestId("memory-count")).toContainText("1 memory");
-  await expect(table.getByText(updatedContent)).toBeVisible();
+  const forgottenRow = table.locator("tr").filter({ hasText: updatedContent });
+  await expect(forgottenRow).toBeVisible();
+  await expect(forgottenRow).toContainText("forgotten");
 
   await page.goto("/", { waitUntil: "networkidle" });
-  await expect(page.getByText("Start your memory graph")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Start your memory graph" }),
+  ).toBeVisible();
   await expect(page.getByText(updatedContent)).toHaveCount(0);
 
   expect(pageErrors).toEqual([]);
