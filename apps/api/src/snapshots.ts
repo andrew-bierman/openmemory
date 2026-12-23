@@ -911,7 +911,9 @@ export async function promoteSandbox(input: {
  * was forked, so promote never replays the parent's own (possibly older)
  * copies back into it. Seeded rows keep their parent timestamps, which are
  * at or before `forkedAt`. Forgets and supersessions bump `updatedAt`, so
- * they are included and surface as conflicts.
+ * they are included and surface as conflicts. Background extraction updates
+ * tags, entities, and metadata without bumping `updatedAt`, so enriching a
+ * seeded memory does not by itself make it a sandbox change.
  */
 export function changedSinceFork<
   T extends {

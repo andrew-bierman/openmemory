@@ -762,16 +762,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         tags: input.tags,
       },
     };
-    const now = new Date().toISOString();
-
     this.sqlState.storage.sql.exec(
       `update memories
-       set tags_json = ?, metadata_json = ?, entity_ids_json = ?, updated_at = ?
+       set tags_json = ?, metadata_json = ?, entity_ids_json = ?
        where id = ?`,
       JSON.stringify(tags),
       JSON.stringify(metadata),
       JSON.stringify(entityIds),
-      now,
       id,
     );
     this.upsertTags(id, tags);
@@ -3790,9 +3787,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   /**
-   * Cheap fingerprint of snapshot content. Any insert, delete, or update that
-   * touches `updated_at` (every memory, edge, and plugin mutation does), plus
-   * purges and restores (generation bump), changes it.
+   * Cheap fingerprint of snapshot content. Any insert, delete, or user-visible
+   * update that touches `updated_at` (memory edits, edges, and plugins), plus
+   * purges and restores (generation bump), changes it. Background extraction
+   * only rewrites tags, entities, and metadata, so metadata-only enrichment
+   * may not change it.
    */
   async getGraphVersion(): Promise<string> {
     const sql = this.sqlState.storage.sql;
@@ -4403,7 +4402,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           metadata: keep.metadata,
           updatedAt: keep.updatedAt,
         },
-        keepAfterUpdatedAt: now,
+        // Merge updates tags, entities, and metadata without bumping
+        // updated_at, so the guard compares against the unchanged timestamp.
+        keepAfterUpdatedAt: keep.updatedAt,
         duplicateSnapshot: {
           id: duplicate.id,
           status: duplicate.status,
@@ -4443,12 +4444,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
       this.sqlState.storage.sql.exec(
         `update memories
-         set tags_json = ?, entity_ids_json = ?, metadata_json = ?, updated_at = ?
+         set tags_json = ?, entity_ids_json = ?, metadata_json = ?
          where id = ?`,
         JSON.stringify(nextTags),
         JSON.stringify(nextEntities),
         JSON.stringify(nextMetadata),
-        now,
         keep.id,
       );
       this.upsertTags(keep.id, nextTags);
@@ -4642,16 +4642,35 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         (rollback.keepAfterUpdatedAt === undefined ||
           keep.updatedAt === rollback.keepAfterUpdatedAt)
       ) {
-        this.sqlState.storage.sql.exec(
-          `update memories
-           set tags_json = ?, entity_ids_json = ?, metadata_json = ?, updated_at = ?
-           where id = ?`,
-          JSON.stringify(rollback.keepSnapshot.tags),
-          JSON.stringify(rollback.keepSnapshot.entityIds),
-          JSON.stringify(rollback.keepSnapshot.metadata),
-          rollback.keepSnapshot.updatedAt,
-          keep.id,
-        );
+        // Merges no longer bump updated_at, so only restore the snapshot
+        // timestamp for legacy rollbacks that recorded a newer applied value.
+        // Current merges keep updated_at untouched (the guard above proves it
+        // still matches keepAfterUpdatedAt).
+        const restoreUpdatedAt =
+          rollback.keepAfterUpdatedAt === undefined ||
+          rollback.keepAfterUpdatedAt !== rollback.keepSnapshot.updatedAt;
+        if (restoreUpdatedAt) {
+          this.sqlState.storage.sql.exec(
+            `update memories
+             set tags_json = ?, entity_ids_json = ?, metadata_json = ?, updated_at = ?
+             where id = ?`,
+            JSON.stringify(rollback.keepSnapshot.tags),
+            JSON.stringify(rollback.keepSnapshot.entityIds),
+            JSON.stringify(rollback.keepSnapshot.metadata),
+            rollback.keepSnapshot.updatedAt,
+            keep.id,
+          );
+        } else {
+          this.sqlState.storage.sql.exec(
+            `update memories
+             set tags_json = ?, entity_ids_json = ?, metadata_json = ?
+             where id = ?`,
+            JSON.stringify(rollback.keepSnapshot.tags),
+            JSON.stringify(rollback.keepSnapshot.entityIds),
+            JSON.stringify(rollback.keepSnapshot.metadata),
+            keep.id,
+          );
+        }
         this.upsertTags(keep.id, rollback.keepSnapshot.tags);
         this.upsertEntities(keep.id, rollback.keepSnapshot.entityIds);
         this.syncFts5Memory(keep.id, keep.content, rollback.keepSnapshot.tags);
