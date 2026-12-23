@@ -29,7 +29,14 @@ vi.mock("agents/mcp", () => ({
 }));
 
 const { MemoryGraph } = await import("../src/memory-graph");
-const { default: worker } = await import("../src/index");
+
+// Dynamic paths keep Worker-only globals out of the Node test TypeScript project.
+const workerModulePath = "../src/" + "index";
+const { default: worker } = (await import(workerModulePath)) as {
+  default: {
+    fetch: (request: Request, env: Env, context: unknown) => Promise<Response>;
+  };
+};
 
 type JsonRecord = Record<string, unknown>;
 
@@ -51,7 +58,7 @@ async function createHarness() {
   const ctx = {
     waitUntil() {},
     passThroughOnException() {},
-  } as unknown as Parameters<typeof worker.fetch>[2];
+  };
 
   const send = async (
     method: string,
