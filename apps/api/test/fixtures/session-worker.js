@@ -2,7 +2,10 @@
 // reference this module. Fixtures explicitly provision users before real OTP login.
 
 import { env as runtimeEnv } from "cloudflare:workers";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/d1";
 import { handleOpenMemoryAuthRequest } from "../../src/better-auth";
+import { authSession, workspaceInvitation } from "../../src/db/schema";
 import worker from "../../src/index";
 
 export {
@@ -64,6 +67,30 @@ export default {
         .bind(url.searchParams.get("owner"), url.searchParams.get("workspace"))
         .first();
       return Response.json(row);
+    }
+    if (url.pathname === "/api/__test/expire-session") {
+      const { token } = await request.json();
+      const expired = await drizzle(env.AUTH_DB)
+        .update(authSession)
+        .set({ expiresAt: new Date(Date.now() - 60_000) })
+        .where(eq(authSession.token, token))
+        .returning({ id: authSession.id });
+      return Response.json(
+        { expired: expired.length },
+        { status: expired.length === 1 ? 200 : 404 },
+      );
+    }
+    if (url.pathname === "/api/__test/expire-invitation") {
+      const { invitationId } = await request.json();
+      const expired = await drizzle(env.AUTH_DB)
+        .update(workspaceInvitation)
+        .set({ expiresAt: new Date(Date.now() - 60_000) })
+        .where(eq(workspaceInvitation.id, invitationId))
+        .returning({ id: workspaceInvitation.id });
+      return Response.json(
+        { expired: expired.length },
+        { status: expired.length === 1 ? 200 : 404 },
+      );
     }
     if (url.pathname === "/api/__test/otp")
       return Response.json({ otp: mailbox.get(url.searchParams.get("email")) });
