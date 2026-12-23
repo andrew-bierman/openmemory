@@ -109,9 +109,10 @@ take longer, the operation proceeds and reports
 from the last 60 seconds (`status: "reused"`), but only when the graph has not
 changed since. Each snapshot records a graph version: a fingerprint of the
 ingestion generation plus row counts and latest `updated_at` of memories,
-edges, and plugins. Any write in between changes it and forces a fresh
-snapshot. `tenant_purge`, `import_replace`, and `snapshot_restore` are never
-debounced; they always take a fresh snapshot.
+edges, and plugins. Any row-count or `updated_at` change in between changes it
+and forces a fresh snapshot; background extraction that only rewrites tags,
+entities, and metadata may not. `tenant_purge`, `import_replace`, and
+`snapshot_restore` are never debounced; they always take a fresh snapshot.
 
 Tenant purge (`DELETE /v1/tenant`) still deletes R2 objects under
 `<tenant-id>/exports/`. Snapshots live under `snapshots/`, so the safety
@@ -214,6 +215,9 @@ graph's merge import:
   conflicts in the preview. `conflictPolicy: "skip"` (the default) keeps the
   main graph's version. `overwrite` takes the sandbox's version, which is how
   a forget in the sandbox propagates, and `semantic_merge` combines the two.
+  Background extraction that only enriches tags, entities, and metadata does
+  not bump `updatedAt`, so it does not by itself mark a seeded memory as
+  changed for promote.
 
 Run `preview: true` first to see `impact` and `duplicates`. Applying a promote
 takes a `sandbox_promote` safety snapshot of the main graph. The sandbox is
