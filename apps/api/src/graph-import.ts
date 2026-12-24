@@ -43,13 +43,15 @@ type GraphImportContext = {
  */
 export class RouteError extends Error {
   constructor(
-    readonly status: 400 | 403 | 404 | 409 | 410 | 503,
+    readonly status: 400 | 403 | 404 | 409 | 410 | 500 | 503,
     readonly code: string,
     message?: string,
-    /** Set when a destructive write failed after its safety snapshot. */
+    /** Set when a destructive operation failed after its safety snapshot. */
     readonly safetySnapshot?: SafetySnapshotOutcome,
+    /** The underlying failure, for the server log only. */
+    cause?: unknown,
   ) {
-    super(message ?? code);
+    super(message ?? code, { cause });
     this.name = "RouteError";
   }
 }

@@ -695,6 +695,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return status(error.status, { error: error.error });
     }
     if (error instanceof RouteError) {
+      if (error.cause) {
+        reportRequestError(getRequestEnv(request), request, error.cause);
+      }
       const { safetySnapshot } = error;
       const payload = {
         error: error.code,

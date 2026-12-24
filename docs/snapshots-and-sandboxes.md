@@ -96,9 +96,15 @@ The response reports what happened in two places:
   `{ status: "failed", warning: "snapshot_storage_unavailable" | "snapshot_write_failed" | "snapshot_timeout" }`.
 
 If an import, restore, or promote fails after the snapshot step, the error
-response (`graph_import_failed`) carries the same header and `safetySnapshot`
-field. The graph write itself is atomic, so a failed write leaves the previous
-graph in place.
+response carries the same header and `safetySnapshot` field:
+
+- `400 graph_import_failed`: the import step failed. The graph write itself is
+  atomic, so a failed write leaves the previous graph in place. A merge can
+  also report this after its write committed, if reading the merged memories
+  back fails.
+- `500 plugin_restore_failed`: a replace restore wrote the graph, then could
+  not restore plugin settings. The graph is already the snapshot's, and some
+  plugins may be restored and others not. Retry the restore to finish.
 
 **Fail open, not closed.** When R2 is not bound or the write fails, the
 destructive operation still runs and the response carries the warning. Blocking

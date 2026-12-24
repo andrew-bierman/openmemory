@@ -498,10 +498,23 @@ export async function restoreSnapshot(input: {
         })
       : undefined;
   const result = await executeGraphImport(context, safetySnapshot);
-  const pluginPlan = restoresPlugins
-    ? await input.graph.restorePluginConfigs(plugins, record.id)
-    : null;
-  if (pluginPlan) invalidatePluginCache(input.tenantId);
+  let pluginPlan = null;
+  if (restoresPlugins) {
+    try {
+      pluginPlan = await input.graph.restorePluginConfigs(plugins, record.id);
+    } catch (error) {
+      throw new RouteError(
+        500,
+        "plugin_restore_failed",
+        "The memory graph was restored, but plugin settings were not fully restored. Retry the restore to finish.",
+        safetySnapshot,
+        error,
+      );
+    } finally {
+      // A partial restore may still have re-enabled plugins.
+      invalidatePluginCache(input.tenantId);
+    }
+  }
   return {
     kind: "applied" as const,
     safetySnapshot,
