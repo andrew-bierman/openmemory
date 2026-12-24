@@ -548,6 +548,23 @@ describe("edges that point to a missing memory", () => {
         ).rejects.toThrow(TypeError);
       }
     }
+    await expect(
+      h.sandbox.graph.addEdgeBetweenMemories(
+        edge(two.id, one.id),
+        undefined as never,
+      ),
+    ).rejects.toThrow("A quota or null is required");
+    // A quota with a limit left out must not be read as unlimited.
+    for (const graph of [proxy, h.sandbox.graph]) {
+      for (const quota of [{ maxMemories: 10 }, { dailyWrites: 10 }]) {
+        // The proxy charges the owner, whose memory cap it does not apply.
+        if (graph === proxy && "dailyWrites" in quota) continue;
+        await expect(
+          graph.addEdgeBetweenMemories(edge(two.id, one.id), quota as never),
+        ).rejects.toThrow("A quota needs maxMemories and dailyWrites");
+      }
+    }
+    expect(await writes()).toEqual(before);
     expect((await h.sandbox.graph.exportGraph()).edges).toHaveLength(1);
   });
 
