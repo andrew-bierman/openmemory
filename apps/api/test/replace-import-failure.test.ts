@@ -507,16 +507,23 @@ describe("edges that point to a missing memory", () => {
       edge(one.id, two.id),
       { "x-openmemory-sandbox": id },
     );
+    // Restoring the spy clears its calls, so read them first.
+    const messages = logged.mock.calls.flat().map(String).join("\n");
     logged.mockRestore();
 
-    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(response.status).toBe(500);
+    expect(messages).toContain("forced");
     expect((await h.sandbox.graph.exportGraph()).edges).toEqual([]);
     expect((await h.graph.getUsageSnapshot()).dailyWrites).toBe(before + 1);
   });
 
   test("can be saved uncharged through the sandbox proxy", async () => {
     const { h, one, two } = await createSandboxPair();
-    const before = (await h.graph.getUsageSnapshot()).dailyWrites;
+    const writes = async () => ({
+      owner: (await h.graph.getUsageSnapshot()).dailyWrites,
+      sandbox: (await h.sandbox.graph.getUsageSnapshot()).dailyWrites,
+    });
+    const before = await writes();
     const proxy = ownerChargedSandboxGraph(
       h.sandbox.graph as never,
       h.graph as never,
@@ -528,7 +535,15 @@ describe("edges that point to a missing memory", () => {
     );
 
     expect(added).toMatchObject({ ok: true, edge: { sourceId: one.id } });
-    expect((await h.graph.getUsageSnapshot()).dailyWrites).toBe(before);
+    expect((await h.sandbox.graph.exportGraph()).edges).toMatchObject([
+      { sourceId: one.id, targetId: two.id },
+    ]);
+    expect(await writes()).toEqual(before);
+    // Only an explicit null skips the charge; a forgotten quota is an error.
+    await expect(
+      proxy.addEdgeBetweenMemories(edge(two.id, one.id), undefined as never),
+    ).rejects.toThrow(TypeError);
+    expect((await h.sandbox.graph.exportGraph()).edges).toHaveLength(1);
   });
 
   test("do not block an existing graph, and are left out of its snapshot", async () => {
