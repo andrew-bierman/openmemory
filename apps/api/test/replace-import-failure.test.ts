@@ -41,6 +41,7 @@ const { default: worker } = (await import(workerModulePath)) as {
 
 async function createHarness() {
   const local = await createLocalMemoryGraph(MemoryGraph);
+  const sandbox = await createLocalMemoryGraph(MemoryGraph);
   const objects = new Map<string, string>();
   const deletedVectorIds: string[] = [];
   const env = {
@@ -48,11 +49,17 @@ async function createHarness() {
     OPENMEMORY_RATE_LIMIT_ENABLED: "false",
     MEMORY_GRAPHS: {
       idFromName: (name: string) => name,
-      get: () => local.graph,
+      // Every other tenant ID in these tests is tenant-a's one sandbox.
+      get: (name: string) =>
+        name === "tenant-a" ? local.graph : sandbox.graph,
     },
     MEMORY_EXPORTS: {
       async put(key: string, body: string) {
         objects.set(key, body);
+      },
+      async get(key: string) {
+        const body = objects.get(key);
+        return body === undefined ? null : { text: async () => body };
       },
       async delete() {},
     },
@@ -72,31 +79,36 @@ async function createHarness() {
   });
   const generation = await local.graph.getIngestionGeneration();
 
-  const replaceImport = () =>
+  const post = (path: string, body: unknown) =>
     worker.fetch(
-      new Request("http://localhost/v1/imports", {
+      new Request(`http://localhost${path}`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
           "x-openmemory-user-id": "tenant-a",
         },
-        body: JSON.stringify({
-          mode: "replace",
-          confirmTenantId: "tenant-a",
-          export: {
-            version: 1,
-            exportedAt: "2026-01-01T00:00:00.000Z",
-            memories: [{ ...original, id: "mem_incoming" }],
-            edges: [],
-          },
-        }),
+        body: JSON.stringify(body),
       }),
       env,
       { waitUntil() {}, passThroughOnException() {} },
     );
 
+  const replaceImport = () =>
+    post("/v1/imports", {
+      mode: "replace",
+      confirmTenantId: "tenant-a",
+      export: {
+        version: 1,
+        exportedAt: "2026-01-01T00:00:00.000Z",
+        memories: [{ ...original, id: "mem_incoming" }],
+        edges: [],
+      },
+    });
+
   return {
     ...local,
+    sandbox,
+    post,
     objects,
     deletedVectorIds,
     originalId: original.id,
@@ -138,5 +150,95 @@ describe("POST /v1/imports in replace mode", () => {
 
     expect(response.status).toBe(201);
     expect(h.deletedVectorIds).toContain(h.originalVectorId);
+  });
+});
+
+type FailureBody = {
+  error: string;
+  safetySnapshot?: { status: string; snapshotId: string };
+};
+
+async function expectSafetySnapshot(response: Response, error: string) {
+  const body = (await response.json()) as FailureBody;
+  expect(body.error).toBe(error);
+  const snapshotId = body.safetySnapshot?.snapshotId;
+  expect(snapshotId).toBeTruthy();
+  expect(response.headers.get("x-openmemory-safety-snapshot")).toBe(
+    snapshotId ?? null,
+  );
+}
+
+const failMemoryInserts = `
+  create trigger fail_import before insert on memories
+  begin select raise(abort, 'forced_insert_failure'); end;
+`;
+
+/** Snapshots a graph with one enabled plugin, then changes both. */
+async function createRestoreHarness() {
+  const h = await createHarness();
+  const created = await h.graph.createPlugin(
+    {
+      name: "audit hook",
+      runtime: "webhook",
+      endpointUrl: "https://example.com/hook",
+      hooks: ["on_remember"],
+    },
+    5,
+  );
+  if (!created.ok) throw new Error(created.error);
+  const snapshotResponse = await h.post("/v1/snapshots", {});
+  expect(snapshotResponse.status).toBe(201);
+  const snapshot = (await snapshotResponse.json()) as { id: string };
+  await h.graph.updatePlugin(created.plugin.id, { enabled: false });
+  const later = await h.graph.createMemory({ content: "Later heron note" });
+  const restore = () =>
+    h.post(`/v1/snapshots/${snapshot.id}/restore`, {
+      mode: "replace",
+      confirmTenantId: "tenant-a",
+    });
+  return { ...h, pluginId: created.plugin.id, laterId: later.id, restore };
+}
+
+describe("POST /v1/snapshots/:snapshotId/restore", () => {
+  test("a failed graph write names the safety snapshot", async () => {
+    const h = await createRestoreHarness();
+    h.sql.exec(failMemoryInserts);
+
+    const response = await h.restore();
+
+    expect(response.status).toBe(400);
+    await expectSafetySnapshot(response, "graph_import_failed");
+    expect((await h.graph.getMemory(h.laterId))?.status).toBe("active");
+  });
+
+  test("a failed plugin restore says the graph changed and names the safety snapshot", async () => {
+    const h = await createRestoreHarness();
+    h.sql.exec(`
+      create trigger fail_plugins before update on memory_plugins
+      begin select raise(abort, 'forced_plugin_failure'); end;
+    `);
+
+    const response = await h.restore();
+
+    expect(response.status).toBe(500);
+    await expectSafetySnapshot(response, "plugin_restore_failed");
+    expect(await h.graph.getMemory(h.laterId)).toBeUndefined();
+    expect((await h.graph.getPlugin(h.pluginId))?.enabled).toBe(false);
+  });
+});
+
+describe("POST /v1/sandboxes/:sandboxId/promote", () => {
+  test("a failed write names the safety snapshot", async () => {
+    const h = await createHarness();
+    const created = await h.post("/v1/sandboxes", { name: "experiment" });
+    expect(created.status).toBe(201);
+    const sandbox = (await created.json()) as { id: string };
+    await h.sandbox.graph.createMemory({ content: "Sandbox otter note" });
+    h.sql.exec(failMemoryInserts);
+
+    const response = await h.post(`/v1/sandboxes/${sandbox.id}/promote`, {});
+
+    expect(response.status).toBe(400);
+    await expectSafetySnapshot(response, "graph_import_failed");
   });
 });
