@@ -112,6 +112,16 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- **Relevance decides recall order**: a fresh or important memory could outrank
+  a clearly more relevant one. Importance, confidence, feedback, freshness and
+  activation can now lower a score by at most 22%, so they only reorder close
+  matches, and a memory reached only through the graph stays below the best
+  direct match. In historical searches, a directly matching current version
+  ranks at least as relevant as the versions it replaced. `score` values differ from earlier releases. The optional AI
+  reranker and recall plugins still run afterwards and can change the order.
+- **Searching no longer boosts what it returns**: every search counted as an
+  access, so returned memories ranked higher next time. Only positive feedback
+  now changes `accessCount` and `lastAccessedAt`; existing counts are kept.
 - Adding an edge inside a sandbox charges the owner's daily writes again, not
   the sandbox's own counter.
 - Adding an edge to a memory removed mid-request no longer costs a daily write.

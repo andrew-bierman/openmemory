@@ -16,6 +16,27 @@ export const DEFAULT_PPR_SELF_LOOP = 0.35;
 export const DEFAULT_MEMRL_ALPHA = 0.25;
 export const MIN_SEMANTIC_SCORE = 0.35;
 
+/**
+ * Largest share of a memory's relevance that its priors (utility, freshness,
+ * importance, confidence, activation) can take away. X can outrank Y only if
+ * `rel(X) >= (1 - PRIOR_INFLUENCE) * rel(Y)`.
+ */
+export const PRIOR_INFLUENCE = 0.22;
+/**
+ * Relevance ceiling of a graph-only match, as a share of the best direct match.
+ * Must stay below `1 - PRIOR_INFLUENCE`, or priors could lift a graph-only
+ * match above the best direct one.
+ */
+export const GRAPH_RELEVANCE_CAP = 0.75;
+/** Weights sum to 1, so the combined prior stays in [0, 1]. */
+const PRIOR_WEIGHTS = {
+  utilityQ: 0.35,
+  freshness: 0.25,
+  importance: 0.2,
+  confidence: 0.1,
+  activation: 0.1,
+};
+
 const STOP_WORDS = new Set([
   "a",
   "an",
@@ -83,10 +104,8 @@ export type PprOptions = {
 
 export type HybridScoreSignals = {
   memory: MemoryRecord;
-  vectorScore: number;
-  bm25Score: number;
-  pprScore: number;
-  hasExplicitSemanticScores: boolean;
+  /** From `computeRelevance`. */
+  relevance: number;
   now: string;
   isAsOfQuery: boolean;
 };
@@ -431,14 +450,12 @@ export function getFadeMemDecayRate(type: MemoryType): number {
   return FADEMEM_DECAY_RATES[type] ?? FADEMEM_DECAY_RATES.fact;
 }
 
+/** Age of the content itself. Access feeds activation only, not freshness. */
 export function computeFadeMemFreshness(
-  memory: Pick<
-    MemoryRecord,
-    "type" | "lastAccessedAt" | "updatedAt" | "createdAt"
-  >,
+  memory: Pick<MemoryRecord, "type" | "updatedAt" | "createdAt">,
   now: string,
 ): number {
-  const anchor = memory.lastAccessedAt ?? memory.updatedAt ?? memory.createdAt;
+  const anchor = memory.updatedAt ?? memory.createdAt;
   const ageDays = computeAgeDays(anchor, now);
   const decay = getFadeMemDecayRate(memory.type);
   return clamp01((1 + ageDays) ** -decay);
@@ -497,64 +514,70 @@ export function classifySearchReason(
   return "graph";
 }
 
+/**
+ * Relevance from the query itself: vector similarity and BM25, in [0, 1].
+ * Agreement between the two can only add to what either gives alone.
+ */
+export function computeDirectRelevance(
+  vectorScore: number,
+  bm25Score: number,
+): number {
+  const vector = clamp01(vectorScore);
+  const bm25 = clamp01(bm25Score);
+  const combined =
+    vector > 0 && bm25 > 0 ? vector * 0.55 + bm25 * 0.55 + 0.12 : 0;
+  return clamp01(Math.max(combined, vector * 0.85, bm25 * 0.78));
+}
+
+/**
+ * Direct relevance, or the graph's when that is higher. PageRank scores are
+ * normalized to their own maximum, so they are scaled by the best direct match
+ * to stay comparable with it.
+ */
+export function computeRelevance(signals: {
+  directRelevance: number;
+  pprScore: number;
+  topDirectRelevance: number;
+}): number {
+  const graphRelevance =
+    GRAPH_RELEVANCE_CAP *
+    clamp01(signals.pprScore) ** 0.65 *
+    clamp01(signals.topDirectRelevance);
+  return Math.max(clamp01(signals.directRelevance), graphRelevance);
+}
+
+/**
+ * Relevance scaled by a factor in [1 - PRIOR_INFLUENCE, 1]. Not rounded:
+ * rounding could tie two memories on either side of the bound.
+ */
 export function computeHybridScore(signals: HybridScoreSignals): number {
-  const { memory, vectorScore, bm25Score, pprScore, now, isAsOfQuery } =
-    signals;
-  const reason = classifySearchReason(vectorScore, bm25Score);
+  const { memory, relevance, now, isAsOfQuery } = signals;
+  const prior = isCurrentForQuery(memory, isAsOfQuery)
+    ? computePrior(memory, now)
+    : 0;
+  return clamp01(relevance) * (1 - PRIOR_INFLUENCE * (1 - prior));
+}
 
-  let directScore = 0;
-  if (vectorScore > 0 && bm25Score > 0) {
-    directScore = clamp01(vectorScore * 0.55 + bm25Score * 0.55 + 0.12);
-  } else if (vectorScore > 0) {
-    directScore = clamp01(vectorScore * 0.85);
-  } else if (bm25Score > 0) {
-    directScore = clamp01(bm25Score * 0.78);
-  }
-
-  const pprContribution = pprScore > 0 ? clamp01(pprScore ** 0.65 * 0.8) : 0;
-  const baseRelevance = clamp01(
-    Math.max(directScore, pprContribution) +
-      0.35 * Math.min(directScore, pprContribution),
+function computePrior(memory: MemoryRecord, now: string): number {
+  const importance = clamp01(memory.importance);
+  return clamp01(
+    PRIOR_WEIGHTS.utilityQ * clamp01(memory.utilityQ ?? importance) +
+      PRIOR_WEIGHTS.freshness * computeFadeMemFreshness(memory, now) +
+      PRIOR_WEIGHTS.importance * importance +
+      PRIOR_WEIGHTS.confidence * clamp01(memory.confidence) +
+      PRIOR_WEIGHTS.activation * computeActrActivation(memory, now),
   );
-
-  const freshness = computeFadeMemFreshness(memory, now);
-  const activation = computeActrActivation(memory, now);
-  const utilityQ = clamp01(memory.utilityQ ?? memory.importance ?? 0.5);
-
-  const score =
-    baseRelevance * 0.54 +
-    reasonBoost(reason) +
-    memory.importance * 0.08 +
-    memory.confidence * 0.06 +
-    utilityQ * 0.11 +
-    freshness * 0.09 +
-    activation * 0.06 +
-    currentnessBoost(memory, isAsOfQuery);
-
-  return Number(Math.max(0, score).toFixed(6));
 }
 
-function reasonBoost(reason: SearchResult["reason"]): number {
-  if (reason === "semantic") {
-    return 0.06;
-  }
-  if (reason === "keyword") {
-    return 0.05;
-  }
-  return 0.03;
-}
-
-function currentnessBoost(memory: MemoryRecord, isAsOfQuery: boolean): number {
+/** An `asOf` query treats a version that was current back then as current. */
+function isCurrentForQuery(
+  memory: MemoryRecord,
+  isAsOfQuery: boolean,
+): boolean {
   if (memory.status === "forgotten") {
-    return -0.3;
+    return false;
   }
-  if (isAsOfQuery) {
-    return 0.04;
-  }
-  if (memory.status === "active" && memory.isLatest) {
-    return 0.04;
-  }
-  return -0.08;
+  return isAsOfQuery || (memory.status === "active" && memory.isLatest);
 }
 
 export function formatProceduresMarkdown(procedures: MemoryRecord[]): string {

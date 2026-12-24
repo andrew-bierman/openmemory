@@ -12,7 +12,7 @@ vi.mock("cloudflare:workers", () => ({
   },
 }));
 
-const { MemoryGraph } = await import("../src/memory-graph");
+const { MAX_VERSION_LINKS, MemoryGraph } = await import("../src/memory-graph");
 const {
   formatProceduresMarkdown,
   isEdgeVisibleAtTime,
@@ -436,6 +436,231 @@ describe("Frontier Memory Phase 1 — unit & migration invariants", () => {
       limit: 5,
     });
     expect(results[0]?.id).toBe(memB.id);
+  });
+
+  test("search is read-only, so results never reinforce themselves", async () => {
+    const { graph, sql } = await createLocalMemoryGraph();
+    for (const city of ["Dublin", "Frankfurt"]) {
+      await graph.createMemory({
+        content: `Falcon gateway region is ${city}.`,
+        type: "fact",
+      });
+    }
+    const old = "2026-01-01T00:00:00.000Z";
+    sql.exec(`update memories set created_at = ?, updated_at = ?`, old, old);
+    const now = "2026-07-01T00:00:00.000Z";
+    const rows = () => sql.exec(`select * from memories order by id`).toArray();
+    const rowsBefore = rows();
+    const before = await graph.search({ q: "Falcon gateway region", now });
+    expect(before).toHaveLength(2);
+
+    for (let i = 0; i < 5; i += 1) {
+      await graph.search({ q: "Falcon gateway region", limit: 1, now });
+    }
+
+    expect(rows()).toEqual(rowsBefore);
+    expect(await graph.search({ q: "Falcon gateway region", now })).toEqual(
+      before,
+    );
+  });
+
+  test("only positive feedback counts as an access, and it leaves updatedAt alone", async () => {
+    const { graph, sql } = await createLocalMemoryGraph();
+    const { id } = await graph.createMemory({ content: "Feedback target." });
+    const old = "2026-01-01T00:00:00.000Z";
+    sql.exec(`update memories set updated_at = ?`, old);
+
+    const negative = await graph.reinforceMemory(id, { helpful: false });
+    expect(negative).toMatchObject({ accessCount: 0, updatedAt: old });
+    expect(negative?.lastAccessedAt).toBeUndefined();
+
+    const positive = await graph.reinforceMemory(id, { helpful: true });
+    expect(positive).toMatchObject({ accessCount: 1, updatedAt: old });
+    expect(positive?.lastAccessedAt).toBeTruthy();
+  });
+
+  test("the current version ranks above an old version that matches better", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const v1 = await graph.createMemory({
+      content: "Samir works at Acme Search as a staff engineer.",
+      importance: 1,
+    });
+    const v2 = await graph.updateMemory(v1.id, {
+      content: "Samir moved teams.",
+      relationship: "updates",
+    });
+    const v3 = await graph.updateMemory(v2!.id, {
+      content: "Samir is a principal engineer at Cloudflare.",
+      relationship: "updates",
+      importance: 0,
+      confidence: 0,
+    });
+    const q = "Samir Acme Search engineer";
+
+    const historical = await graph.search({ q, includeHistorical: true });
+    expect(historical.map((item) => item.id).slice(0, 2)).toEqual([
+      v3!.id,
+      v1.id,
+    ]);
+    expect((await graph.search({ q })).map((item) => item.id)).toEqual([
+      v3!.id,
+    ]);
+  });
+
+  test("a current version reached only through the graph does not outrank the direct match", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const v1 = await graph.createMemory({ content: "Kestrel uses Postgres." });
+    const v2 = await graph.updateMemory(v1.id, {
+      content: "Migrated onto SQLite.",
+      relationship: "updates",
+      importance: 1,
+      confidence: 1,
+    });
+    const results = await graph.search({
+      q: "Kestrel Postgres",
+      includeHistorical: true,
+    });
+    expect(results).toMatchObject([
+      { id: v1.id, reason: "keyword" },
+      { id: v2!.id, reason: "graph" },
+    ]);
+  });
+
+  test.each(["replaces", "updates"])(
+    "an unrelated memory with a %s edge does not take an old version's relevance",
+    async (relationship) => {
+      const { graph } = await createLocalMemoryGraph();
+      const v1 = await graph.createMemory({
+        content: "Billing Ledger runs in Dublin on Postgres.",
+      });
+      const unrelated = await graph.createMemory({
+        content:
+          "Invoice Portal replaces Billing Ledger screens in the mobile app menu.",
+        importance: 1,
+        confidence: 1,
+      });
+      // Signal extraction and the public edge API can both write such an edge.
+      await graph.addEdge({
+        sourceId: unrelated.id,
+        targetId: v1.id,
+        relationship,
+        metadata: { origin: "signal" },
+      });
+      const v2 = await graph.updateMemory(v1.id, {
+        content: "Billing Ledger runs in Frankfurt on Postgres.",
+        relationship: "updates",
+        importance: 0,
+        confidence: 0,
+      });
+      const results = await graph.search({
+        q: "Billing Dublin Postgres",
+        includeHistorical: true,
+      });
+      expect(results.map((item) => item.id)).toEqual([
+        v2!.id,
+        v1.id,
+        unrelated.id,
+      ]);
+    },
+  );
+
+  test.each([
+    ["replaces", "dream_merge"],
+    ["updates", "dream_supersede"],
+  ])(
+    "a memory that dreaming kept over an old one (%s, %s) ranks above it",
+    async (relationship, origin) => {
+      const { graph, sql } = await createLocalMemoryGraph();
+      const old = await graph.createMemory({
+        content: "Falcon gateway region is Dublin.",
+        importance: 1,
+      });
+      const kept = await graph.createMemory({
+        content: "Falcon runs in the Dublin data centre.",
+        importance: 0,
+        confidence: 0,
+      });
+      sql.exec(
+        `update memories set status = 'superseded', is_latest = 0 where id = ?`,
+        old.id,
+      );
+      await graph.addEdge({
+        sourceId: kept.id,
+        targetId: old.id,
+        relationship,
+        metadata: { origin },
+      });
+      const results = await graph.search({
+        q: "Falcon gateway region Dublin",
+        includeHistorical: true,
+      });
+      expect(results.map((item) => item.id)).toEqual([kept.id, old.id]);
+    },
+  );
+
+  test("the version walk is one capped query, skipped when it cannot matter", async () => {
+    const { graph, sql } = await createLocalMemoryGraph();
+    let latest = await graph.createMemory({ content: "Orion region is Oslo." });
+    for (let version = 0; version < MAX_VERSION_LINKS + 20; version += 1) {
+      const next = await graph.updateMemory(latest.id, {
+        content: `Orion region is site ${version}.`,
+        relationship: "updates",
+      });
+      latest = next!;
+    }
+    const walks: number[] = [];
+    const exec = sql.exec;
+    sql.exec = <T>(query: string, ...bindings: unknown[]) => {
+      const cursor = exec<T>(query, ...bindings);
+      if (query.includes("with recursive versions")) {
+        walks.push(cursor.toArray().length);
+      }
+      return cursor;
+    };
+
+    // Naming the latest site keeps it inside the 120-row full-text cutoff.
+    const q = `Orion region site ${MAX_VERSION_LINKS + 19}`;
+    await graph.search({ q, includeHistorical: true });
+    // One seed row for the current version, then one row per older version.
+    expect(walks).toEqual([MAX_VERSION_LINKS + 1]);
+
+    walks.length = 0;
+    // Only the first version matches these words.
+    await graph.search({ q: "Oslo", includeHistorical: true });
+    await graph.search({ q });
+    expect(walks).toEqual([]);
+  });
+
+  test("graph-only results keep their order when a tag filter removes every direct match", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const seed = await graph.createMemory({
+      content: "Kestrel billing daemon.",
+    });
+    const near = await graph.createMemory({
+      content: "Helios ledger service.",
+      tags: ["ops"],
+    });
+    const far = await graph.createMemory({
+      content: "Swiss franc invoices.",
+      tags: ["ops"],
+    });
+    for (const [sourceId, targetId] of [
+      [seed.id, near.id],
+      [near.id, far.id],
+    ] as const) {
+      await graph.addEdge({
+        sourceId,
+        targetId,
+        relationship: "depends_on",
+        weight: 0.9,
+        metadata: {},
+      });
+    }
+    const results = await graph.search({ q: "Kestrel billing", tags: ["ops"] });
+    expect(results.map((item) => item.id)).toEqual([near.id, far.id]);
+    expect(results[1]?.score).toBeGreaterThan(0);
+    expect(results[0]?.score).toBeGreaterThan(results[1]!.score);
+    expect(await graph.search({ q: "?!" })).toEqual([]);
   });
 
   test("listProcedures returns active procedure memories formatted for openmemory://procedures", async () => {
