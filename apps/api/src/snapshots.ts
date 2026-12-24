@@ -771,7 +771,7 @@ export function ownerChargedSandboxGraph(
       quota: { maxMemories: number; dailyWrites: number; now?: number } | null,
     ) => {
       // Null means the caller has already charged, as on the class itself.
-      if (!quota) return sandbox.addEdgeBetweenMemories(input, null);
+      if (quota === null) return sandbox.addEdgeBetweenMemories(input, null);
       // The owner is charged first, as for other sandbox writes, but only for
       // an edge whose ends exist.
       const { sourceId, targetId } = GraphEdgeSchema.parse(input);
