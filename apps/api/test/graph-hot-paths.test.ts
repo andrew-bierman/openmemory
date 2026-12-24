@@ -307,4 +307,114 @@ describe("ingestion retries", () => {
       );
     },
   );
+
+  const content = Array.from({ length: 300 }, (_, i) => `word${i}`).join(" ");
+
+  async function queuedSource() {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    const vectors = new Set<string>();
+    const env = {
+      EMBEDDING_MODEL: "@cf/test",
+      MEMORY_GRAPHS: { idFromName: (id: string) => id, get: () => graph },
+      MEMORY_EXTRACTION_QUEUE: { send: async () => {} },
+      AI: { run: async () => ({ data: [[0.1, 0.2]] }) },
+      MEMORY_VECTORS: {
+        upsert: async (rows: Array<{ id: string }>) => {
+          for (const row of rows) vectors.add(row.id);
+        },
+      },
+    } as unknown as Env;
+    const queue = async (sourceId: string) => {
+      const job = await graph.createIngestionJob({
+        sourceId,
+        input: { content, source: "test", chunkSize: 400, overlap: 0 },
+        metadata: {},
+      });
+      const message = {
+        kind: "source" as const,
+        version: 1 as const,
+        sourceId,
+        tenantId: "tenant-a",
+        generation: job.generation,
+        requestedAt: job.createdAt,
+      };
+      return () => processSourceIngestionMessage(env, message);
+    };
+    // The write of chunk `count` commits, but its response never arrives.
+    const loseResponseAfter = (count: number) => {
+      const createMemory = graph.createMemory.bind(graph);
+      const written: string[] = [];
+      vi.spyOn(graph, "createMemory").mockImplementation(async (...args) => {
+        const created = await createMemory(...args);
+        written.push(created.id);
+        if (written.length === count) throw new Error("response lost");
+        return created;
+      });
+      return written;
+    };
+    return { graph, vectors, queue, loseResponseAfter };
+  }
+
+  test("a retry after a lost write response completes the job exactly once", async () => {
+    const { graph, vectors, queue, loseResponseAfter } = await queuedSource();
+    // The request handler charges the whole job once, before queueing it.
+    await graph.consumeWriteQuota({
+      maxMemories: 100,
+      dailyWrites: 100,
+      memoryDelta: 6,
+      writeCost: 6,
+    });
+    const deliver = await queue("source-1");
+    loseResponseAfter(3);
+    await expect(deliver()).rejects.toThrow("response lost");
+    expect(await graph.countMemories(false)).toBe(3);
+    // The third chunk is stored but was never indexed.
+    expect(vectors.size).toBe(2);
+
+    const { chunkCount } = await deliver();
+    expect(chunkCount).toBe(6);
+    // A redelivery of the completed job is a no-op.
+    expect((await deliver()).chunkCount).toBe(0);
+
+    expect(await graph.countMemories(true)).toBe(chunkCount);
+    expect(vectors.size).toBe(chunkCount);
+    expect((await graph.exportGraph()).edges).toHaveLength(
+      2 * (chunkCount - 1),
+    );
+    expect((await graph.getUsageSnapshot()).dailyWrites).toBe(6);
+  });
+
+  test("concurrent deliveries of one job write each chunk once", async () => {
+    const { graph, vectors, queue } = await queuedSource();
+    const deliver = await queue("source-1");
+    const results = await Promise.all([deliver(), deliver()]);
+    // Both ran the whole job; neither was skipped as already completed.
+    expect(results.map((result) => result.chunkCount)).toEqual([6, 6]);
+    expect(await graph.countMemories(true)).toBe(6);
+    expect(vectors.size).toBe(6);
+    expect((await graph.exportGraph()).edges).toHaveLength(10);
+  });
+
+  test("a retry does not restore a chunk forgotten between attempts", async () => {
+    const { graph, queue, loseResponseAfter } = await queuedSource();
+    const deliver = await queue("source-1");
+    const written = loseResponseAfter(3);
+    await expect(deliver()).rejects.toThrow("response lost");
+    const [forgottenId = ""] = written;
+    await graph.forgetMemory(forgottenId, {});
+    await deliver();
+    expect((await graph.getMemory(forgottenId))?.status).toBe("forgotten");
+    expect((await graph.getUsageSnapshot()).activeMemories).toBe(5);
+    expect((await graph.exportGraph()).memories).toHaveLength(6);
+  });
+
+  test("separate ingests of the same document stay independent", async () => {
+    const { graph, vectors, queue } = await queuedSource();
+    const first = await (await queue("source-1"))();
+    const second = await (await queue("source-2"))();
+    const ids = [...first.memories, ...second.memories].map(({ id }) => id);
+    expect(new Set(ids).size).toBe(12);
+    expect(await graph.countMemories(true)).toBe(12);
+    expect(vectors.size).toBe(12);
+  });
 });

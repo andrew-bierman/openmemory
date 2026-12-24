@@ -133,6 +133,29 @@ describe("source chunking", () => {
     },
   );
 
+  test("a boundary pulled back further than overlap leaves no gap", () => {
+    // The last space before the 1600 limit is at 1299, 300 characters back.
+    const prose = "aaaaaaaaa ".repeat(130).slice(0, 1_299);
+    const content = `${prose} ${"u".repeat(300)} ${"bbbbbbbbb ".repeat(200)}`;
+    const normalized = content.trim();
+    const chunks = chunkSourceContent(content, {
+      chunkSize: 1_600,
+      overlap: 180,
+    });
+    expect(chunks[0]?.end).toBe(1_300);
+    let covered = 0;
+    let uncovered = "";
+    for (const chunk of chunks) {
+      uncovered += normalized.slice(covered, chunk.start);
+      expect(chunk.content).toBe(
+        normalized.slice(chunk.start, chunk.end).trim(),
+      );
+      covered = Math.max(covered, chunk.end);
+    }
+    uncovered += normalized.slice(covered);
+    expect(uncovered.trim()).toBe("");
+  });
+
   test("an overlap larger than the chunk size cannot explode the chunk count", () => {
     const chunks = chunkSourceContent("x".repeat(32_000), {
       chunkSize: 400,
