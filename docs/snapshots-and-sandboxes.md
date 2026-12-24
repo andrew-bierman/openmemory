@@ -104,7 +104,11 @@ response carries the same header and `safetySnapshot` field:
   back fails.
 - `500 plugin_restore_failed`: a replace restore wrote the graph, then could
   not restore plugin settings. The graph is already the snapshot's, and some
-  plugins may be restored and others not. Retry the restore to finish.
+  plugins may be restored and others not. Check and fix plugin settings
+  directly, and keep the first `safetySnapshot.snapshotId`: it holds the graph
+  from before the restore. Each retry takes another automatic snapshot, and
+  retention pruning can then delete that first one. The snapshot you were
+  restoring can be pruned too if it is an automatic one.
 
 **Fail open, not closed.** When R2 is not bound or the write fails, the
 destructive operation still runs and the response carries the warning. Blocking

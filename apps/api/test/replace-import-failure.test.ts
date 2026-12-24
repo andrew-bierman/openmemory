@@ -218,9 +218,16 @@ describe("POST /v1/snapshots/:snapshotId/restore", () => {
       begin select raise(abort, 'forced_plugin_failure'); end;
     `);
 
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
     const response = await h.restore();
 
     expect(response.status).toBe(500);
+    const text = await response.clone().text();
+    expect(text).toContain("can prune it");
+    expect(text).not.toContain("forced_plugin_failure");
+    expect(logged.mock.calls.join(",")).toContain("forced_plugin_failure");
+    logged.mockRestore();
     await expectSafetySnapshot(response, "plugin_restore_failed");
     expect(await h.graph.getMemory(h.laterId)).toBeUndefined();
     expect((await h.graph.getPlugin(h.pluginId))?.enabled).toBe(false);
