@@ -10,6 +10,7 @@ import {
   enforceWriteQuota,
   PlanQuotaError,
 } from "./plans";
+import type { SafetySnapshotOutcome } from "./snapshots";
 import { deleteTenantVectors, indexMemory } from "./semantic-index";
 
 export type GraphImportMode = "replace" | "merge";
@@ -45,6 +46,8 @@ export class RouteError extends Error {
     readonly status: 400 | 403 | 404 | 409 | 410 | 503,
     readonly code: string,
     message?: string,
+    /** Set when a destructive write failed after its safety snapshot. */
+    readonly safetySnapshot?: SafetySnapshotOutcome,
   ) {
     super(message ?? code);
     this.name = "RouteError";
@@ -111,9 +114,8 @@ export async function prepareGraphImport(
   // and is_latest = 1`), not superseded/forgotten history.
   let resultingActiveMemories: number;
   if (mode === "replace") {
-    resultingActiveMemories = graphExport.memories.filter(
-      isActiveLatestMemory,
-    ).length;
+    resultingActiveMemories =
+      graphExport.memories.filter(isActiveLatestMemory).length;
   } else {
     const inventory = await graph.getIndexInventory();
     const activeExistingIds = new Set(inventory.indexableMemoryIds);
@@ -157,8 +159,14 @@ export async function prepareGraphImport(
   return preview;
 }
 
-/** Applies a prepared import and re-indexes the affected active memories. */
-export async function executeGraphImport(context: GraphImportContext) {
+/**
+ * Applies a prepared import and re-indexes the affected active memories.
+ * A failure carries `safetySnapshot` so the caller can still recover from it.
+ */
+export async function executeGraphImport(
+  context: GraphImportContext,
+  safetySnapshot?: SafetySnapshotOutcome,
+) {
   const { env, tenantId, graph, graphExport, limits, mode, conflictPolicy } =
     context;
   try {
@@ -249,6 +257,7 @@ export async function executeGraphImport(context: GraphImportContext) {
       400,
       "graph_import_failed",
       error instanceof Error ? error.message : "unknown_error",
+      safetySnapshot,
     );
   }
 }

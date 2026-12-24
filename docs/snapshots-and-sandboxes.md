@@ -95,6 +95,11 @@ The response reports what happened in two places:
   `{ status: "skipped", reason: "empty_graph" | "sandbox" }`, or
   `{ status: "failed", warning: "snapshot_storage_unavailable" | "snapshot_write_failed" | "snapshot_timeout" }`.
 
+If an import, restore, or promote fails after the snapshot step, the error
+response (`graph_import_failed`) carries the same header and `safetySnapshot`
+field. The graph write itself is atomic, so a failed write leaves the previous
+graph in place.
+
 **Fail open, not closed.** When R2 is not bound or the write fails, the
 destructive operation still runs and the response carries the warning. Blocking
 a purge or restore because the backup store is down would leave a user unable

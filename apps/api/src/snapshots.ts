@@ -497,7 +497,7 @@ export async function restoreSnapshot(input: {
           trigger: "snapshot_restore",
         })
       : undefined;
-  const result = await executeGraphImport(context);
+  const result = await executeGraphImport(context, safetySnapshot);
   const pluginPlan = restoresPlugins
     ? await input.graph.restorePluginConfigs(plugins, record.id)
     : null;
@@ -905,7 +905,7 @@ export async function promoteSandbox(input: {
     limits: input.limits,
     trigger: "sandbox_promote",
   });
-  const result = await executeGraphImport(context);
+  const result = await executeGraphImport(context, safetySnapshot);
   return {
     kind: "applied" as const,
     safetySnapshot,
