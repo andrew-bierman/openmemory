@@ -4834,6 +4834,12 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       return {};
     }
 
+    // Edges added since apply would otherwise point at a missing memory.
+    this.sqlState.storage.sql.exec(
+      `delete from edges where source_id = ? or target_id = ?`,
+      createdId,
+      createdId,
+    );
     this.deleteFts5Memory(createdId);
     this.sqlState.storage.sql.exec(
       `delete from memory_tags where memory_id = ?`,

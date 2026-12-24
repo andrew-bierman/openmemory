@@ -2112,6 +2112,17 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         limits,
         JSON.stringify(parsedEdge.data.metadata ?? {}),
       );
+      const { sourceId, targetId } = parsedEdge.data;
+      const endpoints = await Promise.all([
+        graph.getMemory(sourceId),
+        graph.getMemory(targetId),
+      ]);
+      if (endpoints.some((memory) => !memory)) {
+        return status(404, {
+          error: "memory_not_found" as const,
+          message: "Both ends of an edge must be existing memories.",
+        });
+      }
       await enforceWriteQuota(graph, plan, limits, {
         memoryDelta: 0,
         writeCost: 1,

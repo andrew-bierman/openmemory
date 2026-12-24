@@ -118,9 +118,10 @@ to manage their own data. The warning lets clients tell the user that this
 change has no safety snapshot.
 
 **Unrestorable graphs stop the change.** Before saving any snapshot,
-OpenMemory checks that a restore would accept it: at most 10,000 memories
-(history included) and 50,000 edges, every record valid, and no edge pointing
-to a missing memory. If the current graph fails that check, nothing is saved:
+OpenMemory checks it against the limits every restore has: at most 10,000
+memories (history included), 50,000 edges, and every record valid. Edges that
+point to a missing memory are left out of the snapshot. If the graph fails the
+check, nothing is saved:
 
 - Replace and overwriting imports, restores, dream applies that need a
   snapshot, and sandbox promotes return `409 safety_snapshot_unrestorable`,
@@ -299,6 +300,12 @@ and `sandboxErrors: 0`.
   `POST /v1/index/repair`. Pause agents (or MCP clients) writing to the tenant
   while restoring, and check the graph afterward.
 
+- Passing that check does not mean your plan can restore the snapshot. A
+  restore costs one daily write per memory in it, history included (Free 50,
+  Pro 5,000), and must fit the plan's memory and edge limits (Free 2,500
+  edges). A larger snapshot is saved, but restoring it returns `429`.
+- A plain export keeps edges that point to a missing memory, and import rejects
+  them. Remove those edges from the file before importing it.
 - Import, restore, sandbox seeding, and promote all accept at most 10,000
   memories and 50,000 edges, the bounds of `GraphExportPayloadSchema`. Pro
   allows more active memories than that. A larger graph cannot be snapshotted,
