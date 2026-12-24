@@ -506,7 +506,7 @@ export async function restoreSnapshot(input: {
       throw new RouteError(
         500,
         "plugin_restore_failed",
-        "The memory graph was restored, but plugin settings were not fully restored. Retry the restore to finish.",
+        "The memory graph was restored, but plugin settings were not fully restored. Check your plugins directly. Keep this safety snapshot ID: retrying the restore takes another automatic snapshot and can prune it.",
         safetySnapshot,
         error,
       );
