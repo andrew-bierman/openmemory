@@ -4816,6 +4816,19 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
   expect(ownerAfter.dailyWrites).toBe(ownerBefore.dailyWrites + 1);
   expect(ownerAfter.activeMemories).toBe(ownerBefore.activeMemories);
   expect((await readUsage(sandboxed)).dailyWrites).toBe(ownerAfter.dailyWrites);
+  // So are sandbox edges.
+  const { id: chargedId } = await getJson<{ id: string }>(chargedWrite);
+  const sandboxEdge = await worker.fetch("/v1/graph/edges", {
+    method: "POST",
+    headers: json(tenant, sandboxed),
+    body: JSON.stringify({
+      sourceId: chargedId,
+      targetId: chargedId,
+      relationship: "relates_to",
+    }),
+  });
+  expect(sandboxEdge.status).toBe(201);
+  expect((await readUsage()).dailyWrites).toBe(ownerAfter.dailyWrites + 1);
 
   // Promote: preview leaves the parent alone; apply merges and snapshots.
   const promotePreview = await getJson<{

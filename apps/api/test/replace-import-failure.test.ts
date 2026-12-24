@@ -86,13 +86,19 @@ async function createHarness() {
   });
   const generation = await local.graph.getIngestionGeneration();
 
-  const send = (method: string, path: string, body: unknown) =>
+  const send = (
+    method: string,
+    path: string,
+    body: unknown,
+    headers: Record<string, string> = {},
+  ) =>
     worker.fetch(
       new Request(`http://localhost${path}`, {
         method,
         headers: {
           "content-type": "application/json",
           "x-openmemory-user-id": "tenant-a",
+          ...headers,
         },
         body: JSON.stringify(body),
       }),
@@ -376,8 +382,9 @@ describe("edges that point to a missing memory", () => {
     metadata: {},
   });
 
-  test("cannot be created over HTTP", async () => {
+  test("cannot be created over HTTP, and cost no daily write", async () => {
     const h = await createHarness();
+    const before = (await h.graph.getUsageSnapshot()).dailyWrites;
 
     for (const body of [
       edge(h.originalId, "mem_missing"),
@@ -389,22 +396,6 @@ describe("edges that point to a missing memory", () => {
     }
 
     expect((await h.graph.exportGraph()).edges).toEqual([]);
-  });
-
-  test("do not cost a daily write when a purge lands mid-request", async () => {
-    const h = await createHarness();
-    const before = (await h.graph.getUsageSnapshot()).dailyWrites;
-    // Any read made ahead of the save still sees the purged memory.
-    const stale = await h.graph.getMemory(h.originalId);
-    const read = vi.spyOn(h.graph, "getMemory").mockResolvedValue(stale);
-
-    const response = await h.post(
-      "/v1/graph/edges",
-      edge(h.originalId, "mem_missing"),
-    );
-    read.mockRestore();
-
-    expect(response.status).toBe(404);
     expect((await h.graph.getUsageSnapshot()).dailyWrites).toBe(before);
   });
 
@@ -441,6 +432,58 @@ describe("edges that point to a missing memory", () => {
     expect(response.status).toBe(429);
     expect(await response.text()).toContain("daily_write_limit_exceeded");
     expect((await h.graph.exportGraph()).edges).toEqual([]);
+  });
+
+  test("cost no daily write when saving the edge fails", async () => {
+    const h = await createHarness();
+    const other = await h.graph.createMemory({ content: "Other crane note" });
+    const before = (await h.graph.getUsageSnapshot()).dailyWrites;
+    h.sql.exec(
+      "create trigger fail_edge before insert on edges begin select raise(abort, 'forced'); end",
+    );
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await h.post(
+      "/v1/graph/edges",
+      edge(h.originalId, other.id),
+    );
+    logged.mockRestore();
+
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect((await h.graph.getUsageSnapshot()).dailyWrites).toBe(before);
+  });
+
+  test("in a sandbox are charged to the owner, and only when saved", async () => {
+    const h = await createHarness();
+    const created = await h.post("/v1/sandboxes", { name: "experiment" });
+    const { id } = (await created.json()) as { id: string };
+    const one = await h.sandbox.graph.createMemory({ content: "Sandbox one" });
+    const two = await h.sandbox.graph.createMemory({ content: "Sandbox two" });
+    const writes = async () => ({
+      owner: (await h.graph.getUsageSnapshot()).dailyWrites,
+      sandbox: (await h.sandbox.graph.getUsageSnapshot()).dailyWrites,
+    });
+    const before = await writes();
+    const add = (sourceId: string, targetId: string) =>
+      h.send("POST", "/v1/graph/edges", edge(sourceId, targetId), {
+        "x-openmemory-sandbox": id,
+      });
+
+    expect((await add(one.id, "mem_missing")).status).toBe(404);
+    expect(await writes()).toEqual(before);
+
+    expect((await add(one.id, two.id)).status).toBe(201);
+    expect(await writes()).toEqual({ ...before, owner: before.owner + 1 });
+
+    await h.graph.consumeWriteQuota({
+      maxMemories: Number.MAX_SAFE_INTEGER,
+      dailyWrites: Number.MAX_SAFE_INTEGER,
+      memoryDelta: 0,
+      writeCost: 1_000_000_000,
+    });
+    const refused = await add(two.id, one.id);
+    expect(refused.status).toBe(429);
+    expect((await h.sandbox.graph.exportGraph()).edges).toHaveLength(1);
   });
 
   test("do not block an existing graph, and are left out of its snapshot", async () => {

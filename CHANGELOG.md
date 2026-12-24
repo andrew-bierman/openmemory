@@ -112,6 +112,8 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- Adding an edge inside a sandbox charges the owner's daily writes again, not
+  the sandbox's own counter.
 - Adding an edge to a memory removed mid-request no longer costs a daily write.
 - A sign-in request refused by the rate limit no longer searches the accounts,
   and revoking several accounts on one address now happens all at once.

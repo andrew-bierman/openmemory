@@ -1657,24 +1657,27 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
    * Saves the edge only if both memories exist, charging one daily write for it.
    * One step, so that a purge cannot land between the check and the insert and a
    * refused or failed save costs nothing. `edge` is `null` if either memory is
-   * missing.
+   * missing. A `null` quota charges nothing here: a sandbox's edges are charged
+   * to its owner by the caller.
    */
   async addEdgeBetweenMemories(
     input: unknown,
-    quota: { maxMemories: number; dailyWrites: number; now?: number },
+    quota: { maxMemories: number; dailyWrites: number; now?: number } | null,
   ) {
     const { sourceId, targetId } = GraphEdgeSchema.parse(input);
     return this.runTransactionSync(() => {
       if (!this.getMemoryById(sourceId) || !this.getMemoryById(targetId)) {
         return { ok: true as const, edge: null };
       }
-      const check = this.consumeWriteQuotaSync({
-        ...quota,
-        memoryDelta: 0,
-        writeCost: 1,
-      });
-      if (!check.allowed) {
-        return { ok: false as const, quota: check };
+      if (quota) {
+        const check = this.consumeWriteQuotaSync({
+          ...quota,
+          memoryDelta: 0,
+          writeCost: 1,
+        });
+        if (!check.allowed) {
+          return { ok: false as const, quota: check };
+        }
       }
       return { ok: true as const, edge: this.upsertEdgeSync(input) };
     });
