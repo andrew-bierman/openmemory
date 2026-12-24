@@ -1664,12 +1664,14 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     input: unknown,
     quota: { maxMemories: number; dailyWrites: number; now?: number } | null,
   ) {
+    // Only an explicit null skips the charge.
+    if (quota === undefined) throw new TypeError("A quota or null is required");
     const { sourceId, targetId } = GraphEdgeSchema.parse(input);
     return this.runTransactionSync(() => {
       if (!this.getMemoryById(sourceId) || !this.getMemoryById(targetId)) {
         return { ok: true as const, edge: null };
       }
-      if (quota) {
+      if (quota !== null) {
         const check = this.consumeWriteQuotaSync({
           ...quota,
           memoryDelta: 0,
