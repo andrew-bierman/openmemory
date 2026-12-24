@@ -7,7 +7,7 @@
 - Chunked source/document ingestion with source and chunk provenance.
 - Async source and conversation ingestion jobs backed by Cloudflare Queues, Workflows, and the tenant Durable Object job ledger.
 - Async entity and relationship extraction workers that enrich memory metadata and add relationship-specific graph edges.
-- Deterministic recall reranking that combines retrieval score, reason, confidence, importance, recency, and currentness.
+- Deterministic recall ranking by relevance; importance, confidence, feedback, recency and currentness only reorder close matches.
 - Optional semantic candidate retrieval through Workers AI embeddings and Cloudflare Vectorize.
 - Optional Workers AI reranking for API and MCP recall when `OPENMEMORY_RERANK_MODEL` is configured.
 - Semantic index diagnostics that report expected current vectors, stale vector candidates, sampled missing vectors, sampled stale vectors, and repair recommendations.

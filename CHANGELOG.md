@@ -127,6 +127,16 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- **Relevance decides recall order**: a fresh or important memory could outrank
+  a clearly more relevant one. Importance, confidence, feedback, freshness and
+  activation can now lower a score by at most 22%, so they only reorder close
+  matches, and a memory reached only through the graph stays below the best
+  direct match. In historical searches, a directly matching current version
+  ranks at least as relevant as the versions it replaced. `score` values differ from earlier releases. The optional AI
+  reranker and recall plugins still run afterwards and can change the order.
+- **Searching no longer boosts what it returns**: every search counted as an
+  access, so returned memories ranked higher next time. Only positive feedback
+  now changes `accessCount` and `lastAccessedAt`; existing counts are kept.
 - A throwing rate-limiter Durable Object no longer takes the Worker down
   ([docs](docs/operations.md#waf-and-global-rate-limiting)). Every request,
   `/health` included, used to fail with a bare 500 and no CORS headers,

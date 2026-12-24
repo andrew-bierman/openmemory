@@ -81,6 +81,7 @@ Every item in this tier runs strictly inside the tenant's `MemoryGraph` Durable 
     - Medium decay: `fact`, `insight`
     - Fast decay: `episode`
     Frequently accessed memories resist decay; unaccessed transient episodes gracefully recede from top-$k$ without destructive deletion.
+    As built, only positive feedback counts as an access; appearing in search results does not, because it made results reinforce themselves.
   - **MemRL Runtime Q-Utility (`arXiv:2601.03192`)**: Track a lightweight per-memory scalar utility estimate $Q_i \in [0, 1]$ (initialized from `importance`/`confidence`) updated via an exponential moving average whenever a recalled memory is reinforced, referenced in follow-up writes, or explicitly marked unhelpful/forgotten—capturing online utility learning with **zero gradient updates or model fine-tuning**.
 - **Brain UI & Memory Lab Integration**:
   - **2D/3D Brain UI** maps these signals directly to visual channels:

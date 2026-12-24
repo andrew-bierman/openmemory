@@ -43,7 +43,9 @@ import {
 import {
   buildFts5MatchQuery,
   classifySearchReason,
+  computeDirectRelevance,
   computeHybridScore,
+  computeRelevance,
   computeTermCoverage,
   extractQueryTerms,
   isEdgeVisibleAtTime,
@@ -94,6 +96,17 @@ type SearchWithSemanticIds = Partial<SearchInput> & {
   q: string;
   semanticIds?: string[];
   semanticScores?: Record<string, number>;
+};
+
+/** Most older versions one historical search follows, over all its results. */
+export const MAX_VERSION_LINKS = 500;
+
+type RankCandidate = {
+  memory: MemoryRecord;
+  directRelevance: number;
+  pprScore: number;
+  reason: SearchResult["reason"];
+  relevance: number;
 };
 
 type RateLimitInput = {
@@ -1525,7 +1538,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       }
     }
 
-    const ranked: SearchResult[] = [];
+    const candidates: RankCandidate[] = [];
     for (const id of allCandidateIds) {
       const memory = memoryById.get(id) ?? this.readMemoryRecord(id);
       if (!memory || !isVisibleAtTime(memory, visibilityOptions)) {
@@ -1544,54 +1557,139 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       if (vectorScore <= 0 && bm25Score <= 0 && pprScore <= 0) {
         continue;
       }
-
-      const reason = classifySearchReason(vectorScore, bm25Score);
-      const score = computeHybridScore({
+      candidates.push({
         memory,
-        vectorScore,
-        bm25Score,
+        directRelevance: computeDirectRelevance(vectorScore, bm25Score),
         pprScore,
-        hasExplicitSemanticScores: hasExplicitScores,
-        now,
-        isAsOfQuery,
-      });
-
-      ranked.push({
-        ...memory,
-        score,
-        reason,
+        reason: classifySearchReason(vectorScore, bm25Score),
+        relevance: 0,
       });
     }
 
+    // Graph matches rank against the best direct match being returned. When a
+    // tag filter removed every direct match, the seeds they were reached from
+    // set the scale instead.
+    let topDirectRelevance = Math.max(
+      0,
+      ...candidates.map((candidate) => candidate.directRelevance),
+    );
+    if (topDirectRelevance === 0) {
+      for (const { vectorScore, bm25Score } of qualifiedDirect.values()) {
+        topDirectRelevance = Math.max(
+          topDirectRelevance,
+          computeDirectRelevance(vectorScore, bm25Score),
+        );
+      }
+    }
+    for (const candidate of candidates) {
+      candidate.relevance = computeRelevance({
+        directRelevance: candidate.directRelevance,
+        pprScore: candidate.pprScore,
+        topDirectRelevance,
+      });
+    }
+    if (data.includeHistorical && !isAsOfQuery) {
+      this.liftCurrentVersions(candidates);
+    }
+
+    const ranked = candidates.map((candidate) => ({
+      ...candidate,
+      score: computeHybridScore({
+        memory: candidate.memory,
+        relevance: candidate.relevance,
+        now,
+        isAsOfQuery,
+      }),
+    }));
     ranked.sort((a, b) => {
       if (b.score !== a.score) {
         return b.score - a.score;
       }
-      if (b.updatedAt !== a.updatedAt) {
-        const bMs = parseIsoMs(b.updatedAt);
-        const aMs = parseIsoMs(a.updatedAt);
-        if (bMs !== undefined && aMs !== undefined && bMs !== aMs) {
-          return bMs - aMs;
-        }
-        return b.updatedAt.localeCompare(a.updatedAt);
+      if (b.relevance !== a.relevance) {
+        return b.relevance - a.relevance;
       }
-      return a.id.localeCompare(b.id);
+      const left = a.memory;
+      const right = b.memory;
+      if (right.updatedAt !== left.updatedAt) {
+        const rightMs = parseIsoMs(right.updatedAt);
+        const leftMs = parseIsoMs(left.updatedAt);
+        if (
+          rightMs !== undefined &&
+          leftMs !== undefined &&
+          rightMs !== leftMs
+        ) {
+          return rightMs - leftMs;
+        }
+        return right.updatedAt.localeCompare(left.updatedAt);
+      }
+      return left.id.localeCompare(right.id);
     });
 
-    const results = ranked.slice(0, data.limit);
-    if (!isAsOfQuery && results.length > 0) {
-      this.recordRecallAccess(
-        results.map((result) => result.id),
-        now,
-      );
-      return results.map((result) => ({
-        ...result,
-        accessCount: (result.accessCount ?? 0) + 1,
-        lastAccessedAt: now,
+    // Search never writes: counting a result as an access would raise its own
+    // rank. Only positive feedback counts (`applyMemoryReinforcement`).
+    return ranked
+      .slice(0, data.limit)
+      .map(({ memory, score, reason }): SearchResult => ({
+        ...memory,
+        score: Number(score.toFixed(6)),
+        reason,
       }));
+  }
+
+  /**
+   * An old version can match the query better than the version that replaced
+   * it. When both match directly, the current one takes the higher relevance of
+   * the two, so it ranks first. A current version reached only through the graph
+   * is left alone: it must not outrank the best direct match.
+   */
+  private liftCurrentVersions(candidates: RankCandidate[]) {
+    const currentById = new Map<string, RankCandidate>();
+    const oldById = new Map<string, RankCandidate>();
+    for (const candidate of candidates) {
+      const { id, status, isLatest } = candidate.memory;
+      if (status !== "active" || !isLatest) {
+        oldById.set(id, candidate);
+      } else if (candidate.directRelevance > 0) {
+        currentById.set(id, candidate);
+      }
+    }
+    if (currentById.size === 0 || oldById.size === 0) {
+      return;
     }
 
-    return results;
+    // Signal extraction and the edge API also write `replaces` and `updates`
+    // edges between unrelated memories, so an update is read from the row's own
+    // supersedes_id and an edge counts only if dreaming wrote it. The walk is
+    // breadth-first: the cap drops the oldest versions first.
+    const links = this.sqlState.storage.sql
+      .exec<{ current_id: string; id: string }>(
+        `with recursive versions(current_id, id) as (
+           select value, value from json_each(?)
+           union
+           select v.current_id, m.supersedes_id
+           from versions v cross join memories m on m.id = v.id
+           where m.supersedes_id is not null
+           union
+           select v.current_id, e.target_id
+           from versions v cross join edges e on e.source_id = v.id
+           where (e.relationship = 'replaces'
+               and json_extract(e.metadata_json, '$.origin') = 'dream_merge')
+             or (e.relationship = 'updates'
+               and json_extract(e.metadata_json, '$.origin') = 'dream_supersede')
+           limit ?
+         )
+         select current_id, id from versions`,
+        JSON.stringify([...currentById.keys()]),
+        currentById.size + MAX_VERSION_LINKS,
+      )
+      .toArray();
+    for (const link of links) {
+      const current = currentById.get(link.current_id);
+      const old = oldById.get(link.id);
+      if (current && old) {
+        current.relevance = Math.max(current.relevance, old.relevance);
+      }
+    }
   }
 
   async getProfile(asOf?: string) {
@@ -3475,22 +3573,6 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       damping: 0.85,
       iterations: 2,
     });
-  }
-
-  private recordRecallAccess(memoryIds: string[], now: string) {
-    const boundedIds = memoryIds.slice(0, 50);
-    if (boundedIds.length === 0) {
-      return;
-    }
-    const placeholders = boundedIds.map(() => "?").join(",");
-    this.sqlState.storage.sql.exec(
-      `update memories
-       set access_count = coalesce(access_count, 0) + 1,
-           last_accessed_at = ?
-       where id in (${placeholders})`,
-      now,
-      ...boundedIds,
-    );
   }
 
   async saveDreamRun(input: unknown): Promise<DreamRun> {
