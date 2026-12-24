@@ -32,7 +32,7 @@ import type {
   MemoryGraph,
 } from "./memory-graph";
 import { clampMemoryLists } from "./memory-signals";
-import { PlanQuotaError } from "./plans";
+import { assertDailyQuotaAvailable, PlanQuotaError } from "./plans";
 import { invalidatePluginCache } from "./plugins";
 import { isRecord } from "./utils";
 import { deleteTenantVectors, indexMemory } from "./semantic-index";
@@ -101,6 +101,7 @@ type SnapshotGraph = Pick<
   | "findRecentAutoSnapshot"
   | "getGraphVersion"
   | "exportPluginConfigs"
+  | "getUsageSnapshot"
 >;
 
 export type PublicSnapshot = Omit<
@@ -154,14 +155,38 @@ function withoutDanglingEdges<
     memories: Array<{ id: string }>;
     edges: Array<{ sourceId: string; targetId: string }>;
   },
->(graphExport: T): T {
+>(graphExport: T, alsoPresent: Iterable<string> = []): T {
   const ids = new Set(graphExport.memories.map(({ id }) => id));
+  for (const id of alsoPresent) ids.add(id);
   return {
     ...graphExport,
     edges: graphExport.edges.filter(
       (edge) => ids.has(edge.sourceId) && ids.has(edge.targetId),
     ),
   };
+}
+
+/**
+ * An import's edges with those it could never place left out. A merge can also
+ * link to a memory the target graph already holds; a replace cannot.
+ */
+async function withPlaceableEdges(
+  graph: Pick<MemoryGraph, "exportGraph">,
+  graphExport: GraphExportPayload,
+  mode: GraphImportMode,
+): Promise<GraphExportPayload> {
+  const selfContained = withoutDanglingEdges(graphExport);
+  if (
+    mode === "replace" ||
+    selfContained.edges.length === graphExport.edges.length
+  ) {
+    return selfContained;
+  }
+  const live = await graph.exportGraph();
+  return withoutDanglingEdges(
+    graphExport,
+    live.memories.map(({ id }) => id),
+  );
 }
 
 /**
@@ -201,15 +226,15 @@ async function writeSnapshotObject(
     graph.exportGraph(),
     graph.exportPluginConfigs(),
   ]);
+  const snapshot = { ...withoutDanglingEdges(graphExport), plugins };
   if (
     !options.allowEmpty &&
-    graphExport.memories.length === 0 &&
-    graphExport.edges.length === 0 &&
+    snapshot.memories.length === 0 &&
+    snapshot.edges.length === 0 &&
     plugins.length === 0
   ) {
     return { status: "empty" as const };
   }
-  const snapshot = { ...withoutDanglingEdges(graphExport), plugins };
   const reason = unrestorableReason(snapshot);
   if (reason) return { status: "unrestorable" as const, reason };
   const id = createSnapshotId();
@@ -270,6 +295,9 @@ export async function createManualSnapshot(input: {
   if (manualCount >= limits.maxSnapshots) {
     throw snapshotLimitError(plan, limits.maxSnapshots, manualCount);
   }
+  // Refuse before the export, which is the expensive part. `beforeWrite` still
+  // does the charging.
+  await assertDailyQuotaAvailable(graph, plan, limits, "exports");
   const written = await writeSnapshotObject(env, tenantId, graph, {
     allowEmpty: true,
     beforeStore: input.beforeWrite,
@@ -544,7 +572,13 @@ export async function restoreSnapshot(input: {
   conflictPolicy: GraphImportConflictPolicy;
 }) {
   const record = await getSnapshotRecord(input.graph, input.snapshotId);
-  const { graphExport, plugins } = await loadSnapshotExport(input.env, record);
+  const loaded = await loadSnapshotExport(input.env, record);
+  const { plugins } = loaded;
+  const graphExport = await withPlaceableEdges(
+    input.graph,
+    loaded.graphExport,
+    input.mode,
+  );
   // Only a replace restore is time travel; merges never touch plugins.
   const restoresPlugins = input.mode === "replace" && plugins !== null;
   const context = {
@@ -990,7 +1024,8 @@ export async function promoteSandbox(input: {
     graph: input.graph,
     plan: input.plan,
     limits: input.limits,
-    graphExport: parsed.data,
+    // The parent may have dropped a memory the sandbox still links to.
+    graphExport: await withPlaceableEdges(input.graph, parsed.data, "merge"),
     mode: "merge" as const,
     conflictPolicy: input.conflictPolicy,
   };

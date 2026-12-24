@@ -1294,3 +1294,163 @@ describe("snapshot plugin history", () => {
     expect((await graph.getPlugin(added.id))?.enabled).toBe(true);
   });
 });
+
+describe("dangling edges", () => {
+  const link = (sourceId: string, targetId: string) => ({
+    sourceId,
+    targetId,
+    relationship: "supports" as const,
+    metadata: {},
+  });
+  const pairs = async (graph: Graph) =>
+    (await graph.exportGraph()).edges
+      .map((edge) => `${edge.sourceId}>${edge.targetId}`)
+      .sort();
+
+  test("a stored snapshot holding a dangling edge restores in both modes", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    const [a, b] = await seed(graph, ["first fact", "second fact"]);
+    await graph.addEdge(link(a.id, b.id));
+    const account = {
+      env: h.env,
+      tenantId: "user-a",
+      graph,
+      plan: "pro" as const,
+      limits: PRO,
+    };
+    const snapshot = await createManualSnapshot(account);
+
+    // What an older release could store: edges whose memory is missing.
+    const [live] = await seed(graph, ["saved after the snapshot"]);
+    const key = `user-a/snapshots/${snapshot.id}.json`;
+    const stored = JSON.parse(h.r2.objects.get(key) ?? "{}");
+    stored.edges.push(
+      { ...stored.edges[0], targetId: "mem_gone" },
+      { ...stored.edges[0], targetId: live.id },
+    );
+    h.r2.objects.set(key, JSON.stringify(stored));
+
+    const restore = (mode: "merge" | "replace", preview: boolean) =>
+      restoreSnapshot({
+        ...account,
+        snapshotId: snapshot.id,
+        preview,
+        mode,
+        conflictPolicy: "skip",
+      });
+    expect((await restore("merge", true)).body).toMatchObject({
+      incoming: { edges: 2 },
+    });
+    await restore("merge", false);
+    // Merge keeps the edge to a memory the live graph still holds.
+    expect(await pairs(graph)).toEqual(
+      [`${a.id}>${b.id}`, `${a.id}>${live.id}`].sort(),
+    );
+    await restore("replace", false);
+    expect(await pairs(graph)).toEqual([`${a.id}>${b.id}`]);
+  });
+
+  test("promote drops an edge to a memory the parent no longer has", async () => {
+    const h = await createHarness({ vectors: true });
+    const parent = await h.getGraph("user-a");
+    const [original] = await seed(parent, ["parent fact"]);
+    const createRecord = parent.createSandboxRecord.bind(parent);
+    parent.createSandboxRecord = async (input, max) => {
+      await h.getGraph(sandboxTenantId("user-a", input.id));
+      return createRecord(input, max);
+    };
+    const account = {
+      env: h.env,
+      tenantId: "user-a",
+      graph: parent,
+      plan: "pro" as const,
+      limits: PRO,
+    };
+    const sandbox = await createSandbox({ ...account, name: "experiment" });
+    const child = h.graphs.get(sandbox.tenantId) as Graph;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const [found] = await seed(child, ["sandbox discovery"]);
+    await child.addEdge(link(found.id, original.id));
+    // A replace import in the parent drops the memory the sandbox links to.
+    await parent.restoreGraph({
+      ...(await parent.exportGraph()),
+      memories: [],
+      edges: [],
+    });
+
+    const promote = (preview: boolean) =>
+      promoteSandbox({
+        ...account,
+        sandboxId: sandbox.id,
+        preview,
+        conflictPolicy: "skip",
+      });
+    expect((await promote(true)).body).toMatchObject({
+      impact: { memoriesImported: 1, edgesImported: 0 },
+    });
+    expect((await promote(false)).body).toMatchObject({
+      memoriesImported: 1,
+      edgesImported: 0,
+    });
+    expect(await activeContents(parent)).toEqual(["sandbox discovery"]);
+  });
+
+  test("a manual snapshot over the export quota does not export the graph", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    await seed(graph, ["only memory"]);
+    await enforceDailyQuota(graph, "free", FREE, "exports", FREE.dailyExports);
+    const exportGraph = vi.spyOn(graph, "exportGraph");
+
+    await expect(
+      createManualSnapshot({
+        env: h.env,
+        tenantId: "user-a",
+        graph,
+        plan: "free",
+        limits: FREE,
+        beforeWrite: () => enforceDailyQuota(graph, "free", FREE, "exports", 1),
+      }),
+    ).rejects.toMatchObject({
+      code: "daily_export_limit_exceeded",
+      used: FREE.dailyExports,
+    });
+    expect(exportGraph).not.toHaveBeenCalled();
+  });
+
+  test("a graph holding only dangling edges saves no safety snapshot", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    await graph.addEdge(link("mem_gone", "mem_also_gone"));
+
+    expect(
+      await takeSafetySnapshot({
+        env: h.env,
+        tenantId: "user-a",
+        graph,
+        limits: PRO,
+        trigger: "tenant_purge",
+      }),
+    ).toMatchObject({ status: "skipped", reason: "empty_graph" });
+    expect(await graph.listSnapshots()).toHaveLength(0);
+  });
+
+  test("an edge is not saved when an end is gone at insert time", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    const [a, b] = await seed(graph, ["first fact", "second fact"]);
+
+    expect(
+      await graph.addEdgeBetweenMemories(link(a.id, "mem_gone")),
+    ).toBeNull();
+    expect(
+      await graph.addEdgeBetweenMemories(link("mem_gone", b.id)),
+    ).toBeNull();
+    expect(await graph.addEdgeBetweenMemories(link(a.id, b.id))).toMatchObject({
+      sourceId: a.id,
+      targetId: b.id,
+    });
+    expect(await pairs(graph)).toEqual([`${a.id}>${b.id}`]);
+  });
+});

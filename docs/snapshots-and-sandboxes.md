@@ -117,6 +117,12 @@ a purge or restore because the backup store is down would leave a user unable
 to manage their own data. The warning lets clients tell the user that this
 change has no safety snapshot.
 
+**Dangling edges.** Older releases could store a snapshot with an edge to a
+missing memory. A restore leaves such an edge out; a merge restore keeps it if
+the live graph still holds the memory. Promote does the same for a sandbox edge
+to a memory the main graph no longer has. Preview counts exclude edges that are
+left out.
+
 **Unrestorable graphs stop the change.** Before saving any snapshot,
 OpenMemory checks it against the limits every restore has: at most 10,000
 memories (history included), 50,000 edges, and every record valid. Edges that

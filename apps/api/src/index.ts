@@ -2113,22 +2113,24 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         JSON.stringify(parsedEdge.data.metadata ?? {}),
       );
       const { sourceId, targetId } = parsedEdge.data;
+      const missingEndpoint = {
+        error: "memory_not_found" as const,
+        message: "Both ends of an edge must be existing memories.",
+      };
       const endpoints = await Promise.all([
         graph.getMemory(sourceId),
         graph.getMemory(targetId),
       ]);
       if (endpoints.some((memory) => !memory)) {
-        return status(404, {
-          error: "memory_not_found" as const,
-          message: "Both ends of an edge must be existing memories.",
-        });
+        return status(404, missingEndpoint);
       }
       await enforceWriteQuota(graph, plan, limits, {
         memoryDelta: 0,
         writeCost: 1,
       });
 
-      return status(201, await graph.addEdge(parsedEdge.data));
+      const edge = await graph.addEdgeBetweenMemories(parsedEdge.data);
+      return edge ? status(201, edge) : status(404, missingEndpoint);
     },
     { body: edgeBody },
   )

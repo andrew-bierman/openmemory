@@ -112,6 +112,14 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- A snapshot holding an edge to a missing memory can be restored, and a sandbox
+  with an edge to a memory the main graph no longer has can be promoted. Those
+  edges are left out.
+- `POST /v1/graph/edges` can no longer save an edge to a memory removed while
+  the request was running.
+- A manual snapshot over the daily export quota is refused before the graph is
+  exported, and a graph holding only dangling edges no longer uses an automatic
+  snapshot slot.
 - **Replace imports and restores are atomic**: a payload that failed partway
   (for example, one with a repeated memory ID) used to leave the graph wiped or
   partial. Duplicate IDs are now rejected before the quota is charged, and a
