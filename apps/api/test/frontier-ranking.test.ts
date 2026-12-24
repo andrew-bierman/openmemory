@@ -5,7 +5,10 @@ import {
   computeFadeMemFreshness,
   computeHybridScore,
   computeRelevance,
+  computeTermCoverage,
+  extractQueryTerms,
   GRAPH_RELEVANCE_CAP,
+  isVisibleAtTime,
   PRIOR_INFLUENCE,
 } from "../src/frontier-ranking";
 
@@ -171,4 +174,72 @@ test("freshness follows the content's age, not its last access", () => {
   expect(computeFadeMemFreshness(old, NOW)).toBeLessThan(
     computeFadeMemFreshness(memory(), NOW),
   );
+});
+
+describe("query terms", () => {
+  test("a possessive leaves the name, not a stray one-letter term", () => {
+    expect(extractQueryTerms("Sarah's favourite editor")).toEqual([
+      "sarah",
+      "favourite",
+      "editor",
+    ]);
+    expect(extractQueryTerms("the team\u2019s roadmap")).toEqual([
+      "team",
+      "roadmap",
+    ]);
+    // Full coverage: before, the stray "s" was a third, unmatched term.
+    expect(
+      computeTermCoverage(
+        extractQueryTerms("Sarah's editor"),
+        "Sarah uses the Zed editor.",
+        [],
+      ),
+    ).toBe(1);
+  });
+
+  test("a real one-letter term is kept", () => {
+    expect(extractQueryTerms("R programming")).toEqual(["r", "programming"]);
+    expect(extractQueryTerms("plan s")).toEqual(["plan", "s"]);
+  });
+
+  test("coverage is scored over the terms that are searched", () => {
+    const words = Array.from({ length: 40 }, (_, index) => `term${index}`);
+    const terms = extractQueryTerms(words.join(" "));
+    expect(terms).toEqual(words.slice(0, 24));
+    // A memory holding every searched term is a full match, though the query
+    // had 16 more words that never reached the index.
+    expect(computeTermCoverage(terms, words.slice(0, 24).join(" "), [])).toBe(
+      1,
+    );
+  });
+});
+
+describe("validFrom in live queries", () => {
+  const live = { includeHistorical: false, includeForgotten: false, now: NOW };
+  const scheduled = memory({
+    createdAt: YEAR_AGO,
+    validFrom: "2027-01-01T00:00:00.000Z",
+  });
+
+  test("a memory that takes effect later is hidden until then", () => {
+    expect(isVisibleAtTime(scheduled, live)).toBe(false);
+    expect(
+      isVisibleAtTime(scheduled, { ...live, now: "2027-01-01T00:00:00.000Z" }),
+    ).toBe(true);
+  });
+
+  test("a past or missing validFrom stays visible", () => {
+    expect(isVisibleAtTime(memory({ validFrom: YEAR_AGO }), live)).toBe(true);
+    expect(isVisibleAtTime(memory(), live)).toBe(true);
+  });
+
+  test("history and asOf queries still reach a scheduled memory", () => {
+    expect(
+      isVisibleAtTime(scheduled, { ...live, includeHistorical: true }),
+    ).toBe(true);
+    expect(
+      isVisibleAtTime(scheduled, { ...live, asOf: "2027-06-01T00:00:00.000Z" }),
+    ).toBe(true);
+    expect(isVisibleAtTime(scheduled, { ...live, asOf: NOW })).toBe(false);
+  });
 });

@@ -121,7 +121,7 @@ These caps are deliberate and reported, not silent:
 | `totalEstimate` (memories and edges) | counts up to 10,000 | `totalIsLowerBound: true` |
 | `GET /v1/graph/edges` (page mode) | 5000 per page | `nextCursor` continues |
 | `GET /v1/graph/:id/neighbors` | `limit` default 100, max 500 | `x-openmemory-truncated: true` header; `format=page` returns `{ items, truncated }` |
-| `POST /v1/exports` / imports | 10,000 memories, 50,000 edges per payload | `422` validation error |
+| `POST /v1/exports` / imports | 10,000 memories, 50,000 edges per payload | `400 invalid_graph_export` |
 
 ### Snapshots & Sandboxes
 Full details: [snapshots and sandboxes](snapshots-and-sandboxes.md).

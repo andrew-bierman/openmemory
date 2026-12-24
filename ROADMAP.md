@@ -2,7 +2,7 @@
 
 OpenMemory is open-source, Cloudflare-native memory infrastructure for AI tools and MCP clients.
 
-**Current status:** Beta (`v0.3.0` candidate). The single-Worker API (`openmemory-api`), streamable HTTP MCP endpoint (`https://openmemory.biermancollective.com/mcp`, 8 tools · 3 resources · 1 prompt), per-user Durable Object SQLite memory graph, Frontier Memory Phase 1 zero-LLM retrieval, 2D/3D Brain Visualizer & Memory Lab, semantic auto-linking & Pro reversible Dreaming engine, GitHub OAuth + Passwordless Email OTP (`send_email`), Cloudflare Access Operator Admin API, Drizzle ORM D1 control plane, and TanStack Start dashboard are live.
+**Current status:** Beta (`v0.3.0` candidate). The single-Worker API (`openmemory-api`), streamable HTTP MCP endpoint (`https://openmemory.biermancollective.com/mcp`, 10 tools · 3 resources · 1 prompt), per-user Durable Object SQLite memory graph, Frontier Memory Phase 1 zero-LLM retrieval, 2D/3D Brain Visualizer & Memory Lab, semantic auto-linking & Pro reversible Dreaming engine, GitHub OAuth + Passwordless Email OTP (`send_email`), Cloudflare Access Operator Admin API, Drizzle ORM D1 control plane, and TanStack Start dashboard are live.
 
 ## Now
 

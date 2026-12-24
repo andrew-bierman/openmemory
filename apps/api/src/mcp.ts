@@ -424,7 +424,10 @@ async function handleMcpRequest(
         input: { reason },
       });
 
-      return textTool(memory ? `Forgot ${memory.id}` : "Memory not found.");
+      if (!memory) {
+        return { ...textTool("Memory not found."), isError: true };
+      }
+      return textTool(`Forgot ${memory.id}`);
     },
   );
 

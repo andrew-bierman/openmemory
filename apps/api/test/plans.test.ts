@@ -189,6 +189,28 @@ describe("plan tier resolution and GitHub upgrade CTA", () => {
       resetAt: "2026-12-20T00:00:00.000Z",
     });
 
+    // The daily quota says when to come back; a client should not have to
+    // parse the body to back off.
+    expect(
+      planRateLimitHeaders(error, Date.parse("2026-12-19T23:30:00.000Z")),
+    ).toEqual({ "retry-after": "1800" });
+    expect(
+      planRateLimitHeaders(error, Date.parse("2026-12-20T00:00:05.000Z")),
+    ).toEqual({ "retry-after": "1" });
+    // A cap with no reset time has nothing to wait for.
+    expect(
+      planRateLimitHeaders(
+        new PlanQuotaError({
+          status: 429,
+          code: "memory_limit_exceeded",
+          message: "Memory limit (100) reached for free plan.",
+          plan: "free",
+          limit: 100,
+          used: 100,
+        }),
+      ),
+    ).toEqual({});
+
     const payload = planErrorPayload(env, error);
     expect(payload).toMatchObject({
       error: "daily_write_limit_exceeded",

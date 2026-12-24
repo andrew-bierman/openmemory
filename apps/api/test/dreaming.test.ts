@@ -1383,4 +1383,96 @@ describe("reversible dream journal apply -> revert round-trip", () => {
     const retainedRuns = await graph.listDreamRuns(100);
     expect(retainedRuns).toHaveLength(25);
   });
+
+  test("retention keeps an applied run so it can still be reverted", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const source = await graph.createMemory({
+      content: "Applied dream runs keep their rollback data.",
+    });
+    const target = await graph.createMemory({
+      content: "Later analyses must not delete an applied run.",
+    });
+
+    const emptyRun = (id: string, createdAt: string) =>
+      DreamRunSchema.parse({
+        id,
+        status: "pending",
+        useAi: false,
+        aiUsed: false,
+        analyzedMemoryCount: 2,
+        proposals: [],
+        summary: { total: 0, pending: 0, applied: 0, rejected: 0, reverted: 0 },
+        createdAt,
+      });
+
+    const appliedRunId = createDreamRunId();
+    const appliedAt = new Date(Date.UTC(2026, 5, 1)).toISOString();
+    await graph.saveDreamRun(
+      DreamRunSchema.parse({
+        id: appliedRunId,
+        status: "pending",
+        useAi: false,
+        aiUsed: false,
+        analyzedMemoryCount: 2,
+        proposals: [
+          {
+            id: createDreamProposalId(),
+            runId: appliedRunId,
+            kind: "link_memories",
+            status: "pending",
+            origin: "deterministic",
+            confidence: 0.8,
+            summary: "Link the two memories.",
+            payload: {
+              sourceId: source.id,
+              targetId: target.id,
+              relationship: "relates_to",
+              weight: 0.7,
+              rationale: "Test.",
+            },
+            createdAt: appliedAt,
+          },
+        ],
+        summary: { total: 1, pending: 1, applied: 0, rejected: 0, reverted: 0 },
+        createdAt: appliedAt,
+      }),
+    );
+    const applied = await graph.applyDreamRun(appliedRunId);
+    expect(applied?.run.status).toBe("applied");
+
+    // An older pending run, to show plain runs are still pruned.
+    const oldPendingId = createDreamRunId();
+    await graph.saveDreamRun(
+      emptyRun(oldPendingId, new Date(Date.UTC(2026, 4, 1)).toISOString()),
+    );
+
+    for (let i = 0; i < 30; i += 1) {
+      await graph.saveDreamRun(
+        emptyRun(
+          createDreamRunId(),
+          new Date(Date.UTC(2026, 6, 1, 0, i)).toISOString(),
+        ),
+      );
+    }
+
+    expect(await graph.getDreamRun(oldPendingId)).toBeUndefined();
+    const kept = await graph.getDreamRun(appliedRunId);
+    expect(kept?.status).toBe("applied");
+    expect(kept?.proposals[0]?.rollback).toBeDefined();
+    // The 25 newest runs, plus the applied one retention left alone.
+    expect(await graph.listDreamRuns(100)).toHaveLength(26);
+
+    const reverted = await graph.revertDreamRun(appliedRunId);
+    expect(reverted?.run.status).toBe("reverted");
+
+    // Once reverted there is nothing left to roll back, so it goes.
+    await graph.saveDreamRun(
+      emptyRun(
+        createDreamRunId(),
+        new Date(Date.UTC(2026, 6, 2)).toISOString(),
+      ),
+    );
+    expect(await graph.getDreamRun(appliedRunId)).toBeUndefined();
+    expect(await graph.listDreamRuns(100)).toHaveLength(25);
+  });
 });

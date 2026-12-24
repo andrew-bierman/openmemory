@@ -16,6 +16,29 @@ const CORS_ALLOW_HEADERS = [
   OPERATOR_SECRET_HEADER,
   OPERATOR_LOCAL_EMAIL_HEADER,
   "cf-access-jwt-assertion",
+  // Sent by browser MCP clients on every /mcp request after initialize.
+  "mcp-protocol-version",
+  "mcp-session-id",
+  "last-event-id",
+].join(", ");
+
+// Response headers a cross-origin script may read. Without an entry here the
+// browser hides the header, so a client could not back off on a 429 or quote
+// the request id in a bug report.
+const CORS_EXPOSE_HEADERS = [
+  "x-total-count",
+  "x-has-more",
+  "x-openmemory-truncated",
+  "x-openmemory-safety-snapshot",
+  "x-openmemory-safety-snapshot-warning",
+  "www-authenticate",
+  "x-openmemory-request-id",
+  "retry-after",
+  "x-ratelimit-limit",
+  "x-ratelimit-remaining",
+  "x-ratelimit-reset",
+  "x-ratelimit-scope",
+  "mcp-session-id",
 ].join(", ");
 
 function normalizeOrigin(value: string | undefined): string | null {
@@ -109,10 +132,7 @@ export function corsHeaders(request: Request, requestEnv: Env) {
       "access-control-allow-methods",
       "GET, POST, PATCH, DELETE, OPTIONS",
     );
-    headers.set(
-      "access-control-expose-headers",
-      "x-total-count, x-has-more, x-openmemory-truncated, x-openmemory-safety-snapshot, x-openmemory-safety-snapshot-warning, www-authenticate",
-    );
+    headers.set("access-control-expose-headers", CORS_EXPOSE_HEADERS);
   }
   return headers;
 }

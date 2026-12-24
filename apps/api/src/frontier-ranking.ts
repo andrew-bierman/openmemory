@@ -152,10 +152,23 @@ export function tokenize(value: string): string[] {
     );
 }
 
+// FTS5 MATCH takes this many terms. Coverage is scored over the same terms,
+// so a long query is not marked down for words that were never searched.
+const MAX_QUERY_TERMS = 24;
+
 export function extractQueryTerms(query: string): string[] {
-  const all = [...new Set(tokenize(query))];
+  // "Sarah's" would otherwise split into "sarah" and a stray "s" that matches
+  // every other possessive and drags coverage down where it does not.
+  const withoutPossessives = query.replace(
+    /(\p{L})['\u2019]s(?![\p{L}\p{N}])/giu,
+    "$1",
+  );
+  const all = [...new Set(tokenize(withoutPossessives))];
   const contentTerms = all.filter((term) => !STOP_WORDS.has(term));
-  return contentTerms.length > 0 ? contentTerms : all;
+  return (contentTerms.length > 0 ? contentTerms : all).slice(
+    0,
+    MAX_QUERY_TERMS,
+  );
 }
 
 export function buildFts5MatchQuery(query: string): string | undefined {
@@ -164,7 +177,7 @@ export function buildFts5MatchQuery(query: string): string | undefined {
       term.replace(/[^\p{L}\p{N}]/gu, "").slice(0, MAX_TOKEN_LENGTH),
     )
     .filter((term) => term.length > 0)
-    .slice(0, 24);
+    .slice(0, MAX_QUERY_TERMS);
   if (terms.length === 0) {
     return undefined;
   }
@@ -293,6 +306,19 @@ export function isVisibleAtTime(
     (memory.status !== "active" || !memory.isLatest)
   ) {
     return false;
+  }
+  // A memory scheduled to take effect later is not current yet. `asOf` and
+  // `includeHistorical` queries can still reach it.
+  if (!options.includeHistorical && memory.validFrom !== undefined) {
+    const nowMs = parseIsoMs(options.now);
+    const validFromMs = parseIsoMs(memory.validFrom);
+    if (
+      nowMs !== undefined &&
+      validFromMs !== undefined &&
+      validFromMs > nowMs
+    ) {
+      return false;
+    }
   }
   if (!options.includeHistorical && memory.validUntil !== undefined) {
     const nowMs = parseIsoMs(options.now);

@@ -84,7 +84,7 @@ The public OAuth endpoints answer any origin with `access-control-allow-origin: 
 - `remember`: stores a `fact`, `preference`, `decision`, `episode`, `insight`, or `profile` memory in the authenticated user's Durable Object graph.
 - `recall`: returns hybrid keyword, graph, and semantic context for a query.
 - `profile`: returns stable and current profile context.
-- `forget`: soft-forgets a memory by ID.
+- `forget`: soft-forgets a memory by ID. An ID that matches no memory returns a tool error (`isError: true`).
 
 ### Snapshots
 

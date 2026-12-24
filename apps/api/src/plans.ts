@@ -253,9 +253,21 @@ export function planErrorPayload(env: Env, error: PlanQuotaError) {
 
 export function planRateLimitHeaders(
   error: PlanQuotaError,
+  now = Date.now(),
 ): Record<string, string> {
   if (error.code !== "plan_rate_limited" || error.limit === undefined) {
-    return {};
+    // A daily quota names the moment it resets, so tell clients how long to
+    // wait. A cap with no reset time, such as the memory limit, has no retry.
+    const resetAtMs =
+      error.status === 429 && error.resetAt
+        ? Date.parse(error.resetAt)
+        : Number.NaN;
+    if (!Number.isFinite(resetAtMs)) {
+      return {};
+    }
+    return {
+      "retry-after": String(Math.max(1, Math.ceil((resetAtMs - now) / 1_000))),
+    };
   }
   const retryAfter = String(Math.max(1, error.retryAfterSeconds ?? 1));
   return {
