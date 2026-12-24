@@ -10,7 +10,17 @@ import { emailOTP } from "better-auth/plugins";
 import { and, eq, gt, lte, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { z } from "zod";
-import { authUser, passwordlessOtp, passwordlessThrottle } from "./db/schema";
+import {
+  authAccount,
+  authSession,
+  authUser,
+  oauthAccessToken,
+  oauthClient,
+  oauthConsent,
+  oauthRefreshToken,
+  passwordlessOtp,
+  passwordlessThrottle,
+} from "./db/schema";
 import { emailDeliveryReady, sendOtpEmail } from "./email-delivery";
 import type { Env } from "./env";
 import { nextUtcMidnightIso, utcDayKey } from "./plans";
@@ -155,6 +165,29 @@ async function throttle(
       });
   }
   return { orm };
+}
+
+/**
+ * Marks an unverified account verified and removes every way into it that was
+ * set up before. Nothing proved those belonged to the owner of the address.
+ * One batch, so the account is never verified with old access still in place.
+ */
+async function claimUnverifiedUser(
+  orm: ReturnType<typeof drizzle>,
+  userId: string,
+) {
+  await orm.batch([
+    orm.delete(oauthAccessToken).where(eq(oauthAccessToken.userId, userId)),
+    orm.delete(oauthRefreshToken).where(eq(oauthRefreshToken.userId, userId)),
+    orm.delete(oauthConsent).where(eq(oauthConsent.userId, userId)),
+    orm.delete(oauthClient).where(eq(oauthClient.userId, userId)),
+    orm.delete(authAccount).where(eq(authAccount.userId, userId)),
+    orm.delete(authSession).where(eq(authSession.userId, userId)),
+    orm
+      .update(authUser)
+      .set({ emailVerified: true, updatedAt: new Date() })
+      .where(eq(authUser.id, userId)),
+  ]);
 }
 
 export function passwordlessGuard(env: Env) {
@@ -348,12 +381,11 @@ export function passwordlessPlugin(env: Env) {
             throw invalid();
           const found =
             await ctx.context.internalAdapter.findUserByEmail(email);
+          if (found && !found.user.emailVerified) {
+            await claimUnverifiedUser(orm, found.user.id);
+          }
           const user = found
-            ? found.user.emailVerified
-              ? found.user
-              : await ctx.context.internalAdapter.updateUser(found.user.id, {
-                  emailVerified: true,
-                })
+            ? { ...found.user, emailVerified: true }
             : await ctx.context.internalAdapter.createUser(
                 {
                   email,
