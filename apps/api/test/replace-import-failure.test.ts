@@ -568,9 +568,11 @@ describe("edges that point to a missing memory", () => {
       );
     }
     for (const cost of [{ memoryDelta: Number.NaN }, { writeCost: Infinity }]) {
-      await expect(
-        h.graph.consumeWriteQuota({ ...valid, ...cost }),
-      ).rejects.toThrow("A quota needs a finite");
+      for (const graph of [h.graph, proxy]) {
+        await expect(
+          (async () => graph.consumeWriteQuota({ ...valid, ...cost }))(),
+        ).rejects.toThrow("A quota needs a finite");
+      }
     }
 
     expect(await usage()).toEqual(before);
@@ -604,15 +606,9 @@ describe("edges that point to a missing memory", () => {
       for (const end of [one.id, "mem_missing"]) {
         await expect(
           graph.addEdgeBetweenMemories(edge(two.id, end), undefined as never),
-        ).rejects.toThrow(TypeError);
+        ).rejects.toThrow("A quota or null is required");
       }
     }
-    await expect(
-      h.sandbox.graph.addEdgeBetweenMemories(
-        edge(two.id, one.id),
-        undefined as never,
-      ),
-    ).rejects.toThrow("A quota or null is required");
     // A quota with a limit left out must not be read as unlimited.
     for (const graph of [proxy, h.sandbox.graph]) {
       for (const quota of [{ maxMemories: 10 }, { dailyWrites: 10 }]) {

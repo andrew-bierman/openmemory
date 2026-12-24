@@ -18,3 +18,8 @@ export function assertFiniteQuotaAmount(name: string, value: number) {
     throw new TypeError(`A quota needs a finite ${name}`);
   }
 }
+
+/** Only an explicit `null` says that the caller has already charged. */
+export function assertQuotaOrNull(quota: unknown) {
+  if (quota === undefined) throw new TypeError("A quota or null is required");
+}

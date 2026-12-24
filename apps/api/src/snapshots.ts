@@ -35,7 +35,11 @@ import type {
 import { clampMemoryLists } from "./memory-signals";
 import { assertExportQuotaAvailable, PlanQuotaError } from "./plans";
 import { invalidatePluginCache } from "./plugins";
-import { assertWriteQuotaLimits } from "./quota-limits";
+import {
+  assertFiniteQuotaAmount,
+  assertQuotaOrNull,
+  assertWriteQuotaLimits,
+} from "./quota-limits";
 import { isRecord } from "./utils";
 import { deleteTenantVectors, indexMemory } from "./semantic-index";
 
@@ -725,6 +729,8 @@ export function ownerChargedSandboxGraph(
       input: Parameters<MemoryGraph["consumeWriteQuota"]>[0],
     ) => {
       assertWriteQuotaLimits(input);
+      // A NaN delta would skip the sandbox cap and not reach the owner.
+      assertFiniteQuotaAmount("memoryDelta", input.memoryDelta ?? 1);
       if ((input.memoryDelta ?? 1) > 0) {
         const cap = await sandbox.consumeWriteQuota({
           ...input,
@@ -781,6 +787,7 @@ export function ownerChargedSandboxGraph(
     ) => {
       // Null means the caller has already charged, as on the class itself.
       if (quota === null) return sandbox.addEdgeBetweenMemories(input, null);
+      assertQuotaOrNull(quota);
       // Checked first, so that a bad quota fails whether or not the ends exist.
       assertWriteQuotaLimits(quota);
       // The owner is charged first, as for other sandbox writes, but only for
