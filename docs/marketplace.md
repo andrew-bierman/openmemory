@@ -83,6 +83,6 @@ sign-in and cannot be performed by an automated PR:
    - Confirm Glama's remote endpoint scan reflects the Streamable HTTP OAuth
      endpoint at `https://openmemory.biermancollective.com/mcp`.
 5. **Interactive Vendor Client Dogfooding**
-   - Complete interactive OAuth 2.1 PKCE + 8-tool sign-in smoke tests in live
+   - Complete interactive OAuth 2.1 PKCE + 10-tool sign-in smoke tests in live
      **Claude Code**, **Cursor**, **Codex**, and **ChatGPT** clients against
      `https://openmemory.biermancollective.com/mcp`.

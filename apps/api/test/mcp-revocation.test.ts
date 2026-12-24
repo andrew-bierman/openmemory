@@ -589,4 +589,29 @@ test("MCP remember and forget synchronize Vectorize, graph links, and extraction
     reason: "obsolete",
   });
   expect(vectorDeleteByIds).toHaveBeenCalledTimes(1);
+
+  // An id that matches nothing is a tool error, so the model does not report
+  // the forget as done.
+  const missingRes = await createOpenMemoryMcpHandler()(
+    new Request(`${origin}/mcp`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${writeBearer}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "forget", arguments: { id: "mem_missing" } },
+      }),
+    }),
+    f.env,
+    {} as ExecutionContext,
+  );
+  expect(missingRes.status).toBe(200);
+  const missingBody = await missingRes.text();
+  expect(missingBody).toContain("Memory not found.");
+  expect(missingBody).toMatch(/"isError":\s*true/);
+  expect(vectorDeleteByIds).toHaveBeenCalledTimes(1);
 });

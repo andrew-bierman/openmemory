@@ -64,3 +64,44 @@ describe("CORS for the public OAuth endpoints", () => {
     expect(headers.get("access-control-allow-credentials")).toBe("true");
   });
 });
+
+describe("CORS for an allowlisted browser origin", () => {
+  const split = (headers: Headers, name: string) =>
+    (headers.get(name) ?? "").split(",").map((value) => value.trim());
+
+  test("an MCP client may send its protocol and session headers to /mcp", () => {
+    const headers = preflight("/mcp", PROD);
+    expect(headers.get("access-control-allow-origin")).toBe(PROD);
+    expect(split(headers, "access-control-allow-headers")).toEqual(
+      expect.arrayContaining([
+        "authorization",
+        "content-type",
+        "mcp-protocol-version",
+        "mcp-session-id",
+      ]),
+    );
+  });
+
+  test("a script can read the request id and the back-off headers", () => {
+    const headers = preflight("/v1/memories", PROD);
+    expect(split(headers, "access-control-expose-headers")).toEqual(
+      expect.arrayContaining([
+        "x-openmemory-request-id",
+        "retry-after",
+        "x-ratelimit-limit",
+        "x-ratelimit-remaining",
+        "x-ratelimit-reset",
+        "x-ratelimit-scope",
+        "www-authenticate",
+        "x-total-count",
+        "x-openmemory-safety-snapshot",
+      ]),
+    );
+  });
+
+  test("an origin off the allowlist still gets no CORS grant on /mcp", () => {
+    const headers = preflight("/mcp");
+    expect(headers.get("access-control-allow-origin")).toBeNull();
+    expect(headers.get("access-control-allow-headers")).toBeNull();
+  });
+});

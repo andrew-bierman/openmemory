@@ -74,7 +74,7 @@ Pro-tier intelligence, operator tooling, and real-world MCP ecosystem verificati
 - **API shipped:** `/v1/operator/{me,tenants,tenants/:id/plan,tenants/:id/usage,audit}` with RS256 Access JWT verification, a break-glass operator secret, fail-closed defaults, and typed `@openmemory/client` helpers; `tenants/:id/usage` reports one tenant's quota usage against its effective plan and its Vectorize drift. Remaining: the `/operator` web console and Dream Journal cost views.
 
 ### 3. Real MCP Client Dogfooding & Registry Distribution
-- Complete interactive OAuth 2.1 PKCE + 8-tool verification against production in **Claude Code**, **Cursor**, **Codex**, and **Gemini CLI** (building on local SDK smoke and MCP Inspector CLI coverage).
+- Complete interactive OAuth 2.1 PKCE + 10-tool verification against production in **Claude Code**, **Cursor**, **Codex**, and **Gemini CLI** (building on local SDK smoke and MCP Inspector CLI coverage).
 - Publish and maintain directory listings (Official MCP Registry via `server.json`, Smithery, Glama) once interactive client dogfooding is complete.
 
 ---

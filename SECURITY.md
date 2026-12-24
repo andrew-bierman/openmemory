@@ -32,7 +32,7 @@ privately through GitHub and request a secure reporting channel.
 - Durable Object graph isolation and shared-workspace read-only grant checks
   (`memory:shared:read`).
 - R2 export generation, lifecycle expiration, and tenant deletion cleanup.
-- MCP tool authorization (all 8 tools) and streamable HTTP transport.
+- MCP tool authorization (all 10 tools) and streamable HTTP transport.
 - Rate limiting, plan quotas, framing/CORS headers, and operational controls.
 
 Operational rollback, alerting, WAF/rate-limit recommendations, and alpha data

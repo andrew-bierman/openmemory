@@ -15,6 +15,26 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   that sign-in. Memories and workspaces are unchanged. Accounts are matched
   by email address regardless of capitals (A to Z).
 
+### Fixed
+
+- Applying a dream run no longer loses its Undo after 25 later analyses.
+  Retention used to delete the oldest runs whatever their state, which removed
+  the rollback data of an applied run. Applied and partly applied runs are now
+  kept until they are reverted.
+- A memory whose `validFrom` is in the future stays out of recall, context,
+  profile and procedures until that time. `asOf` and `includeHistorical`
+  queries still return it.
+- A possessive in a query (`Sarah's editor`) no longer adds a stray `s` search
+  term, and queries longer than 24 terms are scored on the 24 that are
+  searched.
+- A `429` for the daily write quota now carries `Retry-After`, counted to the
+  reset time already in the body.
+- Browser clients on an allowed origin can read `x-openmemory-request-id`,
+  `retry-after` and the `x-ratelimit-*` headers, and can send
+  `mcp-protocol-version` and `mcp-session-id`.
+- The MCP `forget` tool reports an unknown ID as a tool error instead of a
+  plain "Memory not found." result.
+
 ### Added
 
 - **Operator quota and Vectorize drift inspection** ([docs](docs/api.md#operator-admin)):

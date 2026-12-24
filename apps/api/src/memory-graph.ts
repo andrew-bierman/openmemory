@@ -3620,12 +3620,16 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         );
       }
 
+      // An applied or partial run holds the only rollback data for its
+      // changes, so retention drops only runs with nothing left to revert.
       const staleRunIds = this.sqlState.storage.sql
         .exec<{ id: string }>(
-          `select id from dream_runs
-           where id != ?
-           order by created_at desc, id desc
-           limit -1 offset ?`,
+          `select id from (
+             select id, status from dream_runs
+             where id != ?
+             order by created_at desc, id desc
+             limit -1 offset ?
+           ) where status in ('pending', 'reverted')`,
           run.id,
           MAX_RETAINED_DREAM_RUNS - 1,
         )
