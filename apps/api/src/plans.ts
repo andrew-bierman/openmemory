@@ -441,6 +441,48 @@ export async function enforceWriteQuota(
   return check;
 }
 
+function dailyQuotaError(
+  plan: OpenMemoryPlan,
+  metric: "recalls" | "exports",
+  check: { limit: number; used: number; resetsAt: string },
+) {
+  return new PlanQuotaError({
+    status: 429,
+    code:
+      metric === "recalls"
+        ? "daily_recall_limit_exceeded"
+        : "daily_export_limit_exceeded",
+    message:
+      metric === "recalls"
+        ? `Daily recall limit (${check.limit}) reached for ${plan} plan. Resets at ${check.resetsAt}.`
+        : `Daily export limit (${check.limit}) reached for ${plan} plan. Resets at ${check.resetsAt}.`,
+    plan,
+    limit: check.limit,
+    used: check.used,
+    resetAt: check.resetsAt,
+  });
+}
+
+/** Throws if the daily quota is already spent. Charges nothing. */
+export async function assertDailyQuotaAvailable(
+  graph: Pick<MemoryGraph, "getUsageSnapshot">,
+  plan: OpenMemoryPlan,
+  limits: PlanLimits,
+  metric: "recalls" | "exports",
+) {
+  const usage = await graph.getUsageSnapshot();
+  const used = metric === "recalls" ? usage.dailyRecalls : usage.dailyExports;
+  const limit =
+    metric === "recalls" ? limits.dailyRecalls : limits.dailyExports;
+  if (used >= limit) {
+    throw dailyQuotaError(plan, metric, {
+      limit,
+      used,
+      resetsAt: usage.resetsAt,
+    });
+  }
+}
+
 export async function enforceDailyQuota(
   graph: Pick<MemoryGraph, "consumeDailyQuota">,
   plan: OpenMemoryPlan,
@@ -458,21 +500,7 @@ export async function enforceDailyQuota(
     now,
   });
   if (!check.allowed) {
-    throw new PlanQuotaError({
-      status: 429,
-      code:
-        metric === "recalls"
-          ? "daily_recall_limit_exceeded"
-          : "daily_export_limit_exceeded",
-      message:
-        metric === "recalls"
-          ? `Daily recall limit (${check.limit}) reached for ${plan} plan. Resets at ${check.resetsAt}.`
-          : `Daily export limit (${check.limit}) reached for ${plan} plan. Resets at ${check.resetsAt}.`,
-      plan,
-      limit: check.limit,
-      used: check.used,
-      resetAt: check.resetsAt,
-    });
+    throw dailyQuotaError(plan, metric, check);
   }
   return check;
 }

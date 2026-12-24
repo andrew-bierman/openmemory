@@ -1647,6 +1647,18 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return this.upsertEdgeSync(input, generation);
   }
 
+  /**
+   * Saves the edge only if both memories exist, in one step so that a purge
+   * cannot land between the check and the insert. `null` if either is missing.
+   */
+  async addEdgeBetweenMemories(input: unknown) {
+    const { sourceId, targetId } = GraphEdgeSchema.parse(input);
+    if (!this.getMemoryById(sourceId) || !this.getMemoryById(targetId)) {
+      return null;
+    }
+    return this.upsertEdgeSync(input);
+  }
+
   private upsertEdgeSync(input: unknown, generation?: number) {
     this.assertIngestionGeneration(generation);
     const edge = GraphEdgeSchema.parse(input);
