@@ -1,4 +1,10 @@
+import {
+  createDreamProposalId,
+  createDreamRunId,
+  DreamRunSchema,
+} from "@openmemory/core";
 import { describe, expect, test, vi } from "vitest";
+import { summarizeDreamProposals } from "../src/dreaming";
 import type { Env } from "../src/env";
 import { createLocalMemoryGraph } from "./support/local-memory-graph";
 
@@ -340,6 +346,7 @@ describe("a graph whose snapshot could not be restored", () => {
     expect(await response.text()).toContain("snapshot_unrestorable");
     expect(h.objects.size).toBe(0);
     expect(await h.graph.listSnapshots()).toEqual([]);
+    expect((await h.graph.getUsageSnapshot()).dailyExports).toBe(0);
   });
 
   test("purge still deletes the data, with a warning", async () => {
@@ -357,6 +364,118 @@ describe("a graph whose snapshot could not be restored", () => {
       "snapshot_not_restorable",
     );
     expect(await h.graph.getMemory(h.originalId)).toBeUndefined();
+  });
+});
+
+describe("edges that point to a missing memory", () => {
+  const edge = (sourceId: string, targetId: string) => ({
+    sourceId,
+    targetId,
+    relationship: "relates_to" as const,
+    weight: 0.5,
+    metadata: {},
+  });
+
+  test("cannot be created over HTTP", async () => {
+    const h = await createHarness();
+
+    for (const body of [
+      edge(h.originalId, "mem_missing"),
+      edge("mem_missing", h.originalId),
+    ]) {
+      const response = await h.post("/v1/graph/edges", body);
+      expect(response.status).toBe(404);
+      expect(await response.text()).toContain("memory_not_found");
+    }
+
+    expect((await h.graph.exportGraph()).edges).toEqual([]);
+  });
+
+  test("do not block an existing graph, and are left out of its snapshot", async () => {
+    const h = await createHarness();
+    const other = await h.graph.createMemory({ content: "Other crane note" });
+    await h.graph.addEdge(edge(h.originalId, other.id));
+    // Stored before edge creation checked both ends.
+    await h.graph.addEdge(edge(h.originalId, "mem_missing"));
+
+    const imported = await h.replaceImport();
+
+    expect(imported.status).toBe(201);
+    const snapshotId =
+      imported.headers.get("x-openmemory-safety-snapshot") ?? "";
+    const restored = await h.post(`/v1/snapshots/${snapshotId}/restore`, {
+      confirmTenantId: "tenant-a",
+    });
+    expect(restored.status).toBe(201);
+    expect((await h.graph.exportGraph()).edges).toEqual([
+      expect.objectContaining({ targetId: other.id }),
+    ]);
+  });
+
+  test("do not block creating a sandbox", async () => {
+    const h = await createHarness();
+    await h.graph.addEdge(edge(h.originalId, "mem_missing"));
+
+    const response = await h.post("/v1/sandboxes", { name: "experiment" });
+
+    expect(response.status).toBe(201);
+  });
+
+  test("are not left behind by reverting a distilled procedure", async () => {
+    const h = await createHarness();
+    const second = await h.graph.createMemory({ content: "Second ibis note" });
+    const runId = createDreamRunId();
+    const now = new Date().toISOString();
+    const proposals = [
+      {
+        id: createDreamProposalId(),
+        runId,
+        kind: "distill_procedure" as const,
+        status: "pending" as const,
+        origin: "deterministic" as const,
+        confidence: 0.9,
+        summary: "Distill a procedure.",
+        payload: {
+          sourceIds: [h.originalId, second.id],
+          content: "Procedure: check the zebra before release.",
+          tags: [],
+          importance: 0.5,
+          confidence: 0.9,
+          rationale: "Repeated steps.",
+        },
+        createdAt: now,
+      },
+    ];
+    await h.graph.saveDreamRun(
+      DreamRunSchema.parse({
+        id: runId,
+        status: "pending",
+        useAi: false,
+        aiUsed: false,
+        analyzedMemoryCount: 1,
+        proposals,
+        summary: summarizeDreamProposals(proposals),
+        createdAt: now,
+      }),
+    );
+    const applied = await h.post(`/v1/dream/runs/${runId}/apply`, {});
+    expect(applied.status).toBe(200);
+    const { createdMemoryIds } = (await applied.json()) as {
+      createdMemoryIds: string[];
+    };
+    const procedureId = createdMemoryIds[0] ?? "";
+    const added = await h.post(
+      "/v1/graph/edges",
+      edge(h.originalId, procedureId),
+    );
+    expect(added.status).toBe(201);
+
+    const reverted = await h.post(`/v1/dream/runs/${runId}/revert`, {});
+
+    expect(reverted.status).toBe(200);
+    expect(await h.graph.getMemory(procedureId)).toBeUndefined();
+    // The derived_from edges and the one added by hand are all gone.
+    expect((await h.graph.exportGraph()).edges).toEqual([]);
   });
 });
 

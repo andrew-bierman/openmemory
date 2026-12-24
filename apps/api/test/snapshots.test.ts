@@ -431,6 +431,41 @@ describe("automatic safety snapshots", () => {
     expect(await graph.listSnapshots()).toEqual([]);
   });
 
+  test("more edges than a restore accepts also blocks the change", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    await seed(graph, ["something"]);
+    const exported = await graph.exportGraph();
+    const id = exported.memories[0]!.id;
+    vi.spyOn(graph, "exportGraph").mockResolvedValue({
+      ...exported,
+      edges: Array.from({ length: 50_001 }, () => ({
+        sourceId: id,
+        targetId: id,
+        relationship: "relates_to" as const,
+        weight: 0.5,
+        metadata: {},
+        createdAt: exported.exportedAt,
+        updatedAt: exported.exportedAt,
+      })),
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(
+      takeSafetySnapshot({
+        env: h.env,
+        tenantId: "user-a",
+        graph,
+        limits: PRO,
+        trigger: "dream_apply",
+      }),
+    ).rejects.toMatchObject({
+      code: "safety_snapshot_unrestorable",
+      message: expect.stringContaining("50001 edges"),
+    });
+    errorSpy.mockRestore();
+  });
+
   test("dream applies snapshot for large batches or any merge/archive proposal", () => {
     const link = { kind: "link_memories" };
     expect(shouldSnapshotDreamApply([link])).toBe(false);

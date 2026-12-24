@@ -35,7 +35,7 @@
 - `GET /v1/graph/relationships`
 - `GET /v1/graph/edges` (cursor pagination; see [Listing graph edges](#listing-graph-edges))
 - `GET /v1/graph/:id/neighbors` (`limit` default 100, max 500; `x-openmemory-truncated` header)
-- `POST /v1/graph/edges`
+- `POST /v1/graph/edges` (`404 memory_not_found` unless both ends exist)
 - `POST /v1/exports`
 - `POST /v1/imports/preview` (`mode: "replace" | "merge"`, optional `conflictPolicy: "skip" | "overwrite" | "semantic_merge"`)
 - `POST /v1/imports` (`mode: "replace" | "merge"`, optional `conflictPolicy: "skip" | "overwrite" | "semantic_merge"`)

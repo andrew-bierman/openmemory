@@ -145,7 +145,30 @@ function parseSnapshot(raw: unknown): ParsedSnapshot {
   return { ok: true, graphExport: parsed.data, plugins: plugins.data };
 }
 
-/** Why a replace restore would reject this snapshot, or `null` if it would not. */
+/**
+ * Drops edges that point to a memory the graph no longer holds. Restore rejects
+ * them, and no route can delete one, so keeping them would block the graph.
+ */
+function withoutDanglingEdges<
+  T extends {
+    memories: Array<{ id: string }>;
+    edges: Array<{ sourceId: string; targetId: string }>;
+  },
+>(graphExport: T): T {
+  const ids = new Set(graphExport.memories.map(({ id }) => id));
+  return {
+    ...graphExport,
+    edges: graphExport.edges.filter(
+      (edge) => ids.has(edge.sourceId) && ids.has(edge.targetId),
+    ),
+  };
+}
+
+/**
+ * Why this snapshot is outside what restore accepts from any account, or `null`.
+ * A restore must also fit the caller's plan (daily writes, memories, edges),
+ * which is not checked here.
+ */
 function unrestorableReason(snapshot: {
   memories: unknown[];
   edges: unknown[];
@@ -157,20 +180,20 @@ function unrestorableReason(snapshot: {
   if (snapshot.edges.length > MAX_RESTORABLE_EDGES) {
     return `The graph holds ${snapshot.edges.length} edges, and a restore accepts at most ${MAX_RESTORABLE_EDGES}.`;
   }
-  const parsed = parseSnapshot(snapshot);
-  if (!parsed.ok) return "Some stored records would fail restore validation.";
-  const memoryIds = new Set(parsed.graphExport.memories.map(({ id }) => id));
-  const dangling = parsed.graphExport.edges.some(
-    (edge) => !memoryIds.has(edge.sourceId) || !memoryIds.has(edge.targetId),
-  );
-  return dangling ? "Some edges point to memories that do not exist." : null;
+  return parseSnapshot(snapshot).ok
+    ? null
+    : "Some stored records would fail restore validation.";
 }
 
 async function writeSnapshotObject(
   env: Env,
   tenantId: string,
   graph: Pick<MemoryGraph, "exportGraph" | "exportPluginConfigs">,
-  options: { allowEmpty: boolean },
+  options: {
+    allowEmpty: boolean;
+    /** Runs once the graph has passed the check, before anything is stored. */
+    beforeStore?: () => Promise<unknown>;
+  },
 ) {
   const bucket = env.MEMORY_EXPORTS;
   if (!bucket) return { status: "no_storage" as const };
@@ -186,13 +209,15 @@ async function writeSnapshotObject(
   ) {
     return { status: "empty" as const };
   }
-  const reason = unrestorableReason({ ...graphExport, plugins });
+  const snapshot = { ...withoutDanglingEdges(graphExport), plugins };
+  const reason = unrestorableReason(snapshot);
   if (reason) return { status: "unrestorable" as const, reason };
   const id = createSnapshotId();
   const key = snapshotObjectKey(tenantId, id);
   // Snapshots carry plugin config (never secrets) so a restore is true history;
   // plain exports do not.
-  const body = JSON.stringify({ ...graphExport, plugins });
+  await options.beforeStore?.();
+  const body = JSON.stringify(snapshot);
   await bucket.put(key, body, {
     httpMetadata: { contentType: "application/json" },
     customMetadata: {
@@ -208,7 +233,7 @@ async function writeSnapshotObject(
     key,
     bytes: new TextEncoder().encode(body).byteLength,
     memoryCount: graphExport.memories.length,
-    edgeCount: graphExport.edges.length,
+    edgeCount: snapshot.edges.length,
   };
 }
 
@@ -229,7 +254,7 @@ export async function createManualSnapshot(input: {
   plan: OpenMemoryPlan;
   limits: PlanLimits;
   label?: string;
-  /** Runs after the cap check, before any storage work (quota charging). */
+  /** Runs after the cap and restore checks, before storing (quota charging). */
   beforeWrite?: () => Promise<unknown>;
 }): Promise<PublicSnapshot> {
   const { env, tenantId, graph, plan, limits } = input;
@@ -245,10 +270,9 @@ export async function createManualSnapshot(input: {
   if (manualCount >= limits.maxSnapshots) {
     throw snapshotLimitError(plan, limits.maxSnapshots, manualCount);
   }
-  await input.beforeWrite?.();
-
   const written = await writeSnapshotObject(env, tenantId, graph, {
     allowEmpty: true,
+    beforeStore: input.beforeWrite,
   });
   if (written.status === "unrestorable") {
     throw new RouteError(
@@ -815,7 +839,7 @@ export async function createSandbox(input: {
     throw sandboxLimitError(plan, limits.maxSandboxes, existing.length);
   }
   await input.beforeSeed?.();
-  const graphExport = await graph.exportGraph();
+  const graphExport = withoutDanglingEdges(await graph.exportGraph());
   assertRestorableSize(graphExport);
 
   const id = createSandboxId();
