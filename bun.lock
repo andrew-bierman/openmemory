@@ -16,7 +16,7 @@
     },
     "apps/api": {
       "name": "@openmemory/api",
-      "version": "0.5.22",
+      "version": "0.5.23",
       "dependencies": {
         "@better-auth/cimd": "^1.7.31",
         "@better-auth/core": "^1.7.31",
