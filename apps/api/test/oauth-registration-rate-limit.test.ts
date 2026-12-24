@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { Env } from "../src/env";
 import {
   checkOAuthRegistrationRateLimit,
@@ -202,5 +202,72 @@ describe("unauthenticated OAuth client registration", () => {
       now,
     );
     expect(limited).toMatchObject({ limited: true, scope: "isolate" });
+  });
+
+  test("refuses registration when the Durable Object throws", async () => {
+    const env = {
+      MEMORY_GRAPHS: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          checkRateLimit: async () => {
+            throw new Error("Durable Object is overloaded");
+          },
+        }),
+      },
+    } as unknown as Env;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      // The first attempt already: an isolate fallback would hand every
+      // isolate its own copy of the shared budget.
+      const result = await checkOAuthRegistrationRateLimit(
+        registration("192.0.2.78"),
+        env,
+        6_000,
+        "req_register",
+      );
+      expect(result).toMatchObject({
+        limited: true,
+        remaining: 0,
+        retryAfterSeconds: 5,
+      });
+      expect(result?.scope).not.toBe("isolate");
+      expect(result?.headers["retry-after"]).toBe("5");
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+        event: "openmemory.rate_limit_failed_closed",
+        limiter: "oauth_registration",
+        requestId: "req_register",
+        message: "Durable Object is overloaded",
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test("refuses registration when only the shared budget check throws", async () => {
+    const env = {
+      MEMORY_GRAPHS: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          checkRateLimit: async ({ key }: { key: string }) => {
+            if (key === "oauth-register:global") throw new Error("reset");
+            return { limited: false, headers: {} };
+          },
+        }),
+      },
+    } as unknown as Env;
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      await expect(
+        checkOAuthRegistrationRateLimit(registration("192.0.2.79"), env, 7_000),
+      ).resolves.toMatchObject({
+        limited: true,
+        limit: OAUTH_REGISTRATION_LIMITS.global,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

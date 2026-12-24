@@ -91,8 +91,10 @@ import { handleOperatorRequest, isOperatorRoute } from "./operator-admin";
 import {
   checkGlobalRateLimit,
   checkOAuthRegistrationRateLimit,
+  checkRateLimit,
   jsonResponse,
   logRequest,
+  RATE_LIMIT_DISABLED,
   type RateLimitResult,
 } from "./operational-controls";
 import {
@@ -2638,23 +2640,36 @@ async function handleWorkerFetch(
 ) {
   const startedAt = Date.now();
   const requestId = crypto.randomUUID();
-  const rateLimit = await checkGlobalRateLimit(request, requestEnv, startedAt);
-  // Unauthenticated client registration writes OAuth client rows, so it is
-  // limited here, before Better Auth sees the request.
-  const registrationRateLimit = await checkOAuthRegistrationRateLimit(
-    request,
-    requestEnv,
-    startedAt,
-  );
-  const rateLimited =
-    rateLimit.limited || registrationRateLimit?.limited === true;
-  const appliedRateLimit = registrationRateLimit?.limited
-    ? registrationRateLimit
-    : rateLimit;
+  // Declared before the `try` so a throwing limiter still gets CORS headers,
+  // a request id and a log line.
+  let rateLimited = false;
+  let appliedRateLimit = RATE_LIMIT_DISABLED;
   let response: Response;
 
   try {
     const pathname = new URL(request.url).pathname;
+    // Liveness answers from the isolate alone: it must not need a Durable
+    // Object to report that the Worker is up.
+    const isLivenessProbe =
+      pathname === "/health" &&
+      (request.method === "GET" || request.method === "HEAD");
+    const rateLimit = isLivenessProbe
+      ? checkRateLimit(request, requestEnv, startedAt)
+      : await checkGlobalRateLimit(request, requestEnv, startedAt, requestId);
+    appliedRateLimit = rateLimit;
+    rateLimited = rateLimit.limited;
+    // Unauthenticated client registration writes OAuth client rows, so it is
+    // limited here, before Better Auth sees the request.
+    const registrationRateLimit = await checkOAuthRegistrationRateLimit(
+      request,
+      requestEnv,
+      startedAt,
+      requestId,
+    );
+    if (registrationRateLimit?.limited) {
+      appliedRateLimit = registrationRateLimit;
+      rateLimited = true;
+    }
 
     if (request.method === "OPTIONS") {
       response = new Response(null, { status: 204 });

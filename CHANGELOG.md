@@ -112,6 +112,18 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- A throwing rate-limiter Durable Object no longer takes the Worker down
+  ([docs](docs/operations.md#waf-and-global-rate-limiting)). Every request,
+  `/health` included, used to fail with a bare 500 and no CORS headers,
+  request id or log line. The general per-IP limit now falls back to a
+  per-isolate bucket with the same key and limit, reports
+  `x-ratelimit-scope: isolate`, and logs `openmemory.rate_limit_failed_open`.
+  The OAuth client registration and CIMD fetch budgets refuse the request
+  instead (`429` with `retry-after: 5`, or a refused metadata fetch) and log
+  `openmemory.rate_limit_failed_closed`, so the shared totals cannot be
+  multiplied per isolate. `GET /health` no longer calls the Durable Object.
+  A call that hangs without throwing, and the per-tenant limit, are
+  unchanged.
 - Adding an edge inside a sandbox charges the owner's daily writes again, not
   the sandbox's own counter.
 - Adding an edge to a memory removed mid-request no longer costs a daily write.
