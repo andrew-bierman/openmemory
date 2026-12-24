@@ -517,6 +517,65 @@ describe("edges that point to a missing memory", () => {
     expect((await h.graph.getUsageSnapshot()).dailyWrites).toBe(before + 1);
   });
 
+  test("are refused under a malformed quota before anything is charged", async () => {
+    const { h, one, two } = await createSandboxPair();
+    const proxy = ownerChargedSandboxGraph(
+      h.sandbox.graph as never,
+      h.graph as never,
+    );
+    const usage = async () => [
+      await h.graph.getUsageSnapshot(),
+      await h.sandbox.graph.getUsageSnapshot(),
+    ];
+    const before = await usage();
+    const valid = { maxMemories: 10, dailyWrites: 10 };
+    const malformed = [undefined, null, Number.NaN, Infinity, "10"].flatMap(
+      (value) => [
+        { ...valid, maxMemories: value },
+        { ...valid, dailyWrites: value },
+      ],
+    );
+
+    for (const bad of malformed) {
+      const quota = bad as never;
+      const calls = [
+        () => h.sandbox.graph.consumeWriteQuota(quota),
+        () => proxy.consumeWriteQuota(quota),
+        () =>
+          proxy.consumeWriteQuota({
+            ...(bad as object),
+            memoryDelta: 0,
+          } as never),
+        () => proxy.createMemoryWithQuota({ content: "x" }, undefined, quota),
+        () => proxy.updateMemoryWithQuota(one.id, {}, undefined, quota),
+        () => proxy.reinforceMemoryWithQuota(one.id, {}, quota),
+        () => proxy.addEdgeBetweenMemories(edge(one.id, two.id), quota),
+      ];
+      for (const call of calls) {
+        await expect((async () => call())()).rejects.toThrow(
+          "A quota needs maxMemories and dailyWrites",
+        );
+      }
+    }
+    for (const input of [
+      { metric: "recalls" },
+      { metric: "recalls", limit: null },
+      { metric: "recalls", limit: Infinity },
+      { metric: "recalls", limit: 10, amount: Number.NaN },
+    ]) {
+      await expect(h.graph.consumeDailyQuota(input as never)).rejects.toThrow(
+        "A quota needs a finite",
+      );
+    }
+    for (const cost of [{ memoryDelta: Number.NaN }, { writeCost: Infinity }]) {
+      await expect(
+        h.graph.consumeWriteQuota({ ...valid, ...cost }),
+      ).rejects.toThrow("A quota needs a finite");
+    }
+
+    expect(await usage()).toEqual(before);
+  });
+
   test("can be saved uncharged through the sandbox proxy", async () => {
     const { h, one, two } = await createSandboxPair();
     const writes = async () => ({
@@ -557,8 +616,6 @@ describe("edges that point to a missing memory", () => {
     // A quota with a limit left out must not be read as unlimited.
     for (const graph of [proxy, h.sandbox.graph]) {
       for (const quota of [{ maxMemories: 10 }, { dailyWrites: 10 }]) {
-        // The proxy charges the owner, whose memory cap it does not apply.
-        if (graph === proxy && "dailyWrites" in quota) continue;
         await expect(
           graph.addEdgeBetweenMemories(edge(two.id, one.id), quota as never),
         ).rejects.toThrow("A quota needs maxMemories and dailyWrites");

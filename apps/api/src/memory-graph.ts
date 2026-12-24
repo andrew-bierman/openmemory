@@ -75,6 +75,10 @@ import {
 } from "./memory-pagination";
 import { clampPagination, memoryVisibilityWhere } from "./pagination";
 import { nextUtcMidnightIso, utcDayKey } from "./plans";
+import {
+  assertFiniteQuotaAmount,
+  assertWriteQuotaLimits,
+} from "./quota-limits";
 import { isRecord } from "./utils";
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -286,6 +290,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const now = input.now ?? Date.now();
     const dayUtc = utcDayKey(now);
     const resetsAt = nextUtcMidnightIso(now);
+    assertFiniteQuotaAmount("amount", input.amount ?? 1);
+    assertFiniteQuotaAmount("limit", input.limit);
     const amount = Math.max(1, Math.trunc(input.amount ?? 1));
     const limit = Math.max(0, Math.trunc(input.limit));
     this.pruneOldUsageCounters(now);
@@ -324,14 +330,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const now = input.now ?? Date.now();
     const dayUtc = utcDayKey(now);
     const resetsAt = nextUtcMidnightIso(now);
+    assertWriteQuotaLimits(input);
+    assertFiniteQuotaAmount("memoryDelta", input.memoryDelta ?? 1);
+    assertFiniteQuotaAmount("writeCost", input.writeCost ?? 1);
     const memoryDelta = Math.max(0, Math.trunc(input.memoryDelta ?? 1));
     const writeCost = Math.max(1, Math.trunc(input.writeCost ?? 1));
     const maxMemories = Math.max(0, Math.trunc(input.maxMemories));
     const dailyWriteLimit = Math.max(0, Math.trunc(input.dailyWrites));
-    // Every comparison with NaN is false, which would let the write through.
-    if (Number.isNaN(maxMemories) || Number.isNaN(dailyWriteLimit)) {
-      throw new TypeError("A quota needs maxMemories and dailyWrites");
-    }
     this.pruneOldUsageCounters(now);
 
     const activeMemories = this.countActiveMemories();

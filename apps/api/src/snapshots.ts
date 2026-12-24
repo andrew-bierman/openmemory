@@ -35,6 +35,7 @@ import type {
 import { clampMemoryLists } from "./memory-signals";
 import { assertExportQuotaAvailable, PlanQuotaError } from "./plans";
 import { invalidatePluginCache } from "./plugins";
+import { assertWriteQuotaLimits } from "./quota-limits";
 import { isRecord } from "./utils";
 import { deleteTenantVectors, indexMemory } from "./semantic-index";
 
@@ -700,13 +701,20 @@ export function ownerChargedSandboxGraph(
   sandbox: MemoryGraph,
   owner: OwnerQuotaGraph,
 ): MemoryGraph {
-  const chargeOwnerWrite = (writeCost: number, dailyWrites: number) =>
-    owner.consumeWriteQuota({
+  // The whole quota is checked before the owner is charged: the owner is not
+  // given the memory cap, so would not notice a missing one.
+  const chargeOwnerWrite = async (quota: {
+    maxMemories: number;
+    dailyWrites: number;
+  }) => {
+    assertWriteQuotaLimits(quota);
+    return owner.consumeWriteQuota({
       maxMemories: UNLIMITED,
-      dailyWrites,
+      dailyWrites: quota.dailyWrites,
       memoryDelta: 0,
-      writeCost,
+      writeCost: 1,
     });
+  };
   const overrides: Partial<Record<keyof MemoryGraph, unknown>> = {
     checkRateLimit: (input: Parameters<MemoryGraph["checkRateLimit"]>[0]) =>
       owner.checkRateLimit(input),
@@ -716,6 +724,7 @@ export function ownerChargedSandboxGraph(
     consumeWriteQuota: async (
       input: Parameters<MemoryGraph["consumeWriteQuota"]>[0],
     ) => {
+      assertWriteQuotaLimits(input);
       if ((input.memoryDelta ?? 1) > 0) {
         const cap = await sandbox.consumeWriteQuota({
           ...input,
@@ -734,7 +743,7 @@ export function ownerChargedSandboxGraph(
       generation: number | undefined,
       quota: { maxMemories: number; dailyWrites: number; now?: number },
     ) => {
-      const charged = await chargeOwnerWrite(1, quota.dailyWrites);
+      const charged = await chargeOwnerWrite(quota);
       if (!charged.allowed) return { ok: false, quota: charged };
       return sandbox.createMemoryWithQuota(memoryInput, generation, {
         ...quota,
@@ -747,7 +756,7 @@ export function ownerChargedSandboxGraph(
       generation: number | undefined,
       quota: { maxMemories: number; dailyWrites: number; now?: number },
     ) => {
-      const charged = await chargeOwnerWrite(1, quota.dailyWrites);
+      const charged = await chargeOwnerWrite(quota);
       if (!charged.allowed) return { ok: false, quota: charged };
       return sandbox.updateMemoryWithQuota(id, memoryInput, generation, {
         ...quota,
@@ -759,7 +768,7 @@ export function ownerChargedSandboxGraph(
       feedback: unknown,
       quota: { maxMemories: number; dailyWrites: number; now?: number },
     ) => {
-      const charged = await chargeOwnerWrite(1, quota.dailyWrites);
+      const charged = await chargeOwnerWrite(quota);
       if (!charged.allowed) return { ok: false, quota: charged };
       return sandbox.reinforceMemoryWithQuota(id, feedback, {
         ...quota,
@@ -772,8 +781,8 @@ export function ownerChargedSandboxGraph(
     ) => {
       // Null means the caller has already charged, as on the class itself.
       if (quota === null) return sandbox.addEdgeBetweenMemories(input, null);
-      // Read first, so that a missing quota fails whether or not the ends exist.
-      const { dailyWrites } = quota;
+      // Checked first, so that a bad quota fails whether or not the ends exist.
+      assertWriteQuotaLimits(quota);
       // The owner is charged first, as for other sandbox writes, but only for
       // an edge whose ends exist.
       const { sourceId, targetId } = GraphEdgeSchema.parse(input);
@@ -782,7 +791,7 @@ export function ownerChargedSandboxGraph(
         sandbox.getMemory(targetId),
       ]);
       if (ends.some((memory) => !memory)) return { ok: true, edge: null };
-      const charged = await chargeOwnerWrite(1, dailyWrites);
+      const charged = await chargeOwnerWrite(quota);
       if (!charged.allowed) return { ok: false, quota: charged };
       return sandbox.addEdgeBetweenMemories(input, null);
     },
