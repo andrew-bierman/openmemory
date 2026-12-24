@@ -622,10 +622,7 @@ const everyAccess = (n: number) =>
   Object.fromEntries(ACCESS_TABLES.map((table) => [table, n]));
 
 const markUnverified = (userId: string) =>
-  db
-    .prepare("UPDATE user SET email_verified=0 WHERE id=?")
-    .bind(userId)
-    .run();
+  db.prepare("UPDATE user SET email_verified=0 WHERE id=?").bind(userId).run();
 
 describe("verifying a previously unverified account", () => {
   test("revokes the access set up before, and only for that user", async () => {
@@ -641,14 +638,14 @@ describe("verifying a previously unverified account", () => {
       user: { id: "existing-alice", emailVerified: true },
     });
     expect(
-      await scalar(
-        "SELECT email_verified FROM user WHERE id='existing-alice'",
-      ),
+      await scalar("SELECT email_verified FROM user WHERE id='existing-alice'"),
     ).toEqual({ email_verified: 1 });
     const session = await handleOpenMemoryAuthRequest(
       environment(),
       new Request(`${origin}/api/auth/get-session`, {
-        headers: { cookie: response.headers.get("set-cookie") ?? "" },
+        headers: {
+          cookie: required(response.headers.get("set-cookie")).split(";")[0],
+        },
       }),
     );
     expect(await session.json()).toMatchObject({
@@ -716,11 +713,67 @@ describe("verifying a previously unverified account", () => {
     }
 
     expect(
-      await scalar(
-        "SELECT email_verified FROM user WHERE id='existing-alice'",
-      ),
+      await scalar("SELECT email_verified FROM user WHERE id='existing-alice'"),
     ).toEqual({ email_verified: 0 });
     expect(await accessRows("existing-alice")).toEqual(everyAccess(1));
+  });
+
+  const insertMixedAlice = (verified: 0 | 1) =>
+    db.exec(
+      `INSERT INTO user(id,name,email,email_verified,created_at,updated_at) VALUES('mixed-alice','Alice','Alice@Example.test',${verified},unixepoch(),unixepoch());`,
+    );
+
+  test("revokes nothing if revoking a second same-address account fails", async () => {
+    await insertMixedAlice(0);
+    await markUnverified("existing-alice");
+    await grantAccess("existing-alice");
+    await grantAccess("mixed-alice");
+    await send();
+    await db.exec(
+      "CREATE TRIGGER fail_revoke BEFORE DELETE ON session WHEN OLD.user_id='mixed-alice' BEGIN SELECT RAISE(ABORT, 'forced'); END;",
+    );
+    try {
+      const response = await verify(required(deliveries[0]).otp);
+      expect(response.status).toBeGreaterThanOrEqual(500);
+    } finally {
+      await db.exec("DROP TRIGGER fail_revoke;");
+    }
+
+    expect(await accessRows("existing-alice")).toEqual(everyAccess(1));
+    expect(await accessRows("mixed-alice")).toEqual(everyAccess(1));
+  });
+
+  test("keeps the access of a verified row that differs only in case", async () => {
+    await insertMixedAlice(1);
+    await markUnverified("existing-alice");
+    await grantAccess("mixed-alice");
+    await send();
+
+    const response = await verify(required(deliveries[0]).otp);
+
+    expect(await response.json()).toMatchObject({
+      user: { id: "existing-alice" },
+    });
+    expect(await accessRows("mixed-alice")).toEqual(everyAccess(1));
+  });
+
+  test("a throttled send does not search the accounts", async () => {
+    const queries: string[] = [];
+    const recording = {
+      prepare: (query: string) => {
+        queries.push(query);
+        return db.prepare(query);
+      },
+      batch: db.batch.bind(db),
+      exec: db.exec.bind(db),
+    } as unknown as NonNullable<Env["AUTH_DB"]>;
+    const options = { env: { AUTH_DB: recording } };
+    const searches = () => queries.filter((q) => q.includes("lower(")).length;
+    for (let i = 0; i < 3; i++) await send(undefined, options);
+    expect(searches()).toBe(3);
+
+    expect((await send(undefined, options)).status).toBe(429);
+    expect(searches()).toBe(3);
   });
 
   test("keeps the access of an account that was already verified", async () => {

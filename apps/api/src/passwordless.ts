@@ -109,7 +109,11 @@ async function throttle(
   headers: Headers | undefined,
   email: string,
   action: "send" | "verify",
-  knownAddress = false,
+  /**
+   * Asked only once the caller's IP and address are within their limits: the
+   * account search is unindexed, so a refused request must not run it.
+   */
+  isKnownAddress?: () => Promise<boolean>,
 ) {
   const db = env.AUTH_DB;
   if (!passwordlessReady(env) || !db) throw unavailable();
@@ -127,6 +131,28 @@ async function throttle(
     ["ip", ip, action === "send" ? 10 : 30, now + window],
     ["email", email, action === "send" ? 3 : 5, now + window],
   ];
+  const consume = async () => {
+    for (const [kind, value, maximum, expiresAt] of buckets.splice(0)) {
+      const key = await digest(env, `throttle:${action}:${kind}:${value}`);
+      const [row] = await orm
+        .insert(passwordlessThrottle)
+        .values({ key, count: 1, expiresAt })
+        .onConflictDoUpdate({
+          target: passwordlessThrottle.key,
+          set: {
+            count: sql`CASE WHEN ${passwordlessThrottle.expiresAt} <= ${now} THEN 1 ELSE ${passwordlessThrottle.count} + 1 END`,
+            expiresAt: sql`CASE WHEN ${passwordlessThrottle.expiresAt} <= ${now} THEN excluded.expires_at ELSE ${passwordlessThrottle.expiresAt} END`,
+          },
+        })
+        .returning({ count: passwordlessThrottle.count });
+      if (!row || row.count > maximum)
+        throw new APIError("TOO_MANY_REQUESTS", {
+          message: "Please wait before trying again.",
+        });
+    }
+  };
+  await consume();
+  const knownAddress = (await isKnownAddress?.()) ?? false;
   if (action === "send" && signUpAllowed(env)) {
     // Unknown addresses spend a reserved share of the daily budget first, so a
     // sign-up flood cannot exhaust what returning users need. It is charged
@@ -146,24 +172,7 @@ async function throttle(
       Date.parse(nextUtcMidnightIso(now)),
     ]);
   }
-  for (const [kind, value, maximum, expiresAt] of buckets) {
-    const key = await digest(env, `throttle:${action}:${kind}:${value}`);
-    const [row] = await orm
-      .insert(passwordlessThrottle)
-      .values({ key, count: 1, expiresAt })
-      .onConflictDoUpdate({
-        target: passwordlessThrottle.key,
-        set: {
-          count: sql`CASE WHEN ${passwordlessThrottle.expiresAt} <= ${now} THEN 1 ELSE ${passwordlessThrottle.count} + 1 END`,
-          expiresAt: sql`CASE WHEN ${passwordlessThrottle.expiresAt} <= ${now} THEN excluded.expires_at ELSE ${passwordlessThrottle.expiresAt} END`,
-        },
-      })
-      .returning({ count: passwordlessThrottle.count });
-    if (!row || row.count > maximum)
-      throw new APIError("TOO_MANY_REQUESTS", {
-        message: "Please wait before trying again.",
-      });
-  }
+  await consume();
   return { orm };
 }
 
@@ -184,15 +193,16 @@ function accountsForEmail(orm: ReturnType<typeof drizzle>, email: string) {
 }
 
 /**
- * Marks an unverified account verified and removes every way into it that was
+ * Marks unverified accounts verified and removes every way into it that was
  * set up before. Nothing proved those belonged to the owner of the address.
- * One batch, so the account is never verified with old access still in place.
+ * One batch for all of them, so none is verified with old access still in place
+ * and a failure leaves every account as it was.
  */
-async function claimUnverifiedUser(
+async function claimUnverifiedUsers(
   orm: ReturnType<typeof drizzle>,
-  userId: string,
+  userIds: string[],
 ) {
-  await orm.batch([
+  const claim = (userId: string) => [
     orm.delete(oauthAccessToken).where(eq(oauthAccessToken.userId, userId)),
     orm.delete(oauthRefreshToken).where(eq(oauthRefreshToken.userId, userId)),
     orm.delete(oauthConsent).where(eq(oauthConsent.userId, userId)),
@@ -203,7 +213,9 @@ async function claimUnverifiedUser(
       .update(authUser)
       .set({ emailVerified: true, updatedAt: new Date() })
       .where(eq(authUser.id, userId)),
-  ]);
+  ];
+  const [first, ...rest] = userIds.flatMap(claim);
+  if (first) await orm.batch([first, ...rest]);
 }
 
 export function passwordlessGuard(env: Env) {
@@ -266,19 +278,22 @@ export function passwordlessPlugin(env: Env) {
         },
         async (ctx) => {
           const email = ctx.body.email.trim().toLowerCase();
-          // The address must be classified before throttling: unknown sign-ups
-          // spend only the reserved share of the daily budget. The readiness
+          // The address is classified before the daily budgets are charged: unknown
+          // sign-ups spend only the reserved share of the daily budget. The readiness
           // guard keeps an unconfigured deployment on the generic 503 path.
-          const [user] =
-            passwordlessReady(env) && env.AUTH_DB
-              ? await accountsForEmail(drizzle(env.AUTH_DB), email)
-              : [];
+          let user:
+            Awaited<ReturnType<typeof accountsForEmail>>[number] | undefined;
           const { orm } = await throttle(
             env,
             ctx.headers,
             email,
             "send",
-            !!user,
+            async () => {
+              // `throttle` has already refused a deployment without the database.
+              if (env.AUTH_DB)
+                [user] = await accountsForEmail(drizzle(env.AUTH_DB), email);
+              return !!user;
+            },
           );
           if (!signUpAllowed(env)) {
             if (!isAllowedAuthEmail(env, email) || !user)
@@ -397,10 +412,10 @@ export function passwordlessPlugin(env: Env) {
           )
             throw invalid();
           const accounts = await accountsForEmail(orm, email);
-          for (const account of accounts) {
-            if (!account.emailVerified)
-              await claimUnverifiedUser(orm, account.id);
-          }
+          await claimUnverifiedUsers(
+            orm,
+            accounts.filter((a) => !a.emailVerified).map((a) => a.id),
+          );
           const found = accounts[0]
             ? await ctx.context.internalAdapter.findUserById(accounts[0].id)
             : null;
