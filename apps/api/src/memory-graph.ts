@@ -328,6 +328,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const writeCost = Math.max(1, Math.trunc(input.writeCost ?? 1));
     const maxMemories = Math.max(0, Math.trunc(input.maxMemories));
     const dailyWriteLimit = Math.max(0, Math.trunc(input.dailyWrites));
+    // Every comparison with NaN is false, which would let the write through.
+    if (Number.isNaN(maxMemories) || Number.isNaN(dailyWriteLimit)) {
+      throw new TypeError("A quota needs maxMemories and dailyWrites");
+    }
     this.pruneOldUsageCounters(now);
 
     const activeMemories = this.countActiveMemories();
