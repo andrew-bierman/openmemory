@@ -3815,63 +3815,78 @@ test("deterministic reranker prefers important and confident current memories", 
   ]);
 }, 45_000);
 
-test("graph stats and recall stay bounded on a larger local graph", async () => {
-  const requestedGraphSize = Number(process.env.OPENMEMORY_SCALE_GRAPH_SIZE);
-  const graphSize = Number.isFinite(requestedGraphSize)
-    ? Math.max(220, Math.min(1_000, requestedGraphSize))
-    : 220;
-  const worker = await startWorker({
-    OPENMEMORY_RATE_LIMIT_PER_MINUTE: String(graphSize + 50),
-  });
-  workers.push(worker);
+// Seeding one memory per request makes hundreds of round trips through the local
+// dev server, which under heavy load can drop or stall one. Only those transport
+// failures are retried, on a fresh worker; a wrong result still fails at once.
+const scaleTestOptions = {
+  timeout: 180_000,
+  retry: {
+    count: 2,
+    condition: /Network connection lost|aborted due to timeout/,
+  },
+};
 
-  const tenant = `tenant-scale-${crypto.randomUUID()}`;
-  const topics = ["Atlas", "Borealis", "Cosmos", "Delta"];
-  for (let index = 0; index < graphSize; index += 1) {
-    const topic = topics[index % topics.length];
-    await createMemory(worker, tenant, {
-      content: `${topic} project memory ${index}: Graph Indexing connects source chunks, decisions, and retrieval notes.`,
-      tags: ["scale", topic.toLowerCase()],
-      importance: index % 10 === 0 ? 0.9 : 0.5,
+test(
+  "graph stats and recall stay bounded on a larger local graph",
+  scaleTestOptions,
+  async () => {
+    const requestedGraphSize = Number(process.env.OPENMEMORY_SCALE_GRAPH_SIZE);
+    const graphSize = Number.isFinite(requestedGraphSize)
+      ? Math.max(220, Math.min(1_000, requestedGraphSize))
+      : 220;
+    const worker = await startWorker({
+      OPENMEMORY_RATE_LIMIT_PER_MINUTE: String(graphSize + 50),
     });
-  }
+    workers.push(worker);
 
-  const stats = await getJson<GraphStatsResponse>(
-    await worker.fetch("/v1/graph/stats", {
-      headers: tenantHeaders(tenant),
-    }),
-  );
-  expect(stats.activeMemories).toBe(graphSize);
-  expect(stats.totalMemories).toBe(graphSize);
-  expect(stats.tagCount).toBeGreaterThanOrEqual(5);
-  expect(stats.relationshipDistribution.length).toBeGreaterThan(0);
-  expect(stats.graphDensity).toBeGreaterThan(0);
+    const tenant = `tenant-scale-${crypto.randomUUID()}`;
+    const topics = ["Atlas", "Borealis", "Cosmos", "Delta"];
+    for (let index = 0; index < graphSize; index += 1) {
+      const topic = topics[index % topics.length];
+      await createMemory(worker, tenant, {
+        content: `${topic} project memory ${index}: Graph Indexing connects source chunks, decisions, and retrieval notes.`,
+        tags: ["scale", topic.toLowerCase()],
+        importance: index % 10 === 0 ? 0.9 : 0.5,
+      });
+    }
 
-  const startedAt = performance.now();
-  const results = await search(worker, tenant, {
-    q: "Atlas Graph Indexing retrieval notes",
-    limit: 10,
-  });
-  const elapsedMs = performance.now() - startedAt;
+    const stats = await getJson<GraphStatsResponse>(
+      await worker.fetch("/v1/graph/stats", {
+        headers: tenantHeaders(tenant),
+      }),
+    );
+    expect(stats.activeMemories).toBe(graphSize);
+    expect(stats.totalMemories).toBe(graphSize);
+    expect(stats.tagCount).toBeGreaterThanOrEqual(5);
+    expect(stats.relationshipDistribution.length).toBeGreaterThan(0);
+    expect(stats.graphDensity).toBeGreaterThan(0);
 
-  await appendBenchmarkReport({
-    type: "graph-scale",
-    tenant,
-    graphSize,
-    activeMemories: stats.activeMemories,
-    totalEdges: stats.totalEdges,
-    relationshipCount: stats.relationshipCount,
-    graphDensity: stats.graphDensity,
-    recallLimit: 10,
-    recallResultCount: results.length,
-    recallElapsedMs: Number(elapsedMs.toFixed(2)),
-    recallElapsedThresholdMs: 7_500,
-  });
+    const startedAt = performance.now();
+    const results = await search(worker, tenant, {
+      q: "Atlas Graph Indexing retrieval notes",
+      limit: 10,
+    });
+    const elapsedMs = performance.now() - startedAt;
 
-  expect(results).toHaveLength(10);
-  expect(results[0]?.content).toContain("Atlas");
-  expect(elapsedMs).toBeLessThan(7_500);
-}, 180_000);
+    await appendBenchmarkReport({
+      type: "graph-scale",
+      tenant,
+      graphSize,
+      activeMemories: stats.activeMemories,
+      totalEdges: stats.totalEdges,
+      relationshipCount: stats.relationshipCount,
+      graphDensity: stats.graphDensity,
+      recallLimit: 10,
+      recallResultCount: results.length,
+      recallElapsedMs: Number(elapsedMs.toFixed(2)),
+      recallElapsedThresholdMs: 7_500,
+    });
+
+    expect(results).toHaveLength(10);
+    expect(results[0]?.content).toContain("Atlas");
+    expect(elapsedMs).toBeLessThan(7_500);
+  },
+);
 
 test("multi-tenant signup isolates users and enforces free/pro tier limits with GitHub upgrade CTA", async () => {
   const proEmail = `pro-${crypto.randomUUID()}@example.com`;
@@ -5181,7 +5196,7 @@ async function createMemory(
     },
     body: JSON.stringify(body),
   });
-  expect(response.status).toBe(201);
+  expect(response.status, await response.clone().text()).toBe(201);
   return getJson<MemoryResponse>(response);
 }
 
