@@ -768,12 +768,33 @@ describe("verifying a previously unverified account", () => {
       exec: db.exec.bind(db),
     } as unknown as NonNullable<Env["AUTH_DB"]>;
     const options = { env: { AUTH_DB: recording } };
-    const searches = () => queries.filter((q) => q.includes("lower(")).length;
+    // Count reads of the user table, however the query is worded.
+    const searches = () =>
+      queries.filter((q) => /\bfrom\s+["`]?user["`]?(\s|$)/i.test(q)).length;
     for (let i = 0; i < 3; i++) await send(undefined, options);
     expect(searches()).toBe(3);
 
     expect((await send(undefined, options)).status).toBe(429);
     expect(searches()).toBe(3);
+  });
+
+  test("a send whose account search fails still counts against the limits", async () => {
+    // Deliberate: refunding it would let an unindexed search be retried freely.
+    const failing = {
+      prepare: (query: string) => {
+        if (/\bfrom\s+"user"/i.test(query)) throw new Error("forced");
+        return db.prepare(query);
+      },
+      batch: db.batch.bind(db),
+      exec: db.exec.bind(db),
+    } as unknown as NonNullable<Env["AUTH_DB"]>;
+    for (let i = 0; i < 3; i++) {
+      const response = await send(undefined, { env: { AUTH_DB: failing } });
+      expect(response.status).toBeGreaterThanOrEqual(500);
+    }
+
+    expect((await send()).status).toBe(429);
+    expect(deliveries).toEqual([]);
   });
 
   test("keeps the access of an account that was already verified", async () => {
