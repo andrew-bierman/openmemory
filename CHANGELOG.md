@@ -112,6 +112,7 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- Adding an edge to a memory removed mid-request no longer costs a daily write.
 - A sign-in request refused by the rate limit no longer searches the accounts,
   and revoking several accounts on one address now happens all at once.
 - A snapshot holding an edge to a missing memory can be restored, and a sandbox

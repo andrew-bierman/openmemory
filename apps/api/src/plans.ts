@@ -463,21 +463,17 @@ function dailyQuotaError(
   });
 }
 
-/** Throws if the daily quota is already spent. Charges nothing. */
-export async function assertDailyQuotaAvailable(
+/** Throws if the daily export quota is already spent. Charges nothing. */
+export async function assertExportQuotaAvailable(
   graph: Pick<MemoryGraph, "getUsageSnapshot">,
   plan: OpenMemoryPlan,
   limits: PlanLimits,
-  metric: "recalls" | "exports",
 ) {
   const usage = await graph.getUsageSnapshot();
-  const used = metric === "recalls" ? usage.dailyRecalls : usage.dailyExports;
-  const limit =
-    metric === "recalls" ? limits.dailyRecalls : limits.dailyExports;
-  if (used >= limit) {
-    throw dailyQuotaError(plan, metric, {
-      limit,
-      used,
+  if (usage.dailyExports >= limits.dailyExports) {
+    throw dailyQuotaError(plan, "exports", {
+      limit: limits.dailyExports,
+      used: usage.dailyExports,
       resetsAt: usage.resetsAt,
     });
   }

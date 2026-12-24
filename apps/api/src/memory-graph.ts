@@ -315,6 +315,12 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   async consumeWriteQuota(
     input: WriteQuotaCheckInput,
   ): Promise<WriteQuotaCheckResult> {
+    return this.consumeWriteQuotaSync(input);
+  }
+
+  private consumeWriteQuotaSync(
+    input: WriteQuotaCheckInput,
+  ): WriteQuotaCheckResult {
     const now = input.now ?? Date.now();
     const dayUtc = utcDayKey(now);
     const resetsAt = nextUtcMidnightIso(now);
@@ -1648,15 +1654,30 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   /**
-   * Saves the edge only if both memories exist, in one step so that a purge
-   * cannot land between the check and the insert. `null` if either is missing.
+   * Saves the edge only if both memories exist, charging one daily write for it.
+   * One step, so that a purge cannot land between the check and the insert and a
+   * refused or failed save costs nothing. `edge` is `null` if either memory is
+   * missing.
    */
-  async addEdgeBetweenMemories(input: unknown) {
+  async addEdgeBetweenMemories(
+    input: unknown,
+    quota: { maxMemories: number; dailyWrites: number; now?: number },
+  ) {
     const { sourceId, targetId } = GraphEdgeSchema.parse(input);
-    if (!this.getMemoryById(sourceId) || !this.getMemoryById(targetId)) {
-      return null;
-    }
-    return this.upsertEdgeSync(input);
+    return this.runTransactionSync(() => {
+      if (!this.getMemoryById(sourceId) || !this.getMemoryById(targetId)) {
+        return { ok: true as const, edge: null };
+      }
+      const check = this.consumeWriteQuotaSync({
+        ...quota,
+        memoryDelta: 0,
+        writeCost: 1,
+      });
+      if (!check.allowed) {
+        return { ok: false as const, quota: check };
+      }
+      return { ok: true as const, edge: this.upsertEdgeSync(input) };
+    });
   }
 
   private upsertEdgeSync(input: unknown, generation?: number) {
