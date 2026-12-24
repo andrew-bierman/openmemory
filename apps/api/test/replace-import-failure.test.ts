@@ -391,6 +391,58 @@ describe("edges that point to a missing memory", () => {
     expect((await h.graph.exportGraph()).edges).toEqual([]);
   });
 
+  test("do not cost a daily write when a purge lands mid-request", async () => {
+    const h = await createHarness();
+    const before = (await h.graph.getUsageSnapshot()).dailyWrites;
+    // Any read made ahead of the save still sees the purged memory.
+    const stale = await h.graph.getMemory(h.originalId);
+    const read = vi.spyOn(h.graph, "getMemory").mockResolvedValue(stale);
+
+    const response = await h.post(
+      "/v1/graph/edges",
+      edge(h.originalId, "mem_missing"),
+    );
+    read.mockRestore();
+
+    expect(response.status).toBe(404);
+    expect((await h.graph.getUsageSnapshot()).dailyWrites).toBe(before);
+  });
+
+  test("leave valid edges costing one daily write each", async () => {
+    const h = await createHarness();
+    const other = await h.graph.createMemory({ content: "Other crane note" });
+    const before = (await h.graph.getUsageSnapshot()).dailyWrites;
+
+    const response = await h.post(
+      "/v1/graph/edges",
+      edge(h.originalId, other.id),
+    );
+
+    expect(response.status).toBe(201);
+    expect((await h.graph.getUsageSnapshot()).dailyWrites).toBe(before + 1);
+  });
+
+  test("leave the daily write limit in force for valid edges", async () => {
+    const h = await createHarness();
+    const other = await h.graph.createMemory({ content: "Other crane note" });
+    // Spends more than any plan allows in a day.
+    await h.graph.consumeWriteQuota({
+      maxMemories: Number.MAX_SAFE_INTEGER,
+      dailyWrites: Number.MAX_SAFE_INTEGER,
+      memoryDelta: 0,
+      writeCost: 1_000_000_000,
+    });
+
+    const response = await h.post(
+      "/v1/graph/edges",
+      edge(h.originalId, other.id),
+    );
+
+    expect(response.status).toBe(429);
+    expect(await response.text()).toContain("daily_write_limit_exceeded");
+    expect((await h.graph.exportGraph()).edges).toEqual([]);
+  });
+
   test("do not block an existing graph, and are left out of its snapshot", async () => {
     const h = await createHarness();
     const other = await h.graph.createMemory({ content: "Other crane note" });

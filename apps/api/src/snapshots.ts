@@ -32,7 +32,7 @@ import type {
   MemoryGraph,
 } from "./memory-graph";
 import { clampMemoryLists } from "./memory-signals";
-import { assertDailyQuotaAvailable, PlanQuotaError } from "./plans";
+import { assertExportQuotaAvailable, PlanQuotaError } from "./plans";
 import { invalidatePluginCache } from "./plugins";
 import { isRecord } from "./utils";
 import { deleteTenantVectors, indexMemory } from "./semantic-index";
@@ -297,7 +297,7 @@ export async function createManualSnapshot(input: {
   }
   // Refuse before the export, which is the expensive part. `beforeWrite` still
   // does the charging.
-  await assertDailyQuotaAvailable(graph, plan, limits, "exports");
+  await assertExportQuotaAvailable(graph, plan, limits);
   const written = await writeSnapshotObject(env, tenantId, graph, {
     allowEmpty: true,
     beforeStore: input.beforeWrite,

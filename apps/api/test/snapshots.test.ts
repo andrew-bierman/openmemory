@@ -1441,15 +1441,14 @@ describe("dangling edges", () => {
     const graph = await h.getGraph("user-a");
     const [a, b] = await seed(graph, ["first fact", "second fact"]);
 
-    expect(
-      await graph.addEdgeBetweenMemories(link(a.id, "mem_gone")),
-    ).toBeNull();
-    expect(
-      await graph.addEdgeBetweenMemories(link("mem_gone", b.id)),
-    ).toBeNull();
-    expect(await graph.addEdgeBetweenMemories(link(a.id, b.id))).toMatchObject({
-      sourceId: a.id,
-      targetId: b.id,
+    const quota = { maxMemories: 100, dailyWrites: 100 };
+    const add = (source: string, target: string) =>
+      graph.addEdgeBetweenMemories(link(source, target), quota);
+    expect(await add(a.id, "mem_gone")).toEqual({ ok: true, edge: null });
+    expect(await add("mem_gone", b.id)).toEqual({ ok: true, edge: null });
+    expect(await add(a.id, b.id)).toMatchObject({
+      ok: true,
+      edge: { sourceId: a.id, targetId: b.id },
     });
     expect(await pairs(graph)).toEqual([`${a.id}>${b.id}`]);
   });
