@@ -17,6 +17,21 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **OAuth access tokens on the REST API** ([docs](docs/api.md#authenticating-rest-calls)):
+  `/v1/*` tenant routes accept the OAuth 2.1 access token `/mcp` accepts, as
+  `Authorization: Bearer`, so a server, CLI or SDK can call a hosted
+  deployment without a browser session. Tokens issued for the deployment
+  origin or for `/mcp` both work. `memory:read` covers reads of the
+  personal graph; `memory:write` (with `memory:read`) covers creating,
+  updating and forgetting memories, edges, ingestion, snapshots and exports.
+  Tenant purge, graph import, snapshot restore and delete, index repair,
+  dream apply or revert, every `/v1/sandboxes*` and `/v1/plugins*` route
+  (reads included) and any request carrying `x-openmemory-sandbox` answer
+  `403 session_required` to a token and still need the dashboard session.
+  `/v1/readiness` reports `tenant.source: "oauth-bearer"` for these calls. A
+  JWT-shaped bearer is always the identity: one that does not verify is
+  refused with `401`, on localhost and beside a valid session cookie too,
+  instead of falling back to the cookie or the tenant header.
 - **OAuth Client ID Metadata Documents** ([docs](docs/mcp.md#client-id-metadata-documents-cimd)):
   an MCP client can use an `https` URL as its `client_id` and skip
   registration. Open to any URL, with no allowlist. The fetch refuses
@@ -112,6 +127,18 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- A throwing rate-limiter Durable Object no longer takes the Worker down
+  ([docs](docs/operations.md#waf-and-global-rate-limiting)). Every request,
+  `/health` included, used to fail with a bare 500 and no CORS headers,
+  request id or log line. The general per-IP limit now falls back to a
+  per-isolate bucket with the same key and limit, reports
+  `x-ratelimit-scope: isolate`, and logs `openmemory.rate_limit_failed_open`.
+  The OAuth client registration and CIMD fetch budgets refuse the request
+  instead (`429` with `retry-after: 5`, or a refused metadata fetch) and log
+  `openmemory.rate_limit_failed_closed`, so the shared totals cannot be
+  multiplied per isolate. `GET /health` no longer calls the Durable Object.
+  A call that hangs without throwing, and the per-tenant limit, are
+  unchanged.
 - Adding an edge inside a sandbox charges the owner's daily writes again, not
   the sandbox's own counter.
 - Adding an edge to a memory removed mid-request no longer costs a daily write.

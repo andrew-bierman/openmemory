@@ -60,16 +60,44 @@ OpenMemory enforces application rate limits through a dedicated `MemoryGraph`
 Durable Object instance. That gives the Worker a Cloudflare-native global quota
 for each request bucket instead of relying on per-isolate memory. Responses
 include standard rate-limit headers plus `x-ratelimit-scope`; production should
-report `global`.
+report `global`, except on `GET /health`.
+
+What happens when that Durable Object is not available depends on the limiter:
+
+| Limiter | Binding missing | Durable Object throws |
+| --- | --- | --- |
+| General per-IP limit (every request) | per-isolate bucket, nothing logged | fails open: per-isolate bucket with the same key and limit, `x-ratelimit-scope: isolate`, logs `openmemory.rate_limit_failed_open` |
+| OAuth client registration budget | per-isolate bucket, nothing logged | fails closed: `429` with `retry-after: 5`, logs `openmemory.rate_limit_failed_closed` |
+| CIMD metadata fetch budget | per-isolate bucket, nothing logged | fails closed: the fetch is refused, logs `openmemory.rate_limit_failed_closed` |
+
+- A missing `MEMORY_GRAPHS` binding is local and test mode, not a failure. A
+  deployed Worker always has the binding.
+- The general limit fails open because every request passes through it. The
+  cap is then per isolate, so it is looser than the global one.
+- The two unauthenticated budgets fail closed because a per-isolate fallback
+  would give every isolate its own copy of a shared total, on routes that
+  write D1 rows or fetch caller-chosen URLs. While the Durable Object throws,
+  new clients cannot register and URL clients cannot be resolved.
+- `GET /health` and `HEAD /health` always use the per-isolate bucket and never
+  call the Durable Object, so liveness does not depend on it. `/health/ready`
+  goes through the general limit like any other route.
+
+Not covered:
+
+- The per-tenant limit runs on the tenant's own `MemoryGraph` Durable Object.
+  If that call throws, the `/v1` or `/mcp` request fails.
+- A Durable Object call that hangs without throwing still holds the request.
+  There is no timeout on limiter calls.
 
 Configuration:
 
 - `OPENMEMORY_RATE_LIMIT_PER_MINUTE` defaults to `600`.
 - `OPENMEMORY_RATE_LIMIT_ENABLED=false` disables the limiter for controlled
   incident mitigation.
-- Unit tests still cover the isolate-local fallback, but normal Worker
-  deployments use the `MEMORY_GRAPHS` Durable Object binding and report
-  `x-ratelimit-scope: global`.
+- Normal Worker deployments use the `MEMORY_GRAPHS` Durable Object binding and
+  report `x-ratelimit-scope: global`. On a deployed Worker, `isolate` on any
+  route other than `/health` means the general limit fell back; look for
+  `openmemory.rate_limit_failed_open`.
 
 Keep this application limiter paired with Cloudflare edge controls before a
 larger public launch.
@@ -110,6 +138,20 @@ Errors emit:
 - `requestId`
 - `message`
 
+A throwing rate-limiter Durable Object emits one of two events, neither of
+which is an `openmemory.request_error`:
+
+- `event: "openmemory.rate_limit_failed_open"`: the general per-IP limit fell
+  back to the per-isolate bucket and the request was served
+  - `limiter`: `global`
+  - `requestId`
+  - `message`
+- `event: "openmemory.rate_limit_failed_closed"`: an unauthenticated budget
+  could not be checked and the request was refused
+  - `limiter`: `oauth_registration` or `cimd_fetch`
+  - `requestId` (absent for `cimd_fetch`)
+  - `message`
+
 Async source ingestion failures emit:
 
 - `event: "openmemory.source_ingestion_error"`
@@ -144,6 +186,8 @@ Healthy signals:
 
 - `/health` returns 200 and includes `x-openmemory-request-id`
 - rate-limited responses include `x-ratelimit-scope: global`
+- no `openmemory.rate_limit_failed_open` or
+  `openmemory.rate_limit_failed_closed` events
 - async source ingestion jobs transition from `queued` to `processing` to
   `completed`
 - memory extraction updates memory metadata with
@@ -250,9 +294,14 @@ current tenant graph should be wiped before restoring the export.
    ```sh
    curl -X POST "$OPENMEMORY_API_URL/v1/imports/preview" \
      -H "content-type: application/json" \
-     -H "authorization: Bearer $OPENMEMORY_API_TOKEN" \
+     -H "authorization: Bearer $OPENMEMORY_ACCESS_TOKEN" \
      -d @restore-payload.json
    ```
+
+   `OPENMEMORY_ACCESS_TOKEN` is the tenant's OAuth access token with
+   `memory:read` ([how to get one](api.md#authenticating-rest-calls)).
+   `OPENMEMORY_API_TOKEN` is not an identity and does not work here on a
+   deployed Worker.
 
    Confirm the previewed `existing`, `incoming`, `impact`, `conflicts`, and
    `candidates` fields match the recovery plan. In merge mode, `conflicts`
@@ -261,12 +310,15 @@ current tenant graph should be wiped before restoring the export.
    but it validates the same tenant confirmation, export shape, and dangling
    edge rules as import.
 
-4. Call:
+4. Import from the tenant's signed-in session. `POST /v1/imports` refuses
+   OAuth access tokens with `403 session_required`, because replace mode
+   deletes the current graph:
 
    ```sh
    curl -X POST "$OPENMEMORY_API_URL/v1/imports" \
      -H "content-type: application/json" \
-     -H "authorization: Bearer $OPENMEMORY_API_TOKEN" \
+     -H "origin: $OPENMEMORY_API_URL" \
+     -H "cookie: $OPENMEMORY_SESSION_COOKIE" \
      -d @restore-payload.json
    ```
 

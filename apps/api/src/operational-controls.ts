@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { loggableErrorMessage } from "./service-errors";
 import { parsePositiveInteger } from "./utils";
 
 const DEFAULT_RATE_LIMIT_PER_MINUTE = 600;
@@ -65,10 +66,61 @@ export function checkRateLimit(
   return checkIsolateRateLimit(request, options.limit, now);
 }
 
+/** Applied when no limiter ran: never limits and adds no headers. */
+export const RATE_LIMIT_DISABLED: RateLimitResult = rateLimitResult({
+  enabled: false,
+  limited: false,
+  limit: 0,
+  remaining: 0,
+  retryAfterSeconds: 0,
+  scope: "disabled",
+});
+
+const SHARED_LIMITER_NAME = "__openmemory_global_rate_limiter";
+
+/**
+ * One bucket on the shared limiter Durable Object. Without the binding (local
+ * and test mode) the per-isolate bucket stands in. A throw from the Durable
+ * Object is the caller's to handle: only the general per-IP limiter may fall
+ * back to the isolate, because for the unauthenticated budgets that would
+ * turn one shared cap into one cap per isolate.
+ */
+async function checkSharedBucket(
+  env: Env,
+  key: string,
+  limit: number,
+  now: number,
+): Promise<RateLimitResult> {
+  if (!env.MEMORY_GRAPHS) return checkIsolateBucket(key, limit, now);
+  return env.MEMORY_GRAPHS.get(
+    env.MEMORY_GRAPHS.idFromName(SHARED_LIMITER_NAME),
+  ).checkRateLimit({ key, limit, now });
+}
+
+// Not `openmemory.request_error`: that event pages, and these are handled.
+function logLimiterFailure(
+  outcome: "failed_open" | "failed_closed",
+  limiter: "global" | "oauth_registration" | "cimd_fetch",
+  error: unknown,
+  requestId?: string,
+) {
+  console.error(
+    JSON.stringify({
+      event: `openmemory.rate_limit_${outcome}`,
+      limiter,
+      requestId,
+      message: loggableErrorMessage(error),
+    }),
+  );
+}
+
+const FAILED_CLOSED_RETRY_AFTER_SECONDS = 5;
+
 export async function checkGlobalRateLimit(
   request: Request,
   env: Env,
   now = Date.now(),
+  requestId?: string,
 ): Promise<RateLimitResult> {
   const options = rateLimitOptions(request, env);
   if (!options.enabled) {
@@ -82,12 +134,15 @@ export async function checkGlobalRateLimit(
     });
   }
 
-  const id = env.MEMORY_GRAPHS.idFromName("__openmemory_global_rate_limiter");
-  return env.MEMORY_GRAPHS.get(id).checkRateLimit({
-    key: rateLimitKey(request),
-    limit: options.limit,
-    now,
-  });
+  const key = rateLimitKey(request);
+  try {
+    return await checkSharedBucket(env, key, options.limit, now);
+  } catch (error) {
+    // Every request passes through here, so a broken limiter must not fail
+    // them all. The isolate bucket keeps a looser cap in the meantime.
+    logLimiterFailure("failed_open", "global", error, requestId);
+    return checkIsolateBucket(key, options.limit, now);
+  }
 }
 
 function checkIsolateRateLimit(
@@ -154,11 +209,13 @@ export async function allowCimdMetadataFetch(
     [`cimd:origin:${origin}`, CIMD_FETCH_LIMITS.origin],
     ["cimd:global", CIMD_FETCH_LIMITS.global],
   ] as const) {
-    const result = env.MEMORY_GRAPHS
-      ? await env.MEMORY_GRAPHS.get(
-          env.MEMORY_GRAPHS.idFromName("__openmemory_global_rate_limiter"),
-        ).checkRateLimit({ key, limit, now })
-      : checkIsolateBucket(key, limit, now);
+    let result: RateLimitResult;
+    try {
+      result = await checkSharedBucket(env, key, limit, now);
+    } catch (error) {
+      logLimiterFailure("failed_closed", "cimd_fetch", error);
+      return false;
+    }
     if (result.limited) {
       console.warn(
         JSON.stringify({ event: "openmemory.cimd_fetch_limited", key }),
@@ -190,6 +247,7 @@ export async function checkOAuthRegistrationRateLimit(
   request: Request,
   env: Env,
   now = Date.now(),
+  requestId?: string,
 ): Promise<RateLimitResult | undefined> {
   if (!isOAuthClientRegistrationRequest(request)) {
     return undefined;
@@ -201,11 +259,26 @@ export async function checkOAuthRegistrationRateLimit(
     [`oauth-register:caller:${caller}`, OAUTH_REGISTRATION_LIMITS.caller],
     ["oauth-register:global", OAUTH_REGISTRATION_LIMITS.global],
   ] as const) {
-    result = env.MEMORY_GRAPHS
-      ? await env.MEMORY_GRAPHS.get(
-          env.MEMORY_GRAPHS.idFromName("__openmemory_global_rate_limiter"),
-        ).checkRateLimit({ key, limit, now })
-      : checkIsolateBucket(key, limit, now);
+    try {
+      result = await checkSharedBucket(env, key, limit, now);
+    } catch (error) {
+      // Falling back to the isolate would multiply the shared budget by the
+      // number of isolates, on a route anyone can call and that writes rows.
+      logLimiterFailure(
+        "failed_closed",
+        "oauth_registration",
+        error,
+        requestId,
+      );
+      return rateLimitResult({
+        enabled: true,
+        limited: true,
+        limit,
+        remaining: 0,
+        retryAfterSeconds: FAILED_CLOSED_RETRY_AFTER_SECONDS,
+        scope: "global",
+      });
+    }
     if (result.limited) {
       console.warn(
         JSON.stringify({

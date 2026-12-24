@@ -21,7 +21,7 @@ flowchart LR
   Tenant --> Snapshots[R2 snapshot prefix]
   Tenant --> Sandbox[sandbox tenant tenant~sbx-id]
   Sandbox --> SandboxDO[own MemoryGraph Durable Object]
-  MCP[MCP OAuth token] --> Tenant
+  MCP[OAuth token on /mcp or /v1] --> Tenant
 ```
 
 Sandboxes are derived tenants named `<tenant-id>~sbx-<12 hex>`. The
@@ -44,7 +44,7 @@ Drizzle ORM defines the D1 schema in `apps/api/src/db/schema.ts`, and Drizzle Ki
 | `session` | Better Auth session cookie records. | `session.user_id -> user.id`. |
 | `account` | Better Auth provider/account credentials (GitHub / optional Google OAuth links). | `account.user_id -> user.id`. |
 | `verification` | Better Auth verification state. | Independent auth support table. |
-| `jwks` | OAuth/JWT signing keys used by Better Auth OAuth Provider. | Read by MCP bearer verification. |
+| `jwks` | OAuth/JWT signing keys used by Better Auth OAuth Provider. | Read by bearer verification on `/mcp` and `/v1`. |
 | `oauth_client` | Dynamic and dashboard-managed OAuth client registrations for MCP and other clients. | Optional `user_id -> user.id`; first-party MCP rows are public PKCE clients owned by a user and disabled by client id. |
 | `oauth_access_token` | Issued OAuth access tokens. | Carries user/client/session references and scopes. |
 | `oauth_refresh_token` | Issued refresh tokens and revocation state. | `user_id` is required. |

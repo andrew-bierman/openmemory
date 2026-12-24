@@ -466,7 +466,7 @@ export type ReadinessSnapshot = {
   generatedAt: string;
   tenant: {
     id: string;
-    source: "session" | "local-header";
+    source: "session" | "oauth-bearer" | "local-header";
     localDevelopment: boolean;
   };
   graph: {
@@ -496,7 +496,7 @@ export type ReadinessSnapshot = {
     boolean
   >;
   auth: {
-    mode: "session" | "local-development-header";
+    mode: "session" | "oauth-bearer" | "local-development-header";
     betterAuthUrl: string;
     socialProviders: Record<
       "github" | "google",
