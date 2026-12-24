@@ -6,6 +6,7 @@ import {
 import { describe, expect, test, vi } from "vitest";
 import { summarizeDreamProposals } from "../src/dreaming";
 import type { Env } from "../src/env";
+import { ownerChargedSandboxGraph } from "../src/snapshots";
 import { createLocalMemoryGraph } from "./support/local-memory-graph";
 
 vi.mock("cloudflare:workers", () => ({
@@ -454,11 +455,7 @@ describe("edges that point to a missing memory", () => {
   });
 
   test("in a sandbox are charged to the owner, and only when saved", async () => {
-    const h = await createHarness();
-    const created = await h.post("/v1/sandboxes", { name: "experiment" });
-    const { id } = (await created.json()) as { id: string };
-    const one = await h.sandbox.graph.createMemory({ content: "Sandbox one" });
-    const two = await h.sandbox.graph.createMemory({ content: "Sandbox two" });
+    const { h, id, one, two } = await createSandboxPair();
     const writes = async () => ({
       owner: (await h.graph.getUsageSnapshot()).dailyWrites,
       sandbox: (await h.sandbox.graph.getUsageSnapshot()).dailyWrites,
@@ -484,6 +481,54 @@ describe("edges that point to a missing memory", () => {
     const refused = await add(two.id, one.id);
     expect(refused.status).toBe(429);
     expect((await h.sandbox.graph.exportGraph()).edges).toHaveLength(1);
+  });
+
+  async function createSandboxPair() {
+    const h = await createHarness();
+    const created = await h.post("/v1/sandboxes", { name: "experiment" });
+    const { id } = (await created.json()) as { id: string };
+    const one = await h.sandbox.graph.createMemory({ content: "Sandbox one" });
+    const two = await h.sandbox.graph.createMemory({ content: "Sandbox two" });
+    return { h, id, one, two };
+  }
+
+  test("that fail to save in a sandbox still cost the owner a write", async () => {
+    // Deliberate: owner and sandbox are separate objects, charged first.
+    const { h, id, one, two } = await createSandboxPair();
+    const before = (await h.graph.getUsageSnapshot()).dailyWrites;
+    h.sandbox.sql.exec(
+      "create trigger fail_edge before insert on edges begin select raise(abort, 'forced'); end",
+    );
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await h.send(
+      "POST",
+      "/v1/graph/edges",
+      edge(one.id, two.id),
+      { "x-openmemory-sandbox": id },
+    );
+    logged.mockRestore();
+
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect((await h.sandbox.graph.exportGraph()).edges).toEqual([]);
+    expect((await h.graph.getUsageSnapshot()).dailyWrites).toBe(before + 1);
+  });
+
+  test("can be saved uncharged through the sandbox proxy", async () => {
+    const { h, one, two } = await createSandboxPair();
+    const before = (await h.graph.getUsageSnapshot()).dailyWrites;
+    const proxy = ownerChargedSandboxGraph(
+      h.sandbox.graph as never,
+      h.graph as never,
+    );
+
+    const added = await proxy.addEdgeBetweenMemories(
+      edge(one.id, two.id),
+      null,
+    );
+
+    expect(added).toMatchObject({ ok: true, edge: { sourceId: one.id } });
+    expect((await h.graph.getUsageSnapshot()).dailyWrites).toBe(before);
   });
 
   test("do not block an existing graph, and are left out of its snapshot", async () => {
