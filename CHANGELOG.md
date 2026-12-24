@@ -7,6 +7,14 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ## Unreleased
 
+### Security
+
+- The first email-code sign-in of an account that was never verified now
+  deletes its sessions, OAuth tokens, consents, linked sign-in accounts
+  (including a stored password) and OAuth clients. Reconnect AI tools after
+  that sign-in. Memories and workspaces are unchanged. Accounts are matched
+  by email address regardless of capitals.
+
 ### Added
 
 - **OAuth Client ID Metadata Documents** ([docs](docs/mcp.md#client-id-metadata-documents-cimd)):
