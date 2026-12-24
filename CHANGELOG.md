@@ -13,7 +13,7 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   deletes its sessions, OAuth tokens, consents, linked sign-in accounts
   (including a stored password) and OAuth clients. Reconnect AI tools after
   that sign-in. Memories and workspaces are unchanged. Accounts are matched
-  by email address regardless of capitals.
+  by email address regardless of capitals (A to Z).
 
 ### Added
 
@@ -112,6 +112,8 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- A sign-in request refused by the rate limit no longer searches the accounts,
+  and revoking several accounts on one address now happens all at once.
 - A snapshot holding an edge to a missing memory can be restored, and a sandbox
   with an edge to a memory the main graph no longer has can be promoted. Those
   edges are left out.
