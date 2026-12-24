@@ -539,10 +539,15 @@ describe("edges that point to a missing memory", () => {
       { sourceId: one.id, targetId: two.id },
     ]);
     expect(await writes()).toEqual(before);
-    // Only an explicit null skips the charge; a forgotten quota is an error.
-    await expect(
-      proxy.addEdgeBetweenMemories(edge(two.id, one.id), undefined as never),
-    ).rejects.toThrow(TypeError);
+    // Only an explicit null skips the charge; a forgotten quota is an error,
+    // on the proxy and the class, whether or not both ends exist.
+    for (const graph of [proxy, h.sandbox.graph]) {
+      for (const end of [one.id, "mem_missing"]) {
+        await expect(
+          graph.addEdgeBetweenMemories(edge(two.id, end), undefined as never),
+        ).rejects.toThrow(TypeError);
+      }
+    }
     expect((await h.sandbox.graph.exportGraph()).edges).toHaveLength(1);
   });
 
