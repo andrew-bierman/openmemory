@@ -10,6 +10,7 @@ import {
   type OpenMemoryPlan,
   type PlanLimits,
   sandboxTenantId,
+  GraphEdgeSchema,
 } from "@openmemory/core";
 import type { Env } from "./env";
 import {
@@ -764,6 +765,22 @@ export function ownerChargedSandboxGraph(
         ...quota,
         dailyWrites: UNLIMITED,
       });
+    },
+    addEdgeBetweenMemories: async (
+      input: unknown,
+      quota: { maxMemories: number; dailyWrites: number; now?: number },
+    ) => {
+      // The owner is charged first, as for other sandbox writes, but only for
+      // an edge whose ends exist.
+      const { sourceId, targetId } = GraphEdgeSchema.parse(input);
+      const ends = await Promise.all([
+        sandbox.getMemory(sourceId),
+        sandbox.getMemory(targetId),
+      ]);
+      if (ends.some((memory) => !memory)) return { ok: true, edge: null };
+      const charged = await chargeOwnerWrite(1, quota.dailyWrites);
+      if (!charged.allowed) return { ok: false, quota: charged };
+      return sandbox.addEdgeBetweenMemories(input, null);
     },
     getUsageSnapshot: async (now?: number) => {
       const [ownerUsage, sandboxUsage] = await Promise.all([
