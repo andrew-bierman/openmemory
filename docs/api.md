@@ -209,6 +209,8 @@ See [deployment](deployment.md#operator-admin-access).
 
 Hosted sign-in uses **GitHub OAuth** and **Passwordless Email OTP** (Cloudflare Email Service `send_email` binding directly on the single `openmemory-api` Worker; optional Google OAuth when configured). Password authentication is disabled server-side.
 
+If an account's email address was never verified, its first email-code sign-in verifies it and, in the same transaction, deletes the sessions, OAuth access and refresh tokens, consents, linked sign-in accounts (including a stored password) and OAuth clients it had. Dashboard users sign in again, and AI tools must register or reconnect and be approved again. Memories and workspaces are not changed. Accounts already verified keep everything.
+
 During local development, pass `x-openmemory-user-id: local-user`. If `OPENMEMORY_API_TOKEN` is configured, also pass `Authorization: Bearer <token>`. Production rejects tenant headers by design and enforces Better Auth browser sessions or OAuth 2.1 PKCE bearer tokens (`memory:read`, `memory:write`, `memory:shared:read`).
 
 Every response includes `x-openmemory-request-id` and rate-limit headers. Per-tenant `free` and `pro` limits (`@openmemory/core` `PLAN_LIMITS`) enforce storage, daily UTC writes/recalls/exports, RPM, OAuth clients, workspace seats, Workers AI reranking, and async Queue/Workflow ingestion. Configure the global rate-limit safety valve with `OPENMEMORY_RATE_LIMIT_PER_MINUTE` or disable it with `OPENMEMORY_RATE_LIMIT_ENABLED=false` for controlled environments.

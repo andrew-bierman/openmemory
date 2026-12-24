@@ -574,13 +574,115 @@ describe("passwordless authentication against real D1", () => {
       user: { id: "existing-alice", emailVerified: true },
     });
     expect(
-      await scalar("SELECT password FROM account WHERE id='legacy-credential'"),
-    ).toEqual({ password: "retained-legacy-hash" });
+      await scalar("SELECT id FROM account WHERE id='legacy-credential'"),
+    ).toBeNull();
     expect(
       await scalar(
         "SELECT count(*) AS n FROM user WHERE email='alice@example.test'",
       ),
     ).toEqual({ n: 1 });
+  });
+});
+
+const ACCESS_TABLES = [
+  "session",
+  "account",
+  "oauth_access_token",
+  "oauth_refresh_token",
+  "oauth_consent",
+  "oauth_client",
+] as const;
+
+/** Gives a user one of everything that grants access to their account. */
+async function grantAccess(userId: string) {
+  const rows = [
+    `INSERT INTO session(id,expires_at,token,created_at,updated_at,user_id) VALUES('s-${userId}',unixepoch()+3600,'token-${userId}',unixepoch(),unixepoch(),'${userId}')`,
+    `INSERT INTO account(id,account_id,provider_id,user_id,password,created_at,updated_at) VALUES('a-${userId}','${userId}','credential','${userId}','hash',unixepoch(),unixepoch())`,
+    `INSERT INTO oauth_client(id,client_id,redirect_uris,user_id) VALUES('c-${userId}','client-${userId}','[]','${userId}')`,
+    `INSERT INTO oauth_consent(id,client_id,user_id,scopes,created_at,updated_at) VALUES('g-${userId}','client-${userId}','${userId}','memory:read',unixepoch(),unixepoch())`,
+    `INSERT INTO oauth_access_token(id,token,client_id,user_id,expires_at,created_at,scopes) VALUES('at-${userId}','at-${userId}','client-${userId}','${userId}',unixepoch()+3600,unixepoch(),'memory:read')`,
+    `INSERT INTO oauth_refresh_token(id,token,client_id,user_id,expires_at,created_at,scopes) VALUES('rt-${userId}','rt-${userId}','client-${userId}','${userId}',unixepoch()+3600,unixepoch(),'memory:read')`,
+  ];
+  for (const row of rows) await db.prepare(row).run();
+}
+
+async function accessRows(userId: string) {
+  const counts: Record<string, unknown> = {};
+  for (const table of ACCESS_TABLES) {
+    counts[table] = (
+      await scalar(
+        `SELECT count(*) AS n FROM ${table} WHERE user_id='${userId}'`,
+      )
+    )?.n;
+  }
+  return counts;
+}
+
+const everyAccess = (n: number) =>
+  Object.fromEntries(ACCESS_TABLES.map((table) => [table, n]));
+
+const markUnverified = (userId: string) =>
+  db
+    .prepare("UPDATE user SET email_verified=0 WHERE id=?")
+    .bind(userId)
+    .run();
+
+describe("verifying a previously unverified account", () => {
+  test("revokes the access set up before, and only for that user", async () => {
+    await markUnverified("existing-alice");
+    await grantAccess("existing-alice");
+    await grantAccess("existing-bob");
+    await send();
+
+    const response = await verify(required(deliveries[0]).otp);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      user: { id: "existing-alice", emailVerified: true },
+    });
+    // Only the session just created remains.
+    expect(await accessRows("existing-alice")).toEqual({
+      ...everyAccess(0),
+      session: 1,
+    });
+    expect(
+      await scalar("SELECT id FROM session WHERE token='token-existing-alice'"),
+    ).toBeNull();
+    expect(await accessRows("existing-bob")).toEqual(everyAccess(1));
+  });
+
+  test("leaves the account unverified if revoking fails", async () => {
+    await markUnverified("existing-alice");
+    await grantAccess("existing-alice");
+    await send();
+    await db.exec(
+      "CREATE TRIGGER fail_revoke BEFORE DELETE ON session BEGIN SELECT RAISE(ABORT, 'forced'); END;",
+    );
+    try {
+      const response = await verify(required(deliveries[0]).otp);
+      expect(response.status).toBeGreaterThanOrEqual(500);
+    } finally {
+      await db.exec("DROP TRIGGER fail_revoke;");
+    }
+
+    expect(
+      await scalar(
+        "SELECT email_verified FROM user WHERE id='existing-alice'",
+      ),
+    ).toEqual({ email_verified: 0 });
+    expect(await accessRows("existing-alice")).toEqual(everyAccess(1));
+  });
+
+  test("keeps the access of an account that was already verified", async () => {
+    await grantAccess("existing-alice");
+    await send();
+
+    expect((await verify(required(deliveries[0]).otp)).status).toBe(200);
+
+    expect(await accessRows("existing-alice")).toEqual({
+      ...everyAccess(1),
+      session: 2,
+    });
   });
 });
 
