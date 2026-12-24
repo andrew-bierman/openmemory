@@ -640,6 +640,20 @@ describe("verifying a previously unverified account", () => {
     expect(await response.json()).toMatchObject({
       user: { id: "existing-alice", emailVerified: true },
     });
+    expect(
+      await scalar(
+        "SELECT email_verified FROM user WHERE id='existing-alice'",
+      ),
+    ).toEqual({ email_verified: 1 });
+    const session = await handleOpenMemoryAuthRequest(
+      environment(),
+      new Request(`${origin}/api/auth/get-session`, {
+        headers: { cookie: response.headers.get("set-cookie") ?? "" },
+      }),
+    );
+    expect(await session.json()).toMatchObject({
+      user: { id: "existing-alice" },
+    });
     // Only the session just created remains.
     expect(await accessRows("existing-alice")).toEqual({
       ...everyAccess(0),
@@ -649,6 +663,42 @@ describe("verifying a previously unverified account", () => {
       await scalar("SELECT id FROM session WHERE token='token-existing-alice'"),
     ).toBeNull();
     expect(await accessRows("existing-bob")).toEqual(everyAccess(1));
+  });
+
+  test("claims an account whose stored address has capitals", async () => {
+    await markUnverified("existing-alice");
+    await db.exec(
+      "UPDATE user SET email='Alice@Example.test' WHERE id='existing-alice';",
+    );
+    await grantAccess("existing-alice");
+    const users = await scalar("SELECT count(*) AS n FROM user");
+    await send();
+
+    const response = await verify(required(deliveries[0]).otp);
+
+    expect(await response.json()).toMatchObject({
+      user: { id: "existing-alice", emailVerified: true },
+    });
+    expect(await scalar("SELECT count(*) AS n FROM user")).toEqual(users);
+    expect(await accessRows("existing-alice")).toEqual({
+      ...everyAccess(0),
+      session: 1,
+    });
+  });
+
+  test("revokes an unverified duplicate that differs only in case", async () => {
+    await db.exec(
+      "INSERT INTO user(id,name,email,email_verified,created_at,updated_at) VALUES('mixed-alice','Alice','Alice@Example.test',0,unixepoch(),unixepoch());",
+    );
+    await grantAccess("mixed-alice");
+    await send();
+
+    const response = await verify(required(deliveries[0]).otp);
+
+    expect(await response.json()).toMatchObject({
+      user: { id: "existing-alice" },
+    });
+    expect(await accessRows("mixed-alice")).toEqual(everyAccess(0));
   });
 
   test("leaves the account unverified if revoking fails", async () => {

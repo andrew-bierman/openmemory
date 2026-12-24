@@ -168,6 +168,22 @@ async function throttle(
 }
 
 /**
+ * Every account on a lowercased address, the one to sign in to first. A row
+ * written without lowercasing keeps its capitals, which an exact match misses.
+ */
+function accountsForEmail(orm: ReturnType<typeof drizzle>, email: string) {
+  return orm
+    .select({ id: authUser.id, emailVerified: authUser.emailVerified })
+    .from(authUser)
+    .where(sql`lower(${authUser.email}) = ${email}`)
+    .orderBy(
+      sql`${authUser.email} = ${email} desc`,
+      sql`${authUser.emailVerified} desc`,
+      authUser.createdAt,
+    );
+}
+
+/**
  * Marks an unverified account verified and removes every way into it that was
  * set up before. Nothing proved those belonged to the owner of the address.
  * One batch, so the account is never verified with old access still in place.
@@ -253,9 +269,10 @@ export function passwordlessPlugin(env: Env) {
           // The address must be classified before throttling: unknown sign-ups
           // spend only the reserved share of the daily budget. The readiness
           // guard keeps an unconfigured deployment on the generic 503 path.
-          const user = passwordlessReady(env)
-            ? await ctx.context.internalAdapter.findUserByEmail(email)
-            : null;
+          const [user] =
+            passwordlessReady(env) && env.AUTH_DB
+              ? await accountsForEmail(drizzle(env.AUTH_DB), email)
+              : [];
           const { orm } = await throttle(
             env,
             ctx.headers,
@@ -379,13 +396,16 @@ export function passwordlessPlugin(env: Env) {
             (!signUpAllowed(env) && !isAllowedAuthEmail(env, email))
           )
             throw invalid();
-          const found =
-            await ctx.context.internalAdapter.findUserByEmail(email);
-          if (found && !found.user.emailVerified) {
-            await claimUnverifiedUser(orm, found.user.id);
+          const accounts = await accountsForEmail(orm, email);
+          for (const account of accounts) {
+            if (!account.emailVerified)
+              await claimUnverifiedUser(orm, account.id);
           }
+          const found = accounts[0]
+            ? await ctx.context.internalAdapter.findUserById(accounts[0].id)
+            : null;
           const user = found
-            ? { ...found.user, emailVerified: true }
+            ? { ...found, emailVerified: true }
             : await ctx.context.internalAdapter.createUser(
                 {
                   email,
