@@ -212,7 +212,36 @@ Hosted sign-in uses **GitHub OAuth** and **Passwordless Email OTP** (Cloudflare 
 
 If an account's email address was never verified, its first email-code sign-in verifies it and, in the same transaction, deletes the sessions, OAuth access and refresh tokens, consents, linked sign-in accounts (including a stored password) and OAuth clients it had. Dashboard users sign in again, and AI tools must register or reconnect and be approved again. Memories and workspaces are not changed. Accounts already verified keep everything.
 
-During local development, pass `x-openmemory-user-id: local-user`. If `OPENMEMORY_API_TOKEN` is configured, also pass `Authorization: Bearer <token>`. Production rejects tenant headers by design and enforces Better Auth browser sessions or OAuth 2.1 PKCE bearer tokens (`memory:read`, `memory:write`, `memory:shared:read`).
+During local development, pass `x-openmemory-user-id: local-user`. If `OPENMEMORY_API_TOKEN` is configured, also pass `Authorization: Bearer <token>`; it is an extra gate on the deployment, not an identity. Production rejects tenant headers by design and enforces Better Auth browser sessions or OAuth 2.1 PKCE bearer tokens (`memory:read`, `memory:write`, `memory:shared:read`).
+
+### Authenticating REST calls
+
+A server, CLI or SDK calls `/v1/*` with the same OAuth 2.1 access token an MCP client uses:
+
+```sh
+curl "$OPENMEMORY_API_URL/v1/memories" \
+  -H "authorization: Bearer $OPENMEMORY_ACCESS_TOKEN"
+```
+
+- **Where the token comes from.** The OAuth flow described in [MCP](mcp.md): register a client (or create one in the dashboard), authorize with PKCE, and exchange the code at `/api/auth/oauth2/token`. The token is a signed JWT. Personal API keys do not exist yet.
+- **Audience.** A token is accepted when its audience is the deployment origin (`resource=https://<host>`) or the MCP endpoint (`resource=https://<host>/mcp`), so a token an MCP client already holds works on REST.
+- **Identity.** A bearer shaped like a JWT (three dot-separated parts) is always treated as the identity, on a deployed Worker and on localhost alike. The tenant is the token's subject; `x-openmemory-user-id` and the session cookie are ignored. A token that is expired, has the wrong audience, issuer or signature, or whose grant was revoked answers `401 { "error": "unauthorized" }` with a `WWW-Authenticate: Bearer` header. It is never retried as the cookie's or the header's tenant, even when those would have been accepted. If the keys or the grant cannot be read the answer is `503 { "error": "auth_unavailable" }`: retry, do not sign in again. A bearer that is not JWT-shaped is not an identity: it is only compared with `OPENMEMORY_API_TOKEN`.
+- **Scopes.** A missing scope answers `403 { "error": "invalid_scope", "required_scope": "..." }`.
+
+| Access | Scopes | Routes |
+| --- | --- | --- |
+| Read | `memory:read` | `GET /v1/memories`, `GET /v1/memories/:id`, `GET /v1/sources/:sourceId`, `GET /v1/profile`, `GET /v1/readiness`, `GET /v1/snapshots`, `GET /v1/graph/edges`, `GET /v1/graph/stats`, `GET /v1/graph/relationships`, `GET /v1/graph/:id/neighbors`, `GET /v1/dream/runs`, `POST /v1/search`, `POST /v1/recall`, `POST /v1/context`, `POST /v1/imports/preview` |
+| Write | `memory:read` and `memory:write` | `POST /v1/memories`, `POST /v1/ingest`, `POST /v1/sources`, `POST /v1/sources/async`, `POST /v1/conversations`, `POST /v1/conversations/async`, `PATCH /v1/memories/:id`, `DELETE /v1/memories/:id`, `POST /v1/memories/:id/feedback`, `POST /v1/graph/edges`, `POST /v1/snapshots`, `POST /v1/exports`, `POST /v1/dream/analyze` |
+| Session only | none: a token answers `403 { "error": "session_required" }` | every method on `/v1/plugins*` and `/v1/sandboxes*`, including `GET`; `DELETE /v1/tenant`; `POST /v1/imports`; `POST /v1/snapshots/:snapshotId/restore`; `DELETE /v1/snapshots/:snapshotId`; `POST /v1/index/repair`; `POST /v1/dream/runs/:runId/apply`; `POST /v1/dream/runs/:runId/revert`; any request that sends `x-openmemory-sandbox` |
+
+What a token cannot do, whatever its scopes:
+
+- **Sandboxes.** A token reaches only the personal graph. A request with the `x-openmemory-sandbox` header answers `403 session_required` before the sandbox is looked up, and the sandbox routes are closed to tokens.
+- **Plugins.** Listing, creating, changing, deleting and testing plugins all need the session; the list holds webhook endpoints.
+- **Purge, replace and bulk rewrite.** Tenant purge, graph import, snapshot restore and delete, index repair, and dream apply or revert are more than the `memory:write` consent covers.
+- **New routes.** A write route that is not in the Write row is session only until it is added there.
+
+Scope and route class are checked before the tenant's graph or sandbox registry is touched, so an under-scoped token learns nothing about them. `/v1/account*`, `/v1/oauth/*`, `/v1/workspaces*` and `/v1/workspace-invitations*` accept only the session cookie, and `/v1/operator/*` only operator credentials. Plan quotas and the per-tenant rate limit apply to token calls as they do to session calls. The session cookie's origin and JSON content-type checks do not apply to token calls.
 
 Every response includes `x-openmemory-request-id` and rate-limit headers. Per-tenant `free` and `pro` limits (`@openmemory/core` `PLAN_LIMITS`) enforce storage, daily UTC writes/recalls/exports, RPM, OAuth clients, workspace seats, Workers AI reranking, and async Queue/Workflow ingestion. Configure the global rate-limit safety valve with `OPENMEMORY_RATE_LIMIT_PER_MINUTE` or disable it with `OPENMEMORY_RATE_LIMIT_ENABLED=false` for controlled environments.
 

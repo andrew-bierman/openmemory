@@ -7,10 +7,6 @@ import {
   SANDBOX_QUERY_PARAM,
 } from "@openmemory/core";
 import { createMcpHandler } from "agents/mcp";
-import { and, eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/d1";
-import { verifyJwsAccessToken } from "better-auth/oauth2";
-import type { JSONWebKeySet, JWTPayload } from "jose";
 import { z } from "zod";
 import {
   constantTimeEqual,
@@ -19,8 +15,6 @@ import {
   resolveAuth,
   resolveTenant,
 } from "./auth";
-import { resolveAuthBaseUrl } from "./better-auth";
-import { authUser, jwks, oauthClient, oauthConsent } from "./db/schema";
 import type { Env } from "./env";
 import { formatProceduresMarkdown } from "./frontier-ranking";
 import { RouteError } from "./graph-import";
@@ -30,7 +24,10 @@ import {
   createAndIndexMemory,
   forgetAndDeindexMemory,
 } from "./memory-lifecycle";
-import { isAllowedAuthUser } from "./passwordless";
+import {
+  resolveOAuthResource,
+  verifyOAuthAccessToken,
+} from "./oauth-access-token";
 import {
   enforceDailyQuota,
   enforceTenantRateLimit,
@@ -46,8 +43,6 @@ import {
   resolveSandboxTarget,
   toPublicSnapshot,
 } from "./snapshots";
-import { loggableErrorMessage } from "./service-errors";
-import { resolveResourceBaseUrl } from "./utils";
 import { listWorkspaces } from "./workspace-access";
 import { listSharedMemories, readSharedMemory } from "./workspace-sharing";
 
@@ -84,12 +79,11 @@ function createAuthenticatedMcpHandler(): (
       !isLocalDevelopmentRequest(request) ||
       (authorization && !localApiKey)
     ) {
-      const authBaseURL = resolveAuthBaseUrl(env, request);
-      const resourceBaseURL = resolveResourceBaseUrl(authBaseURL);
+      const { issuer, resourceBaseURL } = resolveOAuthResource(env, request);
       const jwt = await verifyMcpBearerToken(
         request,
         env,
-        authBaseURL,
+        issuer,
         resourceBaseURL,
       );
       if ("response" in jwt) {
@@ -612,10 +606,9 @@ async function handleMcpRequest(
 async function verifyMcpBearerToken(
   request: Request,
   env: Env,
-  authBaseURL: string,
+  issuer: string,
   resourceBaseURL: string,
 ) {
-  const issuer = resolveIssuer(authBaseURL);
   const authorization = request.headers.get("authorization") ?? "";
   if (!authorization.startsWith("Bearer ")) {
     return {
@@ -632,60 +625,12 @@ async function verifyMcpBearerToken(
     };
   }
 
-  // A failed key or grant lookup says nothing about the token. Answering 401
-  // would make clients drop a valid connection and start OAuth again.
-  let dependencyFailed = false;
-  const lookup = async <T>(run: () => Promise<T>) => {
-    try {
-      return await run();
-    } catch (error) {
-      dependencyFailed = true;
-      throw error;
-    }
-  };
-
-  try {
-    const payload = await verifyJwsAccessToken(accessToken, {
-      jwksFetch: () => lookup(() => readJwks(env, issuer)),
-      verifyOptions: {
-        issuer,
-        audience: `${resourceBaseURL}/mcp`,
-      },
-    });
-    // JWT access tokens are stateless in Better Auth. Signature validation alone
-    // cannot observe a disconnected client or deleted account.
-    if (!(await lookup(() => hasCurrentMcpGrant(env, payload)))) {
-      return {
-        response: mcpUnauthorized(resourceBaseURL, "inactive OAuth grant"),
-      };
-    }
-    const scopes = new Set(String(payload.scope ?? "").split(" "));
-    const requiredScopes = await getRequiredMcpScopesForRequest(
-      request.clone(),
-    );
-    const missingScope = [...requiredScopes].find(
-      (scope) => !scopes.has(scope),
-    );
-    if (missingScope) {
-      return {
-        response: json(
-          {
-            error: "invalid_scope",
-            required_scope: missingScope,
-          },
-          403,
-        ),
-      };
-    }
-    return { payload };
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        event: "openmemory.mcp_token_verify_error",
-        message: loggableErrorMessage(error),
-      }),
-    );
-    if (dependencyFailed) {
+  const verified = await verifyOAuthAccessToken(env, accessToken, {
+    issuer,
+    audience: `${resourceBaseURL}/mcp`,
+  });
+  if (!verified.ok) {
+    if (verified.reason === "unavailable") {
       return {
         response: json(
           {
@@ -698,94 +643,31 @@ async function verifyMcpBearerToken(
       };
     }
     return {
-      response: mcpUnauthorized(resourceBaseURL, "invalid access token"),
+      response: mcpUnauthorized(
+        resourceBaseURL,
+        verified.reason === "inactive_grant"
+          ? "inactive OAuth grant"
+          : "invalid access token",
+      ),
     };
   }
-}
 
-async function hasCurrentMcpGrant(env: Env, payload: JWTPayload) {
-  if (
-    !env.AUTH_DB ||
-    typeof payload.sub !== "string" ||
-    typeof payload.azp !== "string" ||
-    typeof payload.grantId !== "string" ||
-    typeof payload.grantVersion !== "string" ||
-    !payload.grantVersion ||
-    typeof payload.iat !== "number" ||
-    !Number.isFinite(payload.iat) ||
-    (payload.tenantId !== undefined && payload.tenantId !== payload.sub)
-  ) {
-    return false;
-  }
-
-  if (!(await isAllowedAuthUser(env, payload.sub))) return false;
-
-  // Check the consenting user, not the client owner: public OAuth clients can
-  // legitimately be used by multiple users. Do not cache this revocation check.
-  const [grant] = await drizzle(env.AUTH_DB)
-    .select({
-      id: oauthConsent.id,
-      grantVersion: oauthConsent.grantVersion,
-      disabled: oauthClient.disabled,
-      scopes: oauthConsent.scopes,
-      createdAt: oauthConsent.createdAt,
-    })
-    .from(oauthConsent)
-    .innerJoin(oauthClient, eq(oauthClient.clientId, oauthConsent.clientId))
-    .innerJoin(authUser, eq(authUser.id, oauthConsent.userId))
-    .where(
-      and(
-        eq(oauthConsent.userId, payload.sub),
-        eq(oauthConsent.clientId, payload.azp),
+  const requiredScopes = await getRequiredMcpScopesForRequest(request.clone());
+  const missingScope = [...requiredScopes].find(
+    (scope) => !verified.scopes.has(scope),
+  );
+  if (missingScope) {
+    return {
+      response: json(
+        {
+          error: "invalid_scope",
+          required_scope: missingScope,
+        },
+        403,
       ),
-    )
-    .limit(1);
-  if (
-    !grant ||
-    grant.disabled ||
-    grant.id !== payload.grantId ||
-    grant.grantVersion !== payload.grantVersion ||
-    grant.createdAt.getTime() / 1000 > payload.iat
-  ) {
-    return false;
+    };
   }
-
-  let grantedScopes: unknown;
-  try {
-    grantedScopes = JSON.parse(grant.scopes);
-  } catch {
-    grantedScopes = grant.scopes.split(/\s+/);
-  }
-  if (!Array.isArray(grantedScopes)) return false;
-  const scopes = new Set(grantedScopes);
-  return String(payload.scope ?? "")
-    .split(/\s+/)
-    .filter(Boolean)
-    .every((scope) => scopes.has(scope));
-}
-
-async function readJwks(env: Env, issuer: string): Promise<JSONWebKeySet> {
-  if (!env.AUTH_DB) {
-    const response = await fetch(`${issuer}/jwks`, {
-      headers: { accept: "application/json" },
-    });
-    if (!response.ok) {
-      throw new Error(`JWKS fetch failed with ${response.status}`);
-    }
-    return (await response.json()) as JSONWebKeySet;
-  }
-
-  const results = await drizzle(env.AUTH_DB)
-    .select({ id: jwks.id, publicKey: jwks.publicKey })
-    .from(jwks);
-
-  return {
-    keys: results.map((row) => ({
-      ...JSON.parse(row.publicKey),
-      alg: "EdDSA",
-      kid: row.id,
-    })),
-  };
+  return { payload: verified.payload };
 }
 
 function mcpUnauthorized(resourceBaseURL: string, message: string) {
@@ -795,12 +677,6 @@ function mcpUnauthorized(resourceBaseURL: string, message: string) {
       "www-authenticate": `Bearer resource_metadata="${resourceBaseURL}/.well-known/oauth-protected-resource/mcp"`,
     },
   });
-}
-
-function resolveIssuer(authBaseURL: string) {
-  return authBaseURL.endsWith("/api/auth")
-    ? authBaseURL
-    : `${authBaseURL}/api/auth`;
 }
 
 function textTool(text: string) {

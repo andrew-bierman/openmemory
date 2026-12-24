@@ -294,9 +294,14 @@ current tenant graph should be wiped before restoring the export.
    ```sh
    curl -X POST "$OPENMEMORY_API_URL/v1/imports/preview" \
      -H "content-type: application/json" \
-     -H "authorization: Bearer $OPENMEMORY_API_TOKEN" \
+     -H "authorization: Bearer $OPENMEMORY_ACCESS_TOKEN" \
      -d @restore-payload.json
    ```
+
+   `OPENMEMORY_ACCESS_TOKEN` is the tenant's OAuth access token with
+   `memory:read` ([how to get one](api.md#authenticating-rest-calls)).
+   `OPENMEMORY_API_TOKEN` is not an identity and does not work here on a
+   deployed Worker.
 
    Confirm the previewed `existing`, `incoming`, `impact`, `conflicts`, and
    `candidates` fields match the recovery plan. In merge mode, `conflicts`
@@ -305,12 +310,15 @@ current tenant graph should be wiped before restoring the export.
    but it validates the same tenant confirmation, export shape, and dangling
    edge rules as import.
 
-4. Call:
+4. Import from the tenant's signed-in session. `POST /v1/imports` refuses
+   OAuth access tokens with `403 session_required`, because replace mode
+   deletes the current graph:
 
    ```sh
    curl -X POST "$OPENMEMORY_API_URL/v1/imports" \
      -H "content-type: application/json" \
-     -H "authorization: Bearer $OPENMEMORY_API_TOKEN" \
+     -H "origin: $OPENMEMORY_API_URL" \
+     -H "cookie: $OPENMEMORY_SESSION_COOKIE" \
      -d @restore-payload.json
    ```
 

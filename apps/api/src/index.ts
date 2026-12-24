@@ -37,10 +37,12 @@ import {
 import { runScheduledHealthMonitor } from "./alerting";
 import { corsHeaders } from "./cors";
 import {
+  type BearerTenant,
   getGraph,
   type HeaderSource,
   isLocalDevelopmentRequest,
   resolveAuth,
+  resolveBearerTenant,
   resolveSessionTenant,
   resolveTenant,
 } from "./auth";
@@ -174,6 +176,10 @@ import {
   ServiceUnavailableError,
 } from "./service-errors";
 import { isRecord } from "./utils";
+import {
+  classifyV1BearerAccess,
+  requiredV1BearerScopes,
+} from "./v1-bearer-access";
 import { isWebPageRequest, renderWebPage } from "./web-ssr";
 
 export { MemoryGraph };
@@ -485,6 +491,13 @@ type TenantContext = {
   quotaGraph?: MemoryGraph;
   sandboxId?: string;
   sessionTenant: Awaited<ReturnType<typeof resolveSessionTenant>>;
+  /**
+   * Set when an OAuth access token is the identity. `sessionTenant` stays
+   * undefined then, so the cookie CSRF checks do not apply to these calls.
+   */
+  bearerTenant?: BearerTenant;
+  /** `WWW-Authenticate` value for a refused bearer token. */
+  challenge?: string;
   plan: Awaited<ReturnType<typeof resolveTenantPlan>>;
   limits: ReturnType<typeof getPlanLimits>;
 };
@@ -521,6 +534,11 @@ async function resolveTenantContext(
   const resolved = await resolveBaseTenant(requestEnv, request, headers);
   const base = { ...resolved, quotaGraph: resolved.graph };
   const rawSandbox = readHeader(headers, SANDBOX_HEADER);
+  if (base.bearerTenant) {
+    // Before the sandbox lookup: a token the route refuses never reaches the
+    // tenant's Durable Object.
+    assertBearerAccess(request, base.bearerTenant, rawSandbox !== undefined);
+  }
   if (rawSandbox === undefined || !base.graph || !("tenantId" in base.tenant)) {
     return base;
   }
@@ -555,11 +573,68 @@ async function resolveTenantContext(
   };
 }
 
+/** What an OAuth access token may do on this route; see v1-bearer-access. */
+function assertBearerAccess(
+  request: Request,
+  bearerTenant: BearerTenant,
+  namesSandbox: boolean,
+) {
+  const requiredScopes = requiredV1BearerScopes(
+    classifyV1BearerAccess(request.method, new URL(request.url).pathname),
+  );
+  if (!requiredScopes || namesSandbox) {
+    throw new AuthGateError(errorStatus("session_required"), {
+      error: "session_required" as const,
+      message: requiredScopes
+        ? "Sandboxes need a signed-in dashboard session. Drop the x-openmemory-sandbox header to use an OAuth access token."
+        : "This route changes account-level data and needs a signed-in dashboard session. OAuth access tokens cannot call it.",
+    });
+  }
+  const missingScope = requiredScopes.find(
+    (scope) => !bearerTenant.scopes.has(scope),
+  );
+  if (missingScope) {
+    throw new AuthGateError(errorStatus("invalid_scope"), {
+      error: "invalid_scope" as const,
+      required_scope: missingScope,
+    });
+  }
+}
+
 async function resolveBaseTenant(
   requestEnv: Env,
   request: Request,
   headers: HeaderSource,
 ): Promise<TenantContext> {
+  // A verified token is the identity and, as on /mcp, passes the
+  // OPENMEMORY_API_TOKEN gate. A refused one never falls back to the cookie.
+  const bearer = await resolveBearerTenant(requestEnv, request, headers);
+  if (bearer && !bearer.ok) {
+    return {
+      tenant: { error: bearer.error, message: bearer.message },
+      graph: undefined,
+      sessionTenant: undefined,
+      challenge: bearer.challenge,
+      plan: "free" as const,
+      limits: getPlanLimits("free"),
+    };
+  }
+  if (bearer) {
+    const { bearerTenant } = bearer;
+    const plan = await resolveTenantPlan(requestEnv, {
+      userId: bearerTenant.userId,
+      isLocalHeader: false,
+    });
+    return {
+      tenant: { tenantId: bearerTenant.tenantId },
+      graph: getGraph(requestEnv, bearerTenant.tenantId),
+      sessionTenant: undefined,
+      bearerTenant,
+      plan,
+      limits: getPlanLimits(plan),
+    };
+  }
+
   const auth = await resolveAuth(requestEnv, headers);
   if (!auth.ok) {
     return {
@@ -633,6 +708,7 @@ function confirmsTenant(raw: string, tenantId: string) {
 
 function errorStatus(error: string) {
   if (error === "sandbox_not_found") return 404;
+  if (error === "session_required" || error === "invalid_scope") return 403;
   return error === "missing_tenant" ||
     error === "unauthorized" ||
     error === "header_tenant_disabled"
@@ -659,6 +735,7 @@ class AuthGateError extends Error {
   constructor(
     readonly statusCode: number,
     readonly payload: unknown,
+    readonly headers?: Record<string, string>,
   ) {
     super("auth_gate");
   }
@@ -691,7 +768,12 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   }))
   .onError(({ code, error, request, status }) => {
     if (error instanceof AuthGateError) {
-      return status(error.statusCode, error.payload);
+      return error.headers
+        ? jsonResponse(error.payload, {
+            status: error.statusCode,
+            headers: error.headers,
+          })
+        : status(error.statusCode, error.payload);
     }
     if (error instanceof WorkspaceAccessError) {
       return status(error.status, { error: error.error });
@@ -797,6 +879,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       quotaGraph,
       sandboxId,
       sessionTenant,
+      challenge,
       plan,
       limits,
     } = await withTenant(
@@ -805,7 +888,11 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       headers as Record<string, string | undefined>,
     );
     if (!graph) {
-      throw new AuthGateError(errorStatus(tenantError(tenant)), tenant);
+      throw new AuthGateError(
+        errorStatus(tenantError(tenant)),
+        tenant,
+        challenge ? { "www-authenticate": challenge } : undefined,
+      );
     }
     if (sandboxId && normalizedPath.startsWith("/v1/plugins")) {
       // Plugins would multiply maxPlugins and outbound webhooks per sandbox.
@@ -1622,7 +1709,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     return graph.getProfile();
   })
   .get("/v1/readiness", async ({ headers, request, requestEnv, status }) => {
-    const { tenant, graph, sessionTenant } = await withTenant(
+    const { tenant, graph, sessionTenant, bearerTenant } = await withTenant(
       requestEnv,
       request,
       headers,
@@ -1637,6 +1724,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       graph,
       request,
       sessionTenant,
+      bearerTenant,
       tenantId,
     });
   })

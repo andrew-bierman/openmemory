@@ -195,6 +195,11 @@ export async function runUnauthenticatedContract(
         "content-type": "application/json",
         authorization: "Bearer invalid",
       },
+      // JWT-shaped, so it is verified as an OAuth access token and refused.
+      {
+        "content-type": "application/json",
+        authorization: "Bearer not.a.token",
+      },
     ] as Record<string, string>[]) {
       const res = await fetch(`${baseUrl}${path}`, {
         method: "POST",

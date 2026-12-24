@@ -115,7 +115,7 @@ bun --cwd apps/api wrangler secret put BETTER_AUTH_SECRET
 bun --cwd apps/api wrangler secret put BETTER_AUTH_URL
 ```
 
-Tenant headers are a localhost-only development mechanism. Deployed HTTP and MCP requests must use OAuth-backed identity.
+Tenant headers are a localhost-only development mechanism. Deployed HTTP and MCP requests must use OAuth-backed identity: the dashboard session cookie, or an OAuth 2.1 access token sent as `Authorization: Bearer` to `/mcp` or `/v1/*` ([scopes and routes](api.md#authenticating-rest-calls)).
 
 OAuth login providers (GitHub OAuth is the primary social sign-in; Google OAuth is optional — configure provider callback URLs to
 `https://openmemory.biermancollective.com/api/auth/callback/github` and
@@ -135,11 +135,18 @@ id or only the client secret is configured, and the readiness response includes
 
 Passwordless Email OTP uses the `EMAIL` (`send_email`) binding directly on `openmemory-api` with `EMAIL_FROM` and `EMAIL_MODE` (`production` or `staging`). Password authentication is disabled server-side.
 
-Optional machine-token fallback:
+Optional shared gate:
 
 ```sh
 bun --cwd apps/api wrangler secret put OPENMEMORY_API_TOKEN
 ```
+
+`OPENMEMORY_API_TOKEN` is an extra gate, not a machine identity. When set,
+`/v1/*` tenant requests that are not carrying a verified OAuth access token
+must send it as `Authorization: Bearer`, and they still need an identity of
+their own: a session cookie, or the tenant header on localhost. It cannot name
+a tenant, so on a deployed Worker it is not a way to call the API from a
+script. Use an OAuth access token for that.
 
 ### Operator admin access
 

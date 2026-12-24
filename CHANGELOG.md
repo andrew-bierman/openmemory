@@ -17,6 +17,21 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **OAuth access tokens on the REST API** ([docs](docs/api.md#authenticating-rest-calls)):
+  `/v1/*` tenant routes accept the OAuth 2.1 access token `/mcp` accepts, as
+  `Authorization: Bearer`, so a server, CLI or SDK can call a hosted
+  deployment without a browser session. Tokens issued for the deployment
+  origin or for `/mcp` both work. `memory:read` covers reads of the
+  personal graph; `memory:write` (with `memory:read`) covers creating,
+  updating and forgetting memories, edges, ingestion, snapshots and exports.
+  Tenant purge, graph import, snapshot restore and delete, index repair,
+  dream apply or revert, every `/v1/sandboxes*` and `/v1/plugins*` route
+  (reads included) and any request carrying `x-openmemory-sandbox` answer
+  `403 session_required` to a token and still need the dashboard session.
+  `/v1/readiness` reports `tenant.source: "oauth-bearer"` for these calls. A
+  JWT-shaped bearer is always the identity: one that does not verify is
+  refused with `401`, on localhost and beside a valid session cookie too,
+  instead of falling back to the cookie or the tenant header.
 - **OAuth Client ID Metadata Documents** ([docs](docs/mcp.md#client-id-metadata-documents-cimd)):
   an MCP client can use an `https` URL as its `client_id` and skip
   registration. Open to any URL, with no allowlist. The fetch refuses
