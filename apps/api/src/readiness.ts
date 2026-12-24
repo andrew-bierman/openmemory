@@ -52,12 +52,14 @@ type GraphStats = {
   tagCount: number;
 };
 
+type TenantSource = "session" | "oauth-bearer" | "local-header";
+
 export type ReadinessSnapshot = {
   service: "openmemory-api";
   generatedAt: string;
   tenant: {
     id: string;
-    source: "session" | "local-header";
+    source: TenantSource;
     localDevelopment: boolean;
   };
   graph: {
@@ -87,7 +89,7 @@ export type ReadinessSnapshot = {
     boolean
   >;
   auth: {
-    mode: "session" | "local-development-header";
+    mode: "session" | "oauth-bearer" | "local-development-header";
     betterAuthUrl: string;
     socialProviders: SocialProviderReadiness;
   };
@@ -147,12 +149,15 @@ export async function getReadinessSnapshot({
   graph,
   request,
   sessionTenant,
+  bearerTenant,
   tenantId,
 }: {
   env: Env;
   graph: GraphReadiness;
   request: Request;
   sessionTenant?: Awaited<ReturnType<typeof resolveSessionTenant>>;
+  /** The account behind an OAuth access token, when that is the identity. */
+  bearerTenant?: { userId: string };
   tenantId: string;
 }): Promise<ReadinessSnapshot> {
   const [stats, relationships, indexInventory, usageSnapshot] =
@@ -171,11 +176,15 @@ export async function getReadinessSnapshot({
   const resourceBaseUrl = resolveResourceBaseUrl(authBaseUrl);
   const rateLimit = getRateLimitSettings(request, env);
   const localDevelopment = isLocalDevelopmentRequest(request);
-  const source = sessionTenant ? "session" : "local-header";
+  const source: TenantSource = sessionTenant
+    ? "session"
+    : bearerTenant
+      ? "oauth-bearer"
+      : "local-header";
   const plan = await resolveTenantPlan(env, {
-    userId: sessionTenant?.userId,
+    userId: sessionTenant?.userId ?? bearerTenant?.userId,
     email: sessionTenant?.email,
-    isLocalHeader: !sessionTenant,
+    isLocalHeader: source === "local-header",
   });
   const limits = getPlanLimits(plan);
   const requestUrl = limitRequestUrl(env);
@@ -224,7 +233,7 @@ export async function getReadinessSnapshot({
       sourceIngestionWorkflow: Boolean(env.SOURCE_INGESTION_WORKFLOW),
     },
     auth: {
-      mode: source === "session" ? "session" : "local-development-header",
+      mode: source === "local-header" ? "local-development-header" : source,
       betterAuthUrl: authBaseUrl,
       socialProviders,
     },
@@ -284,7 +293,7 @@ function getReadinessWarnings({
   rerank: RerankReadiness;
   semanticIndex: SemanticIndexDiagnostic;
   socialProviders: SocialProviderReadiness;
-  source: "session" | "local-header";
+  source: TenantSource;
   stats: GraphStats;
 }) {
   const warnings: string[] = [];

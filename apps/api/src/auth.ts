@@ -2,6 +2,10 @@ import { normalizeTenantId } from "@openmemory/core";
 import { resolveOpenMemorySession } from "./better-auth";
 import type { Env } from "./env";
 import {
+  resolveOAuthResource,
+  verifyOAuthAccessToken,
+} from "./oauth-access-token";
+import {
   loggableErrorMessage,
   ServiceUnavailableError,
 } from "./service-errors";
@@ -29,7 +33,7 @@ export function resolveTenant(
   if (!rawTenant) {
     return {
       error: "missing_tenant" as const,
-      message: `Pass ${USER_HEADER} for local development. API key auth will replace this header in production.`,
+      message: `Pass ${USER_HEADER} for local development, or send an OAuth access token as a bearer.`,
     };
   }
 
@@ -74,6 +78,82 @@ export async function resolveAuth(env: Env, headers: HeaderSource) {
     ok: false as const,
     error: "unauthorized" as const,
     message: "Pass a valid bearer token.",
+  };
+}
+
+export type BearerTenant = {
+  tenantId: string;
+  /** The token's raw subject: the account id used for D1 and plan lookups. */
+  userId: string;
+  scopes: Set<string>;
+};
+
+export type BearerTenantResult =
+  | { ok: true; bearerTenant: BearerTenant }
+  | {
+      ok: false;
+      error: "unauthorized";
+      message: string;
+      /** `WWW-Authenticate` value for the 401. */
+      challenge: string;
+    };
+
+const JWT_SHAPE = /^[^.\s]+\.[^.\s]+\.[^.\s]+$/;
+
+/**
+ * Identity from an OAuth access token on a REST request. `undefined` when the
+ * request carries no such token (no bearer, the `OPENMEMORY_API_TOKEN` gate
+ * value, or anything not shaped like a JWT), which leaves the cookie and
+ * local header paths as they were. A JWT-shaped bearer is the identity: when
+ * it does not verify the request is refused, never retried as another caller.
+ */
+export async function resolveBearerTenant(
+  env: Env,
+  request: Request,
+  headers: HeaderSource,
+): Promise<BearerTenantResult | undefined> {
+  const authorization = getHeader(headers, "authorization") ?? "";
+  if (!authorization.startsWith("Bearer ")) return undefined;
+  const accessToken = authorization.slice("Bearer ".length).trim();
+  if (!JWT_SHAPE.test(accessToken)) return undefined;
+  if (
+    env.OPENMEMORY_API_TOKEN &&
+    (await constantTimeEqual(accessToken, env.OPENMEMORY_API_TOKEN))
+  ) {
+    return undefined;
+  }
+
+  const { issuer, resourceBaseURL } = resolveOAuthResource(env, request);
+  const verified = await verifyOAuthAccessToken(env, accessToken, {
+    issuer,
+    // The provider issues tokens for either resource, so a token an MCP
+    // client already holds works here too.
+    audience: [resourceBaseURL, `${resourceBaseURL}/mcp`],
+  });
+  if (!verified.ok && verified.reason === "unavailable") {
+    throw new ServiceUnavailableError("auth_unavailable");
+  }
+  const sub = verified.ok ? verified.payload.sub : undefined;
+  const tenantId = typeof sub === "string" ? normalizeTenantId(sub) : undefined;
+  if (!verified.ok || typeof sub !== "string" || !tenantId) {
+    return {
+      ok: false,
+      error: "unauthorized",
+      message:
+        !verified.ok && verified.reason === "inactive_grant"
+          ? "The OAuth grant behind this access token is no longer active."
+          : "The OAuth access token is invalid or expired.",
+      challenge: `Bearer error="invalid_token", resource_metadata="${resourceBaseURL}/.well-known/oauth-protected-resource/mcp"`,
+    };
+  }
+
+  return {
+    ok: true,
+    bearerTenant: {
+      tenantId,
+      userId: sub,
+      scopes: verified.scopes,
+    },
   };
 }
 

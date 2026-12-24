@@ -112,6 +112,7 @@ flowchart LR
   end
 
   MCP -- "OAuth 2.1 bearer" --> API
+  SDK["Scripts, CLIs, SDKs"] -- "OAuth 2.1 bearer" --> API
   Web -- "session cookie" --> API
   API --> D1[("D1<br/>users, workspaces,<br/>OAuth grants")]
   API --> DO[("MemoryGraph Durable Object<br/>one per tenant, SQLite<br/>nodes, edges, FTS5 + trigram")]
@@ -153,7 +154,7 @@ Scripts and apps can use the typed client, which wraps the API with Eden Treaty:
 ## Security and privacy
 
 - **Where data lives.** Memories and edges: your tenant's Durable Object. Accounts, workspaces and OAuth grants: D1. Embeddings: Vectorize, scoped per tenant. Exports and snapshots: R2. Memory text is sent to Workers AI to compute embeddings, and to a plugin only if you register one.
-- **Isolation.** Each user gets their own Durable Object. Production rejects tenant headers and requires a Better Auth session or an OAuth 2.1 PKCE bearer token with explicit scopes. Shared workspaces are read-only and never merge personal graphs.
+- **Isolation.** Each user gets their own Durable Object. Production rejects tenant headers and requires a Better Auth session or an OAuth 2.1 PKCE bearer token with explicit scopes, on both `/mcp` and the REST API. On REST a token can read the personal graph (`memory:read`) and make ordinary memory writes (`memory:write`); sandboxes, plugins, purge, import, restore, index repair and dream apply or revert need a signed-in session ([details](docs/api.md#authenticating-rest-calls)). Shared workspaces are read-only and never merge personal graphs.
 - **Plugins.** Requests are signed, secrets are shown once and never stored in snapshots, and `metadata.pluginEnrichment` cannot be forged by callers.
 - **Your data is portable.** Export or delete it any time, including full tenant deletion.
 

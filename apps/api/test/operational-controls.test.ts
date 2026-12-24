@@ -1,10 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import type { Env } from "../src/env";
 import {
   writeErrorAnalytics,
   writeRequestAnalytics,
 } from "../src/observability";
 import {
+  allowCimdMetadataFetch,
   checkGlobalRateLimit,
   checkRateLimit,
   jsonResponse,
@@ -188,6 +189,129 @@ describe("operational controls", () => {
       limited: false,
       remaining: 0,
     });
+  });
+
+  test("a throwing limiter Durable Object falls back to the isolate limiter", async () => {
+    const env = {
+      EMBEDDING_MODEL: "@cf/test/embedding",
+      OPENMEMORY_RATE_LIMIT_PER_MINUTE: "2",
+      MEMORY_GRAPHS: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          checkRateLimit: async () => {
+            throw new Error("Durable Object is overloaded");
+          },
+        }),
+      },
+    } as unknown as Env;
+    const request = new Request("https://openmemory.test/v1/memories", {
+      headers: { "cf-connecting-ip": "203.0.113.81" },
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      await expect(
+        checkGlobalRateLimit(request, env, 30_000, "req_limiter"),
+      ).resolves.toMatchObject({
+        limited: false,
+        remaining: 1,
+        scope: "isolate",
+      });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+        event: "openmemory.rate_limit_failed_open",
+        limiter: "global",
+        requestId: "req_limiter",
+        message: "Durable Object is overloaded",
+      });
+
+      // The fallback is still a cap, not an open door.
+      await checkGlobalRateLimit(request, env, 31_000);
+      await expect(
+        checkGlobalRateLimit(request, env, 32_000),
+      ).resolves.toMatchObject({ limited: true, scope: "isolate" });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test("a missing limiter binding falls back to the isolate limiter", async () => {
+    const env = {
+      EMBEDDING_MODEL: "@cf/test/embedding",
+      OPENMEMORY_RATE_LIMIT_PER_MINUTE: "1",
+    } as unknown as Env;
+    const request = new Request("https://openmemory.test/v1/memories", {
+      headers: { "cf-connecting-ip": "203.0.113.82" },
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(
+      checkGlobalRateLimit(request, env, 40_000),
+    ).resolves.toMatchObject({ limited: false, scope: "isolate" });
+    await expect(
+      checkGlobalRateLimit(request, env, 41_000),
+    ).resolves.toMatchObject({ limited: true, scope: "isolate" });
+    // Local and test mode, not a failure: nothing is logged.
+    expect(errorSpy).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
+  test("a throwing limiter refuses CIMD metadata fetches", async () => {
+    const env = {
+      MEMORY_GRAPHS: {
+        idFromName: () => {
+          throw new Error("binding unavailable");
+        },
+      },
+    } as unknown as Env;
+    const request = new Request(
+      "https://openmemory.test/api/auth/oauth2/authorize",
+      { headers: { "cf-connecting-ip": "203.0.113.83" } },
+    );
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      await expect(
+        allowCimdMetadataFetch(
+          env,
+          request,
+          "https://client.example/metadata.json",
+          50_000,
+        ),
+      ).resolves.toBe(false);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
+        event: "openmemory.rate_limit_failed_closed",
+        limiter: "cimd_fetch",
+        message: "binding unavailable",
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test("CIMD metadata fetches use the isolate budget without the binding", async () => {
+    const env = {} as unknown as Env;
+    const request = new Request(
+      "https://openmemory.test/api/auth/oauth2/authorize",
+      { headers: { "cf-connecting-ip": "203.0.113.84" } },
+    );
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const url = "https://client.example/metadata.json";
+      let allowed = 0;
+      while (await allowCimdMetadataFetch(env, request, url, 60_000)) {
+        allowed += 1;
+        if (allowed > 100) break;
+      }
+      expect(allowed).toBe(60);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
   });
 
   test("json responses always advertise JSON content", async () => {
