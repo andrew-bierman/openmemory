@@ -115,8 +115,9 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 - Adding an edge inside a sandbox charges the owner's daily writes again, not
   the sandbox's own counter.
 - Adding an edge to a memory removed mid-request no longer costs a daily write.
-- A sign-in request refused by the rate limit no longer searches the accounts,
-  and revoking several accounts on one address now happens all at once.
+- A sign-in request refused by the caller's or address's rate limit no longer
+  searches the accounts (one refused by the daily email budget still does, to
+  know which budget applies), and revoking several accounts on one address now happens all at once.
 - A snapshot holding an edge to a missing memory can be restored, and a sandbox
   with an edge to a memory the main graph no longer has can be promoted. Those
   edges are left out.
