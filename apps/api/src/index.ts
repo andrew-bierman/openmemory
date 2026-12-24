@@ -695,10 +695,19 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return status(error.status, { error: error.error });
     }
     if (error instanceof RouteError) {
-      return status(error.status, {
+      const { safetySnapshot } = error;
+      const payload = {
         error: error.code,
         ...(error.message !== error.code ? { message: error.message } : {}),
-      });
+      };
+      if (!safetySnapshot) return status(error.status, payload);
+      return jsonResponse(
+        { ...payload, safetySnapshot },
+        {
+          status: error.status,
+          headers: safetySnapshotHeaders(safetySnapshot),
+        },
+      );
     }
     if (error instanceof PlanQuotaError) {
       return jsonResponse(planErrorPayload(getRequestEnv(request), error), {
@@ -1788,7 +1797,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
               isSandbox: Boolean(context.sandboxId),
             })
           : undefined;
-      const result = await executeGraphImport(importContext);
+      const result = await executeGraphImport(importContext, safetySnapshot);
       if (safetySnapshot) {
         Object.assign(set.headers, safetySnapshotHeaders(safetySnapshot));
       }
