@@ -232,7 +232,11 @@ describe("POST /v1/sandboxes/:sandboxId/promote", () => {
     const h = await createHarness();
     const created = await h.post("/v1/sandboxes", { name: "experiment" });
     expect(created.status).toBe(201);
-    const sandbox = (await created.json()) as { id: string };
+    const sandbox = (await created.json()) as { id: string; forkedAt: string };
+    // Promote skips rows stamped at or before the fork, to the millisecond.
+    while (Date.now() <= Date.parse(sandbox.forkedAt)) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
     await h.sandbox.graph.createMemory({ content: "Sandbox otter note" });
     h.sql.exec(failMemoryInserts);
 
