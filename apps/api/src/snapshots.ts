@@ -87,7 +87,8 @@ export type SafetySnapshotOutcome =
       warning:
         | "snapshot_storage_unavailable"
         | "snapshot_write_failed"
-        | "snapshot_timeout";
+        | "snapshot_timeout"
+        | "snapshot_not_restorable";
     };
 
 type SnapshotGraph = Pick<
@@ -112,6 +113,59 @@ export function toPublicSnapshot(record: GraphSnapshotRecord): PublicSnapshot {
   return rest;
 }
 
+type ParsedSnapshot =
+  | {
+      ok: true;
+      graphExport: GraphExportPayload;
+      plugins: PluginSnapshotEntry[] | null;
+    }
+  | { ok: false; message: string };
+
+/** The shape a stored snapshot must have for a restore to accept it. */
+function parseSnapshot(raw: unknown): ParsedSnapshot {
+  const parsed = GraphExportPayloadSchema.safeParse(raw);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      message:
+        "The stored snapshot is not a restorable OpenMemory graph export.",
+    };
+  }
+  const rawPlugins = isRecord(raw) ? raw.plugins : undefined;
+  if (rawPlugins === undefined) {
+    return { ok: true, graphExport: parsed.data, plugins: null };
+  }
+  const plugins = PluginSnapshotEntrySchema.array().safeParse(rawPlugins);
+  if (!plugins.success) {
+    return {
+      ok: false,
+      message: "The stored snapshot has an invalid plugin section.",
+    };
+  }
+  return { ok: true, graphExport: parsed.data, plugins: plugins.data };
+}
+
+/** Why a replace restore would reject this snapshot, or `null` if it would not. */
+function unrestorableReason(snapshot: {
+  memories: unknown[];
+  edges: unknown[];
+  plugins: unknown[];
+}): string | null {
+  if (snapshot.memories.length > MAX_RESTORABLE_MEMORIES) {
+    return `The graph holds ${snapshot.memories.length} memories including history, and a restore accepts at most ${MAX_RESTORABLE_MEMORIES}.`;
+  }
+  if (snapshot.edges.length > MAX_RESTORABLE_EDGES) {
+    return `The graph holds ${snapshot.edges.length} edges, and a restore accepts at most ${MAX_RESTORABLE_EDGES}.`;
+  }
+  const parsed = parseSnapshot(snapshot);
+  if (!parsed.ok) return "Some stored records would fail restore validation.";
+  const memoryIds = new Set(parsed.graphExport.memories.map(({ id }) => id));
+  const dangling = parsed.graphExport.edges.some(
+    (edge) => !memoryIds.has(edge.sourceId) || !memoryIds.has(edge.targetId),
+  );
+  return dangling ? "Some edges point to memories that do not exist." : null;
+}
+
 async function writeSnapshotObject(
   env: Env,
   tenantId: string,
@@ -132,6 +186,8 @@ async function writeSnapshotObject(
   ) {
     return { status: "empty" as const };
   }
+  const reason = unrestorableReason({ ...graphExport, plugins });
+  if (reason) return { status: "unrestorable" as const, reason };
   const id = createSnapshotId();
   const key = snapshotObjectKey(tenantId, id);
   // Snapshots carry plugin config (never secrets) so a restore is true history;
@@ -194,6 +250,13 @@ export async function createManualSnapshot(input: {
   const written = await writeSnapshotObject(env, tenantId, graph, {
     allowEmpty: true,
   });
+  if (written.status === "unrestorable") {
+    throw new RouteError(
+      409,
+      "snapshot_unrestorable",
+      `No snapshot was saved because it could not be restored. ${written.reason}`,
+    );
+  }
   if (written.status !== "written") {
     throw new RouteError(503, "snapshot_storage_unavailable");
   }
@@ -234,7 +297,9 @@ function snapshotLimitError(plan: OpenMemoryPlan, limit: number, used: number) {
  *
  * Fails open: when R2 is missing, the write fails, or it exceeds
  * {@link SAFETY_SNAPSHOT_TIMEOUT_MS}, the caller proceeds and surfaces the
- * returned warning. Debounceable triggers reuse a snapshot from the last
+ * returned warning. A graph whose snapshot could not be restored is different:
+ * only a tenant purge proceeds, and every other trigger throws
+ * `409 safety_snapshot_unrestorable` before anything changes. Debounceable triggers reuse a snapshot from the last
  * {@link AUTO_SNAPSHOT_DEBOUNCE_MS} only if the graph version is unchanged.
  */
 export async function takeSafetySnapshot(input: {
@@ -302,6 +367,22 @@ async function runSafetySnapshot(input: {
     if (written.status === "empty") {
       return { status: "skipped", reason: "empty_graph" };
     }
+    if (written.status === "unrestorable") {
+      logSnapshotError(
+        "openmemory.safety_snapshot_unrestorable",
+        new Error(written.reason),
+        { trigger },
+      );
+      // Deleting your own data must stay possible.
+      if (trigger === "tenant_purge") {
+        return { status: "failed", warning: "snapshot_not_restorable" };
+      }
+      throw new RouteError(
+        409,
+        "safety_snapshot_unrestorable",
+        `Nothing was changed: a safety snapshot of the current graph could not be restored later. ${written.reason}`,
+      );
+    }
     const createdAt = new Date(now).toISOString();
     const recorded = await graph.recordSnapshot(
       {
@@ -328,6 +409,7 @@ async function runSafetySnapshot(input: {
     );
     return { status: "created", snapshotId: written.id, createdAt };
   } catch (error) {
+    if (error instanceof RouteError) throw error;
     logSnapshotError("openmemory.safety_snapshot_error", error, { trigger });
     return { status: "failed", warning: "snapshot_write_failed" };
   }
@@ -400,27 +482,11 @@ export async function loadSnapshotExport(
       isRecord(memory) ? clampMemoryLists(memory) : memory,
     );
   }
-  const parsed = GraphExportPayloadSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new RouteError(
-      400,
-      "invalid_graph_export",
-      "The stored snapshot is not a restorable OpenMemory graph export.",
-    );
+  const parsed = parseSnapshot(raw);
+  if (!parsed.ok) {
+    throw new RouteError(400, "invalid_graph_export", parsed.message);
   }
-  const rawPlugins = isRecord(raw) ? raw.plugins : undefined;
-  const plugins =
-    rawPlugins === undefined
-      ? null
-      : PluginSnapshotEntrySchema.array().safeParse(rawPlugins);
-  if (plugins && !plugins.success) {
-    throw new RouteError(
-      400,
-      "invalid_graph_export",
-      "The stored snapshot has an invalid plugin section.",
-    );
-  }
-  return { graphExport: parsed.data, plugins: plugins ? plugins.data : null };
+  return { graphExport: parsed.graphExport, plugins: parsed.plugins };
 }
 
 export async function deleteSnapshot(
@@ -503,10 +569,15 @@ export async function restoreSnapshot(input: {
     try {
       pluginPlan = await input.graph.restorePluginConfigs(plugins, record.id);
     } catch (error) {
+      const snapshotAdvice =
+        safetySnapshot?.status === "created" ||
+        safetySnapshot?.status === "reused"
+          ? "Keep this safety snapshot ID: retrying the restore takes another automatic snapshot and can prune it."
+          : "No safety snapshot of the replaced graph was taken.";
       throw new RouteError(
         500,
         "plugin_restore_failed",
-        "The memory graph was restored, but plugin settings were not fully restored. Check your plugins directly. Keep this safety snapshot ID: retrying the restore takes another automatic snapshot and can prune it.",
+        `The memory graph was restored, but plugin settings were not fully restored. Check your plugins directly. ${snapshotAdvice}`,
         safetySnapshot,
         error,
       );

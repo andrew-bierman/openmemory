@@ -843,7 +843,8 @@ export type SafetySnapshotOutcome =
       warning:
         | "snapshot_storage_unavailable"
         | "snapshot_write_failed"
-        | "snapshot_timeout";
+        | "snapshot_timeout"
+        | "snapshot_not_restorable";
     };
 
 /**

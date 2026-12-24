@@ -93,7 +93,8 @@ The response reports what happened in two places:
 - Body: `safetySnapshot` set to one of
   `{ status: "created" | "reused", snapshotId, createdAt }`,
   `{ status: "skipped", reason: "empty_graph" | "sandbox" }`, or
-  `{ status: "failed", warning: "snapshot_storage_unavailable" | "snapshot_write_failed" | "snapshot_timeout" }`.
+  `{ status: "failed", warning: "snapshot_storage_unavailable" | "snapshot_write_failed" | "snapshot_timeout" | "snapshot_not_restorable" }`.
+  Only a purge reports `snapshot_not_restorable`.
 
 If an import, restore, or promote fails after the snapshot step, the error
 response carries the same header and `safetySnapshot` field:
@@ -105,7 +106,7 @@ response carries the same header and `safetySnapshot` field:
 - `500 plugin_restore_failed`: a replace restore wrote the graph, then could
   not restore plugin settings. The graph is already the snapshot's, and some
   plugins may be restored and others not. Check and fix plugin settings
-  directly, and keep the first `safetySnapshot.snapshotId`: it holds the graph
+  directly. If a safety snapshot was taken, keep the first `safetySnapshot.snapshotId`: it holds the graph
   from before the restore. Each retry takes another automatic snapshot, and
   retention pruning can then delete that first one. The snapshot you were
   restoring can be pruned too if it is an automatic one.
@@ -115,6 +116,24 @@ destructive operation still runs and the response carries the warning. Blocking
 a purge or restore because the backup store is down would leave a user unable
 to manage their own data. The warning lets clients tell the user that this
 change has no safety snapshot.
+
+**Unrestorable graphs stop the change.** Before saving any snapshot,
+OpenMemory checks that a restore would accept it: at most 10,000 memories
+(history included) and 50,000 edges, every record valid, and no edge pointing
+to a missing memory. If the current graph fails that check, nothing is saved:
+
+- Replace and overwriting imports, restores, dream applies that need a
+  snapshot, and sandbox promotes return `409 safety_snapshot_unrestorable`,
+  say why, and change nothing.
+- `DELETE /v1/tenant` still deletes your data and reports the
+  `snapshot_not_restorable` warning. No copy of the graph is kept.
+- A manual snapshot (REST or MCP) returns `409 snapshot_unrestorable`. Use
+  `POST /v1/exports` to keep a copy.
+
+This also blocks restoring an older snapshot over a graph that fails the check.
+The only way through is to purge first, which permanently discards the current
+graph, so export it before you do. A snapshot that exceeds the time budget
+below is not checked.
 
 **Time budget.** A safety snapshot gets 10 seconds. If the export and R2 write
 take longer, the operation proceeds and reports
@@ -282,7 +301,8 @@ and `sandboxErrors: 0`.
 
 - Import, restore, sandbox seeding, and promote all accept at most 10,000
   memories and 50,000 edges, the bounds of `GraphExportPayloadSchema`. Pro
-  graphs larger than that can be snapshotted but not restored through these
-  routes. Sandbox creation returns `409 graph_too_large`.
+  allows more active memories than that. A larger graph cannot be snapshotted,
+  so the operations listed under "Unrestorable graphs stop the change" are
+  refused for it, and sandbox creation returns `409 graph_too_large`.
 - There is no bulk-forget endpoint yet. When one is added, it should call
   `takeSafetySnapshot` with its own trigger.

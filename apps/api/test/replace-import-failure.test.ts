@@ -30,6 +30,7 @@ vi.mock("agents/mcp", () => ({
 
 const { MemoryGraph } = await import("../src/memory-graph");
 const { semanticVectorId } = await import("../src/semantic-index");
+const { loadActivePlugins } = await import("../src/plugins");
 
 // Dynamic paths keep Worker-only globals out of the Node test TypeScript project.
 const workerModulePath = "../src/" + "index";
@@ -79,10 +80,10 @@ async function createHarness() {
   });
   const generation = await local.graph.getIngestionGeneration();
 
-  const post = (path: string, body: unknown) =>
+  const send = (method: string, path: string, body: unknown) =>
     worker.fetch(
       new Request(`http://localhost${path}`, {
-        method: "POST",
+        method,
         headers: {
           "content-type": "application/json",
           "x-openmemory-user-id": "tenant-a",
@@ -92,6 +93,8 @@ async function createHarness() {
       env,
       { waitUntil() {}, passThroughOnException() {} },
     );
+
+  const post = (path: string, body: unknown) => send("POST", path, body);
 
   const replaceImport = () =>
     post("/v1/imports", {
@@ -107,7 +110,9 @@ async function createHarness() {
 
   return {
     ...local,
+    env,
     sandbox,
+    send,
     post,
     objects,
     deletedVectorIds,
@@ -199,6 +204,11 @@ async function createRestoreHarness() {
   return { ...h, pluginId: created.plugin.id, laterId: later.id, restore };
 }
 
+const failPluginUpdates = `
+  create trigger fail_plugins before update on memory_plugins
+  begin select raise(abort, 'forced_plugin_failure'); end;
+`;
+
 describe("POST /v1/snapshots/:snapshotId/restore", () => {
   test("a failed graph write names the safety snapshot", async () => {
     const h = await createRestoreHarness();
@@ -213,10 +223,7 @@ describe("POST /v1/snapshots/:snapshotId/restore", () => {
 
   test("a failed plugin restore says the graph changed and names the safety snapshot", async () => {
     const h = await createRestoreHarness();
-    h.sql.exec(`
-      create trigger fail_plugins before update on memory_plugins
-      begin select raise(abort, 'forced_plugin_failure'); end;
-    `);
+    h.sql.exec(failPluginUpdates);
 
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -231,6 +238,125 @@ describe("POST /v1/snapshots/:snapshotId/restore", () => {
     await expectSafetySnapshot(response, "plugin_restore_failed");
     expect(await h.graph.getMemory(h.laterId)).toBeUndefined();
     expect((await h.graph.getPlugin(h.pluginId))?.enabled).toBe(false);
+  });
+
+  test("a failed plugin restore clears the cached plugin list", async () => {
+    const h = await createRestoreHarness();
+    h.sql.exec(failPluginUpdates);
+    const list = vi.spyOn(h.graph, "listActivePluginsForHook");
+    const load = () =>
+      loadActivePlugins(h.graph, "on_remember", { tenantId: "tenant-a" });
+    await load();
+    await load();
+    expect(list).toHaveBeenCalledTimes(1);
+
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await h.restore()).status).toBe(500);
+    logged.mockRestore();
+    await load();
+
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  test("a failed plugin restore does not promise a snapshot that was not taken", async () => {
+    const h = await createRestoreHarness();
+    h.sql.exec(failPluginUpdates);
+    h.env.MEMORY_EXPORTS!.put = async () => {
+      throw new Error("r2 down");
+    };
+
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await h.restore();
+    logged.mockRestore();
+
+    const body = (await response.json()) as { message: string };
+    expect(body.message).toContain("No safety snapshot");
+    expect(body.message).not.toContain("Keep this safety snapshot ID");
+  });
+});
+
+/** A stored value the restore validation rejects. */
+const corruptStoredMemories = `update memories set confidence = 5`;
+
+describe("a graph whose snapshot could not be restored", () => {
+  async function expectBlocked(response: Response) {
+    expect(response.status).toBe(409);
+    const body = (await response.json()) as { error: string; message: string };
+    expect(body.error).toBe("safety_snapshot_unrestorable");
+    expect(body.message).toContain("Nothing was changed");
+  }
+
+  test("replace import changes nothing", async () => {
+    const h = await createHarness();
+    h.sql.exec(corruptStoredMemories);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expectBlocked(await h.replaceImport());
+
+    logged.mockRestore();
+    expect(await h.graph.getMemory(h.originalId)).toBeDefined();
+    expect(h.objects.size).toBe(0);
+  });
+
+  test("restore changes nothing", async () => {
+    const h = await createRestoreHarness();
+    h.sql.exec(corruptStoredMemories);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expectBlocked(await h.restore());
+
+    logged.mockRestore();
+    expect(await h.graph.getMemory(h.laterId)).toBeDefined();
+  });
+
+  test("sandbox promote changes nothing", async () => {
+    const h = await createHarness();
+    const created = await h.post("/v1/sandboxes", { name: "experiment" });
+    const sandbox = (await created.json()) as { id: string; forkedAt: string };
+    while (Date.now() <= Date.parse(sandbox.forkedAt)) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    const added = await h.sandbox.graph.createMemory({
+      content: "Sandbox otter note",
+    });
+    h.sql.exec(corruptStoredMemories);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expectBlocked(
+      await h.post(`/v1/sandboxes/${sandbox.id}/promote`, {}),
+    );
+
+    logged.mockRestore();
+    expect(await h.graph.getMemory(added.id)).toBeUndefined();
+  });
+
+  test("a manual snapshot is refused and not saved", async () => {
+    const h = await createHarness();
+    h.sql.exec(corruptStoredMemories);
+
+    const response = await h.post("/v1/snapshots", {});
+
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("snapshot_unrestorable");
+    expect(h.objects.size).toBe(0);
+    expect(await h.graph.listSnapshots()).toEqual([]);
+  });
+
+  test("purge still deletes the data, with a warning", async () => {
+    const h = await createHarness();
+    h.sql.exec(corruptStoredMemories);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await h.send("DELETE", "/v1/tenant", {
+      confirmTenantId: "tenant-a",
+    });
+
+    logged.mockRestore();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("x-openmemory-safety-snapshot-warning")).toBe(
+      "snapshot_not_restorable",
+    );
+    expect(await h.graph.getMemory(h.originalId)).toBeUndefined();
   });
 });
 

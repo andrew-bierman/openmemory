@@ -400,6 +400,37 @@ describe("automatic safety snapshots", () => {
     ).toEqual({ status: "skipped", reason: "sandbox" });
   });
 
+  test("a graph too large to restore blocks the change instead of saving a useless snapshot", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    await seed(graph, ["something"]);
+    const exported = await graph.exportGraph();
+    vi.spyOn(graph, "exportGraph").mockResolvedValue({
+      ...exported,
+      memories: Array.from({ length: 10_001 }, (_, index) => ({
+        ...exported.memories[0]!,
+        id: `mem_${index}`,
+      })),
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(
+      takeSafetySnapshot({
+        env: h.env,
+        tenantId: "user-a",
+        graph,
+        limits: PRO,
+        trigger: "dream_apply",
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: "safety_snapshot_unrestorable",
+      message: expect.stringContaining("10001 memories"),
+    });
+    errorSpy.mockRestore();
+    expect(await graph.listSnapshots()).toEqual([]);
+  });
+
   test("dream applies snapshot for large batches or any merge/archive proposal", () => {
     const link = { kind: "link_memories" };
     expect(shouldSnapshotDreamApply([link])).toBe(false);

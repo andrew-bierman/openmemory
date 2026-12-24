@@ -106,6 +106,7 @@ export function readSafetySnapshot(
 }
 
 const WARNING_LABELS: Record<string, string> = {
+  snapshot_not_restorable: "the snapshot could not be restored later",
   snapshot_storage_unavailable: "snapshot storage is unavailable",
   snapshot_timeout: "the snapshot timed out",
   snapshot_write_failed: "the snapshot could not be written",
