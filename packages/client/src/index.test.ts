@@ -867,19 +867,21 @@ test("operator client sends the operator secret only on operator routes", async 
   });
   await api.updateOperatorTenantPlan("ws/1", { plan: "free", reason: "churn" });
   await api.listOperatorAudit({ limit: 3 });
+  await api.getOperatorTenantUsage("ws/1");
   await api.listWorkspaces();
   expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
     "GET https://api.openmemory.test/v1/operator/me",
     "GET https://api.openmemory.test/v1/operator/tenants?q=a+b&plan=pro&limit=10&offset=5",
     "PATCH https://api.openmemory.test/v1/operator/tenants/ws%2F1/plan",
     "GET https://api.openmemory.test/v1/operator/audit?limit=3",
+    "GET https://api.openmemory.test/v1/operator/tenants/ws%2F1/usage",
     "GET https://api.openmemory.test/v1/workspaces",
   ]);
-  for (const request of requests.slice(0, 4))
+  for (const request of requests.slice(0, 5))
     expect(request.headers.get("x-openmemory-operator-secret")).toBe(
       "operator-secret-value-0123456789",
     );
-  expect(requests[4].headers.get("x-openmemory-operator-secret")).toBeNull();
+  expect(requests[5].headers.get("x-openmemory-operator-secret")).toBeNull();
   expect(requests[2].headers.get("content-type")).toBe("application/json");
   expect(await requests[2].json()).toEqual({ plan: "free", reason: "churn" });
 });

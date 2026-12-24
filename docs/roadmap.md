@@ -71,7 +71,7 @@ Pro-tier intelligence, operator tooling, and real-world MCP ecosystem verificati
 ### 2. Cloudflare Access Operator Admin Panel
 - Zero-trust operator console gated by Cloudflare Access JWT verification (strictly for operators; customer auth stays on Better Auth).
 - Enables manual `free <-> pro` workspace tier promotion/demotion with audit trails, cross-tenant quota and Vectorize drift inspection, and Dream Journal cost monitoring.
-- **API shipped:** `/v1/operator/{me,tenants,tenants/:id/plan,audit}` with RS256 Access JWT verification, a break-glass operator secret, fail-closed defaults, and typed `@openmemory/client` helpers. Remaining: the `/operator` web console, quota/Vectorize drift, and Dream Journal cost views.
+- **API shipped:** `/v1/operator/{me,tenants,tenants/:id/plan,tenants/:id/usage,audit}` with RS256 Access JWT verification, a break-glass operator secret, fail-closed defaults, and typed `@openmemory/client` helpers; `tenants/:id/usage` reports one tenant's quota usage against its effective plan and its Vectorize drift. Remaining: the `/operator` web console and Dream Journal cost views.
 
 ### 3. Real MCP Client Dogfooding & Registry Distribution
 - Complete interactive OAuth 2.1 PKCE + 8-tool verification against production in **Claude Code**, **Cursor**, **Codex**, and **Gemini CLI** (building on local SDK smoke and MCP Inspector CLI coverage).

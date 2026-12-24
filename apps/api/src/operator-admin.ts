@@ -13,7 +13,8 @@ import {
 } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { z } from "zod";
-import { isLocalDevelopmentRequest } from "./auth";
+import { normalizeTenantId } from "@openmemory/core";
+import { getGraph, isLocalDevelopmentRequest } from "./auth";
 import {
   authUser,
   workspace,
@@ -21,7 +22,8 @@ import {
   workspaceMember,
 } from "./db/schema";
 import type { Env } from "./env";
-import { isProEmail } from "./plans";
+import { getPlanLimits, isProEmail } from "./plans";
+import { getSemanticIndexDiagnostic } from "./semantic-index";
 import {
   assertWorkspaceRequestOrigin,
   WorkspaceAccessError,
@@ -721,6 +723,88 @@ export async function updateOperatorTenantPlan(
   };
 }
 
+const QUOTA_METRICS = [
+  ["activeMemories", "maxMemories"],
+  ["dailyWrites", "dailyWrites"],
+  ["dailyRecalls", "dailyRecalls"],
+  ["dailyExports", "dailyExports"],
+] as const;
+type QuotaMetric = (typeof QUOTA_METRICS)[number][0];
+
+/**
+ * Quota and Vectorize drift for one tenant: usage against the effective
+ * plan's limits (a demoted tenant can sit over them) and whether the vector
+ * index still matches the graph. Read-only; memory content and ids stay in
+ * the tenant's graph, so only counts are returned.
+ */
+export async function getOperatorTenantUsage(
+  env: Env,
+  workspaceId: string,
+  now = Date.now(),
+) {
+  const id = workspaceIdSchema.parse(workspaceId);
+  const [row] = await database(env)
+    .select({
+      plan: workspace.plan,
+      ownerUserId: workspace.ownerUserId,
+      ownerEmail: authUser.email,
+    })
+    .from(workspace)
+    .innerJoin(authUser, eq(authUser.id, workspace.ownerUserId))
+    .where(eq(workspace.id, id))
+    .limit(1);
+  if (!row) throw new OperatorRouteError(404, "workspace_not_found");
+  if (!env.MEMORY_GRAPHS)
+    throw new OperatorRouteError(503, "memory_graphs_unavailable");
+
+  const plans = effectivePlanFor(env, row.plan, row.ownerEmail);
+  const limits = getPlanLimits(plans.effectivePlan);
+  const tenantId = normalizeTenantId(row.ownerUserId) || row.ownerUserId;
+  const graph = getGraph(env, tenantId);
+  const [usage, inventory] = await Promise.all([
+    graph.getUsageSnapshot(now),
+    graph.getIndexInventory(),
+  ]);
+  const diagnostic = await getSemanticIndexDiagnostic(env, tenantId, inventory);
+
+  const quota = {} as Record<
+    QuotaMetric,
+    { used: number; limit: number; ratio: number; exceeded: boolean }
+  >;
+  for (const [metric, limitKey] of QUOTA_METRICS) {
+    const used = usage[metric];
+    const limit = limits[limitKey];
+    quota[metric] = {
+      used,
+      limit,
+      ratio: limit > 0 ? Math.round((used / limit) * 1000) / 1000 : 0,
+      exceeded: used > limit,
+    };
+  }
+
+  return {
+    workspaceId: id,
+    tenantId,
+    ...plans,
+    quota,
+    overQuota: QUOTA_METRICS.map(([metric]) => metric).filter(
+      (metric) => quota[metric].exceeded,
+    ),
+    dayUtc: usage.dayUtc,
+    resetsAt: usage.resetsAt,
+    semanticIndex: {
+      status: diagnostic.status,
+      configured: diagnostic.configured,
+      expectedVectors: diagnostic.expectedVectors,
+      staleVectorCandidates: diagnostic.staleVectorCandidates,
+      checkedVectorSample: diagnostic.checkedVectorSample,
+      missingVectors: diagnostic.missingVectorSample.length,
+      staleVectors: diagnostic.staleVectorSample.length,
+      repairRecommended: diagnostic.repairRecommended,
+    },
+  };
+}
+
 export async function listOperatorAudit(
   env: Env,
   input: z.input<typeof auditQuerySchema>,
@@ -857,6 +941,20 @@ export async function handleOperatorRequest(
         ),
       );
     }
+
+    if (
+      resource === "tenants" &&
+      parts.length === 5 &&
+      parts[4] === "usage" &&
+      method === "GET"
+    )
+      return respond(
+        await getOperatorTenantUsage(
+          env,
+          decodeWorkspaceIdSegment(parts[3]),
+          options.now,
+        ),
+      );
 
     if (resource === "audit" && parts.length === 3 && method === "GET")
       return respond(

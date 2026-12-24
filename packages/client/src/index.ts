@@ -258,6 +258,38 @@ export type OperatorPlanUpdateResult = {
   changed: boolean;
   updatedAt: string | null;
 };
+export type OperatorQuotaMetric =
+  "activeMemories" | "dailyWrites" | "dailyRecalls" | "dailyExports";
+export type OperatorQuotaUsage = {
+  used: number;
+  limit: number;
+  /** `used / limit`, rounded to three decimals. */
+  ratio: number;
+  exceeded: boolean;
+};
+export type OperatorTenantUsage = {
+  workspaceId: string;
+  tenantId: string;
+  plan: OpenMemoryPlan;
+  effectivePlan: OpenMemoryPlan;
+  proViaAllowlist: boolean;
+  /** Usage against the effective plan's limits. */
+  quota: Record<OperatorQuotaMetric, OperatorQuotaUsage>;
+  overQuota: OperatorQuotaMetric[];
+  dayUtc: string;
+  resetsAt: string;
+  /** Vectorize drift, checked on a sample of at most 25 ids per side. */
+  semanticIndex: {
+    status: "current" | "needs_repair" | "unchecked" | "unconfigured";
+    configured: boolean;
+    expectedVectors: number;
+    staleVectorCandidates: number;
+    checkedVectorSample: number;
+    missingVectors: number;
+    staleVectors: number;
+    repairRecommended: boolean;
+  };
+};
 export type OperatorAuditEntry = {
   id: string;
   workspaceId: string;
@@ -1427,6 +1459,16 @@ export function createOpenMemoryClient(
         `/v1/operator/tenants/${encodeURIComponent(workspaceId)}/plan`,
         "PATCH",
         input,
+      ),
+    getOperatorTenantUsage: (
+      workspaceId: string,
+      requestOptions?: RequestOptions,
+    ) =>
+      operatorRequest<OperatorTenantUsage>(
+        `/v1/operator/tenants/${encodeURIComponent(workspaceId)}/usage`,
+        "GET",
+        undefined,
+        requestOptions,
       ),
     listOperatorAudit: (
       input: { limit?: number } = {},

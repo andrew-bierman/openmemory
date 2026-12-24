@@ -17,6 +17,12 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **Operator quota and Vectorize drift inspection** ([docs](docs/api.md#operator-admin)):
+  `GET /v1/operator/tenants/:workspaceId/usage` reports one tenant's usage
+  against its effective plan's limits, which limits it is over (for example
+  after a demotion to `free`), and whether its vector index still matches its
+  graph. It returns counts only. `@openmemory/client` adds
+  `getOperatorTenantUsage`.
 - **OAuth access tokens on the REST API** ([docs](docs/api.md#authenticating-rest-calls)):
   `/v1/*` tenant routes accept the OAuth 2.1 access token `/mcp` accepts, as
   `Authorization: Bearer`, so a server, CLI or SDK can call a hosted
