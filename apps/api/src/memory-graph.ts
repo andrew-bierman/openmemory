@@ -77,6 +77,7 @@ import { clampPagination, memoryVisibilityWhere } from "./pagination";
 import { nextUtcMidnightIso, utcDayKey } from "./plans";
 import {
   assertFiniteQuotaAmount,
+  assertQuotaOrNull,
   assertWriteQuotaLimits,
 } from "./quota-limits";
 import { isRecord } from "./utils";
@@ -1673,8 +1674,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     input: unknown,
     quota: { maxMemories: number; dailyWrites: number; now?: number } | null,
   ) {
-    // Only an explicit null skips the charge.
-    if (quota === undefined) throw new TypeError("A quota or null is required");
+    assertQuotaOrNull(quota);
     const { sourceId, targetId } = GraphEdgeSchema.parse(input);
     return this.runTransactionSync(() => {
       if (!this.getMemoryById(sourceId) || !this.getMemoryById(targetId)) {
