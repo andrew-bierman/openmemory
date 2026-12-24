@@ -8,13 +8,16 @@ import {
   clearOperatorJwksCache,
   handleOperatorRequest,
   isOperatorRoute,
+  type getOperatorTenantUsage,
   type listOperatorAudit,
   type listOperatorTenants,
   normalizeCloudflareAccessTeamDomain,
   parseOperatorAuditAction,
 } from "../src/operator-admin";
+import { semanticVectorId } from "../src/semantic-index";
 
 type TenantList = Awaited<ReturnType<typeof listOperatorTenants>>;
+type TenantUsage = Awaited<ReturnType<typeof getOperatorTenantUsage>>;
 type AuditList = Awaited<ReturnType<typeof listOperatorAudit>>;
 type JsonBody = Record<string, unknown>;
 
@@ -969,6 +972,215 @@ describe("operator routes", () => {
     const limited = await call<AuditList>(env, "/v1/operator/audit?limit=1");
     expect(limited.body.entries).toHaveLength(1);
     expect((await call(env, "/v1/operator/audit?limit=0")).status).toBe(400);
+  });
+
+  describe("GET /v1/operator/tenants/:workspaceId/usage", () => {
+    // A fake tenant graph plus Vectorize index holding `indexed` memory ids.
+    const graphEnv = (
+      input: {
+        activeMemories?: number;
+        dailyWrites?: number;
+        indexable?: string[];
+        purgeable?: string[];
+        indexed?: string[];
+        semantic?: boolean;
+      } = {},
+    ) => {
+      const indexable = input.indexable ?? [];
+      const purgeable = input.purgeable ?? [];
+      const tenants: string[] = [];
+      const usageNow: number[] = [];
+      const graph = {
+        async getUsageSnapshot(now: number) {
+          usageNow.push(now);
+          return {
+            activeMemories: input.activeMemories ?? indexable.length,
+            dailyWrites: input.dailyWrites ?? 0,
+            dailyRecalls: 25,
+            dailyExports: 0,
+            dayUtc: "2026-12-20",
+            resetsAt: "2026-12-21T00:00:00.000Z",
+          };
+        },
+        async getIndexInventory() {
+          return {
+            indexableMemories: indexable.length,
+            purgeableMemories: purgeable.length,
+            indexableMemoryIds: indexable,
+            purgeableMemoryIds: purgeable,
+          };
+        },
+        async getIngestionGeneration() {
+          return 0;
+        },
+      };
+      const overrides = {
+        OPENMEMORY_OPERATOR_SECRET: SECRET,
+        MEMORY_GRAPHS: {
+          idFromName(name: string) {
+            tenants.push(name);
+            return name;
+          },
+          get: () => graph,
+        },
+        ...(input.semantic === false
+          ? {}
+          : {
+              AI: {},
+              MEMORY_VECTORS: {
+                async getByIds(ids: string[]) {
+                  const present = new Set(
+                    (input.indexed ?? []).map((id) =>
+                      semanticVectorId("alice", id),
+                    ),
+                  );
+                  return ids
+                    .filter((id) => present.has(id))
+                    .map((id) => ({ id }));
+                },
+              },
+            }),
+      } as unknown as Partial<Env>;
+      return { ...makeEnv(overrides), tenants, usageNow };
+    };
+    const usage = (env: Env, workspaceId: string) =>
+      call<TenantUsage>(env, `/v1/operator/tenants/${workspaceId}/usage`);
+
+    test("reports usage against the plan and a current vector index", async () => {
+      const { env, tenants, usageNow } = graphEnv({
+        indexable: ["m1", "m2"],
+        purgeable: ["old"],
+        indexed: ["m1", "m2"],
+        dailyWrites: 10,
+      });
+      const { status, body } = await usage(env, "ws-alice");
+      expect(status).toBe(200);
+      expect(body).toEqual({
+        workspaceId: "ws-alice",
+        tenantId: "alice",
+        plan: "free",
+        effectivePlan: "free",
+        proViaAllowlist: false,
+        quota: {
+          activeMemories: {
+            used: 2,
+            limit: 250,
+            ratio: 0.008,
+            exceeded: false,
+          },
+          dailyWrites: { used: 10, limit: 50, ratio: 0.2, exceeded: false },
+          dailyRecalls: { used: 25, limit: 100, ratio: 0.25, exceeded: false },
+          dailyExports: { used: 0, limit: 3, ratio: 0, exceeded: false },
+        },
+        overQuota: [],
+        dayUtc: "2026-12-20",
+        resetsAt: "2026-12-21T00:00:00.000Z",
+        semanticIndex: {
+          status: "current",
+          configured: true,
+          expectedVectors: 2,
+          staleVectorCandidates: 1,
+          checkedVectorSample: 2,
+          missingVectors: 0,
+          staleVectors: 0,
+          repairRecommended: false,
+        },
+      });
+      expect(new Set(tenants)).toEqual(new Set(["alice"]));
+      expect(usageNow).toEqual([NOW]);
+    });
+
+    test("flags a tenant over its plan limits", async () => {
+      const { env } = graphEnv({ activeMemories: 600, dailyWrites: 50 });
+      const { body } = await usage(env, "ws-alice");
+      expect(body.overQuota).toEqual(["activeMemories"]);
+      expect(body.quota.activeMemories).toEqual({
+        used: 600,
+        limit: 250,
+        ratio: 2.4,
+        exceeded: true,
+      });
+      // At the limit is not over it.
+      expect(body.quota.dailyWrites.exceeded).toBe(false);
+    });
+
+    test("measures usage against the effective plan for allowlisted owners", async () => {
+      const { env } = graphEnv({ activeMemories: 600 });
+      env.OPENMEMORY_PRO_EMAILS = "Alice@Example.com";
+      const { body } = await usage(env, "ws-alice");
+      expect(body).toMatchObject({
+        plan: "free",
+        effectivePlan: "pro",
+        proViaAllowlist: true,
+        overQuota: [],
+      });
+      expect(body.quota.activeMemories.limit).toBe(25_000);
+    });
+
+    test("counts missing and stale vectors without returning memory ids", async () => {
+      const { env } = graphEnv({
+        indexable: ["m1", "m2", "m3"],
+        purgeable: ["old1", "old2"],
+        indexed: ["m1", "old2"],
+      });
+      const { body } = await usage(env, "ws-alice");
+      expect(body.semanticIndex).toEqual({
+        status: "needs_repair",
+        configured: true,
+        expectedVectors: 3,
+        staleVectorCandidates: 2,
+        checkedVectorSample: 3,
+        missingVectors: 2,
+        staleVectors: 1,
+        repairRecommended: true,
+      });
+      expect(JSON.stringify(body)).not.toMatch(/m2|m3|old2/);
+    });
+
+    test("reports an unconfigured index when Vectorize is not bound", async () => {
+      const { env } = graphEnv({ indexable: ["m1"], semantic: false });
+      const { body } = await usage(env, "ws-alice");
+      expect(body.semanticIndex).toMatchObject({
+        status: "unconfigured",
+        configured: false,
+        expectedVectors: 1,
+        repairRecommended: true,
+      });
+    });
+
+    test("rejects unknown workspaces, a missing graph binding, and other methods", async () => {
+      const { env } = graphEnv();
+      expect(await usage(env, "ws-missing")).toEqual({
+        status: 404,
+        body: { error: "workspace_not_found" },
+      });
+      expect(await usage(env, "%E0%A4%A")).toEqual({
+        status: 400,
+        body: { error: "invalid_request" },
+      });
+      expect(
+        (
+          await call(env, "/v1/operator/tenants/ws-alice/usage", {
+            method: "POST",
+          })
+        ).status,
+      ).toBe(404);
+      const { env: bare } = makeEnv({ OPENMEMORY_OPERATOR_SECRET: SECRET });
+      expect(await usage(bare, "ws-alice")).toEqual({
+        status: 503,
+        body: { error: "memory_graphs_unavailable" },
+      });
+    });
+
+    test("requires operator credentials", async () => {
+      const { env, tenants } = graphEnv();
+      const response = await handleOperatorRequest(
+        env,
+        req("/v1/operator/tenants/ws-alice/usage"),
+      );
+      expect(response.status).toBe(401);
+      expect(tenants).toEqual([]);
+    });
   });
 
   test("unknown operator paths return 404 after authentication", async () => {
