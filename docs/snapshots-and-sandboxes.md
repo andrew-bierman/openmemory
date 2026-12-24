@@ -226,6 +226,8 @@ its Vectorize partition, and its R2 prefix.
   memory lifecycle alike. Sandboxes do not get their own daily quotas, and
   deleting and recreating a sandbox does not reset anything. `GET
   /v1/readiness` with the sandbox header reports the owner's daily counters.
+- A sandbox write is charged before it is saved. The owner and the sandbox are
+  stored separately, so a save that then fails is not refunded.
 - Only `maxMemories` is checked against the sandbox itself: one `maxMemories`
   per sandbox, not a share of the main graph's cap. Creating a sandbox needs a
   full copy of the graph, and that copy would not fit if it had to share the
