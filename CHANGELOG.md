@@ -17,6 +17,20 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- Lens rules match accented tags in any letter case, so excluding `école` also
+  leaves out `École`.
+- Historical recall through a lens no longer loses results to stronger links or
+  newer forgotten memories outside it.
+- A consolidated lens keeps a memory whose stand-in has expired or is not valid
+  yet, and reads no longer slow down with the number of episodes.
+- A lens created or changed after a distillation leaves out procedures made
+  from memories it does not show.
+- `GET /v1/lenses/:id/graph` sets `truncated` when it leaves out edges.
+- Dreaming logs the expiry it replaces, extraction keeps stored tags exactly as
+  they were saved, and a failed edge write leaves no stray revision.
+- Purging an account also erases its words from the keyword search index.
+- Selecting a loaded node, recoloring or resizing nodes no longer restarts the
+  Brain's layout, and large graphs build faster.
 - The Brain no longer stops at 1,000 memories. It streams 5,000 by default (or
   all of them on request), redraws only a few times while loading, and lists
   node cards 100 at a time.

@@ -76,8 +76,9 @@ A new version of a memory keeps the assignments of the old one.
 **Reading through a lens.** Send `lens` in the body of `POST /v1/search`,
 `/v1/recall` or `/v1/context`, or as a query parameter on `GET /v1/profile`.
 `GET /v1/lenses/:id/graph` returns the active memories in a lens (`limit`
-default 200, max 500) and the edges between them. Vector matches and graph hops
-are filtered too. An unknown lens answers `404 lens_not_found`; it never falls
+default 200, max 500) and the edges between them (at most 5000); `truncated` is
+`true` when either limit leaves something out. Vector matches and graph hops are
+filtered too. An unknown lens answers `404 lens_not_found`; it never falls
 back to all memories.
 
 **Consolidated lenses.** With `consolidated: true` a lens leaves out:
@@ -86,13 +87,14 @@ back to all memories.
   merge or supersede, before you apply anything
 - episodes that an active distilled procedure was made from
 
-Each is hidden only while the memory that stands in for it is active and in the
-same lens. Historical and `asOf` reads show them. Nothing is written, so
+Each is hidden only while the memory that stands in for it is active, within its
+validity dates and in the same lens. Historical and `asOf` reads show them. Nothing is written, so
 undoing a dream run or turning the flag off brings them back.
 
 **Dreaming respects lenses.** It refuses to merge two memories when a lens shows
 only one of them. A distilled procedure is in the lenses that show all of its
-sources, and is kept out of the others.
+sources, and is kept out of the others. This is judged again whenever you change
+the lens or its assignments. A procedure you put in or out by hand stays there.
 
 **A lens is not a permission.** The same token can still read without one. To
 keep an MCP client inside a lens, [pin its connection](mcp.md#lenses). Lenses

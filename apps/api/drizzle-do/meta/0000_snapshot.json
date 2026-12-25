@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "f6abdf1b-dfc5-405b-af9d-3cfcfdf00c66",
+  "id": "3b709a82-937a-48c5-bddc-c154be727d05",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "consumed_share_intents": {
@@ -725,6 +725,14 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "derived": {
+          "name": "derived",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         }
       },
       "indexes": {
