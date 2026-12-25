@@ -53,6 +53,27 @@ for (const seeded of [3, 0]) {
   });
 }
 
+test("mobile table columns keep their width from skeleton to rows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 844, width: 390 });
+  const tenant = `loading-columns-${crypto.randomUUID()}`;
+  await seedMemories(tenant, 2);
+  await useLocalTenant(page, tenant);
+  const api = await holdRequests(page, TENANT_API);
+  await page.goto("/");
+  await expect.poll(api.heldCount).toBeGreaterThan(0);
+  const header = page.getByRole("columnheader", { name: "Memory" });
+  await expect(page.getByTestId("memory-count")).toHaveText(
+    "Loading memories…",
+  );
+  const loadingWidth = (await header.boundingBox())?.width ?? 0;
+  await api.release();
+  await expect(page.getByTestId("memory-count")).toHaveText("2 memories");
+  expect((await header.boundingBox())?.width).toBe(loadingWidth);
+  expect(loadingWidth).toBeGreaterThan(150);
+});
+
 test("a failed count shows as unavailable, not zero or an endless skeleton", async ({
   page,
 }) => {

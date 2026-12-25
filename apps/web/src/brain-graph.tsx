@@ -753,11 +753,15 @@ export function BrainKnowledgeMap({
     return () => observer.disconnect();
   }, [hasVisibleNodes]);
 
+  // Re-runs when the lazy 2D renderer arrives; an earlier fit had no canvas.
   useEffect(() => {
+    if (!shouldRender3D && !ForceGraph2D) {
+      return;
+    }
     const delay = graph.nodes.length > 12 || graphWidth < 480 ? 180 : 120;
     const timeout = window.setTimeout(fitGraph, delay);
     return () => window.clearTimeout(timeout);
-  }, [fitGraph, graph.nodes.length, graphWidth]);
+  }, [ForceGraph2D, fitGraph, graph.nodes.length, graphWidth, shouldRender3D]);
 
   const handleRendererChange = (nextRenderer: BrainRenderer) => {
     overrideVisualization("defaultRenderer", nextRenderer);

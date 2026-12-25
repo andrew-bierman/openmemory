@@ -288,14 +288,20 @@ function formatMemoryCount(total: number, isLowerBound: boolean) {
   return `${count}${isLowerBound ? "+" : ""} ${total === 1 && !isLowerBound ? "memory" : "memories"}`;
 }
 
-function LoadingRows({ columnCount }: Readonly<{ columnCount: number }>) {
+/**
+ * One cell per column, hidden like its header. A `colSpan` over columns that
+ * are hidden on small screens adds phantom ones, squeezing the Memory column.
+ */
+function LoadingRows({ columnIds }: Readonly<{ columnIds: string[] }>) {
   return (
     <>
       {Array.from({ length: 6 }, (_, index) => (
         <TableRow aria-hidden="true" key={index}>
-          <TableCell colSpan={columnCount}>
-            <Skeleton className="h-8 w-full" />
-          </TableCell>
+          {columnIds.map((columnId) => (
+            <TableCell className={getColumnWidthClass(columnId)} key={columnId}>
+              <Skeleton className="h-8 w-full" />
+            </TableCell>
+          ))}
         </TableRow>
       ))}
     </>
@@ -363,7 +369,7 @@ export function MemoryDataTable({
   const rows = table.getRowModel().rows;
   const { bodyRef, items, paddingBottom, paddingTop, virtualizer } =
     useWindowRows(rows.length);
-  const columnCount = table.getVisibleLeafColumns().length;
+  const columnIds = table.getVisibleLeafColumns().map((column) => column.id);
   const { hasNextPage, isFetchingNextPage, onLoadMore } = paging;
   const lastVisibleIndex = items.at(-1)?.index ?? -1;
   // Infinite scroll: ask for the next page once the window nears the end.
@@ -481,10 +487,10 @@ export function MemoryDataTable({
           ))}
         </TableHeader>
         <TableBody ref={bodyRef}>
-          {paging.isLoading ? <LoadingRows columnCount={columnCount} /> : null}
+          {paging.isLoading ? <LoadingRows columnIds={columnIds} /> : null}
           {paddingTop > 0 ? (
             <tr aria-hidden="true">
-              <td colSpan={columnCount} style={{ height: paddingTop }} />
+              <td style={{ height: paddingTop }} />
             </tr>
           ) : null}
           {items.map((item) => {
@@ -511,7 +517,7 @@ export function MemoryDataTable({
           })}
           {paddingBottom > 0 ? (
             <tr aria-hidden="true">
-              <td colSpan={columnCount} style={{ height: paddingBottom }} />
+              <td style={{ height: paddingBottom }} />
             </tr>
           ) : null}
         </TableBody>
