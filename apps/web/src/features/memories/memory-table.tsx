@@ -141,7 +141,7 @@ function ContentCell(context: MemoryCellProps) {
   const memory = context.row.original;
   return (
     <button
-      className="line-clamp-3 cursor-pointer break-words border-0 bg-transparent p-0 text-left text-[13px] font-medium leading-snug text-foreground transition-colors hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="line-clamp-3 max-w-full cursor-pointer wrap-anywhere border-0 bg-transparent p-0 text-left text-[13px] font-medium leading-snug text-foreground transition-colors hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       onClick={() => void tableMeta(context).onInspect(memory.id)}
       type="button"
     >
@@ -288,14 +288,20 @@ function formatMemoryCount(total: number, isLowerBound: boolean) {
   return `${count}${isLowerBound ? "+" : ""} ${total === 1 && !isLowerBound ? "memory" : "memories"}`;
 }
 
-function LoadingRows({ columnCount }: Readonly<{ columnCount: number }>) {
+/**
+ * One cell per column, hidden like its header. A `colSpan` over columns that
+ * are hidden on small screens adds phantom ones, squeezing the Memory column.
+ */
+function LoadingRows({ columnIds }: Readonly<{ columnIds: string[] }>) {
   return (
     <>
       {Array.from({ length: 6 }, (_, index) => (
         <TableRow aria-hidden="true" key={index}>
-          <TableCell colSpan={columnCount}>
-            <Skeleton className="h-8 w-full" />
-          </TableCell>
+          {columnIds.map((columnId) => (
+            <TableCell className={getColumnWidthClass(columnId)} key={columnId}>
+              <Skeleton className="h-8 w-full" />
+            </TableCell>
+          ))}
         </TableRow>
       ))}
     </>
@@ -310,6 +316,8 @@ export type MemoryTablePaging = {
   isLoading: boolean;
   /** Rows on screen belong to the previous filters while new ones load. */
   isStale: boolean;
+  /** The first page failed, so there is no count to show. */
+  isUnavailable: boolean;
   onLoadMore: () => void;
   onRetry: () => void;
   total: number;
@@ -361,7 +369,7 @@ export function MemoryDataTable({
   const rows = table.getRowModel().rows;
   const { bodyRef, items, paddingBottom, paddingTop, virtualizer } =
     useWindowRows(rows.length);
-  const columnCount = table.getVisibleLeafColumns().length;
+  const columnIds = table.getVisibleLeafColumns().map((column) => column.id);
   const { hasNextPage, isFetchingNextPage, onLoadMore } = paging;
   const lastVisibleIndex = items.at(-1)?.index ?? -1;
   // Infinite scroll: ask for the next page once the window nears the end.
@@ -388,6 +396,8 @@ export function MemoryDataTable({
         >
           {paging.isLoading ? (
             "Loading memories…"
+          ) : paging.isUnavailable ? (
+            "Memory count unavailable"
           ) : (
             <>
               {formatMemoryCount(paging.total, paging.totalIsLowerBound)}
@@ -477,10 +487,10 @@ export function MemoryDataTable({
           ))}
         </TableHeader>
         <TableBody ref={bodyRef}>
-          {paging.isLoading ? <LoadingRows columnCount={columnCount} /> : null}
+          {paging.isLoading ? <LoadingRows columnIds={columnIds} /> : null}
           {paddingTop > 0 ? (
             <tr aria-hidden="true">
-              <td colSpan={columnCount} style={{ height: paddingTop }} />
+              <td style={{ height: paddingTop }} />
             </tr>
           ) : null}
           {items.map((item) => {
@@ -507,7 +517,7 @@ export function MemoryDataTable({
           })}
           {paddingBottom > 0 ? (
             <tr aria-hidden="true">
-              <td colSpan={columnCount} style={{ height: paddingBottom }} />
+              <td style={{ height: paddingBottom }} />
             </tr>
           ) : null}
         </TableBody>
@@ -575,7 +585,7 @@ function getColumnWidthClass(columnId: string) {
     case "status":
       return "hidden w-[96px] md:table-cell";
     case "signals":
-      return "hidden w-[72px] lg:table-cell";
+      return "hidden w-[92px] lg:table-cell";
     case "updatedAt":
       return "hidden w-[84px] sm:table-cell";
     case "actions":

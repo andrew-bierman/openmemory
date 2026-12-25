@@ -9,6 +9,7 @@ import {
   Input,
   Label,
   Separator,
+  Skeleton,
 } from "@openmemory/ui";
 import { useForm } from "@tanstack/react-form";
 import { useMutation } from "@tanstack/react-query";
@@ -16,7 +17,9 @@ import { LogOut } from "lucide-react";
 import { UserAvatar } from "../../admin-components";
 import { firstFieldError } from "../../lib/form-errors";
 import { useSignOut } from "../workspace/auth-actions";
+import { PendingValue } from "../workspace/pending-value";
 import { useWorkspaceInvalidation } from "../workspace/queries";
+import { useIsSessionResolving } from "../workspace/use-load-state";
 import {
   useWorkspace,
   useWorkspaceFeedback,
@@ -186,6 +189,8 @@ export function AccountCard({
   const { api, loginHref, sessionUser, tenantId, usesLocalTenant } =
     useWorkspace();
   const { isSigningOut, signOut } = useSignOut();
+  const isResolving = useIsSessionResolving();
+  const sessionState = isResolving ? "loading" : "ready";
   const { displayName, subline } = getIdentityLines(
     account,
     sessionUser,
@@ -206,10 +211,14 @@ export function AccountCard({
             Account
           </h2>
           <Badge variant={sessionUser ? "default" : "outline"}>
-            {statusLabel}
+            <PendingValue className="w-14" state={sessionState}>
+              {statusLabel}
+            </PendingValue>
           </Badge>
         </div>
-        {sessionUser ? (
+        {isResolving ? (
+          <Skeleton aria-hidden="true" className="h-8 w-20" />
+        ) : sessionUser ? (
           <Button
             disabled={isSigningOut}
             onClick={() => void signOut()}
@@ -236,10 +245,14 @@ export function AccountCard({
           />
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <strong className="truncate text-sm font-semibold text-foreground">
-              {displayName}
+              <PendingValue className="w-28" state={sessionState}>
+                {displayName}
+              </PendingValue>
             </strong>
             <small className="break-words text-xs text-muted-foreground">
-              {subline}
+              <PendingValue className="w-40" state={sessionState}>
+                {subline}
+              </PendingValue>
             </small>
           </div>
         </div>

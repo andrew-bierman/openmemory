@@ -16,14 +16,18 @@ import {
   NativeSelect,
   Separator,
 } from "@openmemory/ui";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 
 type Api = ReturnType<typeof createOpenMemoryClient>;
 const emptyPage: SharedMemoryPage = { items: [], ranking: "page-local" };
 const message = (error: unknown) =>
-  error instanceof Error
-    ? error.message
-    : "Team request failed. Refresh and try again.";
+  error instanceof Error ? error.message : "Team request failed. Try again.";
 
 export function TeamPanel({
   api,
@@ -44,10 +48,12 @@ export function TeamPanel({
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const epoch = useRef(0);
   const refresh = useCallback(async () => {
     const request = ++epoch.current;
     setError("");
+    setLoadFailed(false);
     try {
       const result = await api.listWorkspaces();
       if (request !== epoch.current) return;
@@ -61,6 +67,7 @@ export function TeamPanel({
       if (request === epoch.current) {
         setTeams([]);
         setError(message(error));
+        setLoadFailed(true);
       }
     }
   }, [api]);
@@ -90,14 +97,6 @@ export function TeamPanel({
             label="Team privacy info"
           />
         </div>
-        <Button
-          onClick={() => void refresh()}
-          size="sm"
-          type="button"
-          variant="outline"
-        >
-          Refresh teams
-        </Button>
       </div>
 
       {error ? (
@@ -107,6 +106,18 @@ export function TeamPanel({
         >
           {error}
         </p>
+      ) : null}
+      {/* Teams reload on focus and after every change; only a failure needs a hand. */}
+      {loadFailed ? (
+        <Button
+          className="w-fit"
+          onClick={() => void refresh()}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          Retry loading teams
+        </Button>
       ) : null}
 
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
@@ -204,6 +215,40 @@ export function TeamPanel({
   );
 }
 
+function EmptyShares({
+  failed,
+  loaded,
+}: Readonly<{ failed: boolean; loaded: boolean }>) {
+  if (failed && !loaded) {
+    return null;
+  }
+  return (
+    <p className="text-xs text-muted-foreground">
+      {loaded ? "No shared memories on this page." : "Loading shared memories…"}
+    </p>
+  );
+}
+
+/** Shares reload on focus and after each change; only a failure needs this. */
+function RetryShares({
+  disabled,
+  onRetry,
+  visible,
+}: Readonly<{ disabled: boolean; onRetry: () => void; visible: boolean }>) {
+  return visible ? (
+    <Button
+      className="w-fit"
+      disabled={disabled}
+      onClick={onRetry}
+      size="sm"
+      type="button"
+      variant="outline"
+    >
+      Retry loading shared memories
+    </Button>
+  ) : null;
+}
+
 function TeamDetails({
   api,
   team,
@@ -221,6 +266,9 @@ function TeamDetails({
 }) {
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [page, setPage] = useState(emptyPage);
+  /** False until members and shares resolve, so counts never flash `0`. */
+  const [loaded, setLoaded] = useState(false);
+  const activeCursor = useRef<string | undefined>(undefined);
   const [query, setQuery] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
   const [email, setEmail] = useState("");
@@ -245,10 +293,14 @@ function TeamDetails({
     return owner?.name || owner?.email || "unnamed teammate";
   };
   const refresh = useCallback(
-    async (q = "", cursor?: string) => {
+    async (q = "", cursor?: string, options?: { background: boolean }) => {
       const request = ++epoch.current;
-      setPage(emptyPage);
-      setMembers([]);
+      // Focus refetches keep the current rows on screen until new ones land.
+      if (!options?.background) {
+        setPage(emptyPage);
+        setMembers([]);
+        setLoaded(false);
+      }
       const [nextMembers, result] = await Promise.all([
         api.listTeamMembers(team.id),
         q
@@ -259,6 +311,8 @@ function TeamDetails({
       setMembers(nextMembers);
       setPage(result);
       setActiveQuery(q);
+      activeCursor.current = cursor;
+      setLoaded(true);
     },
     [api, team.id],
   );
@@ -273,6 +327,7 @@ function TeamDetails({
         ++epoch.current;
         setPage(emptyPage);
         setMembers([]);
+        setLoaded(false);
         setInvitation(null);
         setError(message(error));
       }
@@ -290,38 +345,35 @@ function TeamDetails({
       ++epoch.current;
     };
   }, [refresh]);
+  const onFocus = useEffectEvent(() => {
+    void refresh(activeQuery, activeCursor.current, {
+      background: true,
+    }).catch((error) => {
+      if (!mounted.current) return;
+      setInvitation(null);
+      setPage(emptyPage);
+      setMembers([]);
+      setLoaded(false);
+      setError(message(error));
+    });
+  });
   useEffect(() => {
-    const onFocus = () => {
-      void refresh(activeQuery).catch((error) => {
-        if (!mounted.current) return;
-        setInvitation(null);
-        setPage(emptyPage);
-        setMembers([]);
-        setError(message(error));
-      });
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [activeQuery, refresh]);
+    const listener = () => onFocus();
+    window.addEventListener("focus", listener);
+    return () => window.removeEventListener("focus", listener);
+  }, []);
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-sm font-semibold text-foreground">{team.name}</h3>
+          <h3 className="min-w-0 wrap-anywhere text-sm font-semibold text-foreground">
+            {team.name}
+          </h3>
           <Badge variant="secondary">{team.role}</Badge>
           <span className="text-xs text-muted-foreground">
             Read-only shares
           </span>
         </div>
-        <Button
-          disabled={busy}
-          onClick={() => void run(() => refresh(activeQuery))}
-          size="sm"
-          type="button"
-          variant="outline"
-        >
-          Refresh shared memories
-        </Button>
       </div>
 
       {error ? (
@@ -332,10 +384,15 @@ function TeamDetails({
           {error}
         </p>
       ) : null}
+      <RetryShares
+        disabled={busy}
+        onRetry={() => void run(() => refresh(activeQuery))}
+        visible={Boolean(error) && !loaded}
+      />
 
       <div className="grid min-w-0 gap-2">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Members ({members.length})
+          Members ({loaded ? members.length : "—"})
         </h3>
         <div className="grid min-w-0 gap-2">
           {members.map((member) => (
@@ -344,13 +401,13 @@ function TeamDetails({
               key={member.id}
             >
               <div className="grid min-w-0 gap-0.5">
-                <strong className="break-words text-xs font-semibold text-foreground">
+                <strong className="wrap-anywhere text-xs font-semibold text-foreground">
                   {member.name ||
                     member.email ||
                     member.userId ||
                     "Pending invitation"}
                 </strong>
-                <small className="break-words text-xs text-muted-foreground">
+                <small className="wrap-anywhere text-xs text-muted-foreground">
                   {member.email} · {member.role} · {member.status}
                 </small>
               </div>
@@ -632,7 +689,7 @@ function TeamDetails({
             className="memory flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
             key={memory.shareId}
           >
-            <p className="m-0 break-words text-sm text-foreground">
+            <p className="m-0 wrap-anywhere text-sm text-foreground">
               {memory.content}
             </p>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -668,9 +725,7 @@ function TeamDetails({
           </article>
         ))}
         {page.items.length === 0 ? (
-          <p className="text-xs text-muted-foreground">
-            No shared memories on this page.
-          </p>
+          <EmptyShares failed={Boolean(error)} loaded={loaded} />
         ) : null}
       </section>
 

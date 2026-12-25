@@ -3,6 +3,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { formatError } from "../../lib/format";
 import { ErrorBanner } from "../workspace/error-banner";
+import { isUnresolved } from "../workspace/load-state";
+import { useWorkspace } from "../workspace/workspace-context";
 import { AuditCard } from "./audit-card";
 import { OperatorAuthCard } from "./operator-auth-card";
 import { operatorKeys } from "./operator-keys";
@@ -24,6 +26,10 @@ export function OperatorPage() {
     hasSecret: secret !== "",
   });
   const session = sessionQuery.data;
+  const { hasLoadedConnection } = useWorkspace();
+  // Until the stored API URL is read the probe is disabled but still coming.
+  const isChecking =
+    isUnresolved(sessionQuery) && (ready || !hasLoadedConnection);
 
   // Cancel and purge operator caches when leaving /operator so break-glass
   // tenant PII and session probe state never linger in React Query memory.
@@ -60,7 +66,7 @@ export function OperatorPage() {
     <div className="flex min-w-0 flex-col gap-4">
       <OperatorAuthCard
         hasSecret={secret !== ""}
-        isChecking={sessionQuery.isFetching}
+        isChecking={isChecking}
         onClearSecret={() => changeSecret("")}
         onSubmitSecret={changeSecret}
         session={session}

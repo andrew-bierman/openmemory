@@ -68,7 +68,7 @@ test("hosted UI uses an approved session, stores memory, and recalls context", a
   await page.getByRole("button", { name: "Save memory", exact: true }).click();
   await expect(page.locator("tbody")).toContainText(memory);
 
-  await page.getByRole("button", { name: /Refresh/ }).click();
+  await page.reload();
   await expect(page.locator("tbody")).toContainText(memory);
 
   await page.getByLabel("Recall query").fill("Graph Indexing UI E2E");
@@ -229,7 +229,7 @@ test("hosted UI uses an approved session, stores memory, and recalls context", a
   await expect(
     page.getByRole("heading", { name: "User profile" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: /Refresh/ }).click();
+  await page.reload();
   const oauthCard = page.locator(".admin-card").filter({
     hasText: "MCP client access",
   });

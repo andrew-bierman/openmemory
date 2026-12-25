@@ -1,6 +1,8 @@
 import type { GraphEdge, Memory } from "@openmemory/client";
 import { Badge, Button } from "@openmemory/ui";
 import { getMemoryNeighborDetails } from "../../dashboard-model";
+import type { LoadState } from "../workspace/load-state";
+import { PendingBlock } from "../workspace/pending-value";
 
 export function MemoryMeta({ memory }: Readonly<{ memory: Memory }>) {
   return (
@@ -25,13 +27,25 @@ function NeighborList({
   memories,
   memory,
   neighbors,
+  neighborsState,
   onInspect,
 }: Readonly<{
   memories: Memory[];
   memory: Memory;
   neighbors: GraphEdge[];
+  neighborsState: LoadState;
   onInspect: (id: string) => void;
 }>) {
+  if (neighborsState === "loading") {
+    return <PendingBlock className="h-20" label="Loading graph neighbors" />;
+  }
+  if (neighborsState !== "ready") {
+    return (
+      <p className="m-0 text-xs text-muted-foreground">
+        Graph neighbors are unavailable.
+      </p>
+    );
+  }
   const neighborDetails = getMemoryNeighborDetails(memory, neighbors, memories);
   if (neighborDetails.length === 0) {
     return (
@@ -61,7 +75,7 @@ function NeighborList({
               {detail.direction === "outgoing" ? "To" : "From"} ·{" "}
               {detail.relatedMemory?.type ?? "External memory"}
             </strong>
-            <p className="m-0 line-clamp-2 text-xs leading-snug text-muted-foreground">
+            <p className="m-0 line-clamp-2 wrap-anywhere text-xs leading-snug text-muted-foreground">
               {detail.relatedMemory?.content ??
                 `Memory ${detail.relatedMemoryId}`}
             </p>
@@ -87,12 +101,14 @@ export function MemoryDetail({
   memory,
   memories,
   neighbors,
+  neighborsState = "ready",
   onForget,
   onInspect,
 }: Readonly<{
   memory: Memory | null;
   memories: Memory[];
   neighbors: GraphEdge[];
+  neighborsState?: LoadState;
   onForget: (id: string) => Promise<void>;
   onInspect: (id: string) => void;
 }>) {
@@ -133,6 +149,7 @@ export function MemoryDetail({
         memories={memories}
         memory={memory}
         neighbors={neighbors}
+        neighborsState={neighborsState}
         onInspect={onInspect}
       />
     </div>

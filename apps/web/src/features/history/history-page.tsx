@@ -12,7 +12,6 @@ import {
   DialogTitle,
   InfoTooltip,
   Input,
-  Skeleton,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -31,7 +30,9 @@ import {
   snapshotTitle,
 } from "../sandboxes/sandbox-model";
 import { useSnapshotsQuery } from "../sandboxes/sandbox-queries";
+import { PendingBlock, PendingValue } from "../workspace/pending-value";
 import { useWorkspaceInvalidation } from "../workspace/queries";
+import { useTenantLoadState } from "../workspace/use-load-state";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useSnapshotRestore } from "./snapshot-restore";
 
@@ -308,15 +309,24 @@ function SnapshotTimeline({
 
 /** Snapshot history of Main: take, restore, and delete snapshots. */
 export function HistoryPage() {
-  const { canQueryTenant, sandboxId } = useWorkspace();
+  const { sandboxId } = useWorkspace();
   const query = useSnapshotsQuery();
+  const state = useTenantLoadState()(query);
   const list = query.data;
   const snapshots = list?.snapshots ?? EMPTY_SNAPSHOTS;
   return (
     <Card className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
         <SnapshotNowForm list={list} />
-        {list ? <PlanCaps list={list} /> : null}
+        {list ? (
+          <PlanCaps list={list} />
+        ) : state === "loading" ? (
+          <p className="m-0 shrink-0 text-xs">
+            <PendingValue className="w-36" state={state}>
+              {null}
+            </PendingValue>
+          </p>
+        ) : null}
       </div>
       {sandboxId ? (
         <p className="m-0 text-xs text-muted-foreground">
@@ -328,17 +338,13 @@ export function HistoryPage() {
           Snapshot storage is not configured on this server.
         </p>
       ) : null}
-      {!canQueryTenant ? (
+      {state === "disabled" ? (
         <p className="m-0 text-sm text-muted-foreground">
           Sign in to see your history.
         </p>
-      ) : query.isPending ? (
-        <div className="grid gap-3">
-          <Skeleton className="h-12 w-full" />
-          <Skeleton className="h-12 w-full" />
-          <Skeleton className="h-12 w-full" />
-        </div>
-      ) : query.isError ? (
+      ) : state === "loading" ? (
+        <PendingBlock className="h-12" count={3} label="Loading snapshots" />
+      ) : state === "error" ? (
         <p className="m-0 text-xs text-destructive" role="alert">
           {formatError(query.error)}
         </p>

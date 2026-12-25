@@ -44,7 +44,7 @@ export function DialogContent({
         className={cn(
           side === "left"
             ? "fixed inset-y-0 left-0 z-50 flex h-dvh w-[min(280px,86vw)] flex-col border-r border-border bg-sidebar text-foreground shadow-xl outline-none"
-            : "fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl border border-border bg-card p-6 text-card-foreground shadow-xl outline-none",
+            : "fixed top-1/2 left-1/2 z-50 grid grid-cols-1 max-h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto rounded-xl border border-border bg-card p-6 text-card-foreground shadow-xl outline-none",
           className,
         )}
         {...props}
@@ -70,7 +70,11 @@ export function DialogHeader({
 }: React.ComponentProps<"div">) {
   return (
     <div
-      className={cn("flex flex-col gap-1.5 text-left", className)}
+      className={cn(
+        // `pr-6` keeps a full-width title clear of the close button.
+        "flex min-w-0 flex-col gap-1.5 pr-6 text-left wrap-anywhere",
+        className,
+      )}
       {...props}
     />
   );

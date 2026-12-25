@@ -95,6 +95,9 @@ type SimLink = {
   weight: number;
 };
 
+/** Above this many links the renderer drops tubes and ambient particles. */
+const DENSE_LINKS = 1500;
+
 /**
  * Pure module-level linkWidth accessor so its identity never changes across
  * hover/selection renders (three-forcegraph clears and rebuilds link meshes at
@@ -574,6 +577,8 @@ function useLinkAccessors({
   lobeById: ReadonlyMap<string, BrainLobe>;
   showEdgeLabels: boolean;
 }) {
+  // Width 0 draws plain lines; a cylinder mesh per link stalls dense graphs.
+  const isDense = linkByKey.size > DENSE_LINKS;
   const reducedMotion = useSyncExternalStore(
     subscribeReducedMotion,
     getReducedMotion,
@@ -639,7 +644,7 @@ function useLinkAccessors({
         return 0;
       }
       return getSynapticParticleCount({
-        enabled: linkParticles,
+        enabled: linkParticles && (!isDense || highlightedLinkKeys.has(key)),
         hasFocus: hasHighlightFocus,
         highlighted: highlightedLinkKeys.has(key),
         reducedMotion,
@@ -650,6 +655,7 @@ function useLinkAccessors({
       activeFocusedLobe,
       hasHighlightFocus,
       highlightedLinkKeys,
+      isDense,
       linkByKey,
       linkMatchesLobe,
       linkParticles,
@@ -672,7 +678,7 @@ function useLinkAccessors({
     linkDirectionalParticleSpeed,
     linkDirectionalParticles,
     linkLabel,
-    linkWidth: computeLinkWidth,
+    linkWidth: isDense ? 0 : computeLinkWidth,
   };
 }
 
@@ -855,7 +861,9 @@ export function BrainGraph3D({
         nodeId="id"
         nodeLabel={nodeAccessors.nodeLabel}
         nodeOpacity={0.94}
-        nodeResolution={isAtlas && nodes.length > 600 ? 10 : 16}
+        nodeResolution={
+          nodes.length > 2000 ? 6 : isAtlas && nodes.length > 600 ? 10 : 16
+        }
         nodeVal={nodeAccessors.nodeVal}
         onEngineStop={handleEngineStop}
         onNodeClick={handleNodeClick}

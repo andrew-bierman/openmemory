@@ -29,6 +29,8 @@ import {
   useOperatorTenantsQuery,
   useUpdateTenantPlan,
 } from "./operator-queries";
+import { isUnresolved, toLoadState } from "../workspace/load-state";
+import { PendingValue } from "../workspace/pending-value";
 import type { OperatorScope } from "./operator-keys";
 
 const EMPTY_TENANTS: OperatorTenant[] = [];
@@ -199,6 +201,7 @@ export function TenantsCard({
     q: deferredQuery,
   });
   const { form, updatePlan } = usePlanChangeForm(client);
+  const state = toLoadState(tenantsQuery, isUnresolved(tenantsQuery));
   const pages = tenantsQuery.data?.pages;
   const tenants = useMemo(
     () => pages?.flatMap((page) => page.tenants) ?? EMPTY_TENANTS,
@@ -212,7 +215,11 @@ export function TenantsCard({
         <h2 className="text-base font-semibold tracking-tight text-foreground">
           Tenants
         </h2>
-        <Badge variant="secondary">{total}</Badge>
+        <Badge variant="secondary">
+          <PendingValue className="w-4" state={state}>
+            {total}
+          </PendingValue>
+        </Badge>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-[2fr_1fr_2fr]">
@@ -290,9 +297,11 @@ export function TenantsCard({
           </Table>
           {tenants.length === 0 ? (
             <p className="m-0 py-3 text-sm text-muted-foreground">
-              {tenantsQuery.isPending
+              {state === "loading"
                 ? "Loading tenants…"
-                : "No tenants match."}
+                : state === "ready"
+                  ? "No tenants match."
+                  : "Tenants are unavailable."}
             </p>
           ) : null}
         </div>

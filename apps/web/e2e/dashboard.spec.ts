@@ -51,7 +51,6 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
     { apiUrl: API_URL, tenantId: tenant },
   );
   await page.reload({ waitUntil: "networkidle" });
-  await page.getByRole("button", { name: /refresh/i }).click();
 
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   await expect(page.getByTestId("active-view-title")).toHaveText("Memories");
@@ -360,7 +359,6 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await page.getByRole("menuitem", { name: "Local connection" }).click();
   await page.getByLabel("Tenant").fill(tenant);
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: /refresh/i }).click();
   await expect(page.locator("tbody tr")).toHaveCount(4);
   await page
     .locator("tbody")

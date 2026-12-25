@@ -179,6 +179,8 @@ function WorkspaceConnectionProvider({
     enabled: hasLoadedConnection,
     queryKey: sessionQueryKey(apiBaseUrl),
     queryFn: ({ signal }) => mainApi.getSession({ signal }),
+    // Another tab may have signed in, out, or switched accounts.
+    refetchOnWindowFocus: "always",
   });
   const sessionUser = sessionQuery.data ?? null;
   const currentRedirectPath = useLocation({ select: (state) => state.href });

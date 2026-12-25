@@ -1,5 +1,4 @@
 import { Button, Card, InfoTooltip } from "@openmemory/ui";
-import { RefreshCw } from "lucide-react";
 import { getReadinessSummary } from "../../dashboard-model";
 import { cleanBaseUrl } from "../../lib/urls";
 import {
@@ -7,6 +6,7 @@ import {
   useReadinessQuery,
   useWorkspaceInvalidation,
 } from "../workspace/queries";
+import { useTenantLoadState } from "../workspace/use-load-state";
 import { useWorkspace } from "../workspace/workspace-context";
 import { BindingsSection, WarningsSection } from "./bindings-warnings";
 import { DiagnosticsCollapsible } from "./diagnostics-collapsible";
@@ -22,7 +22,8 @@ export function OperationsPage() {
   const { invalidateIndexHealth } = useWorkspaceInvalidation();
   const readiness = readinessQuery.data ?? null;
   const summary = getReadinessSummary(readiness);
-  const isRefreshing = readinessQuery.isFetching || graphStatsQuery.isFetching;
+  const loadState = useTenantLoadState();
+  const readinessState = loadState(readinessQuery);
 
   return (
     <Card className="panel min-w-0 overflow-hidden p-4 sm:p-5">
@@ -37,36 +38,46 @@ export function OperationsPage() {
               label="Worker readiness details"
             />
           </div>
-          <Button
-            disabled={isRefreshing}
-            onClick={() => void invalidateIndexHealth()}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
-            Refresh
-          </Button>
+          {/* Focus refetches keep this live; Retry is only for a failed load. */}
+          {readinessQuery.isError ? (
+            <Button
+              disabled={readinessQuery.isFetching}
+              onClick={() => void invalidateIndexHealth()}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Retry
+            </Button>
+          ) : null}
         </div>
         <ReadinessGrid
           graphStats={graphStatsQuery.data ?? null}
+          graphStatsState={loadState(graphStatsQuery)}
           readiness={readiness}
+          readinessState={readinessState}
           summary={summary}
         />
         <TenantMcpSummary
           baseUrl={cleanBaseUrl(apiUrl)}
           mcpStatus={summary.mcpStatus}
           readiness={readiness}
+          readinessState={readinessState}
         />
         <DiagnosticsCollapsible
           readiness={readiness}
+          readinessState={readinessState}
           rerankStatus={summary.rerankStatus}
         />
         <BindingsSection
           configuredBindings={summary.configuredBindings}
           readiness={readiness}
+          readinessState={readinessState}
         />
-        <WarningsSection warnings={readiness?.warnings ?? EMPTY_WARNINGS} />
+        <WarningsSection
+          readinessState={readinessState}
+          warnings={readiness?.warnings ?? EMPTY_WARNINGS}
+        />
       </section>
     </Card>
   );

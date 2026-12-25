@@ -272,7 +272,10 @@ export function IngestPage() {
           )}
         </form.Subscribe>
       </form>
-      <SourceIngestSummaryPanel result={ingest.data ?? null} />
+      <SourceIngestSummaryPanel
+        isPending={ingest.isPending}
+        result={ingest.data ?? null}
+      />
     </Card>
   );
 }

@@ -3,8 +3,10 @@ import { cva, type VariantProps } from "class-variance-authority";
 import * as React from "react";
 import { cn } from "../lib/utils";
 
+// The leading `_` (a space) in `_h-`/`_w-` keeps lucide's own class names, such
+// as `lucide-arrow-right`, from reading as a size utility.
 const buttonVariants = cva(
-  "inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-transparent px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg:not([class*='size-']):not([class*='h-'])]:h-4 [&_svg:not([class*='size-']):not([class*='w-'])]:w-4 [&_svg]:shrink-0",
+  "inline-flex h-9 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-transparent px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg:not([class*='size-']):not([class*='_h-'])]:h-4 [&_svg:not([class*='size-']):not([class*='_w-'])]:w-4 [&_svg]:shrink-0",
   {
     variants: {
       variant: {

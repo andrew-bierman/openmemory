@@ -20,6 +20,39 @@ function capLabel(cap: GraphNodeCapParam) {
   return cap === GRAPH_NODE_CAP_ALL ? "All nodes" : `${formatCount(cap)} nodes`;
 }
 
+function MemoryCount({ data }: Readonly<{ data: BrainGraphData }>) {
+  if (data.isAwaitingMemories) {
+    return <span>Loading memories…</span>;
+  }
+  const loaded = data.memoriesUnavailable
+    ? "—"
+    : formatCount(data.memories.length);
+  const total = data.memoriesUnavailable
+    ? "—"
+    : `~${formatCount(data.memoriesTotal)}${data.memoriesTotalIsLowerBound ? "+" : ""}`;
+  return (
+    <span>
+      Loaded <strong className="font-semibold text-foreground">{loaded}</strong>{" "}
+      of {total} memories
+    </span>
+  );
+}
+
+function EdgeCount({ data }: Readonly<{ data: BrainGraphData }>) {
+  const loaded = formatCount(data.edges.length);
+  if (data.edgesTotal === null) {
+    return <span>— edges</span>;
+  }
+  return (
+    <span>
+      {data.edgesLoading
+        ? `${loaded} of ~${formatCount(data.edgesTotal)}`
+        : loaded}{" "}
+      edges
+    </span>
+  );
+}
+
 /**
  * "Loaded X of ~Y" for the Brain's streamed memory pages, the explicit
  * render cap, and a "Load all" escape hatch. The graph never drops nodes
@@ -34,8 +67,6 @@ export function GraphLoadStatus({
   data: BrainGraphData;
   onCapChange: (cap: GraphNodeCapParam) => void;
 }>) {
-  const loaded = data.memories.length;
-  const total = data.memoriesTotal;
   const options = GRAPH_NODE_CAP_OPTIONS.includes(cap)
     ? GRAPH_NODE_CAP_OPTIONS
     : [...GRAPH_NODE_CAP_OPTIONS, cap];
@@ -53,22 +84,9 @@ export function GraphLoadStatus({
         {isLoading ? (
           <Loader2 aria-hidden="true" className="size-3 animate-spin" />
         ) : null}
-        <span>
-          Loaded{" "}
-          <strong className="font-semibold text-foreground">
-            {formatCount(loaded)}
-          </strong>{" "}
-          of ~{formatCount(total)}
-          {data.memoriesTotalIsLowerBound ? "+" : ""} memories
-        </span>
+        <MemoryCount data={data} />
         <span aria-hidden="true">·</span>
-        <span>
-          {formatCount(data.edges.length)}
-          {data.edgesTotal !== null && data.edgesLoading
-            ? ` of ~${formatCount(data.edgesTotal)}`
-            : ""}{" "}
-          edges
-        </span>
+        <EdgeCount data={data} />
         {data.error ? (
           <span className="text-destructive" role="alert">
             · {data.error}
@@ -76,6 +94,16 @@ export function GraphLoadStatus({
         ) : null}
       </p>
       <div className="flex flex-wrap items-center gap-2">
+        {data.error ? (
+          <Button
+            onClick={data.retry}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Retry
+          </Button>
+        ) : null}
         <Select
           onValueChange={(value) =>
             onCapChange(
@@ -84,7 +112,7 @@ export function GraphLoadStatus({
           }
           value={String(cap)}
         >
-          <SelectTrigger aria-label="Node cap" className="h-9 w-[150px]">
+          <SelectTrigger aria-label="Node cap" className="h-9 w-[176px]">
             <span className="text-muted-foreground">Cap</span>
             <SelectValue />
           </SelectTrigger>

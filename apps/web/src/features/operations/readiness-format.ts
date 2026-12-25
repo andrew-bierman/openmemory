@@ -59,7 +59,7 @@ export function formatSemanticIndexStatus(
     case "unconfigured":
       return "Unconfigured";
     default:
-      return "Loading";
+      return "Unknown";
   }
 }
 
@@ -74,6 +74,6 @@ export function formatRerankCardValue(
     case "disabled":
       return "Deterministic fallback";
     default:
-      return "Loading";
+      return "Unknown";
   }
 }

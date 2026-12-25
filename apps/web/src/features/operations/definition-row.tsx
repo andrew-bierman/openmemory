@@ -1,7 +1,9 @@
+import type { ReactNode } from "react";
+
 export function DefinitionRow({
   label,
   value,
-}: Readonly<{ label: string; value: string }>) {
+}: Readonly<{ label: string; value: ReactNode }>) {
   return (
     <div className="grid min-w-0 gap-0.5">
       <dt className="text-xs text-muted-foreground">{label}</dt>

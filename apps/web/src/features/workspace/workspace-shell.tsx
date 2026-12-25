@@ -6,12 +6,9 @@ import {
   SidebarProvider,
   SidebarTrigger,
   StatusDot,
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
 } from "@openmemory/ui";
 import { useMatches, useNavigate } from "@tanstack/react-router";
-import { Github, LogIn, Plus, RefreshCw } from "lucide-react";
+import { Github, LogIn, Plus } from "lucide-react";
 import { type ReactNode, useCallback } from "react";
 import { useStoredString } from "../../lib/stored-value";
 import { safeGitHubIssueUrl } from "../../lib/urls";
@@ -23,11 +20,7 @@ import {
 } from "../sandboxes/sandbox-controls";
 import { AppSidebar } from "./app-sidebar";
 import { ErrorBanner } from "./error-banner";
-import {
-  useAccountQuery,
-  useWorkspaceBusy,
-  useWorkspaceInvalidation,
-} from "./queries";
+import { useAccountQuery, useGraphFreshness } from "./queries";
 import {
   useWorkspace,
   useWorkspaceFeedback,
@@ -119,20 +112,9 @@ function QuotaBanner() {
 
 function HeaderActions() {
   const { canQueryTenant, loginHref, requiresHostedSignIn } = useWorkspace();
-  const { setError, reportError } = useWorkspaceFeedback();
   const { openCapture } = useWorkspaceUi();
   const memoryLab = useMemoryLabConfig();
   const navigate = useNavigate();
-  const busy = useWorkspaceBusy();
-  const { invalidateAll } = useWorkspaceInvalidation();
-  const refresh = useCallback(async () => {
-    setError(null);
-    try {
-      await invalidateAll();
-    } catch (caught) {
-      reportError(caught);
-    }
-  }, [invalidateAll, reportError, setError]);
   const openLab = useCallback(() => {
     void navigate({ resetScroll: true, to: "/lab" });
   }, [navigate]);
@@ -163,25 +145,6 @@ function HeaderActions() {
           </a>
         </Button>
       ) : null}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            aria-label="Refresh"
-            className="size-10 sm:size-8"
-            disabled={busy}
-            onClick={() => void refresh()}
-            size="icon"
-            type="button"
-            variant="ghost"
-          >
-            <RefreshCw
-              aria-hidden="true"
-              className={busy ? "size-4 animate-spin" : "size-4"}
-            />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>Refresh data</TooltipContent>
-      </Tooltip>
     </div>
   );
 }
@@ -255,6 +218,7 @@ export function WorkspaceShell({
   children,
 }: Readonly<{ children: ReactNode }>) {
   const [open, setOpen] = useSidebarOpenState();
+  useGraphFreshness();
   return (
     <SidebarProvider onOpenChange={setOpen} open={open}>
       <SandboxDialogsProvider>

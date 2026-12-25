@@ -7,7 +7,10 @@ import {
   InfoTooltip,
 } from "@openmemory/ui";
 import { ExternalLink, Gauge } from "lucide-react";
+import type { ReactNode } from "react";
 import { safeGitHubIssueUrl } from "../../lib/urls";
+import type { LoadState } from "../workspace/load-state";
+import { PendingValue } from "../workspace/pending-value";
 
 function formatIsoText(value: unknown): string {
   return value instanceof Date ? value.toISOString() : String(value);
@@ -20,19 +23,26 @@ function meterColor(ratio: number) {
   return ratio >= 0.8 ? "bg-amber-500" : "bg-primary";
 }
 
+/** Omit `current` and `limit` while they load. */
 function UsageMeter({
-  current,
+  current = 0,
   label,
   limit,
-}: Readonly<{ current: number; label: string; limit: number }>) {
-  const ratio = limit > 0 ? Math.min(1, current / limit) : 0;
+}: Readonly<{ current?: number; label: string; limit?: number }>) {
+  const ratio =
+    limit !== undefined && limit > 0 ? Math.min(1, current / limit) : 0;
   const percent = Math.round(ratio * 100);
   return (
     <div className="grid gap-1.5">
       <div className="flex items-baseline justify-between gap-2 text-xs">
         <span className="font-medium text-muted-foreground">{label}</span>
         <strong className="font-semibold text-foreground tabular-nums">
-          {current} / {limit}
+          <PendingValue
+            className="w-16"
+            state={limit === undefined ? "loading" : "ready"}
+          >
+            {current} / {limit}
+          </PendingValue>
         </strong>
       </div>
       <div
@@ -51,7 +61,7 @@ function UsageMeter({
 function CompactQuotaStat({
   label,
   value,
-}: Readonly<{ label: string; value: string }>) {
+}: Readonly<{ label: string; value: ReactNode }>) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
       <span className="text-[11px] font-medium text-muted-foreground">
@@ -89,6 +99,46 @@ function UpgradeLink({
   );
 }
 
+const METER_LABELS = {
+  activeMemories: "Active memories",
+  dailyRecalls: "Daily recalls (UTC)",
+  dailyWrites: "Daily writes (UTC)",
+} as const;
+const STAT_LABELS = {
+  asyncIngest: "Async ingest",
+  exports: "Exports / day",
+  members: "Members",
+  oauthClients: "OAuth clients",
+  rateLimit: "Rate limit",
+  rerank: "AI rerank",
+} as const;
+
+/** The quota layout with placeholders, so the card keeps its height. */
+function QuotaPlaceholder() {
+  return (
+    <div aria-busy="true" className="flex flex-col gap-4">
+      <div className="grid gap-3">
+        {Object.values(METER_LABELS).map((label) => (
+          <UsageMeter key={label} label={label} />
+        ))}
+      </div>
+      <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-border pt-3 text-xs sm:grid-cols-3">
+        {Object.values(STAT_LABELS).map((label) => (
+          <CompactQuotaStat
+            key={label}
+            label={label}
+            value={
+              <PendingValue className="w-12" state="loading">
+                {null}
+              </PendingValue>
+            }
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 type PlanLimits = NonNullable<Account["limits"]>;
 type PlanUsage = NonNullable<Account["usage"]>;
 
@@ -103,43 +153,43 @@ function QuotaDetails({
       <div className="grid gap-3">
         <UsageMeter
           current={usage.activeMemories}
-          label="Active memories"
+          label={METER_LABELS.activeMemories}
           limit={limits.maxMemories}
         />
         <UsageMeter
           current={usage.dailyWrites}
-          label="Daily writes (UTC)"
+          label={METER_LABELS.dailyWrites}
           limit={limits.dailyWrites}
         />
         <UsageMeter
           current={usage.dailyRecalls}
-          label="Daily recalls (UTC)"
+          label={METER_LABELS.dailyRecalls}
           limit={limits.dailyRecalls}
         />
       </div>
       <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-t border-border pt-3 text-xs sm:grid-cols-3">
         <CompactQuotaStat
-          label="Exports / day"
+          label={STAT_LABELS.exports}
           value={`${usage.dailyExports} / ${limits.dailyExports}`}
         />
         <CompactQuotaStat
-          label="OAuth clients"
-          value={`${usage.oauthClients ?? 0} / ${limits.maxOAuthClients}`}
+          label={STAT_LABELS.oauthClients}
+          value={`${usage.oauthClients ?? "—"} / ${limits.maxOAuthClients}`}
         />
         <CompactQuotaStat
-          label="Members"
+          label={STAT_LABELS.members}
           value={`${usage.workspaceMembers ?? account.members.length} / ${limits.maxWorkspaceMembers}`}
         />
         <CompactQuotaStat
-          label="Rate limit"
+          label={STAT_LABELS.rateLimit}
           value={`${limits.requestsPerMinute} req/min`}
         />
         <CompactQuotaStat
-          label="AI rerank"
+          label={STAT_LABELS.rerank}
           value={limits.allowAiRerank ? "Included" : "Pro"}
         />
         <CompactQuotaStat
-          label="Async ingest"
+          label={STAT_LABELS.asyncIngest}
           value={limits.allowAsyncIngestion ? "Included" : "Pro"}
         />
       </div>
@@ -152,7 +202,8 @@ function QuotaDetails({
 
 export function UsageTierCard({
   account,
-}: Readonly<{ account: Account | null }>) {
+  state,
+}: Readonly<{ account: Account | null; state: LoadState }>) {
   const isPro = account?.plan === "pro";
   return (
     <Card className="admin-card min-w-0 overflow-hidden">
@@ -168,12 +219,16 @@ export function UsageTierCard({
             />
           ) : null}
         </div>
-        <Badge variant={isPro ? "default" : "secondary"}>
-          {isPro ? "Pro" : "Free"}
-        </Badge>
+        {state === "disabled" ? null : (
+          <Badge variant={isPro ? "default" : "secondary"}>
+            <PendingValue state={state}>{isPro ? "Pro" : "Free"}</PendingValue>
+          </Badge>
+        )}
       </CardHeader>
       <CardContent>
-        {account?.limits && account.usage ? (
+        {state === "loading" ? (
+          <QuotaPlaceholder />
+        ) : account?.limits && account.usage ? (
           <QuotaDetails
             account={account}
             limits={account.limits}
@@ -181,7 +236,9 @@ export function UsageTierCard({
           />
         ) : (
           <p className="text-sm text-muted-foreground">
-            Sign in to view plan quotas.
+            {state === "disabled"
+              ? "Sign in to view plan quotas."
+              : "Plan quotas are unavailable."}
           </p>
         )}
       </CardContent>

@@ -1,4 +1,5 @@
 import type { GraphStats } from "@openmemory/client";
+import { Skeleton } from "@openmemory/ui";
 import {
   type DashboardMetrics,
   getGraphOperationsSummary,
@@ -18,8 +19,22 @@ function Stat({ label, value }: Readonly<{ label: string; value: number }>) {
 }
 
 export function GraphStatsPanel({
+  isLoading = false,
   stats,
-}: Readonly<{ stats: GraphStats | null }>) {
+}: Readonly<{ isLoading?: boolean; stats: GraphStats | null }>) {
+  if (isLoading) {
+    return (
+      <div
+        aria-busy="true"
+        className="grid min-w-0 grid-cols-2 gap-2 sm:grid-cols-4"
+      >
+        <span className="sr-only">Loading graph stats</span>
+        {["active", "historical", "edges", "entities"].map((key) => (
+          <Skeleton className="h-[74px]" key={key} />
+        ))}
+      </div>
+    );
+  }
   if (!stats) {
     return (
       <p className="m-0 text-xs text-muted-foreground">

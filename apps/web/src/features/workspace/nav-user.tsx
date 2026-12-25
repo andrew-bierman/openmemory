@@ -32,7 +32,9 @@ import { type ThemePreference, useTheme } from "../../lib/theme";
 import { safeGitHubIssueUrl } from "../../lib/urls";
 import { useSignOut } from "./auth-actions";
 import { LocalConnectionDialog } from "./local-connection";
+import { PendingValue } from "./pending-value";
 import { useAccountQuery } from "./queries";
+import { useIsSessionResolving } from "./use-load-state";
 import { useWorkspace } from "./workspace-context";
 
 const THEME_OPTIONS: ReadonlyArray<{
@@ -52,6 +54,7 @@ function isThemePreference(value: string): value is ThemePreference {
 function useIdentity() {
   const { sessionUser, tenantId, usesLocalTenant } = useWorkspace();
   const account = useAccountQuery().data ?? null;
+  const isResolving = useIsSessionResolving();
   const name =
     account?.user.name ??
     sessionUser?.name ??
@@ -66,13 +69,15 @@ function useIdentity() {
       ? `Tenant ${tenantId}`
       : "Not signed in";
   const plan = account?.plan ? (account.plan === "pro" ? "Pro" : "Free") : null;
-  const usage = account?.limits
-    ? `${account.usage?.activeMemories ?? 0} / ${account.limits.maxMemories} memories`
-    : null;
+  const usage =
+    account?.limits && account.usage
+      ? `${account.usage.activeMemories} / ${account.limits.maxMemories} memories`
+      : null;
   return {
     account,
     detail,
     image: sessionUser?.image,
+    isResolving,
     email: sessionUser?.email,
     name,
     plan,
@@ -83,17 +88,22 @@ function useIdentity() {
 function IdentityBlock({
   identity,
 }: Readonly<{ identity: ReturnType<typeof useIdentity> }>) {
+  const state = identity.isResolving ? "loading" : "ready";
   return (
     <>
       <UserAvatar
         email={identity.email}
         image={identity.image}
-        name={identity.name}
+        name={identity.isResolving ? undefined : identity.name}
         size="md"
       />
       <span className="grid min-w-0 flex-1 text-left text-sm leading-tight">
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate font-medium">{identity.name}</span>
+          <span className="truncate font-medium">
+            <PendingValue className="w-20" state={state}>
+              {identity.name}
+            </PendingValue>
+          </span>
           {identity.plan ? (
             <Badge
               className="shrink-0 px-1.5 py-0 text-[10px]"
@@ -107,7 +117,9 @@ function IdentityBlock({
           className="truncate text-xs text-muted-foreground"
           data-testid="nav-user-detail"
         >
-          {identity.detail}
+          <PendingValue className="w-28" state={state}>
+            {identity.detail}
+          </PendingValue>
         </span>
       </span>
     </>
@@ -127,7 +139,7 @@ export function NavUser() {
 
   return (
     <SidebarMenu>
-      {!sessionUser && !usesLocalTenant ? (
+      {!sessionUser && !usesLocalTenant && !identity.isResolving ? (
         <SidebarMenuItem>
           <SidebarMenuButton asChild tooltip="Sign in" variant="outline">
             <a href={loginHref}>

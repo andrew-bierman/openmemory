@@ -11,12 +11,14 @@ import {
 } from "@openmemory/ui";
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
+import { PendingValue } from "../workspace/pending-value";
 import { useWorkspace } from "../workspace/workspace-context";
 
 export function RuntimeCard() {
   const {
     apiBaseUrl,
     apiUrl,
+    hasLoadedConnection,
     setApiUrl,
     setTenantId,
     setToken,
@@ -37,12 +39,25 @@ export function RuntimeCard() {
             variant="ghost"
           >
             <span className="flex min-w-0 items-center gap-2.5">
-              <StatusDot tone={usesLocalTenant ? "warn" : "ok"} />
+              <StatusDot
+                tone={
+                  hasLoadedConnection
+                    ? usesLocalTenant
+                      ? "warn"
+                      : "ok"
+                    : "idle"
+                }
+              />
               <h2 className="text-sm font-semibold tracking-tight text-foreground">
                 Runtime &amp; connection
               </h2>
               <Badge variant="outline">
-                {usesLocalTenant ? "Local worker" : "Hosted worker"}
+                <PendingValue
+                  className="w-20"
+                  state={hasLoadedConnection ? "ready" : "loading"}
+                >
+                  {usesLocalTenant ? "Local worker" : "Hosted worker"}
+                </PendingValue>
               </Badge>
             </span>
             <ChevronDown

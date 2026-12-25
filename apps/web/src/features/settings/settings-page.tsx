@@ -4,6 +4,7 @@ import {
   useAccountQuery,
   useMemoryPages,
 } from "../workspace/queries";
+import { useSessionLoadState } from "../workspace/use-load-state";
 import { useWorkspace } from "../workspace/workspace-context";
 import { AccountCard } from "./account-card";
 import { DeleteAccountCard } from "./delete-account-card";
@@ -52,11 +53,13 @@ function SignedInTeamPanel() {
 }
 
 export function SettingsPage() {
-  const account = useAccountQuery().data ?? null;
+  const accountQuery = useAccountQuery();
+  const account = accountQuery.data ?? null;
+  const accountState = useSessionLoadState()(accountQuery);
   return (
     <div className="admin-grid grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
       <AccountCard account={account} />
-      <UsageTierCard account={account} />
+      <UsageTierCard account={account} state={accountState} />
       <RuntimeCard />
       {account ? <SignedInTeamPanel /> : null}
       <OAuthGrantsCard />

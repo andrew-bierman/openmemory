@@ -1,10 +1,12 @@
+import type { ReactNode } from "react";
+
 /** Compact number tiles for previews (restore, promote). */
 export function StatList({
   label,
   stats,
 }: Readonly<{
   label: string;
-  stats: ReadonlyArray<readonly [string, number | string]>;
+  stats: ReadonlyArray<readonly [string, ReactNode]>;
 }>) {
   return (
     <ul
