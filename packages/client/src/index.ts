@@ -1136,8 +1136,12 @@ type EdenRequestOptions = {
 };
 
 /** Eden puts path params in the URL as they are, and imported ids can hold any character. */
+function pathParam<K extends string>(name: K, value: string) {
+  return { [name]: encodeURIComponent(value) } as Record<K, string>;
+}
+
 function idParam(id: string) {
-  return { id: encodeURIComponent(id) };
+  return pathParam("id", id);
 }
 
 function edenOptions(
@@ -1776,10 +1780,12 @@ export function createOpenMemoryClient(
       ),
     applyDreamRun: (runId: string, input?: DreamApplyInput) =>
       unwrap<DreamApplyResult>(
-        client.v1.dream.runs({ runId }).apply.post(input ?? {}),
+        client.v1.dream.runs(pathParam("runId", runId)).apply.post(input ?? {}),
       ),
     revertDreamRun: (runId: string) =>
-      unwrap<DreamRevertResult>(client.v1.dream.runs({ runId }).revert.post()),
+      unwrap<DreamRevertResult>(
+        client.v1.dream.runs(pathParam("runId", runId)).revert.post(),
+      ),
     listPlugins: (requestOptions?: RequestOptions) =>
       pluginRequest<PluginList>(pluginPath(), "GET", undefined, requestOptions),
     createPlugin: (input: CreatePluginInput, requestOptions?: RequestOptions) =>
@@ -1923,14 +1929,16 @@ export function createOpenMemoryClient(
         input,
       ),
     removeWorkspaceMember: (memberId: string) =>
-      unwrap<Account>(client.v1.account.members({ memberId }).delete()),
+      unwrap<Account>(
+        client.v1.account.members(pathParam("memberId", memberId)).delete(),
+      ),
     listOAuthConnections: (requestOptions?: RequestOptions) =>
       unwrap<OAuthConnection[]>(
         client.v1.oauth.connections.get(edenOptions(requestOptions)),
       ),
     revokeOAuthConnection: (clientId: string) =>
       unwrap<{ clientId: string; revoked: boolean }>(
-        client.v1.oauth.connections({ clientId }).delete(),
+        client.v1.oauth.connections(pathParam("clientId", clientId)).delete(),
       ),
     listOAuthClients: (requestOptions?: RequestOptions) =>
       unwrap<OAuthClientRegistration[]>(
@@ -1940,7 +1948,7 @@ export function createOpenMemoryClient(
       unwrap<OAuthClientRegistration>(client.v1.oauth.clients.post(input)),
     deleteOAuthClient: (clientId: string) =>
       unwrap<{ clientId: string; disabled: boolean; revoked: boolean }>(
-        client.v1.oauth.clients({ clientId }).delete(),
+        client.v1.oauth.clients(pathParam("clientId", clientId)).delete(),
       ),
     exportGraph: () => unwrap<GraphExportResult>(client.v1.exports.post()),
     importGraph: (input: {
@@ -2269,16 +2277,30 @@ function compareEdgesByStrength(left: GraphEdge, right: GraphEdge) {
 
 async function unwrap<T>(resultPromise: EdenResult) {
   const result = await resultPromise;
-  if (result.error || result.data === undefined) {
+  // Eden hands over any reply that is not JSON as text or a stream. No route
+  // answers so; a proxy or a wrong URL does.
+  const isText =
+    typeof result.data === "string" || isAsyncIterable(result.data);
+  if (result.error || result.data === undefined || isText) {
     const details = extractApiErrorDetails(result.error);
     throw new OpenMemoryApiError(
-      details.message ?? formatEdenError(result.error),
+      details.message ??
+        details.code ??
+        (isText
+          ? "OpenMemory API returned a response that is not JSON."
+          : formatEdenError(result.error, result.status)),
       result.status ?? result.response?.status ?? 500,
       details,
     );
   }
 
   return result.data as T;
+}
+
+function isAsyncIterable(value: unknown) {
+  return (
+    typeof value === "object" && value !== null && Symbol.asyncIterator in value
+  );
 }
 
 function extractApiErrorDetails(error: unknown): {
@@ -2304,7 +2326,7 @@ function extractApiErrorDetails(error: unknown): {
   };
 }
 
-function formatEdenError(error: unknown) {
+function formatEdenError(error: unknown, status?: number) {
   if (!error) {
     return "OpenMemory API returned an empty response.";
   }
@@ -2314,7 +2336,11 @@ function formatEdenError(error: unknown) {
   }
 
   if (error instanceof Error) {
-    return error.message;
+    // Eden's message is the reply body as a string, which says nothing when
+    // the body is an object or a stream.
+    return "value" in error && typeof error.value === "object"
+      ? `OpenMemory API request failed (${status ?? "no status"}).`
+      : error.message;
   }
 
   try {
