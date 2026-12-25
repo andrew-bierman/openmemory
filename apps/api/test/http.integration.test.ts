@@ -1014,6 +1014,103 @@ test("worker API isolates tenants and supports memory recall plus graph edges", 
   );
 }, 45_000);
 
+test("worker API moves memories between tenants through a Gemini archive", async () => {
+  const worker = await startWorker();
+  workers.push(worker);
+
+  const source = `tenant-gemini-source-${crypto.randomUUID()}`;
+  const target = `tenant-gemini-target-${crypto.randomUUID()}`;
+  const name = await createMemory(worker, source, {
+    content: "The user's name is Ada.",
+    type: "profile",
+    tags: ["identity"],
+    metadata: { origin: "onboarding" },
+  });
+  const coffee = await createMemory(worker, source, {
+    content: "Prefers dark roast coffee.",
+    type: "preference",
+    tags: ["coffee"],
+  });
+
+  const exported = await getJson<
+    GraphExportResponse & { archive: string; text: string; profile: string }
+  >(
+    await worker.fetch("/v1/exports?profile=gemini", {
+      method: "POST",
+      headers: tenantHeaders(source),
+    }),
+  );
+  expect(exported).toMatchObject({
+    profile: "gemini",
+    memoryCount: 2,
+    edgeCount: 0,
+  });
+  expect(exported.key).toContain(`${source}/exports/`);
+  expect(exported.key).toMatch(/-gemini\.zip$/);
+  expect(exported.text).toContain(coffee.content);
+
+  const importRequest = {
+    method: "POST",
+    headers: {
+      ...tenantHeaders(target),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      profile: "gemini",
+      confirmTenantId: target,
+      mode: "merge",
+      export: { archive: exported.archive },
+    }),
+  };
+  const preview = await getJson<GraphImportPreviewResponse>(
+    await worker.fetch("/v1/imports/preview", importRequest),
+  );
+  expect(preview).toMatchObject({
+    tenantId: target,
+    mode: "merge",
+    impact: { memoriesImported: 2, memoriesSkipped: 0 },
+    gemini: { origin: "sidecar", parsed: 2, duplicates: 0 },
+  });
+  const statsAfterPreview = await getJson<GraphStatsResponse>(
+    await worker.fetch("/v1/graph/stats", { headers: tenantHeaders(target) }),
+  );
+  expect(statsAfterPreview.totalMemories).toBe(0);
+
+  const imported = await getJson<GraphImportResponse>(
+    await worker.fetch("/v1/imports", importRequest),
+  );
+  expect(imported).toMatchObject({
+    tenantId: target,
+    mode: "merge",
+    memoriesImported: 2,
+    memoriesSkipped: 0,
+    gemini: { origin: "sidecar", parsed: 2, duplicates: 0 },
+  });
+  for (const memory of [name, coffee]) {
+    const restored = await getJson<MemoryResponse>(
+      await worker.fetch(`/v1/memories/${memory.id}`, {
+        headers: tenantHeaders(target),
+      }),
+    );
+    expect(restored).toMatchObject({
+      id: memory.id,
+      content: memory.content,
+      type: memory.type,
+      tags: memory.tags,
+      metadata: memory.metadata,
+    });
+  }
+
+  const repeated = await getJson<GraphImportResponse>(
+    await worker.fetch("/v1/imports", importRequest),
+  );
+  expect(repeated).toMatchObject({ memoriesImported: 0, memoriesSkipped: 2 });
+  const finalStats = await getJson<GraphStatsResponse>(
+    await worker.fetch("/v1/graph/stats", { headers: tenantHeaders(target) }),
+  );
+  expect(finalStats.totalMemories).toBe(2);
+}, 45_000);
+
 test("worker API supports memory lifecycle, profile context, MCP, and dashboard", async () => {
   const worker = await startWorker();
   workers.push(worker);
