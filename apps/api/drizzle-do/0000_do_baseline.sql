@@ -57,6 +57,20 @@ CREATE INDEX `edges_source_id_idx` ON `edges` (`source_id`);--> statement-breakp
 CREATE INDEX `edges_target_id_idx` ON `edges` (`target_id`);--> statement-breakpoint
 CREATE INDEX `edges_valid_until_idx` ON `edges` (`valid_until`);--> statement-breakpoint
 CREATE INDEX `edges_weight_order_idx` ON `edges` ("weight" desc,"created_at" desc,`source_id`,`relationship`,`target_id`);--> statement-breakpoint
+CREATE TABLE `graph_revisions` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`kind` text NOT NULL,
+	`memory_id` text NOT NULL,
+	`target_id` text,
+	`relationship` text,
+	`cause` text NOT NULL,
+	`ref_id` text,
+	`record_json` text NOT NULL,
+	`created_at` text NOT NULL
+);
+--> statement-breakpoint
+CREATE INDEX `graph_revisions_memory_idx` ON `graph_revisions` (`memory_id`,`id`);--> statement-breakpoint
+CREATE INDEX `graph_revisions_target_idx` ON `graph_revisions` (`target_id`,`id`);--> statement-breakpoint
 CREATE TABLE `graph_sandboxes` (
 	`id` text PRIMARY KEY NOT NULL,
 	`name` text NOT NULL,
@@ -99,6 +113,15 @@ CREATE TABLE `ingestion_jobs` (
 );
 --> statement-breakpoint
 CREATE INDEX `ingestion_jobs_status_updated_idx` ON `ingestion_jobs` (`status`,`updated_at`);--> statement-breakpoint
+CREATE TABLE `lens_assignments` (
+	`lens_id` text NOT NULL,
+	`memory_id` text NOT NULL,
+	`included` integer NOT NULL,
+	`created_at` text NOT NULL,
+	PRIMARY KEY(`lens_id`, `memory_id`)
+);
+--> statement-breakpoint
+CREATE INDEX `lens_assignments_memory_idx` ON `lens_assignments` (`memory_id`);--> statement-breakpoint
 CREATE TABLE `memories` (
 	`id` text PRIMARY KEY NOT NULL,
 	`content` text NOT NULL,
@@ -147,6 +170,13 @@ CREATE TABLE `memory_entities` (
 );
 --> statement-breakpoint
 CREATE INDEX `memory_entities_entity_idx` ON `memory_entities` (`entity_id`);--> statement-breakpoint
+CREATE TABLE `memory_lenses` (
+	`id` text PRIMARY KEY NOT NULL,
+	`rules_json` text NOT NULL,
+	`created_at` text NOT NULL,
+	`updated_at` text NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE `memory_plugins` (
 	`id` text PRIMARY KEY NOT NULL,
 	`name` text NOT NULL,

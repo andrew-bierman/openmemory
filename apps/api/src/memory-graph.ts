@@ -40,6 +40,11 @@ import {
   type SearchResult,
   SearchSchema,
   UpdateMemorySchema,
+  type Lens,
+  LensAssignmentSchema,
+  LensIdSchema,
+  LensInputSchema,
+  MAX_LENSES,
 } from "@openmemory/core";
 import {
   buildFts5MatchQuery,
@@ -791,16 +796,27 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       0,
       MEMORY_TAG_LIMIT,
     );
+    const previousExtraction = isRecord(memory.metadata.extraction)
+      ? memory.metadata.extraction
+      : {};
     const metadata = {
       ...memory.metadata,
       extraction: {
-        ...(isRecord(memory.metadata.extraction)
-          ? memory.metadata.extraction
-          : {}),
+        ...previousExtraction,
         strategy: "deterministic-worker-v1",
         entityIds: input.entityIds,
         relationships: input.relationships,
         tags: input.tags,
+        // What this step put on the row, across repeated runs, so the values
+        // it was stored with can still be told apart from derived ones.
+        addedTags: mergeUnique([
+          ...readStringArray(previousExtraction.addedTags),
+          ...tags.filter((tag) => !memory.tags.includes(tag)),
+        ]),
+        addedEntityIds: mergeUnique([
+          ...readStringArray(previousExtraction.addedEntityIds),
+          ...entityIds.filter((entity) => !memory.entityIds.includes(entity)),
+        ]),
       },
     };
     this.sqlState.storage.sql.exec(
@@ -1016,6 +1032,14 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       this.insertMemory(next);
       this.upsertTags(next.id, next.tags);
       this.upsertEntities(next.id, next.entityIds);
+      // A new version stays in, or out of, the lenses the old one was put in.
+      this.sqlState.storage.sql.exec(
+        `insert into lens_assignments (lens_id, memory_id, included, created_at)
+         select lens_id, ?, included, ? from lens_assignments where memory_id = ?`,
+        next.id,
+        now,
+        current.id,
+      );
 
       if (isSupersedingUpdate) {
         this.invalidateMemoryShares(current.id);
@@ -1029,6 +1053,14 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           currentValidUntilMs < effectiveValidFromMs
             ? (normalizeIsoTimestamp(current.validUntil) ?? current.validUntil)
             : effectiveValidFrom;
+        // Ending the old version replaces an expiry the caller had set, or
+        // when an already superseded version ended.
+        if (
+          current.status === "superseded" ||
+          (current.validUntil && current.validUntil !== supersededValidUntil)
+        ) {
+          this.archiveMemory(current.id, "supersede", next.id);
+        }
         this.sqlState.storage.sql.exec(
           `update memories
            set status = 'superseded', is_latest = 0, valid_until = ?, superseded_at = ?, updated_at = ?
@@ -1224,7 +1256,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return this.readMemoryRecord(current.id);
   }
 
-  async listProcedures(limit = 25) {
+  async listProcedures(limit = 25, lens?: string) {
+    const view = this.openLensView(lens);
     const safeLimit = Math.max(1, Math.min(limit, 100));
     const now = new Date().toISOString();
     const rows = this.sqlState.storage.sql
@@ -1234,9 +1267,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
            and status = 'active'
            and is_latest = 1
            and (valid_until is null or valid_until > ?)
+           ${view.sql}
          order by coalesce(utility_q, importance) desc, importance desc, updated_at desc
          limit ?`,
         now,
+        ...view.bindings,
         safeLimit,
       )
       .toArray();
@@ -1254,13 +1289,20 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return this.getMemoryById(id);
   }
 
-  async listMemories(limit = 200, includeHistorical = false, offset = 0) {
+  async listMemories(
+    limit = 200,
+    includeHistorical = false,
+    offset = 0,
+    lens?: string,
+  ) {
+    const view = this.openLensView(lens, includeHistorical);
     const safeLimit = clampPagination(limit, 200, 1, 1000);
     const safeOffset = clampPagination(offset, 0, 0, Number.MAX_SAFE_INTEGER);
     const where = memoryVisibilityWhere(includeHistorical);
     const rows = this.sqlState.storage.sql
       .exec<MemoryRow>(
-        `select * from memories where ${where} order by created_at desc, id desc limit ? offset ?`,
+        `select * from memories where ${where} ${view.sql} order by created_at desc, id desc limit ? offset ?`,
+        ...view.bindings,
         safeLimit,
         safeOffset,
       )
@@ -1494,6 +1536,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       asOf: effectiveAsOf,
     };
 
+    const view = this.openLensView(
+      data.lens,
+      data.includeHistorical || isAsOfQuery,
+    );
+
     const memoryById = new Map<string, MemoryRecord>();
     const vectorScores = new Map<string, number>();
     const bm25Scores = new Map<string, number>();
@@ -1544,6 +1591,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       now,
       asOf: effectiveAsOf,
       tags: data.tags,
+      view,
       memoryById,
       bm25Scores,
       coverageById,
@@ -1562,7 +1610,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
     for (const id of directCandidateIds) {
       const memory = memoryById.get(id);
-      if (!memory || !isVisibleAtTime(memory, visibilityOptions)) {
+      if (
+        !memory ||
+        !isVisibleAtTime(memory, visibilityOptions) ||
+        !view.has(id)
+      ) {
         continue;
       }
       const vectorScore = vectorScores.get(id) ?? 0;
@@ -1602,6 +1654,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       seedWeights,
       memoryById,
       visibilityOptions,
+      view,
     );
 
     const allCandidateIds = new Set<string>(qualifiedDirect.keys());
@@ -1614,7 +1667,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const candidates: RankCandidate[] = [];
     for (const id of allCandidateIds) {
       const memory = memoryById.get(id) ?? this.readMemoryRecord(id);
-      if (!memory || !isVisibleAtTime(memory, visibilityOptions)) {
+      if (
+        !memory ||
+        !isVisibleAtTime(memory, visibilityOptions) ||
+        !view.has(id)
+      ) {
         continue;
       }
       if (
@@ -1765,7 +1822,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
   }
 
-  async getProfile(asOf?: string) {
+  async getProfile(asOf?: string, lens?: string) {
+    const view = this.openLensView(lens, asOf !== undefined);
     const effectiveAsOf =
       asOf !== undefined ? (normalizeIsoTimestamp(asOf) ?? asOf) : undefined;
     const now = effectiveAsOf ?? new Date().toISOString();
@@ -1777,9 +1835,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           `select * from memories
            where ${effectiveAsOf ? "status != 'forgotten'" : "status = 'active' and is_latest = 1"}
              and type in (${types.map(() => "?").join(",")})
+             ${view.sql}
            order by importance desc, updated_at desc
            limit ?`,
           ...types,
+          ...view.bindings,
           effectiveAsOf ? 500 : 200,
         )
         .toArray()
@@ -1817,9 +1877,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       tags: [],
       includeHistorical: data.includeHistorical,
       asOf: effectiveAsOf,
+      lens: data.lens,
     });
     const profile = data.includeProfile
-      ? await this.getProfile(effectiveAsOf)
+      ? await this.getProfile(effectiveAsOf, data.lens)
       : undefined;
 
     return {
@@ -1887,10 +1948,20 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         return { ...existing, relationship: edge.relationship };
       }
     }
-    return this.upsertEdgeSync(input, generation);
+    return this.upsertEdgeSync(input, generation, null);
   }
 
-  private upsertEdgeSync(input: unknown, generation?: number) {
+  /**
+   * `archive` names the change in the revision log when it replaces an edge.
+   * Pass null when a background step refreshes an edge it wrote itself.
+   */
+  private upsertEdgeSync(
+    input: unknown,
+    generation?: number,
+    archive: { cause: GraphRevisionCause; refId?: string } | null = {
+      cause: "edge_update",
+    },
+  ) {
     this.assertIngestionGeneration(generation);
     const edge = GraphEdgeSchema.parse(input);
     const existing = this.readEdgeRow(
@@ -1923,6 +1994,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       now;
     const validUntil = normalizeIsoTimestamp(edge.validUntil);
     const createdAt = existing?.created_at ?? now;
+    if (
+      archive &&
+      existing &&
+      edgeRowChanges(existing, { weight, metadata, validFrom, validUntil })
+    ) {
+      this.archiveEdge(existing, archive.cause, archive.refId);
+    }
     this.sqlState.storage.sql.exec(
       `insert or replace into edges
        (source_id, target_id, relationship, weight, metadata_json, valid_from, valid_until, created_at, updated_at)
@@ -2266,8 +2344,12 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     this.sqlState.storage.sql.exec(`delete from dream_runs`);
     // Plugin registrations hold signing secrets; a tenant purge removes them.
     // Graph restore keeps them because it only replaces memory data.
+    // The revision log holds memory text, so a purge erases it as well.
     if (retire || !options.keepPlugins) {
       this.sqlState.storage.sql.exec(`delete from memory_plugins`);
+      this.sqlState.storage.sql.exec(`delete from graph_revisions`);
+      this.sqlState.storage.sql.exec(`delete from lens_assignments`);
+      this.sqlState.storage.sql.exec(`delete from memory_lenses`);
     }
     this.sqlState.storage.sql.exec(`delete from edges`);
     this.sqlState.storage.sql.exec(`delete from memory_tags`);
@@ -2483,6 +2565,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
             ? diffMemoryFields(existingMemory, memory)
             : [];
           if (conflictPolicy === "overwrite" && changedFields.length > 0) {
+            this.archiveMemory(memory.id, "import_overwrite");
             this.upsertMemory(memory);
             this.upsertTags(memory.id, memory.tags);
             this.upsertEntities(memory.id, memory.entityIds);
@@ -2501,6 +2584,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
               changedFields,
               maxMemoryChars,
             );
+            this.archiveMemory(mergedMemory.id, "import_semantic_merge");
             this.upsertMemory(mergedMemory);
             this.upsertTags(mergedMemory.id, mergedMemory.tags);
             this.upsertEntities(mergedMemory.id, mergedMemory.entityIds);
@@ -2520,6 +2604,14 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       }
 
       for (const edge of graphExport.edges) {
+        const existing = this.readEdgeRow(
+          edge.sourceId,
+          edge.relationship,
+          edge.targetId,
+        );
+        if (existing && edgeRowChanges(existing, edge)) {
+          this.archiveEdge(existing, "import_edge");
+        }
         this.insertEdge(edge);
       }
     });
@@ -2891,6 +2983,38 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       );
 
       create index if not exists dream_proposals_run_idx on dream_proposals(run_id, created_at asc);
+
+      create table if not exists graph_revisions (
+        id integer primary key autoincrement,
+        kind text not null,
+        memory_id text not null,
+        target_id text,
+        relationship text,
+        cause text not null,
+        ref_id text,
+        record_json text not null,
+        created_at text not null
+      );
+
+      create index if not exists graph_revisions_memory_idx on graph_revisions(memory_id, id);
+      create index if not exists graph_revisions_target_idx on graph_revisions(target_id, id);
+
+      create table if not exists memory_lenses (
+        id text primary key,
+        rules_json text not null,
+        created_at text not null,
+        updated_at text not null
+      );
+
+      create table if not exists lens_assignments (
+        lens_id text not null,
+        memory_id text not null,
+        included integer not null,
+        created_at text not null,
+        primary key (lens_id, memory_id)
+      );
+
+      create index if not exists lens_assignments_memory_idx on lens_assignments(memory_id);
 
       create table if not exists memory_plugins (
         id text primary key,
@@ -3329,6 +3453,83 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
   }
 
+  /** Copies a memory to the append-only revision log before a rewrite. */
+  private archiveMemory(id: string, cause: GraphRevisionCause, refId?: string) {
+    const record = this.readMemoryRecord(id);
+    if (!record) return;
+    this.sqlState.storage.sql.exec(
+      `insert into graph_revisions (kind, memory_id, cause, ref_id, record_json, created_at)
+       values ('memory', ?, ?, ?, ?, ?)`,
+      id,
+      cause,
+      refId ?? null,
+      JSON.stringify(record),
+      new Date().toISOString(),
+    );
+  }
+
+  /** Copies an edge to the revision log before it is replaced or unlinked. */
+  private archiveEdge(row: EdgeRow, cause: GraphRevisionCause, refId?: string) {
+    this.sqlState.storage.sql.exec(
+      `insert into graph_revisions (kind, memory_id, target_id, relationship, cause, ref_id, record_json, created_at)
+       values ('edge', ?, ?, ?, ?, ?, ?, ?)`,
+      row.source_id,
+      row.target_id,
+      row.relationship,
+      cause,
+      refId ?? null,
+      JSON.stringify(rowToEdge(row)),
+      new Date().toISOString(),
+    );
+  }
+
+  /**
+   * The current row of a memory, the record as it was first stored, and the
+   * archived states in between, oldest first. The current row is the view that
+   * recall reads; `raw` never changes once written.
+   */
+  async getMemoryHistory(
+    id: string,
+    limit = MEMORY_HISTORY_DEFAULT_LIMIT,
+  ): Promise<MemoryHistory | undefined> {
+    const current = this.readMemoryRecord(id);
+    if (!current) return undefined;
+    const safeLimit = clampPagination(
+      limit,
+      MEMORY_HISTORY_DEFAULT_LIMIT,
+      1,
+      MEMORY_HISTORY_MAX_LIMIT,
+    );
+    const first = this.sqlState.storage.sql
+      .exec<GraphRevisionRow>(
+        `select * from graph_revisions
+         where memory_id = ? and kind = 'memory' order by id asc limit 1`,
+        id,
+      )
+      .toArray()[0];
+    // Newest are kept when there are more than fit.
+    const rows = this.sqlState.storage.sql
+      .exec<GraphRevisionRow>(
+        `select * from (
+           select * from graph_revisions where memory_id = ?
+           union
+           select * from graph_revisions where target_id = ?
+         ) order by id desc limit ?`,
+        id,
+        id,
+        safeLimit + 1,
+      )
+      .toArray();
+    return {
+      current,
+      raw: withoutExtractedSignals(
+        first ? parseJson<MemoryRecord>(first.record_json, current) : current,
+      ),
+      revisions: rows.slice(0, safeLimit).reverse().map(rowToGraphRevision),
+      truncated: rows.length > safeLimit,
+    };
+  }
+
   private insertMemory(memory: MemoryRecord) {
     this.writeMemory("insert", memory);
   }
@@ -3465,6 +3666,332 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return { ...memory, score, reason: "semantic" };
   }
 
+  async listLenses(): Promise<Lens[]> {
+    return this.sqlState.storage.sql
+      .exec<LensRow>(`select * from memory_lenses order by id asc`)
+      .toArray()
+      .map(rowToLens);
+  }
+
+  async getLens(id: string): Promise<Lens | undefined> {
+    return this.readLens(id);
+  }
+
+  private readLens(id: string): Lens | undefined {
+    const row = this.sqlState.storage.sql
+      .exec<LensRow>(`select * from memory_lenses where id = ?`, id)
+      .toArray()[0];
+    return row ? rowToLens(row) : undefined;
+  }
+
+  /** Creates or replaces a lens. Returns undefined at the lens limit. */
+  async saveLens(id: string, input: unknown): Promise<Lens | undefined> {
+    this.assertTenantActive();
+    const lensId = LensIdSchema.parse(id);
+    const rules = LensInputSchema.parse(input);
+    const existing = this.readLens(lensId);
+    if (!existing && (await this.listLenses()).length >= MAX_LENSES) {
+      return undefined;
+    }
+    const now = new Date().toISOString();
+    const createdAt = existing?.createdAt ?? now;
+    this.sqlState.storage.sql.exec(
+      `insert or replace into memory_lenses (id, rules_json, created_at, updated_at)
+       values (?, ?, ?, ?)`,
+      lensId,
+      JSON.stringify(rules),
+      createdAt,
+      now,
+    );
+    return { ...rules, id: lensId, createdAt, updatedAt: now };
+  }
+
+  /** Removes the view and its assignments. No memory changes. */
+  async deleteLens(id: string): Promise<boolean> {
+    if (!this.readLens(id)) return false;
+    this.runTransactionSync(() => {
+      this.sqlState.storage.sql.exec(
+        `delete from lens_assignments where lens_id = ?`,
+        id,
+      );
+      this.sqlState.storage.sql.exec(
+        `delete from memory_lenses where id = ?`,
+        id,
+      );
+    });
+    return true;
+  }
+
+  /** Puts memories in or out of a lens by hand, overriding its rules. */
+  async assignLens(id: string, input: unknown) {
+    this.assertTenantActive();
+    const data = LensAssignmentSchema.parse(input);
+    if (!this.readLens(id)) return undefined;
+    const now = new Date().toISOString();
+    const notFound: string[] = [];
+    this.runTransactionSync(() => {
+      for (const [ids, included] of [
+        [data.include, 1],
+        [data.exclude, 0],
+      ] as const) {
+        for (const memoryId of ids) {
+          if (this.readMemoryRecord(memoryId)) {
+            this.writeLensAssignment(id, memoryId, included, now);
+          } else {
+            notFound.push(memoryId);
+          }
+        }
+      }
+      for (const memoryId of data.clear) {
+        this.sqlState.storage.sql.exec(
+          `delete from lens_assignments where lens_id = ? and memory_id = ?`,
+          id,
+          memoryId,
+        );
+      }
+    });
+    return { lensId: id, notFound };
+  }
+
+  private writeLensAssignment(
+    lensId: string,
+    memoryId: string,
+    included: 0 | 1,
+    now: string,
+  ) {
+    this.sqlState.storage.sql.exec(
+      `insert or replace into lens_assignments (lens_id, memory_id, included, created_at)
+       values (?, ?, ?, ?)`,
+      lensId,
+      memoryId,
+      included,
+      now,
+    );
+  }
+
+  /** Lenses and assignments, for seeding a sandbox fork. */
+  async exportLenses() {
+    return {
+      lenses: this.sqlState.storage.sql
+        .exec<LensRow>(`select * from memory_lenses`)
+        .toArray(),
+      assignments: this.sqlState.storage.sql
+        .exec<LensAssignmentRow>(`select * from lens_assignments`)
+        .toArray(),
+    };
+  }
+
+  async importLenses(data: Awaited<ReturnType<MemoryGraph["exportLenses"]>>) {
+    this.assertTenantActive();
+    this.runTransactionSync(() => {
+      for (const row of data.lenses) {
+        this.sqlState.storage.sql.exec(
+          `insert or replace into memory_lenses (id, rules_json, created_at, updated_at)
+           values (?, ?, ?, ?)`,
+          row.id,
+          row.rules_json,
+          row.created_at,
+          row.updated_at,
+        );
+      }
+      for (const row of data.assignments) {
+        this.writeLensAssignment(
+          row.lens_id,
+          row.memory_id,
+          row.included ? 1 : 0,
+          row.created_at,
+        );
+      }
+    });
+  }
+
+  /** Whether a memory can be read through a lens. */
+  async isMemoryInLens(memoryId: string, lens: string) {
+    return this.openLensView(lens, true).has(memoryId);
+  }
+
+  /** The active memories a lens shows and the edges between them. */
+  async getLensGraph(id: string, limit = 200) {
+    const lens = this.readLens(id);
+    if (!lens) return undefined;
+    const safeLimit = clampPagination(limit, 200, 1, 500);
+    const memories = await this.listMemories(safeLimit + 1, false, 0, id);
+    const shown = memories.slice(0, safeLimit);
+    const ids = JSON.stringify(shown.map((memory) => memory.id));
+    const edges = this.sqlState.storage.sql
+      .exec<EdgeRow>(
+        `select * from edges
+         where source_id in (select value from json_each(?))
+           and target_id in (select value from json_each(?))
+         order by weight desc, source_id asc, relationship asc, target_id asc
+         limit 5000`,
+        ids,
+        ids,
+      )
+      .toArray()
+      .map(rowToEdge);
+    return {
+      lens,
+      memories: shown,
+      edges,
+      truncated: memories.length > safeLimit,
+    };
+  }
+
+  /**
+   * Opens a lens for one read. An unknown lens throws: reading everything
+   * instead would leak what the lens was meant to keep out. `wholeHistory`
+   * reads ask for old versions, so consolidation does not apply to them.
+   */
+  private openLensView(id: string | undefined, wholeHistory = false): LensView {
+    if (id === undefined) return NO_LENS;
+    const lens = this.readLens(id);
+    if (!lens) throw new Error("lens_not_found");
+    const scope = this.lensScopeView(lens);
+    if (!lens.consolidated || wholeHistory) return scope;
+    const hidden = this.findRedundantMemoryIds(scope);
+    if (hidden.size === 0) return scope;
+    const sqlFor = (alias: string) =>
+      `${scope.sqlFor(alias)} and ${alias}.id not in (select value from json_each(?))`;
+    return {
+      sql: sqlFor("memories"),
+      sqlFor,
+      bindings: [...scope.bindings, JSON.stringify([...hidden])],
+      has: (memoryId) => !hidden.has(memoryId) && scope.has(memoryId),
+    };
+  }
+
+  private lensScopeView(lens: Lens): LensView {
+    const lower = (tags: string[]) =>
+      JSON.stringify(tags.map((tag) => tag.toLowerCase()));
+    const bindings = [lens.id];
+    const rules: string[] = [];
+    const tagMatch = (alias: string) =>
+      `exists (select 1 from memory_tags lt where lt.memory_id = ${alias}.id
+         and lower(lt.tag) in (select value from json_each(?)))`;
+    if (lens.match === "any") {
+      if (lens.includeTags.length > 0) {
+        rules.push("include");
+        bindings.push(lower(lens.includeTags));
+      }
+      if (lens.excludeTags.length > 0) {
+        rules.push("exclude");
+        bindings.push(lower(lens.excludeTags));
+      }
+      if (lens.types.length > 0) {
+        rules.push("types");
+        bindings.push(JSON.stringify(lens.types));
+      }
+    }
+    const sqlFor = (alias: string) => {
+      const matches =
+        lens.match === "assigned"
+          ? "0"
+          : `(${[
+              "1",
+              ...rules.map((rule) =>
+                rule === "types"
+                  ? `${alias}.type in (select value from json_each(?))`
+                  : `${rule === "exclude" ? "not " : ""}${tagMatch(alias)}`,
+              ),
+            ].join(" and ")})`;
+      return `and coalesce(
+        (select la.included from lens_assignments la
+         where la.lens_id = ? and la.memory_id = ${alias}.id),
+        ${matches}
+      ) = 1`;
+    };
+    const known = new Map<string, boolean>();
+    return {
+      sql: sqlFor("memories"),
+      sqlFor,
+      bindings,
+      has: (memoryId) => {
+        let inside = known.get(memoryId);
+        if (inside === undefined) {
+          inside =
+            this.sqlState.storage.sql
+              .exec<{ id: string }>(
+                `select id from memories where id = ? ${sqlFor("memories")}`,
+                memoryId,
+                ...bindings,
+              )
+              .toArray().length > 0;
+          known.set(memoryId, inside);
+        }
+        return inside;
+      },
+    };
+  }
+
+  /**
+   * Memories a consolidated lens leaves out: duplicates and outdated facts
+   * from the newest dream run that is still open, and episodes an active
+   * procedure was distilled from. Nothing is written. A memory is hidden only
+   * while the one that stands in for it is active and shown by the same lens.
+   */
+  private findRedundantMemoryIds(scope: LensView) {
+    const hidden = new Set<string>();
+    const hide = (id: string, standInId: string) => {
+      if (id === standInId || hidden.has(standInId)) return;
+      const standIn = this.readMemoryRecord(standInId);
+      if (standIn?.status !== "active" || !standIn.isLatest) return;
+      if (scope.has(standInId)) hidden.add(id);
+    };
+    const proposals = this.sqlState.storage.sql
+      .exec<DreamProposalRow>(
+        `select p.* from dream_proposals p
+         where p.status = 'pending'
+           and p.kind in ('merge_duplicate', 'supersede_outdated')
+           and p.run_id = (
+             select id from dream_runs order by created_at desc, id desc limit 1
+           )
+         order by p.rowid asc`,
+      )
+      .toArray()
+      .map(rowToDreamProposal);
+    for (const proposal of proposals) {
+      if (proposal.kind === "merge_duplicate") {
+        hide(proposal.payload.duplicateId, proposal.payload.keepId);
+      } else if (proposal.kind === "supersede_outdated") {
+        hide(proposal.payload.outdatedId, proposal.payload.newerId);
+      }
+    }
+    const distilled = this.sqlState.storage.sql
+      .exec<{ id: string; procedure_id: string }>(
+        `select e.target_id as id, e.source_id as procedure_id
+         from edges e
+         join memories p on p.id = e.source_id
+         join memories m on m.id = e.target_id
+         where e.relationship = 'derived_from'
+           and json_extract(e.metadata_json, '$.origin') = 'dream_distill'
+           and p.status = 'active' and p.is_latest = 1
+           and m.type = 'episode' and m.status = 'active' and m.is_latest = 1`,
+      )
+      .toArray();
+    for (const row of distilled) hide(row.id, row.procedure_id);
+    return hidden;
+  }
+
+  private readLensScopes() {
+    return this.sqlState.storage.sql
+      .exec<LensRow>(`select * from memory_lenses`)
+      .toArray()
+      .map(rowToLens)
+      .map((lens) => ({ lens, scope: this.lensScopeView(lens) }));
+  }
+
+  /**
+   * Text distilled from several memories belongs only where all of them do, so
+   * a lens that leaves out any source leaves out the result.
+   */
+  private inheritLensScope(id: string, sourceIds: string[], now: string) {
+    for (const { lens, scope } of this.readLensScopes()) {
+      const inside = sourceIds.every((sourceId) => scope.has(sourceId));
+      this.writeLensAssignment(lens.id, id, inside ? 1 : 0, now);
+    }
+  }
+
   private collectLexicalCandidates(options: {
     query: string;
     queryTerms: string[];
@@ -3473,6 +4000,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     now: string;
     asOf?: string;
     tags: string[];
+    view: LensView;
     memoryById: Map<string, MemoryRecord>;
     bm25Scores: Map<string, number>;
     coverageById: Map<string, number>;
@@ -3501,6 +4029,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
               and coalesce(m.valid_until, m.superseded_at, '9999') > ?`;
             visibleBindings = [options.asOf, options.asOf];
           }
+          visibleSql += ` ${options.view.sqlFor("m")}`;
+          visibleBindings.push(...options.view.bindings);
           const readTopMatches = (filterSql: string, bindings: string[]) =>
             this.sqlState.storage.sql
               .exec<MemoryRow & { bm25_score: number }>(
@@ -3555,7 +4085,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     if (!usedFts5) {
       const rows = this.sqlState.storage.sql
         .exec<MemoryRow>(
-          `select * from memories order by created_at desc limit 1000`,
+          `select * from memories where true ${options.view.sql} order by created_at desc limit 1000`,
+          ...options.view.bindings,
         )
         .toArray();
       for (const row of rows) {
@@ -3605,6 +4136,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       now: string;
       asOf?: string;
     },
+    view: LensView,
   ): Map<string, number> {
     if (seedWeights.size === 0) {
       return new Map();
@@ -3642,6 +4174,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
                where (e.source_id = ? or e.target_id = ?)
                  and e.relationship != 'updates'
                  and other.status = 'active' and other.is_latest = 1
+                 ${view.sqlFor("other")}
                order by e.weight desc, e.updated_at desc
                limit ?`
             : `select * from edges
@@ -3651,6 +4184,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           ...(isLiveQuery ? [nodeId] : []),
           nodeId,
           nodeId,
+          ...(isLiveQuery ? view.bindings : []),
           fetchLimit,
         )
         .toArray();
@@ -3675,7 +4209,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         const otherId =
           row.source_id === nodeId ? row.target_id : row.source_id;
         const otherMemory = loadMemory(otherId);
-        if (!otherMemory || !isVisibleAtTime(otherMemory, visibilityOptions)) {
+        if (
+          !otherMemory ||
+          !isVisibleAtTime(otherMemory, visibilityOptions) ||
+          !view.has(otherId)
+        ) {
           continue;
         }
         const key = `${edge.sourceId}|${edge.relationship}|${edge.targetId}`;
@@ -4689,6 +5227,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         updatedMemoryId?: string;
       }
     | undefined {
+    const dreamArchive = {
+      cause: "dream_apply" as const,
+      refId: proposal.id,
+    };
     if (proposal.kind === "link_memories") {
       const { sourceId, targetId, relationship, weight, rationale } =
         proposal.payload;
@@ -4705,18 +5247,22 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         return undefined;
       }
       const existingEdge = this.readEdgeRow(sourceId, relationship, targetId);
-      this.upsertEdgeSync({
-        sourceId,
-        targetId,
-        relationship,
-        weight,
-        metadata: {
-          origin: "dream_weaver",
-          dreamRunId: runId,
-          dreamProposalId: proposal.id,
-          rationale,
+      this.upsertEdgeSync(
+        {
+          sourceId,
+          targetId,
+          relationship,
+          weight,
+          metadata: {
+            origin: "dream_weaver",
+            dreamRunId: runId,
+            dreamProposalId: proposal.id,
+            rationale,
+          },
         },
-      });
+        undefined,
+        dreamArchive,
+      );
       return {
         rollback: {
           kind: "link_memories",
@@ -4739,6 +5285,16 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         duplicate.status !== "active" ||
         !duplicate.isLatest
       ) {
+        return undefined;
+      }
+      // A merge across a lens boundary would either show one lens what only
+      // the other may see, or drop the fact from one of them.
+      const scopes = this.readLensScopes().map(({ lens, scope }) => ({
+        lens,
+        inside: scope.has(keep.id),
+        crosses: scope.has(keep.id) !== scope.has(duplicate.id),
+      }));
+      if (scopes.some(({ crosses }) => crosses)) {
         return undefined;
       }
       const existingEdge = this.readEdgeRow(keepId, "replaces", duplicateId);
@@ -4791,6 +5347,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         },
       };
 
+      this.archiveMemory(keep.id, dreamArchive.cause, dreamArchive.refId);
       this.sqlState.storage.sql.exec(
         `update memories
          set tags_json = ?, entity_ids_json = ?, metadata_json = ?
@@ -4803,6 +5360,12 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       this.upsertTags(keep.id, nextTags);
       this.upsertEntities(keep.id, nextEntities);
       this.syncFts5Memory(keep.id, keep.content, nextTags);
+      // The merged tags must not move the kept memory into or out of a lens.
+      for (const { lens, inside } of scopes) {
+        if (this.lensScopeView(lens).has(keep.id) !== inside) {
+          this.writeLensAssignment(lens.id, keep.id, inside ? 1 : 0, now);
+        }
+      }
 
       this.invalidateMemoryShares(duplicate.id);
       this.sqlState.storage.sql.exec(
@@ -4816,18 +5379,22 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         duplicate.id,
       );
 
-      this.upsertEdgeSync({
-        sourceId: keep.id,
-        targetId: duplicate.id,
-        relationship: "replaces",
-        weight: 0.9,
-        metadata: {
-          origin: "dream_merge",
-          dreamRunId: runId,
-          dreamProposalId: proposal.id,
-          rationale,
+      this.upsertEdgeSync(
+        {
+          sourceId: keep.id,
+          targetId: duplicate.id,
+          relationship: "replaces",
+          weight: 0.9,
+          metadata: {
+            origin: "dream_merge",
+            dreamRunId: runId,
+            dreamProposalId: proposal.id,
+            rationale,
+          },
         },
-      });
+        undefined,
+        dreamArchive,
+      );
 
       return {
         rollback,
@@ -4881,18 +5448,22 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         outdated.id,
       );
 
-      this.upsertEdgeSync({
-        sourceId: newer.id,
-        targetId: outdated.id,
-        relationship: "updates",
-        weight: 1,
-        metadata: {
-          origin: "dream_supersede",
-          dreamRunId: runId,
-          dreamProposalId: proposal.id,
-          rationale,
+      this.upsertEdgeSync(
+        {
+          sourceId: newer.id,
+          targetId: outdated.id,
+          relationship: "updates",
+          weight: 1,
+          metadata: {
+            origin: "dream_supersede",
+            dreamRunId: runId,
+            dreamProposalId: proposal.id,
+            rationale,
+          },
         },
-      });
+        undefined,
+        dreamArchive,
+      );
 
       return {
         rollback,
@@ -4930,6 +5501,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         },
       }),
     );
+
+    this.inheritLensScope(created.id, validSourceIds, now);
 
     const createdEdges: DreamEdgeKey[] = [];
     for (const sourceId of validSourceIds) {
@@ -4997,6 +5570,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         // timestamp for legacy rollbacks that recorded a newer applied value.
         // Current merges keep updated_at untouched (the guard above proves it
         // still matches keepAfterUpdatedAt).
+        this.archiveMemory(keep.id, "dream_revert", proposalId);
         const restoreUpdatedAt =
           rollback.keepAfterUpdatedAt === undefined ||
           rollback.keepAfterUpdatedAt !== rollback.keepSnapshot.updatedAt;
@@ -5086,13 +5660,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       };
     }
 
-    // distill_procedure: remove ONLY edges created by this proposal; hard-delete createdId
-    // only if no external incoming `updates` supersession points to it.
+    // distill_procedure: the procedure is soft-forgotten, never deleted, so its
+    // text and its derived_from provenance survive the undo. Edges of a
+    // forgotten memory are hidden from every graph read.
     const createdId = rollback.createdMemoryId;
-    for (const edgeKey of rollback.createdEdges) {
-      this.restoreOrDeleteEdge(edgeKey, null, proposalId);
-    }
-
     const incomingUpdates = this.sqlState.storage.sql
       .exec<EdgeRow>(
         `select * from edges where target_id = ? and relationship = 'updates'`,
@@ -5108,32 +5679,14 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
 
     const created = this.readMemoryRecord(createdId);
-    if (!created) {
+    if (!created || created.status === "forgotten") {
       return {};
     }
-
-    // Edges added since apply would otherwise point at a missing memory.
-    this.sqlState.storage.sql.exec(
-      `delete from edges where source_id = ? or target_id = ?`,
+    this.invalidateMemoryShares(createdId);
+    this.markMemoryForgottenSync(
       createdId,
-      createdId,
-    );
-    this.deleteFts5Memory(createdId);
-    this.sqlState.storage.sql.exec(
-      `delete from memory_tags where memory_id = ?`,
-      createdId,
-    );
-    this.sqlState.storage.sql.exec(
-      `delete from memory_entities where memory_id = ?`,
-      createdId,
-    );
-    this.sqlState.storage.sql.exec(
-      `delete from memory_shares where memory_id = ?`,
-      createdId,
-    );
-    this.sqlState.storage.sql.exec(
-      `delete from memories where id = ?`,
-      createdId,
+      DREAM_REVERT_FORGET_REASON,
+      new Date().toISOString(),
     );
 
     return {
@@ -5158,6 +5711,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     if (readDreamProposalId(currentMetadata) !== proposalId) {
       return;
     }
+    this.archiveEdge(currentEdgeRow, "dream_revert", proposalId);
     if (previousEdge) {
       this.insertEdge({
         ...previousEdge,
@@ -5380,6 +5934,131 @@ type DreamEdgeKey = {
   sourceId: string;
   relationship: string;
   targetId: string;
+};
+
+export type GraphRevisionCause =
+  | "supersede"
+  | "edge_update"
+  | "import_overwrite"
+  | "import_semantic_merge"
+  | "import_edge"
+  | "dream_apply"
+  | "dream_revert";
+
+type GraphRevisionRow = {
+  id: number;
+  kind: string;
+  memory_id: string;
+  target_id: string | null;
+  relationship: string | null;
+  cause: string;
+  ref_id: string | null;
+  record_json: string;
+  created_at: string;
+};
+
+export type GraphRevision = {
+  id: number;
+  cause: GraphRevisionCause;
+  /** The dream proposal or newer memory that caused the change. */
+  refId?: string;
+  archivedAt: string;
+} & (
+  | { kind: "memory"; record: MemoryRecord }
+  | { kind: "edge"; record: ReturnType<typeof rowToEdge> }
+);
+
+export type MemoryHistory = {
+  current: MemoryRecord;
+  raw: MemoryRecord;
+  revisions: GraphRevision[];
+  truncated: boolean;
+};
+
+const DREAM_REVERT_FORGET_REASON = "dream_reverted";
+const MEMORY_HISTORY_DEFAULT_LIMIT = 50;
+const MEMORY_HISTORY_MAX_LIMIT = 200;
+
+function rowToGraphRevision(row: GraphRevisionRow): GraphRevision {
+  return {
+    id: row.id,
+    kind: row.kind,
+    cause: row.cause,
+    refId: row.ref_id ?? undefined,
+    archivedAt: row.created_at,
+    record: parseJson<unknown>(row.record_json, {}),
+  } as GraphRevision;
+}
+
+/** Takes off the tags and entities that background extraction added. */
+function withoutExtractedSignals(memory: MemoryRecord): MemoryRecord {
+  const extraction = memory.metadata.extraction;
+  if (!isRecord(extraction)) return memory;
+  const addedTags = new Set(readStringArray(extraction.addedTags));
+  const addedEntityIds = new Set(readStringArray(extraction.addedEntityIds));
+  return {
+    ...memory,
+    tags: memory.tags.filter((tag) => !addedTags.has(tag)),
+    entityIds: memory.entityIds.filter((id) => !addedEntityIds.has(id)),
+  };
+}
+
+function edgeRowChanges(
+  row: EdgeRow,
+  next: {
+    weight: number;
+    metadata: Record<string, unknown>;
+    validFrom?: string | null;
+    validUntil?: string | null;
+  },
+) {
+  return (
+    row.weight !== next.weight ||
+    row.metadata_json !== JSON.stringify(next.metadata) ||
+    parseIsoMs(row.valid_from ?? undefined) !==
+      parseIsoMs(next.validFrom ?? undefined) ||
+    parseIsoMs(row.valid_until ?? undefined) !==
+      parseIsoMs(next.validUntil ?? undefined)
+  );
+}
+
+type LensRow = {
+  id: string;
+  rules_json: string;
+  created_at: string;
+  updated_at: string;
+};
+
+type LensAssignmentRow = {
+  lens_id: string;
+  memory_id: string;
+  included: number;
+  created_at: string;
+};
+
+function rowToLens(row: LensRow): Lens {
+  return {
+    ...LensInputSchema.parse(parseJson<unknown>(row.rules_json, {})),
+    id: row.id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/** A lens as an SQL condition and a per-memory check. */
+type LensView = {
+  /** Condition on a table named `memories`, starting with `and`. */
+  sql: string;
+  sqlFor: (alias: string) => string;
+  bindings: string[];
+  has: (memoryId: string) => boolean;
+};
+
+const NO_LENS: LensView = {
+  sql: "",
+  sqlFor: () => "",
+  bindings: [],
+  has: () => true,
 };
 
 type DreamProposalRollback =
@@ -5866,6 +6545,12 @@ function parseJson<T>(value: string, fallback: T): T {
 
 function mergeUnique(values: string[]) {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
+function readStringArray(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
 }
 
 function extractedTagsFromMetadata(metadata: Record<string, unknown>) {

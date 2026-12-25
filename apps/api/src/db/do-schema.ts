@@ -266,6 +266,49 @@ export const dreamProposals = sqliteTable(
   (t) => [index("dream_proposals_run_idx").on(t.runId, t.createdAt)],
 );
 
+// Append-only log of memories and edges as they were before a rewrite. An edge
+// row uses `memory_id` for its source.
+export const graphRevisions = sqliteTable(
+  "graph_revisions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    kind: text("kind").notNull(),
+    memoryId: text("memory_id").notNull(),
+    targetId: text("target_id"),
+    relationship: text("relationship"),
+    cause: text("cause").notNull(),
+    refId: text("ref_id"),
+    recordJson: text("record_json").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    index("graph_revisions_memory_idx").on(t.memoryId, t.id),
+    index("graph_revisions_target_idx").on(t.targetId, t.id),
+  ],
+);
+
+// User-defined read views. `rules_json` holds the parsed LensInput.
+export const memoryLenses = sqliteTable("memory_lenses", {
+  id: text("id").primaryKey(),
+  rulesJson: text("rules_json").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
+export const lensAssignments = sqliteTable(
+  "lens_assignments",
+  {
+    lensId: text("lens_id").notNull(),
+    memoryId: text("memory_id").notNull(),
+    included: integer("included").notNull(),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.lensId, t.memoryId] }),
+    index("lens_assignments_memory_idx").on(t.memoryId),
+  ],
+);
+
 export const memoryPlugins = sqliteTable(
   "memory_plugins",
   {

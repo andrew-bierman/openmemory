@@ -64,6 +64,8 @@ so one code path serves fresh and old tenants. Order a tenant sees it:
    `memory_share_audit` (autoincrement), `ingestion_jobs`
    (+`ingestion_jobs_status_updated_idx`), `daily_usage_counters`, `dream_runs`
    (+`dream_runs_created_at_idx`), `dream_proposals` (+`dream_proposals_run_idx`),
+   `graph_revisions` (+`graph_revisions_memory_idx`, `graph_revisions_target_idx`),
+   `memory_lenses`, `lens_assignments` (+`lens_assignments_memory_idx`),
    `memory_plugins` (+`memory_plugins_created_at_idx`), `graph_snapshots`
    (+`graph_snapshots_reason_created_idx`), `graph_sandboxes`.
 6. `initFts5()`: virtual table `memories_fts` (fts5, porter unicode61) and a
@@ -102,9 +104,10 @@ removed difference fails the test):
 
 1. **Primary keys declared `id text primary key` are nullable in legacy**
    (`table_xinfo.notnull = 0`, a SQLite quirk for non-INTEGER pks); drizzle emits
-   `PRIMARY KEY NOT NULL`. 14 tables: `consumed_share_intents`,
+   `PRIMARY KEY NOT NULL`. 16 tables: `consumed_share_intents`,
    `dream_proposals`, `dream_runs`, `graph_sandboxes`, `graph_snapshots`,
-   `ingestion_generation`, `ingestion_jobs`, `memories`, `memory_plugins`,
+   `graph_revisions`, `ingestion_generation`, `ingestion_jobs`, `memories`,
+   `memory_lenses`, `memory_plugins`,
    `memory_search_index_state`, `memory_share_audit`, `memory_shares`,
    `rate_limit_buckets`, `tenant_lifecycle`. (For `integer primary key` the id is
    a rowid alias and can never be NULL, so only the text-pk tables differ in

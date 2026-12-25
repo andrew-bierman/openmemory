@@ -71,8 +71,9 @@ export async function searchMemories(
     env,
     tenantId,
     data.q,
-    // Tags are applied after the vector query, so fetch as many as allowed.
-    data.tags.length > 0 ? 50 : data.limit,
+    // Tags and lenses are applied after the vector query, so fetch as many as
+    // allowed.
+    data.tags.length > 0 || data.lens ? 50 : data.limit,
   );
   const semanticIds = semanticMatches.map((match) => match.id);
   const semanticScores: Record<string, number> = {};
@@ -117,11 +118,12 @@ export async function buildRecallContext(
       tags: [],
       includeHistorical: data.includeHistorical,
       asOf: data.asOf,
+      lens: data.lens,
     },
     options,
   );
   const profile = data.includeProfile
-    ? await graph.getProfile(data.asOf)
+    ? await graph.getProfile(data.asOf, data.lens)
     : undefined;
 
   return {

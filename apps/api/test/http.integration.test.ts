@@ -1014,6 +1014,103 @@ test("worker API isolates tenants and supports memory recall plus graph edges", 
   );
 }, 45_000);
 
+test("worker API moves memories between tenants through a Gemini archive", async () => {
+  const worker = await startWorker();
+  workers.push(worker);
+
+  const source = `tenant-gemini-source-${crypto.randomUUID()}`;
+  const target = `tenant-gemini-target-${crypto.randomUUID()}`;
+  const name = await createMemory(worker, source, {
+    content: "The user's name is Ada.",
+    type: "profile",
+    tags: ["identity"],
+    metadata: { origin: "onboarding" },
+  });
+  const coffee = await createMemory(worker, source, {
+    content: "Prefers dark roast coffee.",
+    type: "preference",
+    tags: ["coffee"],
+  });
+
+  const exported = await getJson<
+    GraphExportResponse & { archive: string; text: string; profile: string }
+  >(
+    await worker.fetch("/v1/exports?profile=gemini", {
+      method: "POST",
+      headers: tenantHeaders(source),
+    }),
+  );
+  expect(exported).toMatchObject({
+    profile: "gemini",
+    memoryCount: 2,
+    edgeCount: 0,
+  });
+  expect(exported.key).toContain(`${source}/exports/`);
+  expect(exported.key).toMatch(/-gemini\.zip$/);
+  expect(exported.text).toContain(coffee.content);
+
+  const importRequest = {
+    method: "POST",
+    headers: {
+      ...tenantHeaders(target),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      profile: "gemini",
+      confirmTenantId: target,
+      mode: "merge",
+      export: { archive: exported.archive },
+    }),
+  };
+  const preview = await getJson<GraphImportPreviewResponse>(
+    await worker.fetch("/v1/imports/preview", importRequest),
+  );
+  expect(preview).toMatchObject({
+    tenantId: target,
+    mode: "merge",
+    impact: { memoriesImported: 2, memoriesSkipped: 0 },
+    gemini: { origin: "sidecar", parsed: 2, duplicates: 0 },
+  });
+  const statsAfterPreview = await getJson<GraphStatsResponse>(
+    await worker.fetch("/v1/graph/stats", { headers: tenantHeaders(target) }),
+  );
+  expect(statsAfterPreview.totalMemories).toBe(0);
+
+  const imported = await getJson<GraphImportResponse>(
+    await worker.fetch("/v1/imports", importRequest),
+  );
+  expect(imported).toMatchObject({
+    tenantId: target,
+    mode: "merge",
+    memoriesImported: 2,
+    memoriesSkipped: 0,
+    gemini: { origin: "sidecar", parsed: 2, duplicates: 0 },
+  });
+  for (const memory of [name, coffee]) {
+    const restored = await getJson<MemoryResponse>(
+      await worker.fetch(`/v1/memories/${memory.id}`, {
+        headers: tenantHeaders(target),
+      }),
+    );
+    expect(restored).toMatchObject({
+      id: memory.id,
+      content: memory.content,
+      type: memory.type,
+      tags: memory.tags,
+      metadata: memory.metadata,
+    });
+  }
+
+  const repeated = await getJson<GraphImportResponse>(
+    await worker.fetch("/v1/imports", importRequest),
+  );
+  expect(repeated).toMatchObject({ memoriesImported: 0, memoriesSkipped: 2 });
+  const finalStats = await getJson<GraphStatsResponse>(
+    await worker.fetch("/v1/graph/stats", { headers: tenantHeaders(target) }),
+  );
+  expect(finalStats.totalMemories).toBe(2);
+}, 45_000);
+
 test("worker API supports memory lifecycle, profile context, MCP, and dashboard", async () => {
   const worker = await startWorker();
   workers.push(worker);
@@ -4620,7 +4717,7 @@ test("dream journal analyzes, applies, reverts graph proposals and enforces Pro 
   expect(reverted.restoredMemoryIds).toContain(dupA.id);
   expect(reverted.deletedMemoryIds).toEqual([createdProcId]);
 
-  // Verify restored duplicate is active again and distilled procedure is deleted
+  // Verify restored duplicate is active again and distilled procedure is hidden
   const dupAAfterRevert = await getJson<MemoryResponse>(
     await worker.fetch(`/v1/memories/${dupA.id}`, {
       headers: tenantHeaders(tenant),
@@ -4629,10 +4726,58 @@ test("dream journal analyzes, applies, reverts graph proposals and enforces Pro 
   expect(dupAAfterRevert.status).toBe("active");
   expect(dupAAfterRevert.isLatest).toBe(true);
 
-  const missingProc = await worker.fetch(`/v1/memories/${createdProcId}`, {
+  const undoneProc = await getJson<MemoryResponse>(
+    await worker.fetch(`/v1/memories/${createdProcId}`, {
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  expect(undoneProc.status).toBe("forgotten");
+
+  // The merge and its undo are both in the kept memory's history
+  const history = await getJson<{
+    raw: MemoryResponse;
+    revisions: { cause: string }[];
+  }>(
+    await worker.fetch(`/v1/memories/${dupB.id}/history`, {
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  expect(history.raw.id).toBe(dupB.id);
+  expect(history.revisions.map((revision) => revision.cause)).toEqual(
+    expect.arrayContaining(["dream_apply", "dream_revert"]),
+  );
+  const missingHistory = await worker.fetch("/v1/memories/nope/history", {
     headers: tenantHeaders(tenant),
   });
-  expect(missingProc.status).toBe(404);
+  expect(missingHistory.status).toBe(404);
+
+  // A lens over HTTP: saved, assigned, read through, and refused when unknown
+  const putLens = await worker.fetch("/v1/lenses/picked", {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ match: "assigned", consolidated: true }),
+  });
+  expect(putLens.status).toBe(200);
+  const assignLens = await worker.fetch("/v1/lenses/picked/memories", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ include: [ep1.id] }),
+  });
+  expect(assignLens.status).toBe(200);
+  const scoped = await getJson<MemoryResponse[]>(
+    await worker.fetch("/v1/search", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ q: ep1.content, lens: "picked" }),
+    }),
+  );
+  expect(scoped.map((memory) => memory.id)).toEqual([ep1.id]);
+  const unknownLens = await worker.fetch("/v1/search", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ q: ep1.content, lens: "nope" }),
+  });
+  expect(unknownLens.status).toBe(404);
 
   // Original episodes remain intact
   for (const ep of [ep1, ep2, ep3]) {

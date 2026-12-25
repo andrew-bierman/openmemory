@@ -13,6 +13,7 @@ const CORS_ALLOW_HEADERS = [
   "content-type",
   "x-openmemory-user-id",
   "x-openmemory-sandbox",
+  "x-openmemory-lens",
   OPERATOR_SECRET_HEADER,
   OPERATOR_LOCAL_EMAIL_HEADER,
   "cf-access-jwt-assertion",
@@ -130,7 +131,7 @@ export function corsHeaders(request: Request, requestEnv: Env) {
     headers.set("access-control-allow-headers", CORS_ALLOW_HEADERS);
     headers.set(
       "access-control-allow-methods",
-      "GET, POST, PATCH, DELETE, OPTIONS",
+      "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     );
     headers.set("access-control-expose-headers", CORS_EXPOSE_HEADERS);
   }

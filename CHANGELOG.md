@@ -61,8 +61,23 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 - The MCP `forget` tool reports an unknown ID as a tool error instead of a
   plain "Memory not found." result.
 
+- Undoing a distilled procedure hides it instead of deleting it. It stays
+  readable by id as `forgotten`.
+
 ### Added
 
+- **Lenses** ([docs](docs/api.md#lenses)): user-defined, read-only views that
+  scope search, recall, context and profile by tag, type or hand-picked
+  memories. `/mcp?lens=<id>` keeps an MCP connection inside one. With
+  `consolidated: true` a lens also hides what dreaming found redundant.
+  Dreaming no longer merges memories across a lens boundary.
+- **Raw memory history** ([docs](docs/data-model.md#raw-memories-and-derived-views)):
+  imports, dreaming and edge updates log the earlier record before changing it.
+  `GET /v1/memories/:id/history` returns the current row, the raw record and
+  the revisions.
+- The MCP server sends instructions on when to recall and write back, and its
+  tools and parameters are described in more detail. An optional agent skill
+  covers more: `npx skills add andrew-bierman/openmemory --skill openmemory`.
 - MCP tools declare read-only and destructive annotations.
 - **Bulk forget with a safety snapshot** ([docs](docs/snapshots-and-sandboxes.md#bulk-forget)):
   `POST /v1/memories/forget` takes `{ ids, reason? }` with 1 to 1,000 ids and

@@ -8,6 +8,8 @@ describe("REST access for OAuth bearer tokens", () => {
   test.each([
     ["GET", "/v1/memories"],
     ["GET", "/v1/memories/mem_1"],
+    ["GET", "/v1/memories/mem_1/history"],
+    ["GET", "/v1/lenses"],
     ["HEAD", "/v1/memories"],
     ["GET", "/v1/sources/src_1"],
     ["GET", "/v1/profile"],
@@ -69,6 +71,9 @@ describe("REST access for OAuth bearer tokens", () => {
     ["POST", "/v1/index/repair"],
     ["POST", "/v1/dream/runs/run_1/apply"],
     ["POST", "/v1/dream/runs/run_1/revert"],
+    ["PUT", "/v1/lenses/a"],
+    ["DELETE", "/v1/lenses/a"],
+    ["POST", "/v1/lenses/a/memories"],
     // Not on any list: a route added later starts closed.
     ["POST", "/v1/whatever"],
     ["PUT", "/v1/memories/mem_1"],

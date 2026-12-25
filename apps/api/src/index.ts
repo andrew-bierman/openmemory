@@ -22,6 +22,10 @@ import {
   SnapshotCreateSchema,
   SnapshotRestoreSchema,
   UpdateMemorySchema,
+  LensAssignmentSchema,
+  LensIdSchema,
+  LensInputSchema,
+  MAX_LENSES,
 } from "@openmemory/core";
 import { Elysia, t } from "elysia";
 import { CloudflareAdapter } from "elysia/adapter/cloudflare-worker";
@@ -73,6 +77,12 @@ import {
   parseMemoryExtractionMessage,
   processMemoryExtractionMessage,
 } from "./extraction-worker";
+import { GeminiProfileError } from "./gemini/contract";
+import {
+  buildGeminiExport,
+  encodeBase64,
+  resolveGeminiImport,
+} from "./gemini/profile";
 import { createOpenMemoryMcpHandler } from "./mcp";
 import { MemoryGraph } from "./memory-graph";
 import {
@@ -271,6 +281,7 @@ const searchBody = t.Object({
   includeHistorical: t.Optional(t.Boolean()),
   includeForgotten: t.Optional(t.Boolean()),
   asOf: t.Optional(t.String()),
+  lens: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
 });
 
 const updateBody = t.Object({
@@ -325,6 +336,8 @@ const graphImportBody = t.Object({
       t.Literal("semantic_merge"),
     ]),
   ),
+  /** Omit for a native OpenMemory graph export. */
+  profile: t.Optional(t.Literal("gemini")),
   export: t.Unknown(),
 });
 
@@ -370,6 +383,7 @@ const contextBody = t.Object({
   includeProfile: t.Optional(t.Boolean()),
   includeHistorical: t.Optional(t.Boolean()),
   asOf: t.Optional(t.String()),
+  lens: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
 });
 
 const sourceBody = t.Object({
@@ -699,6 +713,22 @@ function readHeader(headers: HeaderSource, name: string) {
   return headers[name] ?? headers[name.toLowerCase()];
 }
 
+function lensNotFound() {
+  return new RouteError(
+    404,
+    "lens_not_found",
+    "No lens has this id. List lenses with GET /v1/lenses.",
+  );
+}
+
+/** Refuses an unknown lens instead of reading the whole graph. */
+async function requireLens(
+  graph: Pick<MemoryGraph, "getLens">,
+  lens: string | undefined,
+) {
+  if (lens !== undefined && !(await graph.getLens(lens))) throw lensNotFound();
+}
+
 /** Snapshot and sandbox management only runs against the parent tenant. */
 function assertParentTenantContext(context: TenantContext) {
   if (context.sandboxId) {
@@ -713,6 +743,36 @@ function assertParentTenantContext(context: TenantContext) {
 /** Accepts the raw tenant id (sandbox ids keep `~`) or its normalized form. */
 function confirmsTenant(raw: string, tenantId: string) {
   return raw.trim() === tenantId || normalizeTenantId(raw) === tenantId;
+}
+
+/** Shared by import preview and import, so both resolve the same memories. */
+async function resolveImportPayload(
+  body: typeof graphImportBody.static,
+  graph: Pick<MemoryGraph, "exportGraph">,
+) {
+  if (body.profile === "gemini") {
+    if (body.mode !== "merge" || (body.conflictPolicy ?? "skip") !== "skip") {
+      throw new GeminiProfileError(
+        "gemini_import_unsupported_mode",
+        'A Gemini import only supports mode "merge" with conflictPolicy "skip".',
+      );
+    }
+    const { graphExport, summary } = await resolveGeminiImport({
+      payload: body.export,
+      loadExisting: async () => (await graph.exportGraph()).memories,
+      now: new Date().toISOString(),
+    });
+    return { graphExport, gemini: summary };
+  }
+  const graphExport = GraphExportPayloadSchema.safeParse(body.export);
+  if (!graphExport.success) {
+    throw new RouteError(
+      400,
+      "invalid_graph_export",
+      "The import payload must be an OpenMemory graph export.",
+    );
+  }
+  return { graphExport: graphExport.data, gemini: undefined };
 }
 
 function errorStatus(error: string) {
@@ -804,6 +864,12 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           headers: safetySnapshotHeaders(safetySnapshot),
         },
       );
+    }
+    if (error instanceof GeminiProfileError) {
+      return status(error.code === "gemini_export_too_large" ? 409 : 400, {
+        error: error.code,
+        message: error.message,
+      });
     }
     if (error instanceof PlanQuotaError) {
       return jsonResponse(planErrorPayload(getRequestEnv(request), error), {
@@ -1566,6 +1632,24 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return memory;
     },
   )
+  .get(
+    "/v1/memories/:id/history",
+    async ({ headers, params, query, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const history = await graph.getMemoryHistory(
+        params.id,
+        parsePaginationParam(query.limit, 50, 1, 200),
+      );
+      if (!history) {
+        return status(404, { error: "not_found" as const });
+      }
+      return history;
+    },
+  )
   .patch(
     "/v1/memories/:id",
     async ({ body, headers, params, request, requestEnv, status }) => {
@@ -1700,6 +1784,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         tags: [],
         ...body,
       });
+      await requireLens(graph, parsedSearch.lens);
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
       // on_recall plugins run inside searchMemories and fail open.
@@ -1733,6 +1818,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         tags: [],
         ...body,
       });
+      await requireLens(graph, parsedSearch.lens);
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
       // on_recall plugins run inside searchMemories and fail open.
@@ -1762,6 +1848,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const parsedContext = ContextSchema.parse(body);
+      await requireLens(graph, parsedContext.lens);
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
       return buildRecallContext(
@@ -1777,14 +1864,94 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     },
     { body: contextBody },
   )
-  .get("/v1/profile", async ({ headers, request, requestEnv, status }) => {
+  .get(
+    "/v1/profile",
+    async ({ headers, query, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      await requireLens(graph, query.lens);
+      return graph.getProfile(undefined, query.lens);
+    },
+  )
+  .get("/v1/lenses", async ({ headers, request, requestEnv, status }) => {
     const { tenant, graph } = await withTenant(requestEnv, request, headers);
     if (!graph) {
       return status(errorStatus(tenantError(tenant)), tenant);
     }
 
-    return graph.getProfile();
+    return { lenses: await graph.listLenses() };
   })
+  .put(
+    "/v1/lenses/:lensId",
+    async ({ body, headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const lens = await graph.saveLens(
+        LensIdSchema.parse(params.lensId),
+        LensInputSchema.parse(body ?? {}),
+      );
+      if (!lens) {
+        throw new RouteError(
+          409,
+          "lens_limit_reached",
+          `An account can have at most ${MAX_LENSES} lenses.`,
+        );
+      }
+      return lens;
+    },
+  )
+  .delete(
+    "/v1/lenses/:lensId",
+    async ({ headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      if (!(await graph.deleteLens(params.lensId))) {
+        throw lensNotFound();
+      }
+      return { deleted: params.lensId };
+    },
+  )
+  .post(
+    "/v1/lenses/:lensId/memories",
+    async ({ body, headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const result = await graph.assignLens(
+        params.lensId,
+        LensAssignmentSchema.parse(body ?? {}),
+      );
+      if (!result) throw lensNotFound();
+      return result;
+    },
+  )
+  .get(
+    "/v1/lenses/:lensId/graph",
+    async ({ headers, params, query, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const view = await graph.getLensGraph(
+        params.lensId,
+        parsePaginationParam(query.limit, 200, 1, 500),
+      );
+      if (!view) throw lensNotFound();
+      return view;
+    },
+  )
   .get("/v1/readiness", async ({ headers, request, requestEnv, status }) => {
     const { tenant, graph, sessionTenant, bearerTenant } = await withTenant(
       requestEnv,
@@ -1853,10 +2020,46 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return status(errorStatus(tenantError(tenant)), tenant);
     }
 
+    const profile = new URL(request.url).searchParams.get("profile");
+    if (profile !== null && profile !== "gemini") {
+      throw new RouteError(
+        400,
+        "invalid_export_profile",
+        'The export profile must be "gemini", or omitted for a native export.',
+      );
+    }
+
     await enforceDailyQuota(graph, plan, limits, "exports", 1);
 
     const tenantId = "tenantId" in tenant ? tenant.tenantId : "unknown";
     const graphExport = await graph.exportGraph();
+    if (profile === "gemini") {
+      const gemini = await buildGeminiExport(graphExport);
+      const key = `${tenantExportPrefix(tenantId)}${graphExport.exportedAt.replace(/[:.]/g, "-")}-gemini.zip`;
+      if (requestEnv.MEMORY_EXPORTS) {
+        await requestEnv.MEMORY_EXPORTS.put(key, gemini.archive, {
+          httpMetadata: { contentType: "application/zip" },
+          customMetadata: {
+            tenantId,
+            exportedAt: graphExport.exportedAt,
+            version: String(graphExport.version),
+            profile,
+          },
+        });
+      }
+      return status(201, {
+        key,
+        bytes: gemini.archive.byteLength,
+        memoryCount: gemini.memoryCount,
+        edgeCount: 0,
+        writtenToR2: Boolean(requestEnv.MEMORY_EXPORTS),
+        profile,
+        omittedCount: gemini.omittedCount,
+        archive: encodeBase64(gemini.archive),
+        text: gemini.text,
+      });
+    }
+
     const body = JSON.stringify(graphExport);
     const key = `${tenantExportPrefix(tenantId)}${graphExport.exportedAt.replace(/[:.]/g, "-")}.json`;
 
@@ -1896,23 +2099,17 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         });
       }
 
-      const graphExport = GraphExportPayloadSchema.safeParse(body.export);
-      if (!graphExport.success) {
-        return status(400, {
-          error: "invalid_graph_export" as const,
-          message: "The import payload must be an OpenMemory graph export.",
-        });
-      }
-
+      const { graphExport, gemini } = await resolveImportPayload(body, graph);
       const preview = await previewGraphImport({
         graph,
-        graphExport: graphExport.data,
+        graphExport,
         mode: body.mode,
         conflictPolicy: body.conflictPolicy ?? "skip",
       });
       return {
         tenantId,
         ...preview,
+        ...(gemini ? { gemini } : {}),
       };
     },
     { body: graphImportBody },
@@ -1935,14 +2132,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         });
       }
 
-      const graphExport = GraphExportPayloadSchema.safeParse(body.export);
-      if (!graphExport.success) {
-        return status(400, {
-          error: "invalid_graph_export" as const,
-          message: "The import payload must be an OpenMemory graph export.",
-        });
-      }
-
+      const { graphExport, gemini } = await resolveImportPayload(body, graph);
       const conflictPolicy = body.conflictPolicy ?? "skip";
       const importContext = {
         env: requestEnv,
@@ -1950,7 +2140,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         graph,
         plan,
         limits,
-        graphExport: graphExport.data,
+        graphExport,
         mode: body.mode,
         conflictPolicy,
       };
@@ -1974,6 +2164,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return status(201, {
         ...result,
         ...(safetySnapshot ? { safetySnapshot } : {}),
+        ...(gemini ? { gemini } : {}),
       });
     },
     { body: graphImportBody },

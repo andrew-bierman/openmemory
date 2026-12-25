@@ -703,9 +703,15 @@ describe("edges that point to a missing memory", () => {
     const reverted = await h.post(`/v1/dream/runs/${runId}/revert`, {});
 
     expect(reverted.status).toBe(200);
-    expect(await h.graph.getMemory(procedureId)).toBeUndefined();
-    // The derived_from edges and the one added by hand are all gone.
-    expect((await h.graph.exportGraph()).edges).toEqual([]);
+    // The procedure is kept as forgotten, so its edges still have both ends.
+    expect((await h.graph.getMemory(procedureId))?.status).toBe("forgotten");
+    expect(await h.graph.listEdges(100, 0, true)).toEqual([]);
+    const { edges, memories } = await h.graph.exportGraph();
+    expect(edges).toHaveLength(3);
+    const known = memories.map((item) => item.id);
+    for (const { sourceId, targetId } of edges) {
+      expect(known).toEqual(expect.arrayContaining([sourceId, targetId]));
+    }
   });
 });
 
