@@ -148,8 +148,10 @@ describe("operational controls", () => {
         "x-real-ip": "198.51.100.21",
       },
     });
-    expect(checkRateLimit(noCfFirst, env, 52_000).limited).toBe(false);
-    expect(checkRateLimit(noCfSecond, env, 53_000).limited).toBe(true);
+    // Other test files in this process share that bucket, at the real time.
+    const later = Date.now() + 3_600_000;
+    expect(checkRateLimit(noCfFirst, env, later).limited).toBe(false);
+    expect(checkRateLimit(noCfSecond, env, later + 1_000).limited).toBe(true);
   });
 
   test("uses global limiter binding without incrementing isolate fallback", async () => {

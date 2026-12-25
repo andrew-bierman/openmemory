@@ -3929,11 +3929,16 @@ test("deterministic reranker prefers important and confident current memories", 
   ]);
 }, 45_000);
 
+const requestedScaleGraphSize = Number(process.env.OPENMEMORY_SCALE_GRAPH_SIZE);
+// One write per memory: a local tenant is on the pro plan, 5,000 writes a day.
+const scaleGraphSize = Number.isFinite(requestedScaleGraphSize)
+  ? Math.floor(Math.max(220, Math.min(5_000, requestedScaleGraphSize)))
+  : 220;
 // Seeding one memory per request makes hundreds of round trips through the local
 // dev server, which under heavy load can drop or stall one. Only those transport
 // failures are retried, on a fresh worker; a wrong result still fails at once.
 const scaleTestOptions = {
-  timeout: 180_000,
+  timeout: 300_000,
   retry: {
     count: 2,
     condition: /Network connection lost|aborted due to timeout/,
@@ -3944,10 +3949,7 @@ test(
   "graph stats and recall stay bounded on a larger local graph",
   scaleTestOptions,
   async () => {
-    const requestedGraphSize = Number(process.env.OPENMEMORY_SCALE_GRAPH_SIZE);
-    const graphSize = Number.isFinite(requestedGraphSize)
-      ? Math.max(220, Math.min(1_000, requestedGraphSize))
-      : 220;
+    const graphSize = scaleGraphSize;
     const worker = await startWorker({
       OPENMEMORY_RATE_LIMIT_PER_MINUTE: String(graphSize + 50),
     });
@@ -3955,13 +3957,57 @@ test(
 
     const tenant = `tenant-scale-${crypto.randomUUID()}`;
     const topics = ["Atlas", "Borealis", "Cosmos", "Delta"];
-    for (let index = 0; index < graphSize; index += 1) {
-      const topic = topics[index % topics.length];
-      await createMemory(worker, tenant, {
+    const seeds = Array.from({ length: graphSize }, (_, index) => {
+      const topic = topics[index % topics.length]!;
+      return {
         content: `${topic} project memory ${index}: Graph Indexing connects source chunks, decisions, and retrieval notes.`,
         tags: ["scale", topic.toLowerCase()],
         importance: index % 10 === 0 ? 0.9 : 0.5,
-      });
+      };
+    });
+    // The last 220 are saved one by one, which links them into the graph. Any
+    // before those arrive in one import, so a larger graph needs no more round
+    // trips.
+    const imported = seeds.slice(0, -220);
+    if (imported.length > 0) {
+      const now = new Date().toISOString();
+      await expectOk(
+        await worker.fetch("/v1/imports", {
+          method: "POST",
+          headers: {
+            ...tenantHeaders(tenant),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            confirmTenantId: tenant,
+            mode: "merge",
+            export: {
+              version: 1,
+              exportedAt: now,
+              memories: imported.map((seed) => ({
+                ...seed,
+                id: crypto.randomUUID(),
+                source: "import",
+                metadata: {},
+                type: "fact",
+                status: "active",
+                isLatest: true,
+                confidence: 0.8,
+                entityIds: [],
+                createdAt: now,
+                updatedAt: now,
+              })),
+              edges: [],
+            },
+          }),
+          signal: AbortSignal.timeout(60_000),
+        }),
+      );
+    }
+    for (const seed of seeds.slice(-220)) {
+      // Every tenth save starts a batch of local extraction workflows, which can
+      // hold the next request past the default 10 seconds on a busy machine.
+      await createMemory(worker, tenant, seed, AbortSignal.timeout(60_000));
     }
 
     const stats = await getJson<GraphStatsResponse>(
@@ -5353,6 +5399,7 @@ async function createMemory(
   worker: WorkerProcess,
   tenantId: string,
   body: Record<string, unknown>,
+  signal?: AbortSignal,
 ) {
   const response = await worker.fetch("/v1/memories", {
     method: "POST",
@@ -5361,6 +5408,7 @@ async function createMemory(
       "content-type": "application/json",
     },
     body: JSON.stringify(body),
+    ...(signal ? { signal } : {}),
   });
   expect(response.status, await response.clone().text()).toBe(201);
   return getJson<MemoryResponse>(response);
