@@ -3,10 +3,18 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import type { Env } from "../src/env";
 import { createOpenMemoryMcpHandler } from "../src/mcp";
-import { listWorkspaces } from "../src/workspace-access";
+import { listWorkspaces, WorkspaceAccessError } from "../src/workspace-access";
 import { listSharedMemories, readSharedMemory } from "../src/workspace-sharing";
 
 vi.mock("../src/workspace-access", () => ({
+  WorkspaceAccessError: class extends Error {
+    constructor(
+      public status: number,
+      public error: string,
+    ) {
+      super(error);
+    }
+  },
   listWorkspaces: vi.fn(async () => [
     {
       id: "workspace-A",
@@ -358,6 +366,48 @@ test("shared service failures do not expose internal errors", async () => {
     isError: true,
     content: [{ type: "text", text: "Shared memory unavailable." }],
   });
+});
+
+test("shared tools explain an invalid cursor", async () => {
+  const f = fixture();
+  f.state.scopes = JSON.stringify(["memory:read", "memory:shared:read"]);
+  vi.mocked(listSharedMemories).mockRejectedValueOnce(
+    new WorkspaceAccessError(400, "invalid_shared_cursor"),
+  );
+  const response = await f.request(
+    await token({ scope: "memory:read memory:shared:read" }),
+    "shared_list",
+  );
+  expect(await response.json()).toEqual({
+    isError: true,
+    content: [
+      { type: "text", text: "Invalid cursor. Start again without a cursor." },
+    ],
+  });
+});
+
+test("shared_search spends the daily recall quota and stops at the limit", async () => {
+  const f = fixture();
+  f.state.scopes = JSON.stringify(["memory:read", "memory:shared:read"]);
+  const consumeDailyQuota = vi.fn(async () => ({
+    allowed: false,
+    limit: 1,
+    used: 1,
+    resetAt: "2026-12-25T00:00:00.000Z",
+  }));
+  f.getGraph.mockReturnValue({ consumeDailyQuota });
+  vi.mocked(listSharedMemories).mockClear();
+  const bearer = await token({ scope: "memory:read memory:shared:read" });
+
+  const refused = await (await f.request(bearer, "shared_search")).json();
+  expect(refused).toMatchObject({ isError: true });
+  expect(JSON.stringify(refused)).not.toContain("unavailable");
+  expect(consumeDailyQuota).toHaveBeenCalledTimes(1);
+  expect(listSharedMemories).not.toHaveBeenCalled();
+
+  await f.request(bearer, "shared_list");
+  expect(consumeDailyQuota).toHaveBeenCalledTimes(1);
+  expect(listSharedMemories).toHaveBeenCalledTimes(1);
 });
 
 test("local API key preserves personal access but grants no shared access", async () => {

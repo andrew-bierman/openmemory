@@ -1108,3 +1108,26 @@ test("forgetMemories surfaces a failed safety snapshot as a typed API error", as
     message,
   });
 });
+
+test("memory ids are encoded in every path", async () => {
+  const urls: string[] = [];
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    fetch: fakeFetch(async (input, init) => {
+      urls.push(new Request(input, init).url);
+      return Response.json([]);
+    }),
+  });
+  const id = "m1?x#y/%z w";
+  await api.forgetMemory(id);
+  await api.getMemory(id);
+  await api.feedbackMemory(id, { helpful: true });
+  await api.getNeighbors(id);
+  await api.getNeighborsPage(id);
+  await api.getGraphNeighbors(id);
+  expect(urls).toHaveLength(6);
+  for (const url of urls) {
+    const { pathname, hash } = new URL(url);
+    expect(hash).toBe("");
+    expect(pathname.split("/")[3]).toBe(encodeURIComponent(id));
+  }
+});

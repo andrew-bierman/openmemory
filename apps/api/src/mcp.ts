@@ -2,6 +2,8 @@ import type { ExecutionContext } from "@cloudflare/workers-types";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   ContextSchema,
+  CreateMemorySchema,
+  ForgetMemorySchema,
   MemoryTypeSchema,
   SANDBOX_HEADER,
   SANDBOX_QUERY_PARAM,
@@ -43,10 +45,29 @@ import {
   resolveSandboxTarget,
   toPublicSnapshot,
 } from "./snapshots";
-import { listWorkspaces } from "./workspace-access";
+import { loggableErrorMessage } from "./service-errors";
+import { listWorkspaces, WorkspaceAccessError } from "./workspace-access";
 import { listSharedMemories, readSharedMemory } from "./workspace-sharing";
 
 export const MCP_SERVER_VERSION = "0.3.0";
+
+// The rate limit counts HTTP requests, so a batch may not carry unlimited calls.
+const MAX_BATCH_MESSAGES = 20;
+
+// `openWorldHint: false`: every tool works on this service's own data.
+const READ_ONLY_TOOL = { readOnlyHint: true, openWorldHint: false };
+const ADDITIVE_TOOL = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+const DESTRUCTIVE_TOOL = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
+  openWorldHint: false,
+};
 
 export function createOpenMemoryMcpHandler() {
   const handler = createAuthenticatedMcpHandler();
@@ -136,6 +157,20 @@ async function handleMcpRequest(
     return json(tenant, 401);
   }
 
+  if (await exceedsBatchLimit(request)) {
+    return json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32600,
+          message: `A batch may hold at most ${MAX_BATCH_MESSAGES} messages.`,
+        },
+      },
+      400,
+    );
+  }
+
   type McpGraph = Pick<
     MemoryGraph,
     | "checkRateLimit"
@@ -207,6 +242,30 @@ async function handleMcpRequest(
     version: MCP_SERVER_VERSION,
   });
 
+  /** Runs a tool, turning any failure into a result that is safe to show. */
+  async function toolResult(run: () => Promise<ToolResult>) {
+    try {
+      return await run();
+    } catch (error) {
+      return errorTool(callerMessage(env, error) ?? reportFailure(error));
+    }
+  }
+  /** Resources and prompts have no error result, so they throw a safe message. */
+  async function safely<T>(run: () => Promise<T>) {
+    try {
+      return await run();
+    } catch (error) {
+      throw new Error(callerMessage(env, error) ?? reportFailure(error), {
+        cause: error,
+      });
+    }
+  }
+  async function chargeRecall(target: McpGraph) {
+    if (typeof target.consumeDailyQuota === "function") {
+      await enforceDailyQuota(target, plan, limits, "recalls", 1);
+    }
+  }
+
   const workspaceId = z.string().min(1).max(128);
   const page = {
     limit: z.number().int().min(1).max(25).optional(),
@@ -224,6 +283,15 @@ async function handleMcpRequest(
         return { ...textTool("Shared memory unavailable."), isError: true };
       return textTool(JSON.stringify(result));
     } catch (error) {
+      if (error instanceof PlanQuotaError) {
+        return errorTool(planErrorPayload(env, error).message);
+      }
+      if (
+        error instanceof WorkspaceAccessError &&
+        error.error === "invalid_shared_cursor"
+      ) {
+        return errorTool("Invalid cursor. Start again without a cursor.");
+      }
       console.error(
         JSON.stringify({
           event: "openmemory.mcp_shared_tool_error",
@@ -237,6 +305,7 @@ async function handleMcpRequest(
     "shared_workspaces",
     "Discover accepted workspaces for shared-memory tools. Returns workspace IDs, names, and your roles.",
     {},
+    READ_ONLY_TOOL,
     async () =>
       sharedResult(async (actorId) =>
         (await listWorkspaces(env, actorId)).map(({ id, name, role }) => ({
@@ -250,6 +319,7 @@ async function handleMcpRequest(
     "shared_list",
     "List explicitly shared read-only memories in an accepted workspace. Personal memories are excluded.",
     { workspaceId, ...page },
+    READ_ONLY_TOOL,
     async ({ workspaceId, ...input }) =>
       sharedResult((actorId) =>
         listSharedMemories(env, actorId, workspaceId, input),
@@ -259,6 +329,7 @@ async function handleMcpRequest(
     "shared_read",
     "Read a currently authorized shared memory by share ID.",
     { workspaceId, shareId: z.string().min(1).max(128) },
+    READ_ONLY_TOOL,
     async ({ workspaceId, shareId }) =>
       sharedResult((actorId) =>
         readSharedMemory(env, actorId, workspaceId, shareId),
@@ -268,40 +339,27 @@ async function handleMcpRequest(
     "shared_search",
     "Search explicitly shared memories using page-local lexical matching. Follow nextCursor for more results.",
     { workspaceId, q: z.string().min(1).max(500), ...page },
+    READ_ONLY_TOOL,
     async ({ workspaceId, ...input }) =>
-      sharedResult((actorId) =>
-        listSharedMemories(env, actorId, workspaceId, input),
-      ),
+      sharedResult(async (actorId) => {
+        await chargeRecall(rateLimitGraph);
+        return listSharedMemories(env, actorId, workspaceId, input);
+      }),
   );
 
   async function snapshotResult(run: () => Promise<unknown>) {
     if (sandboxId) {
-      return {
-        ...textTool(
-          "Snapshots are managed on the parent memory graph. Reconnect without the sandbox parameter.",
-        ),
-        isError: true,
-      };
+      return errorTool(
+        "Snapshots are managed on the parent memory graph. Reconnect without the sandbox parameter.",
+      );
     }
-    try {
-      return textTool(JSON.stringify(await run()));
-    } catch (error) {
-      if (error instanceof PlanQuotaError) {
-        return {
-          ...textTool(planErrorPayload(env, error).message),
-          isError: true,
-        };
-      }
-      if (error instanceof RouteError) {
-        return { ...textTool(error.message), isError: true };
-      }
-      throw error;
-    }
+    return toolResult(async () => textTool(JSON.stringify(await run())));
   }
   server.tool(
     "snapshot_list",
     "List saved snapshots of this memory graph (manual and automatic safety snapshots). Restore from the dashboard or POST /v1/snapshots/:id/restore.",
     {},
+    READ_ONLY_TOOL,
     async () =>
       snapshotResult(async () =>
         (await parentGraph.listSnapshots()).map(toPublicSnapshot),
@@ -311,6 +369,7 @@ async function handleMcpRequest(
     "snapshot_create",
     "Save a named snapshot of the whole memory graph before experimenting. Counts against the plan snapshot limit and daily export quota.",
     { label: z.string().trim().min(1).max(120).optional() },
+    ADDITIVE_TOOL,
     async ({ label }) =>
       snapshotResult(() =>
         createManualSnapshot({
@@ -330,13 +389,14 @@ async function handleMcpRequest(
     "remember",
     "Store a durable memory for this tenant.",
     {
-      content: z.string().min(1),
-      tags: z.array(z.string()).optional(),
+      content: CreateMemorySchema.shape.content,
+      tags: CreateMemorySchema.shape.tags.removeDefault().optional(),
       type: MemoryTypeSchema.optional(),
       metadata: z.record(z.unknown()).optional(),
     },
-    async ({ content, tags = [], type = "fact", metadata = {} }) => {
-      try {
+    ADDITIVE_TOOL,
+    async ({ content, tags = [], type = "fact", metadata = {} }) =>
+      toolResult(async () => {
         const { memory } = await createAndIndexMemory({
           env,
           tenantId: effectiveTenantId,
@@ -352,93 +412,78 @@ async function handleMcpRequest(
           limits,
         });
         return textTool(`Stored ${memory.id}: ${memory.content}`);
-      } catch (error) {
-        if (error instanceof PlanQuotaError) {
-          return {
-            ...textTool(planErrorPayload(env, error).message),
-            isError: true,
-          };
-        }
-        throw error;
-      }
-    },
+      }),
   );
 
   server.tool(
     "recall",
     "Recall memories and assembled profile context. Each recalled memory shows its id in brackets, for use with forget.",
     {
-      query: z.string().min(1),
+      query: ContextSchema.shape.q,
       limit: z.number().int().min(1).max(30).optional(),
       includeHistorical: z.boolean().optional(),
       asOf: z.string().datetime().optional(),
     },
-    async ({ query, limit = 8, includeHistorical = false, asOf }) => {
-      try {
-        if (typeof graph.consumeDailyQuota === "function") {
-          await enforceDailyQuota(graph, plan, limits, "recalls", 1);
-        }
-      } catch (error) {
-        if (error instanceof PlanQuotaError) {
-          return {
-            ...textTool(planErrorPayload(env, error).message),
-            isError: true,
-          };
-        }
-        throw error;
-      }
-      const context = await buildRecallContext(
-        env,
-        effectiveTenantId,
-        graph,
-        ContextSchema.parse({
+    READ_ONLY_TOOL,
+    async ({ query, limit = 8, includeHistorical = false, asOf }) =>
+      toolResult(async () => {
+        const input = ContextSchema.parse({
           q: query,
           limit,
           includeProfile: true,
           includeHistorical,
           ...(asOf ? { asOf } : {}),
-        }),
-        {
-          allowAiRerank: limits.allowAiRerank,
-          maxPlugins: limits.maxPlugins,
-        },
-      );
+        });
+        await chargeRecall(graph);
+        const context = await buildRecallContext(
+          env,
+          effectiveTenantId,
+          graph,
+          input,
+          {
+            allowAiRerank: limits.allowAiRerank,
+            maxPlugins: limits.maxPlugins,
+          },
+        );
 
-      return textTool(context.context || "No matching memories found.");
-    },
+        return textTool(context.context || "No matching memories found.");
+      }),
   );
 
   server.tool(
     "forget",
     "Soft-forget a memory by ID (the bracketed id shown by recall, or returned by remember).",
     {
-      id: z.string().min(1),
-      reason: z.string().optional(),
+      id: z.string().min(1).max(200),
+      // Agents often fill an optional field with "", which means no reason.
+      reason: z
+        .union([ForgetMemorySchema.shape.reason, z.literal("")])
+        .optional(),
     },
-    async ({ id, reason }) => {
-      const memory = await forgetAndDeindexMemory({
-        env,
-        tenantId: effectiveTenantId,
-        graph,
-        memoryId: id,
-        input: { reason },
-      });
+    DESTRUCTIVE_TOOL,
+    async ({ id, reason }) =>
+      toolResult(async () => {
+        const memory = await forgetAndDeindexMemory({
+          env,
+          tenantId: effectiveTenantId,
+          graph,
+          memoryId: id,
+          input: { reason: reason?.trim() || undefined },
+        });
 
-      if (!memory) {
-        return { ...textTool("Memory not found."), isError: true };
-      }
-      return textTool(`Forgot ${memory.id}`);
-    },
+        return memory
+          ? textTool(`Forgot ${memory.id}`)
+          : errorTool("Memory not found.");
+      }),
   );
 
   server.tool(
     "profile",
     "Return stable and current profile context.",
     {},
-    async () => {
-      const profile = await graph.getProfile();
-      return textTool(profile.summary);
-    },
+    READ_ONLY_TOOL,
+    async () =>
+      toolResult(async () => textTool((await graph.getProfile()).summary)),
   );
 
   server.registerResource(
@@ -453,10 +498,8 @@ async function handleMcpRequest(
         priority: 0.9,
       },
     },
-    async (uri) => {
-      const profile = await graph.getProfile();
-      return textResource(uri, profile.summary);
-    },
+    async (uri) =>
+      safely(async () => textResource(uri, (await graph.getProfile()).summary)),
   );
 
   server.registerResource(
@@ -472,7 +515,7 @@ async function handleMcpRequest(
       },
     },
     async (uri) => {
-      const memories = await graph.listMemories(10, false);
+      const memories = await safely(() => graph.listMemories(10, false));
       return textResource(
         uri,
         JSON.stringify(
@@ -505,12 +548,13 @@ async function handleMcpRequest(
       },
     },
     async (uri) => {
-      const procedures =
+      const procedures = await safely(async () =>
         typeof graph.listProcedures === "function"
           ? await graph.listProcedures(25)
           : (await graph.listMemories(50, false)).filter(
               (memory) => memory.type === "procedure",
-            );
+            ),
+      );
       return textResource(uri, formatProceduresMarkdown(procedures));
     },
   );
@@ -522,9 +566,7 @@ async function handleMcpRequest(
       description:
         "Inject profile and relevant memory context into an AI conversation.",
       argsSchema: {
-        query: z
-          .string()
-          .min(1)
+        query: ContextSchema.shape.q
           .optional()
           .describe(
             "Optional task or question to recall targeted context for.",
@@ -543,11 +585,17 @@ async function handleMcpRequest(
       },
     },
     async ({ query = "current user context", limit, asOf }) => {
-      const parsedLimit = normalizePromptLimit(limit);
+      const input = await safely(async () =>
+        ContextSchema.parse({
+          q: query,
+          limit: normalizePromptLimit(limit),
+          includeProfile: true,
+          includeHistorical: false,
+          ...(asOf ? { asOf } : {}),
+        }),
+      );
       try {
-        if (typeof graph.consumeDailyQuota === "function") {
-          await enforceDailyQuota(graph, plan, limits, "recalls", 1);
-        }
+        await chargeRecall(graph);
       } catch (error) {
         if (error instanceof PlanQuotaError) {
           return {
@@ -563,23 +611,13 @@ async function handleMcpRequest(
             ],
           };
         }
-        throw error;
+        throw new Error(reportFailure(error), { cause: error });
       }
-      const context = await buildRecallContext(
-        env,
-        effectiveTenantId,
-        graph,
-        ContextSchema.parse({
-          q: query,
-          limit: parsedLimit,
-          includeProfile: true,
-          includeHistorical: false,
-          ...(asOf ? { asOf } : {}),
-        }),
-        {
+      const context = await safely(() =>
+        buildRecallContext(env, effectiveTenantId, graph, input, {
           allowAiRerank: limits.allowAiRerank,
           maxPlugins: limits.maxPlugins,
-        },
+        }),
       );
 
       return {
@@ -682,15 +720,54 @@ function mcpUnauthorized(resourceBaseURL: string, message: string) {
   });
 }
 
-function textTool(text: string) {
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text,
-      },
-    ],
-  };
+async function exceedsBatchLimit(request: Request) {
+  if (request.method !== "POST") return false;
+  try {
+    const body: unknown = await request.clone().json();
+    return Array.isArray(body) && body.length > MAX_BATCH_MESSAGES;
+  } catch {
+    // The transport answers a malformed body.
+    return false;
+  }
+}
+
+/** Text for errors the caller can act on; anything else may hold internals. */
+function callerMessage(env: Env, error: unknown) {
+  if (error instanceof PlanQuotaError) {
+    return planErrorPayload(env, error).message;
+  }
+  if (error instanceof RouteError) {
+    return error.message;
+  }
+  if (error instanceof z.ZodError) {
+    return `Invalid input: ${error.issues
+      .map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`)
+      .join("; ")}`;
+  }
+  return undefined;
+}
+
+function reportFailure(error: unknown) {
+  console.error(
+    JSON.stringify({
+      event: "openmemory.mcp_error",
+      message: loggableErrorMessage(error),
+    }),
+  );
+  return "OpenMemory could not complete this request. Try again shortly.";
+}
+
+type ToolResult = {
+  content: Array<{ type: "text"; text: string }>;
+  isError?: boolean;
+};
+
+function textTool(text: string): ToolResult {
+  return { content: [{ type: "text", text }] };
+}
+
+function errorTool(text: string): ToolResult {
+  return { ...textTool(text), isError: true };
 }
 
 function textResource(uri: URL, text: string, mimeType = "text/markdown") {

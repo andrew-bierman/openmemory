@@ -1066,6 +1066,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       return undefined;
     }
 
+    // A repeated request must not replace when and why it was forgotten.
+    if (memory.status === "forgotten") {
+      return memory;
+    }
+
     this.markMemoryForgottenSync(id, data.reason, new Date().toISOString());
 
     return this.getMemoryById(id);
@@ -1536,6 +1541,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       includeForgotten: data.includeForgotten,
       // Mirrors isVisibleAtTime: only these queries can return older versions.
       liveOnly: !data.includeHistorical && !isAsOfQuery,
+      now,
+      asOf: effectiveAsOf,
       tags: data.tags,
       memoryById,
       bm25Scores,
@@ -1831,7 +1838,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
    * Saves the edge only if both memories exist, charging one daily write for it.
    * One step, so that a purge cannot land between the check and the insert and a
    * refused or failed save costs nothing. `edge` is `null` if either memory is
-   * missing. A `null` quota charges nothing here: a sandbox's edges are charged
+   * missing or forgotten. A `null` quota charges nothing here: a sandbox's edges are charged
    * to its owner by the caller.
    */
   async addEdgeBetweenMemories(
@@ -1841,8 +1848,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     assertQuotaOrNull(quota);
     const { sourceId, targetId } = GraphEdgeSchema.parse(input);
     return this.runTransactionSync(() => {
-      if (!this.getMemoryById(sourceId) || !this.getMemoryById(targetId)) {
-        return { ok: true as const, edge: null };
+      for (const id of [sourceId, targetId]) {
+        const memory = this.getMemoryById(id);
+        if (!memory || memory.status === "forgotten") {
+          return { ok: true as const, edge: null };
+        }
       }
       if (quota !== null) {
         const check = this.consumeWriteQuotaSync({
@@ -1858,9 +1868,36 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     });
   }
 
+  /**
+   * Saves an edge inferred in the background. One that a person, a plugin or
+   * another process saved under the same key is left as it is.
+   */
+  private upsertDerivedEdgeSync(input: unknown, generation?: number) {
+    this.assertIngestionGeneration(generation);
+    const edge = GraphEdgeSchema.parse(input);
+    const row = this.readEdgeRow(
+      edge.sourceId,
+      edge.relationship,
+      edge.targetId,
+    );
+    if (row) {
+      const existing = rowToEdge(row);
+      const metadata: Record<string, unknown> = existing.metadata;
+      if (metadata.createdBy !== edge.metadata.createdBy) {
+        return { ...existing, relationship: edge.relationship };
+      }
+    }
+    return this.upsertEdgeSync(input, generation);
+  }
+
   private upsertEdgeSync(input: unknown, generation?: number) {
     this.assertIngestionGeneration(generation);
     const edge = GraphEdgeSchema.parse(input);
+    const existing = this.readEdgeRow(
+      edge.sourceId,
+      edge.relationship,
+      edge.targetId,
+    );
     const relationship = getGraphRelationshipDefinition(edge.relationship);
     const weight = edge.weight ?? relationship.defaultWeight;
     const metadata = {
@@ -1875,12 +1912,21 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           : relationship.direction,
     };
     const now = new Date().toISOString();
-    const validFrom = normalizeIsoTimestamp(edge.validFrom) ?? now;
+    // Saving an edge again keeps its start, or `asOf` queries would lose it for
+    // the time before. One that had already ended starts over.
+    const existingUntilMs = parseIsoMs(existing?.valid_until ?? undefined);
+    const existingEnded =
+      existingUntilMs !== undefined && existingUntilMs <= Date.parse(now);
+    const validFrom =
+      normalizeIsoTimestamp(edge.validFrom) ??
+      (existingEnded ? undefined : existing?.valid_from) ??
+      now;
     const validUntil = normalizeIsoTimestamp(edge.validUntil);
+    const createdAt = existing?.created_at ?? now;
     this.sqlState.storage.sql.exec(
       `insert or replace into edges
        (source_id, target_id, relationship, weight, metadata_json, valid_from, valid_until, created_at, updated_at)
-       values (?, ?, ?, ?, ?, ?, ?, coalesce((select created_at from edges where source_id = ? and relationship = ? and target_id = ?), ?), ?)`,
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       edge.sourceId,
       edge.targetId,
       edge.relationship,
@@ -1888,10 +1934,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       JSON.stringify(metadata),
       validFrom,
       validUntil ?? null,
-      edge.sourceId,
-      edge.relationship,
-      edge.targetId,
-      now,
+      createdAt,
       now,
     );
     return {
@@ -1900,7 +1943,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       metadata,
       validFrom,
       validUntil,
-      createdAt: now,
+      createdAt,
       updatedAt: now,
     };
   }
@@ -2078,6 +2121,21 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         from ${visibleEdges}`,
       )
       .toArray();
+    // Pairs, not edges, and both ends active like the memories they are divided
+    // by, so that density stays between 0 and 1.
+    const [linkedPairs] = this.sqlState.storage.sql
+      .exec<{ count: number }>(
+        `select count(*) as count from (
+           select distinct e.source_id, e.target_id
+           from edges e
+           join memories src on src.id = e.source_id
+           join memories dst on dst.id = e.target_id
+           where e.source_id != e.target_id
+             and src.status = 'active' and src.is_latest = 1
+             and dst.status = 'active' and dst.is_latest = 1
+         )`,
+      )
+      .toArray();
     const relationshipDistribution = this.sqlState.storage.sql
       .exec<{
         relationship: string;
@@ -2129,7 +2187,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       relationshipDistribution,
       graphDensity: calculateGraphDensity(
         memoryStats?.active_memories ?? 0,
-        edgeStats?.total_edges ?? 0,
+        linkedPairs?.count ?? 0,
       ),
       entityCount: entityStats?.entity_count ?? 0,
       tagCount: tagStats?.tag_count ?? 0,
@@ -2295,7 +2353,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         ? new Set([...existingMemoryIds, ...incomingMemoryIds])
         : incomingMemoryIdSet;
     assertNoDanglingEdges(graphExport, allowedMemoryIds);
-    if (mode === "replace") assertUniqueMemoryIds(graphExport);
+    assertUniqueMemoryIds(graphExport);
 
     const existingCounts = this.getImportPreviewExistingCounts();
     const skippedExistingMemoryIds = incomingMemoryIds.filter((id) =>
@@ -2408,6 +2466,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       ...graphExport.memories.map((memory) => memory.id),
     ]);
     assertNoDanglingEdges(graphExport, allowedMemoryIds);
+    assertUniqueMemoryIds(graphExport);
 
     let memoriesImported = 0;
     let memoriesSkipped = 0;
@@ -2541,7 +2600,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       }
 
       edges.push(
-        await this.addEdge(
+        this.upsertDerivedEdgeSync(
           {
             sourceId: id,
             targetId: related.id,
@@ -2584,7 +2643,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
       for (const related of rows.map(rowToMemory)) {
         edges.push(
-          await this.addEdge(
+          this.upsertDerivedEdgeSync(
             {
               sourceId: id,
               targetId: related.id,
@@ -3411,6 +3470,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     queryTerms: string[];
     includeForgotten: boolean;
     liveOnly: boolean;
+    now: string;
+    asOf?: string;
     tags: string[];
     memoryById: Map<string, MemoryRecord>;
     bm25Scores: Map<string, number>;
@@ -3425,21 +3486,32 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       const ftsQuery = buildFts5MatchQuery(options.query);
       if (ftsQuery) {
         try {
-          // Filter before the cutoff, or superseded versions and untagged
-          // matches can use up all 120 rows and hide the ones asked for.
-          const liveSql = options.liveOnly
-            ? "and m.status = 'active' and m.is_latest = 1"
-            : "";
+          // Filter before the cutoff, or superseded versions, memories outside
+          // their validity window and untagged matches can use up all 120 rows
+          // and hide the ones asked for. Mirrors isVisibleAtTime.
+          let visibleSql = "";
+          let visibleBindings: string[] = [];
+          if (options.liveOnly) {
+            visibleSql = `and m.status = 'active' and m.is_latest = 1
+              and (m.valid_from is null or m.valid_from <= ?)
+              and (m.valid_until is null or m.valid_until > ?)`;
+            visibleBindings = [options.now, options.now];
+          } else if (options.asOf !== undefined) {
+            visibleSql = `and coalesce(m.valid_from, m.created_at) <= ?
+              and coalesce(m.valid_until, m.superseded_at, '9999') > ?`;
+            visibleBindings = [options.asOf, options.asOf];
+          }
           const readTopMatches = (filterSql: string, bindings: string[]) =>
             this.sqlState.storage.sql
               .exec<MemoryRow & { bm25_score: number }>(
                 `select m.*, bm25(memories_fts) as bm25_score
                  from memories_fts
                  join memories m on m.rowid = memories_fts.rowid and m.id = memories_fts.memory_id
-                 where memories_fts match ? ${liveSql} ${filterSql}
+                 where memories_fts match ? ${visibleSql} ${filterSql}
                  order by bm25_score asc
                  limit 120`,
                 ftsQuery,
+                ...visibleBindings,
                 ...bindings,
               )
               .toArray();
@@ -3563,15 +3635,20 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       const rows = this.sqlState.storage.sql
         .exec<EdgeRow>(
           isLiveQuery
-            ? `select * from edges
-               where (source_id = ? or target_id = ?)
-                 and relationship != 'updates'
-               order by weight desc, updated_at desc
+            ? // Old versions keep their edges, so drop them before the limit.
+              `select e.* from edges e
+               cross join memories other on other.id =
+                 case when e.source_id = ? then e.target_id else e.source_id end
+               where (e.source_id = ? or e.target_id = ?)
+                 and e.relationship != 'updates'
+                 and other.status = 'active' and other.is_latest = 1
+               order by e.weight desc, e.updated_at desc
                limit ?`
             : `select * from edges
                where source_id = ? or target_id = ?
                order by weight desc, updated_at desc
                limit ?`,
+          ...(isLiveQuery ? [nodeId] : []),
           nodeId,
           nodeId,
           fetchLimit,
@@ -4730,8 +4807,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       this.invalidateMemoryShares(duplicate.id);
       this.sqlState.storage.sql.exec(
         `update memories
-         set status = 'superseded', is_latest = 0, valid_until = coalesce(valid_until, ?), superseded_at = ?, updated_at = ?
+         set status = 'superseded', is_latest = 0, valid_until = min(coalesce(valid_until, ?), ?), superseded_at = ?, updated_at = ?
          where id = ?`,
+        now,
         now,
         now,
         now,
@@ -4794,8 +4872,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       this.invalidateMemoryShares(outdated.id);
       this.sqlState.storage.sql.exec(
         `update memories
-         set status = 'superseded', is_latest = 0, valid_until = coalesce(valid_until, ?), superseded_at = ?, updated_at = ?
+         set status = 'superseded', is_latest = 0, valid_until = min(coalesce(valid_until, ?), ?), superseded_at = ?, updated_at = ?
          where id = ?`,
+        now,
         now,
         now,
         now,
@@ -5523,8 +5602,8 @@ function diffMemoryFields(existing: ImportMemory, incoming: ImportMemory) {
   const fields: string[] = [];
   for (const field of MEMORY_IMPORT_COMPARE_FIELDS) {
     if (
-      canonicalMemoryField(existing[field]) !==
-      canonicalMemoryField(incoming[field])
+      canonicalMemoryField(field, existing[field]) !==
+      canonicalMemoryField(field, incoming[field])
     ) {
       fields.push(field);
     }
@@ -5532,7 +5611,13 @@ function diffMemoryFields(existing: ImportMemory, incoming: ImportMemory) {
   return fields;
 }
 
-function canonicalMemoryField(value: unknown) {
+const MEMORY_DATE_FIELDS = new Set(["validFrom", "validUntil", "forgottenAt"]);
+
+function canonicalMemoryField(field: string, value: unknown) {
+  // Stored dates are normalized; "…00Z" and "…00.000Z" are the same moment.
+  if (MEMORY_DATE_FIELDS.has(field) && typeof value === "string") {
+    return JSON.stringify(normalizeIsoTimestamp(value) ?? value);
+  }
   return JSON.stringify(value ?? null);
 }
 
@@ -5596,13 +5681,20 @@ function mergeMemoryContent(
   incomingContent: string,
   maxMemoryChars = 200_000,
 ) {
-  if (existingContent.trim() === incomingContent.trim()) {
-    return existingContent.length <= maxMemoryChars
-      ? existingContent
-      : existingContent.slice(0, maxMemoryChars);
+  // Text that is already here, from the original or an earlier import of the
+  // same file, is not added again. Stored text is never cut, even when it is
+  // over the limit of a plan the tenant has since moved to.
+  const separator = "\n\nImported update:\n";
+  const incoming = incomingContent.trim();
+  if (
+    existingContent.trim() === incoming ||
+    existingContent.trim().split(separator).includes(incoming) ||
+    existingContent.length >= maxMemoryChars
+  ) {
+    return existingContent;
   }
 
-  const merged = `${existingContent.trim()}\n\nImported update:\n${incomingContent.trim()}`;
+  const merged = `${existingContent.trim()}${separator}${incoming}`;
   return merged.length <= maxMemoryChars
     ? merged
     : merged.slice(0, maxMemoryChars);
@@ -5794,13 +5886,13 @@ function mergeUpdateTags(existing: string[], extracted: string[]) {
     : existing;
 }
 
-function calculateGraphDensity(activeMemories: number, totalEdges: number) {
+function calculateGraphDensity(activeMemories: number, linkedPairs: number) {
   if (activeMemories <= 1) {
     return 0;
   }
 
   return Number(
-    (totalEdges / (activeMemories * (activeMemories - 1))).toFixed(4),
+    (linkedPairs / (activeMemories * (activeMemories - 1))).toFixed(4),
   );
 }
 

@@ -17,6 +17,26 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- The client encodes memory IDs in request paths. Forgetting an imported ID
+  such as `m1?x` used to forget `m1`.
+- Keyword recall finds Korean, Vietnamese, voiced kana and similar text, and
+  words over 64 characters.
+- Matches outside their validity window, and old versions of a linked memory,
+  no longer crowd valid results out of recall.
+- Background linking no longer overwrites an edge saved by a person or plugin,
+  and saving an edge again keeps its original `validFrom`.
+- `POST /v1/graph/edges` refuses an edge from a memory to itself (422) or to a
+  forgotten memory (404). `graphDensity` counts linked pairs of active memories.
+- Forgetting a memory again keeps its original time and reason.
+- Merge imports reject repeated memory IDs. `semantic_merge` no longer repeats
+  text already merged or shortens stored text.
+- A memory superseded by a dream run no longer appears in later `asOf` results
+  when it had a future expiry.
+- An `on_recall` plugin no longer undoes the AI rerank order.
+- MCP tools check input before charging quota and no longer return internal
+  error text. `shared_search` counts against the daily recall quota, and a
+  JSON-RPC batch may hold at most 20 messages.
+- `GET /v1/memories` answers 400, not 500, for a `q` with a NUL character.
 - Applying a dream run no longer loses its Undo after 25 later analyses.
   Retention used to delete the oldest runs whatever their state, which removed
   the rollback data of an applied run. Applied and partly applied runs are now
@@ -37,6 +57,7 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- MCP tools declare read-only and destructive annotations.
 - **Bulk forget with a safety snapshot** ([docs](docs/snapshots-and-sandboxes.md#bulk-forget)):
   `POST /v1/memories/forget` takes `{ ids, reason? }` with 1 to 1,000 ids and
   forgets them in one transaction. It takes a `bulk_forget` safety snapshot

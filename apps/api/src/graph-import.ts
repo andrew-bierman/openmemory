@@ -20,6 +20,7 @@ type ImportGraph = Pick<
   MemoryGraph,
   | "consumeWriteQuota"
   | "getIndexInventory"
+  | "getIngestionGeneration"
   | "getMemory"
   | "mergeGraph"
   | "previewGraphImport"
@@ -173,6 +174,7 @@ export async function executeGraphImport(
     context;
   try {
     if (mode === "merge") {
+      const generation = await graph.getIngestionGeneration();
       const merged = await graph.mergeGraph(
         graphExport,
         conflictPolicy,
@@ -183,6 +185,19 @@ export async function executeGraphImport(
         ...merged.overwrittenMemoryIds,
         ...merged.mergedMemoryIds,
       ]);
+      // An overwrite can retire a live memory, whose vector must go too.
+      const overwrittenIds = new Set(merged.overwrittenMemoryIds);
+      await deleteTenantVectors(
+        env,
+        tenantId,
+        graphExport.memories
+          .filter(
+            (memory) =>
+              overwrittenIds.has(memory.id) && !isActiveLatestMemory(memory),
+          )
+          .map((memory) => memory.id),
+        generation,
+      );
       const activeMemories =
         merged.mergedMemoryIds.length > 0
           ? (

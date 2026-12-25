@@ -156,14 +156,14 @@ export function tokenize(value: string): string[] {
 // so a long query is not marked down for words that were never searched.
 const MAX_QUERY_TERMS = 24;
 
+// "Sarah's" would otherwise split into "sarah" and a stray "s" that matches
+// every other possessive and drags coverage down where it does not.
+function stripPossessives(query: string): string {
+  return query.replace(/(\p{L})['\u2019]s(?![\p{L}\p{N}])/giu, "$1");
+}
+
 export function extractQueryTerms(query: string): string[] {
-  // "Sarah's" would otherwise split into "sarah" and a stray "s" that matches
-  // every other possessive and drags coverage down where it does not.
-  const withoutPossessives = query.replace(
-    /(\p{L})['\u2019]s(?![\p{L}\p{N}])/giu,
-    "$1",
-  );
-  const all = [...new Set(tokenize(withoutPossessives))];
+  const all = [...new Set(tokenize(stripPossessives(query)))];
   const contentTerms = all.filter((term) => !STOP_WORDS.has(term));
   return (contentTerms.length > 0 ? contentTerms : all).slice(
     0,
@@ -172,16 +172,24 @@ export function extractQueryTerms(query: string): string[] {
 }
 
 export function buildFts5MatchQuery(query: string): string | undefined {
-  const terms = extractQueryTerms(query)
-    .map((term) =>
-      term.replace(/[^\p{L}\p{N}]/gu, "").slice(0, MAX_TOKEN_LENGTH),
-    )
-    .filter((term) => term.length > 0)
-    .slice(0, MAX_QUERY_TERMS);
-  if (terms.length === 0) {
+  const terms = new Set(extractQueryTerms(query));
+  if (terms.size === 0) {
     return undefined;
   }
-  return terms.map((term) => `"${term}"`).join(" OR ");
+  // The index keeps the text as written, and its tokenizer folds fewer
+  // characters than `tokenize` does (not Hangul, voiced kana or Vietnamese),
+  // so a term that folding or truncation changed is also searched as written.
+  const asWritten = stripPossessives(query)
+    .normalize("NFC")
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}\p{M}]+/u)
+    .filter(
+      (word) =>
+        !terms.has(word) && tokenize(word).some((term) => terms.has(term)),
+    );
+  return [...new Set([...terms, ...asWritten])]
+    .map((term) => `"${term}"`)
+    .join(" OR ");
 }
 
 export function computeTermCoverage(

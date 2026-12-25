@@ -1078,6 +1078,11 @@ type EdenRequestOptions = {
   fetch?: RequestInit;
 };
 
+/** Eden puts path params in the URL as they are, and imported ids can hold any character. */
+function idParam(id: string) {
+  return { id: encodeURIComponent(id) };
+}
+
 function edenOptions(
   requestOptions?: RequestOptions,
   query?: Record<string, string>,
@@ -1594,7 +1599,7 @@ export function createOpenMemoryClient(
     createMemory: (input: CreateMemoryInput) =>
       unwrap<Memory>(client.v1.memories.post(input)),
     forgetMemory: (id: string) =>
-      unwrap<Memory>(client.v1.memories({ id }).delete({ reason: "web" })),
+      unwrap<Memory>(client.v1.memories(idParam(id)).delete({ reason: "web" })),
     /**
      * Forgets up to 1,000 memories at once, after one safety snapshot. Nothing
      * is forgotten when that snapshot cannot be taken (503).
@@ -1604,14 +1609,14 @@ export function createOpenMemoryClient(
         client.v1.memories.forget.post(input, edenOptions(requestOptions)),
       ),
     feedbackMemory: (id: string, input: MemoryFeedbackInput) =>
-      unwrap<Memory>(client.v1.memories({ id }).feedback.post(input)),
+      unwrap<Memory>(client.v1.memories(idParam(id)).feedback.post(input)),
     getMemory: (id: string, requestOptions?: RequestOptions) =>
       unwrap<Memory>(
-        client.v1.memories({ id }).get(edenOptions(requestOptions)),
+        client.v1.memories(idParam(id)).get(edenOptions(requestOptions)),
       ),
     getNeighbors: (id: string, requestOptions?: RequestOptions) =>
       unwrap<GraphEdge[]>(
-        client.v1.graph({ id }).neighbors.get(edenOptions(requestOptions)),
+        client.v1.graph(idParam(id)).neighbors.get(edenOptions(requestOptions)),
       ),
     /**
      * One-hop edges with an explicit cap (default 100, max 500) and a
@@ -1623,7 +1628,7 @@ export function createOpenMemoryClient(
       requestOptions?: RequestOptions,
     ) =>
       unwrap<GraphNeighborPage>(
-        client.v1.graph({ id }).neighbors.get(
+        client.v1.graph(idParam(id)).neighbors.get(
           edenOptions(requestOptions, {
             format: "page",
             ...(input.limit !== undefined
@@ -1635,7 +1640,7 @@ export function createOpenMemoryClient(
     /** Alias of {@link getNeighbors}. */
     getGraphNeighbors: (id: string, requestOptions?: RequestOptions) =>
       unwrap<GraphEdge[]>(
-        client.v1.graph({ id }).neighbors.get(edenOptions(requestOptions)),
+        client.v1.graph(idParam(id)).neighbors.get(edenOptions(requestOptions)),
       ),
     listGraphEdges,
     listGraphEdgesPage,

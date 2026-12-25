@@ -1384,6 +1384,58 @@ describe("reversible dream journal apply -> revert round-trip", () => {
     expect(retainedRuns).toHaveLength(25);
   });
 
+  test("a superseded memory with a later expiry ends now, and revert restores it", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const validUntil = "2099-01-01T00:00:00.000Z";
+    const outdated = await graph.createMemory({
+      content: "Parking permit is zone A",
+      validUntil,
+    });
+    const newer = await graph.createMemory({
+      content: "Parking permit is zone B",
+    });
+    const runId = createDreamRunId();
+    const now = new Date().toISOString();
+    await graph.saveDreamRun(
+      DreamRunSchema.parse({
+        id: runId,
+        status: "pending",
+        useAi: false,
+        aiUsed: false,
+        analyzedMemoryCount: 2,
+        proposals: [
+          {
+            id: createDreamProposalId(),
+            runId,
+            kind: "supersede_outdated",
+            status: "pending",
+            origin: "deterministic",
+            confidence: 0.9,
+            summary: "Zone changed.",
+            payload: {
+              newerId: newer.id,
+              outdatedId: outdated.id,
+              rationale: "Test.",
+            },
+            createdAt: now,
+          },
+        ],
+        summary: { total: 1, pending: 1, applied: 0, rejected: 0, reverted: 0 },
+        createdAt: now,
+      }),
+    );
+    await graph.applyDreamRun(runId);
+
+    const found = await graph.search({
+      q: "parking permit",
+      asOf: new Date(Date.now() + 1_000).toISOString(),
+    });
+    expect(found.map((memory) => memory.id)).toEqual([newer.id]);
+
+    await graph.revertDreamRun(runId);
+    expect((await graph.getMemory(outdated.id))?.validUntil).toBe(validUntil);
+  });
+
   test("retention keeps an applied run so it can still be reverted", async () => {
     const { graph } = await createLocalMemoryGraph();
     const source = await graph.createMemory({

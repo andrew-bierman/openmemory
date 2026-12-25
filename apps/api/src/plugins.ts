@@ -694,6 +694,11 @@ export function applyRecallOutputs<T extends RecallResultLike>(
       notes.set(annotation.memoryId, list);
     }
   }
+  // Results can arrive in an order their scores do not show (AI rerank), so
+  // adjustments move a result from its position, not from its own score.
+  const positionScores = results
+    .map((result) => result.score)
+    .sort((a, b) => b - a);
   return results
     .map((result, index) => {
       // Combined plugin influence is clamped to the per-plugin bound.
@@ -704,6 +709,7 @@ export function applyRecallOutputs<T extends RecallResultLike>(
       const annotations = notes.get(result.id);
       return {
         index,
+        rank: (positionScores[index] ?? result.score) + delta,
         value: {
           ...result,
           score: delta === 0 ? result.score : result.score + delta,
@@ -711,7 +717,7 @@ export function applyRecallOutputs<T extends RecallResultLike>(
         },
       };
     })
-    .sort((a, b) => b.value.score - a.value.score || a.index - b.index)
+    .sort((a, b) => b.rank - a.rank || a.index - b.index)
     .map((entry) => entry.value);
 }
 

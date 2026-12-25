@@ -1,6 +1,7 @@
 import type { GraphExportPayload } from "@openmemory/core";
 import { describe, expect, test, vi } from "vitest";
 import {
+  encodeEdgeCursor,
   type MemoryPageRequest,
   parseEdgePageQuery,
   parseMemoryPageQuery,
@@ -714,4 +715,25 @@ describe("pagination performance sanity", () => {
     expect(searchMs).toBeLessThan(5_000);
     expect(deepPageMs).toBeLessThan(15_000);
   }, 60_000);
+});
+
+test("q with a NUL character is rejected instead of failing in FTS5", () => {
+  expect(parseMemoryPageQuery({ q: "content\0of" }, "tenant")).toMatchObject({
+    ok: false,
+    error: { error: "invalid_memory_query" },
+  });
+});
+
+test("an edge cursor for the longest ids is accepted back", () => {
+  const first = parseEdgePageQuery({ format: "page" }, "tenant");
+  if (!first.ok) throw new Error("expected a valid query");
+  const after = {
+    sourceId: "字".repeat(200),
+    relationship: "relates_to",
+    targetId: "漢".repeat(200),
+  };
+  const cursor = encodeEdgeCursor(first.value.fingerprint, after);
+  expect(
+    parseEdgePageQuery({ format: "page", cursor }, "tenant"),
+  ).toMatchObject({ ok: true, value: { after } });
 });

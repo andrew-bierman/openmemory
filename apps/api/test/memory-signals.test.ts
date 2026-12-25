@@ -74,9 +74,7 @@ describe("memory signal extraction", () => {
     expect(enriched.tags).toBeUndefined();
     const metadata = enriched.metadata as Record<string, unknown>;
     const extraction = metadata.extraction as Record<string, unknown>;
-    expect(extraction.tags).toEqual(
-      expect.arrayContaining(["graph", "rag"]),
-    );
+    expect(extraction.tags).toEqual(expect.arrayContaining(["graph", "rag"]));
   });
 
   test("enriches input without overwriting explicit tags, entities, or metadata", () => {
