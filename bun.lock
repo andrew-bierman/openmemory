@@ -16,7 +16,7 @@
     },
     "apps/api": {
       "name": "@openmemory/api",
-      "version": "0.10.2",
+      "version": "0.11.0",
       "dependencies": {
         "@better-auth/cimd": "^1.7.31",
         "@better-auth/core": "^1.7.31",
@@ -44,7 +44,7 @@
     },
     "apps/web": {
       "name": "@openmemory/web",
-      "version": "0.5.9",
+      "version": "0.5.10",
       "dependencies": {
         "@openmemory/client": "workspace:*",
         "@openmemory/core": "workspace:*",
@@ -84,7 +84,7 @@
     },
     "packages/cli": {
       "name": "@openmemory/cli",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "bin": {
         "openmemory": "./src/main.ts",
       },
@@ -96,7 +96,7 @@
     },
     "packages/client": {
       "name": "@openmemory/client",
-      "version": "0.6.1",
+      "version": "0.7.0",
       "dependencies": {
         "@elysia/eden": "^1.4.10",
       },
@@ -110,7 +110,7 @@
     },
     "packages/core": {
       "name": "@openmemory/core",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "dependencies": {
         "zod": "^3.25.76",
       },
