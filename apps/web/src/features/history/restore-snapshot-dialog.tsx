@@ -11,7 +11,6 @@ import {
   InfoTooltip,
   Input,
   Label,
-  Skeleton,
 } from "@openmemory/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { History } from "lucide-react";
@@ -24,7 +23,12 @@ import {
   snapshotTitle,
 } from "../sandboxes/sandbox-model";
 import { useMainTenantId } from "../sandboxes/sandbox-queries";
-import { useWorkspaceInvalidation } from "../workspace/queries";
+import { PendingBlock } from "../workspace/pending-value";
+import {
+  useAccountQuery,
+  useWorkspaceInvalidation,
+} from "../workspace/queries";
+import { useSessionLoadState } from "../workspace/use-load-state";
 import { workspaceKeys } from "../workspace/query-keys";
 import { useWorkspace } from "../workspace/workspace-context";
 import { useSafetySnapshotNotice } from "./snapshot-restore";
@@ -101,6 +105,7 @@ export function RestoreSnapshotDialog({
 }>) {
   const { mainApi, mainScope, sandboxId } = useWorkspace();
   const tenantId = useMainTenantId();
+  const accountState = useSessionLoadState()(useAccountQuery());
   const { invalidateMemoryGraph } = useWorkspaceInvalidation();
   const notify = useSafetySnapshotNotice();
   const [confirmTenantId, setConfirmTenantId] = useState("");
@@ -148,7 +153,7 @@ export function RestoreSnapshotDialog({
         <form className="grid gap-4" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <History aria-hidden="true" className="size-4" />
+              <History aria-hidden="true" className="size-4 shrink-0" />
               Restore snapshot
             </DialogTitle>
             <DialogDescription>
@@ -157,14 +162,19 @@ export function RestoreSnapshotDialog({
                 : "Replaces Main with this snapshot."}
             </DialogDescription>
           </DialogHeader>
-          {preview.isPending ? (
-            <Skeleton className="h-16 w-full" />
+          {preview.data ? (
+            <RestorePreviewBody preview={preview.data} />
           ) : preview.isError ? (
             <p className="m-0 text-xs text-destructive" role="alert">
               {formatError(preview.error)}
             </p>
+          ) : tenantId || accountState === "loading" ? (
+            <PendingBlock className="h-16" label="Loading restore preview" />
           ) : (
-            <RestorePreviewBody preview={preview.data} />
+            // The preview needs the tenant id, which comes with the account.
+            <p className="m-0 text-xs text-destructive" role="alert">
+              Couldn’t load your account, so this restore can’t be previewed.
+            </p>
           )}
           {sandboxId ? (
             <p className="m-0 text-xs text-muted-foreground">
@@ -173,7 +183,10 @@ export function RestoreSnapshotDialog({
           ) : null}
           <div className="grid gap-1.5">
             <Label htmlFor="restore-confirm-tenant">
-              Type <code className="font-mono">{tenantId ?? "tenant id"}</code>{" "}
+              Type{" "}
+              <code className="font-mono wrap-anywhere">
+                {tenantId ?? "tenant id"}
+              </code>{" "}
               to confirm
             </Label>
             <Input

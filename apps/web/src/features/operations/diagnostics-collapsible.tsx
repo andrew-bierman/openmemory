@@ -7,6 +7,8 @@ import {
   CollapsibleTrigger,
 } from "@openmemory/ui";
 import { ChevronDown } from "lucide-react";
+import type { LoadState } from "../workspace/load-state";
+import { PendingValue } from "../workspace/pending-value";
 import { DefinitionRow } from "./definition-row";
 import {
   AMBER_BADGE_CLASS,
@@ -19,7 +21,16 @@ const INNER_SECTION_CLASS =
 
 function SemanticIndexSection({
   semanticIndex,
-}: Readonly<{ semanticIndex: ReadinessSnapshot["semanticIndex"] | null }>) {
+  state,
+}: Readonly<{
+  semanticIndex: ReadinessSnapshot["semanticIndex"] | null;
+  state: LoadState;
+}>) {
+  const pending = (value: string) => (
+    <PendingValue className="w-12" state={state}>
+      {value}
+    </PendingValue>
+  );
   return (
     <section className={INNER_SECTION_CLASS}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -30,29 +41,31 @@ function SemanticIndexSection({
           }
           variant="outline"
         >
-          {formatSemanticIndexStatus(semanticIndex?.status)}
+          {pending(formatSemanticIndexStatus(semanticIndex?.status))}
         </Badge>
       </div>
       <dl className="m-0 grid gap-2.5">
         <DefinitionRow
           label="Expected vectors"
-          value={String(semanticIndex?.expectedVectors ?? 0)}
+          value={pending(String(semanticIndex?.expectedVectors ?? 0))}
         />
         <DefinitionRow
           label="Stale candidates"
-          value={String(semanticIndex?.staleVectorCandidates ?? 0)}
+          value={pending(String(semanticIndex?.staleVectorCandidates ?? 0))}
         />
         <DefinitionRow
           label="Checked sample"
-          value={String(semanticIndex?.checkedVectorSample ?? 0)}
+          value={pending(String(semanticIndex?.checkedVectorSample ?? 0))}
         />
         <DefinitionRow
           label="Missing sample"
-          value={semanticIndex?.missingVectorSample.join(", ") || "None"}
+          value={pending(
+            semanticIndex?.missingVectorSample.join(", ") || "None",
+          )}
         />
         <DefinitionRow
           label="Stale sample"
-          value={semanticIndex?.staleVectorSample.join(", ") || "None"}
+          value={pending(semanticIndex?.staleVectorSample.join(", ") || "None")}
         />
       </dl>
     </section>
@@ -62,10 +75,17 @@ function SemanticIndexSection({
 function RerankSection({
   rerank,
   rerankStatus,
+  state,
 }: Readonly<{
   rerank: ReadinessSnapshot["rerank"] | null;
   rerankStatus: string;
+  state: LoadState;
 }>) {
+  const pending = (value: string) => (
+    <PendingValue className="w-20" state={state}>
+      {value}
+    </PendingValue>
+  );
   return (
     <section className={INNER_SECTION_CLASS}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -76,22 +96,27 @@ function RerankSection({
           }
           variant="outline"
         >
-          {rerankStatus}
+          {pending(rerankStatus)}
         </Badge>
       </div>
       <dl className="m-0 grid gap-2.5">
-        <DefinitionRow label="Status" value={rerank?.status ?? "loading"} />
+        <DefinitionRow
+          label="Status"
+          value={pending(rerank?.status ?? "unknown")}
+        />
         <DefinitionRow
           label="Model"
-          value={rerank?.model ?? "Not configured"}
+          value={pending(rerank?.model ?? "Not configured")}
         />
         <DefinitionRow
           label="Workers AI"
-          value={rerank?.workersAiConfigured ? "configured" : "missing"}
+          value={pending(
+            rerank?.workersAiConfigured ? "configured" : "missing",
+          )}
         />
         <DefinitionRow
           label="Timeout budget"
-          value={rerank ? `${rerank.timeoutMs}ms` : "Loading"}
+          value={pending(`${rerank?.timeoutMs ?? "?"}ms`)}
         />
       </dl>
     </section>
@@ -101,8 +126,13 @@ function RerankSection({
 /** Collapsed-by-default semantic index and rerank diagnostics. */
 export function DiagnosticsCollapsible({
   readiness,
+  readinessState = readiness ? "ready" : "loading",
   rerankStatus,
-}: Readonly<{ readiness: ReadinessSnapshot | null; rerankStatus: string }>) {
+}: Readonly<{
+  readiness: ReadinessSnapshot | null;
+  readinessState?: LoadState;
+  rerankStatus: string;
+}>) {
   return (
     <Collapsible className="group min-w-0 overflow-hidden rounded-lg border border-border bg-card">
       <CollapsibleTrigger asChild>
@@ -121,10 +151,12 @@ export function DiagnosticsCollapsible({
       <CollapsibleContent className="grid min-w-0 grid-cols-1 gap-3 border-t border-border p-3.5 lg:grid-cols-2">
         <SemanticIndexSection
           semanticIndex={readiness?.semanticIndex ?? null}
+          state={readinessState}
         />
         <RerankSection
           rerank={readiness?.rerank ?? null}
           rerankStatus={rerankStatus}
+          state={readinessState}
         />
       </CollapsibleContent>
     </Collapsible>

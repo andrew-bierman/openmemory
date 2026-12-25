@@ -5,6 +5,7 @@ import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
+  Skeleton,
 } from "@openmemory/ui";
 import { BarChart3, ChevronDown } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
@@ -19,7 +20,10 @@ import {
   EMPTY_OAUTH_CONNECTIONS,
   EMPTY_RELATIONSHIPS,
 } from "../workspace/query-keys";
+import { useTenantLoadState } from "../workspace/use-load-state";
+import { useWorkspace } from "../workspace/workspace-context";
 import {
+  useAwaitingData,
   useGraphRelationshipsQuery,
   useGraphStatsQuery,
   useMemoryQuery,
@@ -39,6 +43,7 @@ import { GraphImportSection } from "./graph-import-panel";
 import { GraphLoadStatus } from "./graph-load-status";
 import { GraphMaintenanceActions } from "./graph-maintenance";
 import { GraphOperationsPanel, GraphStatsPanel } from "./graph-stats-panel";
+import { useCommittedGraph } from "./graph-stream";
 import { useBrainGraphData } from "./use-brain-graph-data";
 
 /** Keeps `/brain` vs `/brain/$memoryId` while patching graph filters. */
@@ -91,7 +96,9 @@ function SelectedMemoryPanel({
   onInspect: (id: string) => void;
 }>) {
   const memory = useMemoryQuery(memoryId).data ?? null;
-  const neighbors = useNeighborsQuery(memoryId).data ?? EMPTY_GRAPH_EDGES;
+  const loadState = useTenantLoadState();
+  const neighborsQuery = useNeighborsQuery(memoryId);
+  const neighbors = neighborsQuery.data ?? EMPTY_GRAPH_EDGES;
   const neighborMemories = useNeighborMemories(memoryId, neighbors, loaded);
   const forget = useForgetMemory();
   return (
@@ -99,9 +106,24 @@ function SelectedMemoryPanel({
       memories={neighborMemories}
       memory={memoryId ? memory : null}
       neighbors={neighbors}
+      neighborsState={loadState(neighborsQuery)}
       onForget={forget}
       onInspect={onInspect}
     />
+  );
+}
+
+function KnowledgeMapSkeleton() {
+  return (
+    <div
+      aria-busy="true"
+      className="grid min-w-0 gap-3"
+      data-testid="knowledge-map-skeleton"
+    >
+      <span className="sr-only">Loading knowledge map</span>
+      <Skeleton className="h-9 w-full" />
+      <Skeleton className="h-[300px] w-full sm:h-[420px]" />
+    </div>
   );
 }
 
@@ -119,19 +141,30 @@ export function BrainPage({
   const graphData = useBrainGraphData(nodeCap);
   const relationships =
     useGraphRelationshipsQuery().data ?? EMPTY_RELATIONSHIPS;
-  const graphStats = useGraphStatsQuery().data ?? null;
+  const { queryScope } = useWorkspace();
+  const isAwaiting = useAwaitingData();
+  const graphStatsQuery = useGraphStatsQuery();
+  const graphStats = graphStatsQuery.data ?? null;
+  const statsLoading = isAwaiting(graphStatsQuery);
   const oauthConnections =
     useOAuthConnectionsQuery().data ?? EMPTY_OAUTH_CONNECTIONS;
-  const edges = useMergedGraphEdges(graphData.edges, memoryId);
+  // The status bar counts every page as it lands; the canvas redraws less.
+  const committed = useCommittedGraph(
+    graphData.memories,
+    graphData.edges,
+    graphData.isStreaming,
+    queryScope,
+  );
+  const edges = useMergedGraphEdges(committed.edges, memoryId);
   const selectedMemory = useMemoryQuery(memoryId).data ?? null;
   // A selected memory outside the loaded pages still gets a node.
   const memories = useMemo(
     () =>
       selectedMemory &&
-      !graphData.memories.some((memory) => memory.id === selectedMemory.id)
-        ? [...graphData.memories, selectedMemory]
-        : graphData.memories,
-    [graphData.memories, selectedMemory],
+      !committed.memories.some((memory) => memory.id === selectedMemory.id)
+        ? [...committed.memories, selectedMemory]
+        : committed.memories,
+    [committed.memories, selectedMemory],
   );
   const metrics = useMemo(
     () => getDashboardMetrics(graphStats, oauthConnections),
@@ -175,22 +208,30 @@ export function BrainPage({
         data={graphData}
         onCapChange={onCapChange}
       />
-      <KnowledgeMap
-        graphRelationship={search.graphRelationship ?? "all"}
-        graphSearch={search.graphSearch ?? ""}
-        graphType={search.graphType ?? "all"}
-        maxNodes={nodeCap}
-        memories={memories}
-        memoryLabConfig={memoryLab.config}
-        neighbors={edges}
-        onGraphRelationshipChange={onRelationshipChange}
-        onGraphSearchChange={onSearchChange}
-        onGraphTypeChange={onTypeChange}
-        onInspect={inspect}
-        onUpdateMemoryLabConfig={memoryLab.updateConfig}
-        relationshipCatalog={relationships}
-        selectedMemoryId={selectedMemory?.id ?? memoryId ?? null}
-      />
+      {graphData.isAwaitingMemories ? (
+        <KnowledgeMapSkeleton />
+      ) : graphData.memoriesUnavailable && graphData.error ? (
+        <p className="m-0 grid min-h-[180px] place-items-center text-center text-sm text-muted-foreground">
+          The knowledge map could not load. Retry above.
+        </p>
+      ) : (
+        <KnowledgeMap
+          graphRelationship={search.graphRelationship ?? "all"}
+          graphSearch={search.graphSearch ?? ""}
+          graphType={search.graphType ?? "all"}
+          maxNodes={nodeCap}
+          memories={memories}
+          memoryLabConfig={memoryLab.config}
+          neighbors={edges}
+          onGraphRelationshipChange={onRelationshipChange}
+          onGraphSearchChange={onSearchChange}
+          onGraphTypeChange={onTypeChange}
+          onInspect={inspect}
+          onUpdateMemoryLabConfig={memoryLab.updateConfig}
+          relationshipCatalog={relationships}
+          selectedMemoryId={selectedMemory?.id ?? memoryId ?? null}
+        />
+      )}
       <DreamJournalPanel />
       <Collapsible className="min-w-0 rounded-lg border border-border">
         <CollapsibleTrigger asChild>
@@ -210,8 +251,8 @@ export function BrainPage({
           </Button>
         </CollapsibleTrigger>
         <CollapsibleContent className="grid min-w-0 gap-4 border-t border-border p-4">
-          <GraphStatsPanel stats={graphStats} />
-          <GraphOperationsPanel metrics={metrics} />
+          <GraphStatsPanel isLoading={statsLoading} stats={graphStats} />
+          {graphStats ? <GraphOperationsPanel metrics={metrics} /> : null}
         </CollapsibleContent>
       </Collapsible>
       <GraphMaintenanceActions />

@@ -17,6 +17,12 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- The Brain no longer stops at 1,000 memories. It streams 5,000 by default (or
+  all of them on request), redraws only a few times while loading, and lists
+  node cards 100 at a time.
+- The dashboard refetches when its window regains focus, so memories written by
+  an MCP client show up without the manual Refresh buttons, which are removed.
+- Counts and statuses show a placeholder while loading instead of flashing `0`.
 - The client encodes memory IDs in request paths. Forgetting an imported ID
   such as `m1?x` used to forget `m1`.
 - Keyword recall finds Korean, Vietnamese, voiced kana and similar text, and

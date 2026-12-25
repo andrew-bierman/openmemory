@@ -22,6 +22,12 @@ describe("graphLimit search param", () => {
     expect(parseGraphLimitParam(null)).toBeUndefined();
   });
 
+  test("the default cap covers graphs of several thousand nodes", () => {
+    expect(resolveGraphNodeCap(undefined)).toBeGreaterThanOrEqual(5000);
+    // 1,000 used to be the default; it is now an explicit, shareable choice.
+    expect(parseGraphLimitParam(1000)).toBe(1000);
+  });
+
   test("resolves to a numeric render cap", () => {
     expect(resolveGraphNodeCap(undefined)).toBe(DEFAULT_GRAPH_NODE_CAP);
     expect(resolveGraphNodeCap(500)).toBe(500);

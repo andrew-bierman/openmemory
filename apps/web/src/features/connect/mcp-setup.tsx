@@ -27,6 +27,8 @@ import { parseRedirectUris } from "../../lib/format";
 import { cleanBaseUrl } from "../../lib/urls";
 import { useIsClient } from "../../lib/use-is-client";
 import { CONTEXT_PRE_CLASS } from "../memories/recall-model";
+import type { LoadState } from "../workspace/load-state";
+import { PendingBlock, PendingValue } from "../workspace/pending-value";
 import {
   EMPTY_OAUTH_CLIENTS,
   EMPTY_OAUTH_CONNECTIONS,
@@ -36,6 +38,10 @@ import {
   useOAuthConnectionsQuery,
   useWorkspaceInvalidation,
 } from "../workspace/queries";
+import {
+  useIsSessionResolving,
+  useSessionLoadState,
+} from "../workspace/use-load-state";
 import {
   useWorkspace,
   useWorkspaceFeedback,
@@ -61,14 +67,19 @@ const TAB_CLASS =
 
 function SectionHeading({
   count,
+  state,
   title,
-}: Readonly<{ count: number; title: string }>) {
+}: Readonly<{ count: number; state: LoadState; title: string }>) {
   return (
     <div className="flex items-center gap-2">
       <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
         {title}
       </h2>
-      <Badge variant="secondary">{count}</Badge>
+      <Badge variant="secondary">
+        <PendingValue className="w-3" state={state}>
+          {count}
+        </PendingValue>
+      </Badge>
     </div>
   );
 }
@@ -348,14 +359,23 @@ function ConnectionList({
   connections,
   isRevoking,
   onRevoke,
+  state,
 }: Readonly<{
   connections: OAuthConnection[];
   isRevoking: boolean;
   onRevoke: (clientId: string) => void;
+  state: LoadState;
 }>) {
+  if (state === "loading") {
+    return <PendingBlock className="h-4" label="Loading authorized clients" />;
+  }
   if (connections.length === 0) {
     return (
-      <p className="m-0 text-xs text-muted-foreground">No authorized clients</p>
+      <p className="m-0 text-xs text-muted-foreground">
+        {state === "error"
+          ? "Authorized clients are unavailable"
+          : "No authorized clients"}
+      </p>
     );
   }
   return (
@@ -412,17 +432,25 @@ function AdvancedOAuthClients({
   canManageClients,
   children,
   count,
+  state,
 }: Readonly<{
   canManageClients: boolean;
   children: ReactNode;
   count: number;
+  state: LoadState;
 }>) {
   return (
     <Collapsible className="min-w-0 overflow-hidden rounded-lg border border-border bg-card">
       <CollapsibleTrigger className="group flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <span className="flex min-w-0 items-center gap-2">
           <span>Advanced: Manual OAuth client (non-DCR clients only)</span>
-          {canManageClients ? <Badge variant="secondary">{count}</Badge> : null}
+          {canManageClients ? (
+            <Badge variant="secondary">
+              <PendingValue className="w-3" state={state}>
+                {count}
+              </PendingValue>
+            </Badge>
+          ) : null}
         </span>
         <ChevronDown
           aria-hidden="true"
@@ -446,9 +474,14 @@ export function McpSetup({
   client,
 }: Readonly<{ client: McpClientId | undefined }>) {
   const { apiUrl, sandboxId, sessionUser } = useWorkspace();
-  const clients = useOAuthClientsQuery().data ?? EMPTY_OAUTH_CLIENTS;
-  const connections =
-    useOAuthConnectionsQuery().data ?? EMPTY_OAUTH_CONNECTIONS;
+  const loadState = useSessionLoadState();
+  const isSessionResolving = useIsSessionResolving();
+  const clientsQuery = useOAuthClientsQuery();
+  const clients = clientsQuery.data ?? EMPTY_OAUTH_CLIENTS;
+  const clientsState = loadState(clientsQuery);
+  const connectionsQuery = useOAuthConnectionsQuery();
+  const connections = connectionsQuery.data ?? EMPTY_OAUTH_CONNECTIONS;
+  const connectionsState = loadState(connectionsQuery);
   const { createClient, deleteClient, revokeConnection } =
     useOAuthClientMutations();
   const [sharedReadAccess, setSharedReadAccess] = useState(false);
@@ -498,11 +531,16 @@ export function McpSetup({
       </div>
       <ClientTabs selected={selected} />
       <ClientPresetPanel client={selected} endpoints={endpoints} />
-      <SectionHeading count={connections.length} title="Connections" />
+      <SectionHeading
+        count={connections.length}
+        state={connectionsState}
+        title="Connections"
+      />
       <ConnectionList
         connections={connections}
         isRevoking={revokeConnection.isPending}
         onRevoke={(clientId) => revokeConnection.mutate(clientId)}
+        state={connectionsState}
       />
       <div className="flex items-center gap-2">
         <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
@@ -524,6 +562,7 @@ export function McpSetup({
       <AdvancedOAuthClients
         canManageClients={canManageClients}
         count={clients.length}
+        state={clientsState}
       >
         <RegistrationForm
           canManageClients={canManageClients}
@@ -536,10 +575,14 @@ export function McpSetup({
           onSharedReadAccessChange={setSharedReadAccess}
           sharedReadAccess={sharedReadAccess}
         />
-        {canManageClients ? null : <SignInToRegister />}
-        {canManageClients && clients.length === 0 ? (
+        {canManageClients || isSessionResolving ? null : <SignInToRegister />}
+        {clientsState === "loading" ? (
+          <PendingBlock className="h-4" label="Loading registered clients" />
+        ) : canManageClients && clients.length === 0 ? (
           <p className="m-0 text-xs text-muted-foreground">
-            No registered clients yet.
+            {clientsState === "error"
+              ? "Registered clients are unavailable."
+              : "No registered clients yet."}
           </p>
         ) : null}
         {clients.length > 0 ? (

@@ -7,14 +7,16 @@ export type GraphNodeCapParam = number | typeof GRAPH_NODE_CAP_ALL;
 /**
  * Default render cap for the force graph. The Brain streams memory pages
  * until this many are loaded; users raise it (or pick "all") explicitly.
+ * It bounds browser layout work, not the API: pages stay small (200 rows).
  */
-export const DEFAULT_GRAPH_NODE_CAP = 1000;
+export const DEFAULT_GRAPH_NODE_CAP = 5000;
 export const GRAPH_NODE_CAP_OPTIONS: readonly GraphNodeCapParam[] = [
   250,
   500,
   1000,
   2500,
   5000,
+  10_000,
   GRAPH_NODE_CAP_ALL,
 ];
 

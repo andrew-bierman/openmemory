@@ -226,6 +226,11 @@ class WebGLErrorBoundary extends Component<
   }
 }
 
+/** Above this many links, ambient effects are dropped to stay responsive. */
+export const DENSE_GRAPH_LINKS = 1500;
+/** Node cards added to the page at a time; the canvas shows every node. */
+export const NODE_CARD_PAGE_SIZE = 100;
+
 export function BrainKnowledgeMap({
   graphRelationship,
   graphSearch,
@@ -313,6 +318,7 @@ export function BrainKnowledgeMap({
   const [controlsOpen, setControlsOpen] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [fitSignal, setFitSignal] = useState(0);
+  const [cardLimit, setCardLimit] = useState(NODE_CARD_PAGE_SIZE);
   const [timelineStep, setTimelineStep] = useState<number | null>(null);
 
   const graph2DRef = useRef<ForceGraph2DMethods | null>(null);
@@ -470,6 +476,9 @@ export function BrainKnowledgeMap({
     };
   }, [degreeById, rawGraph, showOrphans]);
 
+  // Ambient particles force a full redraw every frame; dense graphs only
+  // animate the links around the focused node.
+  const isDenseGraph = graph.links.length > DENSE_GRAPH_LINKS;
   const focusNodeId = hoveredNodeId ?? selectedMemoryId;
   const { highlightedNodeIds, highlightedLinkKeys } = useMemo(() => {
     const nodeIds = new Set<string>();
@@ -509,10 +518,15 @@ export function BrainKnowledgeMap({
     if (timestamps.length === 0) {
       return { min: 0, max: 1 };
     }
-    return {
-      min: Math.min(...timestamps),
-      max: Math.max(...timestamps),
-    };
+    // A loop, not `Math.min(...timestamps)`: spreading a very large graph
+    // into call arguments overflows the stack.
+    let min = Number.POSITIVE_INFINITY;
+    let max = Number.NEGATIVE_INFINITY;
+    for (const timestamp of timestamps) {
+      min = Math.min(min, timestamp);
+      max = Math.max(max, timestamp);
+    }
+    return { min, max };
   }, [graph.nodes]);
 
   const computeNodeRadius = useCallback(
@@ -830,11 +844,11 @@ export function BrainKnowledgeMap({
         return 0;
       }
       if (!focusNodeId) {
-        return 1;
+        return isDenseGraph ? 0 : 1;
       }
       return highlightedLinkKeys.has(get2DLinkKey(rawLink)) ? 2 : 0;
     },
-    [focusNodeId, highlightedLinkKeys, linkParticles],
+    [focusNodeId, highlightedLinkKeys, isDenseGraph, linkParticles],
   );
 
   // Label priority: the best-connected nodes are named first, so a dense graph
@@ -997,7 +1011,8 @@ export function BrainKnowledgeMap({
           className="text-xs font-semibold text-foreground tabular-nums"
           data-testid="graph-node-count"
         >
-          {graph.nodes.length} nodes · {visibleRelationshipCount} relationships
+          {graph.nodes.length.toLocaleString("en-US")} nodes ·{" "}
+          {visibleRelationshipCount} relationships
           {hiddenByCap > 0 ? (
             <span className="font-normal text-muted-foreground">
               {" "}
@@ -1453,7 +1468,7 @@ export function BrainKnowledgeMap({
                   {formatShortDate(selectedNode.memory.updatedAt)}
                 </time>
               </div>
-              <p className="m-0 line-clamp-2 text-xs font-medium leading-snug text-foreground">
+              <p className="m-0 line-clamp-2 wrap-anywhere text-xs font-medium leading-snug text-foreground">
                 {selectedNode.memory.content}
               </p>
               <ul
@@ -1527,7 +1542,7 @@ export function BrainKnowledgeMap({
                   <strong className="text-xs font-semibold text-foreground">
                     {relationship.memory.type}
                   </strong>
-                  <small className="line-clamp-2 text-xs text-muted-foreground">
+                  <small className="line-clamp-2 wrap-anywhere text-xs text-muted-foreground">
                     {relationship.direction === "incoming" ? "From" : "To"} ·{" "}
                     {getCompactMemoryText(relationship.memory.content)}
                   </small>
@@ -1539,7 +1554,7 @@ export function BrainKnowledgeMap({
       </div>
 
       <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        {graph.nodes.map((node) => (
+        {graph.nodes.slice(0, cardLimit).map((node) => (
           <button
             className={
               node.id === selectedMemoryId
@@ -1564,6 +1579,25 @@ export function BrainKnowledgeMap({
           </button>
         ))}
       </div>
+      {graph.nodes.length > cardLimit ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span
+            className="text-xs text-muted-foreground tabular-nums"
+            data-testid="node-card-count"
+          >
+            Listing {cardLimit.toLocaleString("en-US")} of{" "}
+            {graph.nodes.length.toLocaleString("en-US")} nodes
+          </span>
+          <Button
+            onClick={() => setCardLimit((limit) => limit + NODE_CARD_PAGE_SIZE)}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Show more
+          </Button>
+        </div>
+      ) : null}
     </section>
   );
 }

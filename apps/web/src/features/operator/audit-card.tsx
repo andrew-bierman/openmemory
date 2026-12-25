@@ -13,6 +13,8 @@ import {
   TableRow,
 } from "@openmemory/ui";
 import { useState } from "react";
+import { isUnresolved, toLoadState } from "../workspace/load-state";
+import { PendingValue } from "../workspace/pending-value";
 import type { OperatorScope } from "./operator-keys";
 import {
   OPERATOR_AUDIT_PAGE_SIZE,
@@ -38,6 +40,7 @@ export function AuditCard({
     enabled: true,
     limit,
   });
+  const state = toLoadState(auditQuery, isUnresolved(auditQuery));
   const entries = auditQuery.data?.entries ?? EMPTY_ENTRIES;
   // A full page means the server may hold older entries.
   const hasMore = entries.length >= limit && !auditQuery.isPlaceholderData;
@@ -47,7 +50,11 @@ export function AuditCard({
         <h2 className="text-base font-semibold tracking-tight text-foreground">
           Recent audit
         </h2>
-        <Badge variant="secondary">{entries.length}</Badge>
+        <Badge variant="secondary">
+          <PendingValue className="w-4" state={state}>
+            {entries.length}
+          </PendingValue>
+        </Badge>
       </CardHeader>
       <CardContent className="min-w-0 overflow-x-auto">
         <Table>
@@ -84,7 +91,11 @@ export function AuditCard({
         </Table>
         {entries.length === 0 ? (
           <p className="m-0 py-3 text-sm text-muted-foreground">
-            {auditQuery.isPending ? "Loading audit…" : "No plan changes yet."}
+            {state === "loading"
+              ? "Loading audit…"
+              : state === "ready"
+                ? "No plan changes yet."
+                : "Couldn’t load the audit log."}
           </p>
         ) : null}
         {hasMore || auditQuery.isPlaceholderData ? (

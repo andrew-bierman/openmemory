@@ -11,6 +11,8 @@ import {
   getRelationshipReadinessSummary,
   getTypeDistributionSummary,
 } from "../../dashboard-model";
+import { type LoadState, withFallbackState } from "../workspace/load-state";
+import { PendingBlock, PendingValue } from "../workspace/pending-value";
 
 const loadCharts = () => import("./overview-charts");
 const ActivityChart = lazy(() =>
@@ -29,7 +31,18 @@ const SECTION_LABEL =
 function ChartSlot({
   children,
   label,
-}: Readonly<{ children: ReactNode; label?: string }>) {
+  state,
+}: Readonly<{ children: ReactNode; label?: string; state: LoadState }>) {
+  if (state === "loading") {
+    return <PendingBlock className="h-[150px]" label="Loading chart" />;
+  }
+  if (state !== "ready") {
+    return (
+      <p className="h-[150px] text-xs text-muted-foreground">
+        Chart unavailable.
+      </p>
+    );
+  }
   return (
     <div
       aria-label={label}
@@ -64,7 +77,7 @@ function CardTitleRow({
 function InsightRow({
   label,
   value,
-}: Readonly<{ label: string; value: number | string }>) {
+}: Readonly<{ label: string; value: ReactNode }>) {
   return (
     <li className="flex min-w-0 items-baseline justify-between gap-2 py-2.5 first:pt-1 last:pb-0">
       <span className={SECTION_LABEL}>{label}</span>
@@ -78,21 +91,34 @@ function InsightRow({
 function InsightCard({
   label,
   rows,
+  state,
   status,
 }: Readonly<{
   label: string;
   rows: ReadonlyArray<readonly [string, number | string]>;
+  state: LoadState;
   status: string;
 }>) {
   return (
     <Card className="min-w-0 p-4">
-      <CardTitleRow label={label} value={status} />
+      <CardTitleRow
+        label={label}
+        value={
+          <PendingValue className="w-16" state={state}>
+            {status}
+          </PendingValue>
+        }
+      />
       <ul
         aria-label={`${label} signals`}
         className="m-0 grid list-none divide-y divide-border p-0"
       >
         {rows.map(([rowLabel, value]) => (
-          <InsightRow key={rowLabel} label={rowLabel} value={value} />
+          <InsightRow
+            key={rowLabel}
+            label={rowLabel}
+            value={<PendingValue state={state}>{value}</PendingValue>}
+          />
         ))}
       </ul>
     </Card>
@@ -121,6 +147,41 @@ function DistributionRow({ point }: Readonly<{ point: DistributionPoint }>) {
   );
 }
 
+/** Ranking rows, or same-height placeholders while they load. */
+function DistributionList({
+  label,
+  placeholderCount,
+  points,
+  state,
+}: Readonly<{
+  label: string;
+  placeholderCount: number;
+  points: DistributionPoint[];
+  state: LoadState;
+}>) {
+  if (state === "loading") {
+    return (
+      <div className="mt-2">
+        <PendingBlock
+          className="h-3"
+          count={placeholderCount}
+          label={`Loading ${label.toLowerCase()}`}
+        />
+      </div>
+    );
+  }
+  if (state !== "ready") {
+    return null;
+  }
+  return (
+    <ul aria-label={label} className="mt-2 mb-0 grid list-none gap-1.5 p-0">
+      {points.map((point) => (
+        <DistributionRow key={point.label} point={point} />
+      ))}
+    </ul>
+  );
+}
+
 function ChartCard({
   chart,
   label,
@@ -145,12 +206,15 @@ function ChartCard({
   );
 }
 
-function ActivityCard({ activity }: Readonly<{ activity: ActivityPoint[] }>) {
+function ActivityCard({
+  activity,
+  state,
+}: Readonly<{ activity: ActivityPoint[]; state: LoadState }>) {
   const summary = getActivitySummary(activity);
   return (
     <ChartCard
       chart={
-        <ChartSlot label="Memory capture activity">
+        <ChartSlot label="Memory capture activity" state={state}>
           <ActivityChart data={activity} />
         </ChartSlot>
       }
@@ -159,11 +223,13 @@ function ActivityCard({ activity }: Readonly<{ activity: ActivityPoint[] }>) {
         <>
           <span className={SECTION_LABEL}>Total captures</span>
           <strong className="text-2xl font-bold tracking-tight text-foreground tabular-nums">
-            {summary.total}
+            <PendingValue state={state}>{summary.total}</PendingValue>
           </strong>
           <small className="text-xs text-muted-foreground">
-            {summary.activeDays} active days · peak {summary.peakLabel} (
-            {summary.peakCount})
+            <PendingValue className="w-32" state={state}>
+              {summary.activeDays} active days · peak {summary.peakLabel} (
+              {summary.peakCount})
+            </PendingValue>
           </small>
         </>
       }
@@ -174,17 +240,18 @@ function ActivityCard({ activity }: Readonly<{ activity: ActivityPoint[] }>) {
 
 function TypeMixCard({
   distribution,
-}: Readonly<{ distribution: DistributionPoint[] }>) {
+  state,
+}: Readonly<{ distribution: DistributionPoint[]; state: LoadState }>) {
   const summary = getTypeDistributionSummary(distribution);
   return (
     <ChartCard
       chart={
-        distribution.length === 0 ? (
+        state === "ready" && distribution.length === 0 ? (
           <p className="h-[150px] text-xs text-muted-foreground">
             No typed memories yet.
           </p>
         ) : (
-          <ChartSlot>
+          <ChartSlot state={state}>
             <TypeDistributionChart data={distribution} />
           </ChartSlot>
         )
@@ -194,22 +261,29 @@ function TypeMixCard({
         <>
           <span className={SECTION_LABEL}>Leading type</span>
           <strong className="text-xl font-bold tracking-tight text-foreground">
-            {summary.leadingLabel}
+            <PendingValue className="w-20" state={state}>
+              {summary.leadingLabel}
+            </PendingValue>
           </strong>
           <small className="text-xs text-muted-foreground tabular-nums">
-            {summary.leadingCount} of {summary.total} · {summary.leadingShare}%
+            <PendingValue className="w-24" state={state}>
+              {summary.leadingCount} of {summary.total} · {summary.leadingShare}
+              %
+            </PendingValue>
           </small>
-          <ul
-            aria-label="Memory type ranking"
-            className="mt-2 mb-0 grid list-none gap-1.5 p-0"
-          >
-            {distribution.slice(0, 4).map((point) => (
-              <DistributionRow key={point.label} point={point} />
-            ))}
-          </ul>
+          <DistributionList
+            label="Memory type ranking"
+            placeholderCount={4}
+            points={distribution.slice(0, 4)}
+            state={state}
+          />
         </>
       }
-      value={`${distribution.length} types`}
+      value={
+        <PendingValue className="w-12" state={state}>
+          {`${distribution.length} types`}
+        </PendingValue>
+      }
     />
   );
 }
@@ -217,14 +291,18 @@ function TypeMixCard({
 function LifecycleCard({
   distribution,
   index,
+  indexState,
+  state,
 }: Readonly<{
   distribution: DistributionPoint[];
   index: ReturnType<typeof getIndexReadinessSummary>;
+  indexState: LoadState;
+  state: LoadState;
 }>) {
   return (
     <ChartCard
       chart={
-        <ChartSlot label="Memory lifecycle status">
+        <ChartSlot label="Memory lifecycle status" state={state}>
           <LifecycleChart data={distribution} />
         </ChartSlot>
       }
@@ -233,22 +311,28 @@ function LifecycleCard({
         <>
           <span className={SECTION_LABEL}>Current index</span>
           <strong className="text-2xl font-bold tracking-tight text-foreground tabular-nums">
-            {index.currentMemories}
+            <PendingValue state={indexState}>
+              {index.currentMemories}
+            </PendingValue>
           </strong>
           <small className="text-xs text-muted-foreground tabular-nums">
-            {index.staleMemories} stale · {index.status}
+            <PendingValue className="w-24" state={indexState}>
+              {index.staleMemories} stale · {index.status}
+            </PendingValue>
           </small>
-          <ul
-            aria-label="Memory lifecycle ranking"
-            className="mt-2 mb-0 grid list-none gap-1.5 p-0"
-          >
-            {distribution.map((point) => (
-              <DistributionRow key={point.label} point={point} />
-            ))}
-          </ul>
+          <DistributionList
+            label="Memory lifecycle ranking"
+            placeholderCount={3}
+            points={distribution}
+            state={state}
+          />
         </>
       }
-      value={`${index.currentShare}% current`}
+      value={
+        <PendingValue className="w-16" state={indexState}>
+          {`${index.currentShare}% current`}
+        </PendingValue>
+      }
     />
   );
 }
@@ -259,18 +343,27 @@ export function DashboardOverview({
   lifecycleDistribution,
   metrics,
   readiness,
+  readinessState,
   recentActivity,
+  recentState,
+  statsState,
   typeDistribution,
+  typesState,
 }: Readonly<{
   graphStats: GraphStats | null;
   lifecycleDistribution: DistributionPoint[];
   metrics: DashboardMetrics;
   readiness: ReadinessSnapshot | null;
+  readinessState: LoadState;
   recentActivity: ActivityPoint[];
+  recentState: LoadState;
+  statsState: LoadState;
   typeDistribution: DistributionPoint[];
+  typesState: LoadState;
 }>) {
   const graphHealth = getGraphHealthSummary(metrics);
   const indexReadiness = getIndexReadinessSummary(graphStats, readiness);
+  const indexState = withFallbackState(readinessState, statsState);
   const relationshipReadiness = getRelationshipReadinessSummary(metrics);
 
   return (
@@ -278,7 +371,7 @@ export function DashboardOverview({
       aria-label="Memory analytics and graph health"
       className="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4"
     >
-      <ActivityCard activity={recentActivity} />
+      <ActivityCard activity={recentActivity} state={recentState} />
       <InsightCard
         label="Graph health"
         rows={[
@@ -286,9 +379,10 @@ export function DashboardOverview({
           ["Signal coverage", `${graphHealth.signalCoverage}%`],
           ["Active nodes", metrics.activeMemories],
         ]}
+        state={statsState}
         status={graphHealth.status}
       />
-      <TypeMixCard distribution={typeDistribution} />
+      <TypeMixCard distribution={typeDistribution} state={typesState} />
       <InsightCard
         label="Relationship readiness"
         rows={[
@@ -299,11 +393,14 @@ export function DashboardOverview({
           ["Types indexed", metrics.relationshipCount],
           ["Total edges", metrics.totalEdges],
         ]}
+        state={statsState}
         status={relationshipReadiness.status}
       />
       <LifecycleCard
         distribution={lifecycleDistribution}
         index={indexReadiness}
+        indexState={indexState}
+        state={statsState}
       />
       <InsightCard
         label="Index readiness"
@@ -312,6 +409,7 @@ export function DashboardOverview({
           ["Current records", indexReadiness.currentMemories],
           ["Stale records", indexReadiness.staleMemories],
         ]}
+        state={indexState}
         status={indexReadiness.status}
       />
     </section>

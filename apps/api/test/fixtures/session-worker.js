@@ -170,7 +170,10 @@ export default {
     };
     const headers = new Headers(request.headers);
     headers.set("content-type", "application/json");
-    headers.set("cf-connecting-ip", "192.0.2.1");
+    // One address per sign-in (198.18.0.0/15 is reserved for testing): a shared
+    // one spends the 10-sends-per-15-minutes IP limit across the whole suite.
+    const [high, low] = crypto.getRandomValues(new Uint8Array(2));
+    headers.set("cf-connecting-ip", `198.18.${high}.${low}`);
     const send = await handleOpenMemoryAuthRequest(
       authEnv,
       new Request(

@@ -1,5 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
+import { listenForWindowFocus } from "./features/workspace/live-queries";
 import { RouteErrorFallback, RouteNotFound } from "./route-boundaries";
 import { routeTree } from "./routeTree.gen";
 
@@ -22,6 +23,7 @@ export function createAppQueryClient() {
   return new QueryClient({
     defaultOptions: {
       queries: {
+        // Opt in per query with LIVE_QUERY; recall and previews must not.
         refetchOnWindowFocus: false,
         retry: 1,
         staleTime: 15_000,
@@ -31,6 +33,7 @@ export function createAppQueryClient() {
 }
 
 export function getRouter() {
+  listenForWindowFocus();
   return createRouter({
     context: { queryClient: createAppQueryClient() },
     defaultErrorComponent: RouteErrorFallback,

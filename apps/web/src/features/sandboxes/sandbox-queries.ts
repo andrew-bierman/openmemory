@@ -1,5 +1,6 @@
 import type { Sandbox } from "@openmemory/client";
 import { useQuery } from "@tanstack/react-query";
+import { LIVE_QUERY } from "../workspace/live-queries";
 import { useAccountQuery } from "../workspace/queries";
 import { workspaceKeys } from "../workspace/query-keys";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -10,6 +11,7 @@ export const EMPTY_SANDBOXES: Sandbox[] = [];
 export function useSandboxesQuery() {
   const { canQueryTenant, mainApi, mainScope } = useWorkspace();
   return useQuery({
+    ...LIVE_QUERY,
     enabled: canQueryTenant,
     queryKey: workspaceKeys.sandboxes(mainScope),
     queryFn: ({ signal }) => mainApi.listSandboxes({ signal }),
@@ -20,6 +22,7 @@ export function useSandboxesQuery() {
 export function useSnapshotsQuery() {
   const { canQueryTenant, mainApi, mainScope } = useWorkspace();
   return useQuery({
+    ...LIVE_QUERY,
     enabled: canQueryTenant,
     queryKey: workspaceKeys.snapshots(mainScope),
     queryFn: ({ signal }) => mainApi.listSnapshots({ signal }),

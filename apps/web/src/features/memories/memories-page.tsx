@@ -6,6 +6,7 @@ import { useCallback, useMemo, useRef } from "react";
 import { getDashboardMetrics } from "../../dashboard-model";
 import { formatError } from "../../lib/format";
 import { ErrorBanner } from "../workspace/error-banner";
+import type { LoadState } from "../workspace/load-state";
 import {
   EMPTY_GRAPH_EDGES,
   EMPTY_OAUTH_CONNECTIONS,
@@ -21,6 +22,10 @@ import {
   useProfileQuery,
   useReadinessQuery,
 } from "../workspace/queries";
+import {
+  useSessionLoadState,
+  useTenantLoadState,
+} from "../workspace/use-load-state";
 import { AnalyticsPanel } from "./analytics-panel";
 import { useForgetMemory } from "./memory-actions";
 import { MemoryDetail } from "./memory-detail";
@@ -68,6 +73,12 @@ function useTablePages(search: MemoriesSearch) {
   return useMemoryPages(query);
 }
 
+const INSPECTOR_MESSAGES: Record<Exclude<LoadState, "ready">, string> = {
+  disabled: "Sign in to view this memory.",
+  error: "Couldn’t load this memory.",
+  loading: "Loading memory…",
+};
+
 function MemoryInspector({
   memoryId,
   search,
@@ -75,7 +86,10 @@ function MemoryInspector({
   const navigate = useNavigate();
   const loaded = useTablePages(search).memories;
   const memoryQuery = useMemoryQuery(memoryId);
-  const neighbors = useNeighborsQuery(memoryId).data ?? EMPTY_GRAPH_EDGES;
+  const neighborsQuery = useNeighborsQuery(memoryId);
+  const neighbors = neighborsQuery.data ?? EMPTY_GRAPH_EDGES;
+  const loadState = useTenantLoadState();
+  const memoryState = loadState(memoryQuery);
   const neighborMemories = useNeighborMemories(memoryId, neighbors, loaded);
   const forget = useForgetMemory();
   const inspect = useCallback(
@@ -115,13 +129,16 @@ function MemoryInspector({
           <X aria-hidden="true" className="h-4 w-4" />
         </Link>
       </div>
-      {memoryQuery.isPending && memoryQuery.fetchStatus !== "idle" ? (
-        <p className="m-0 text-xs text-muted-foreground">Loading memory…</p>
+      {memoryState !== "ready" ? (
+        <p className="m-0 text-xs text-muted-foreground">
+          {INSPECTOR_MESSAGES[memoryState]}
+        </p>
       ) : (
         <MemoryDetail
           memories={neighborMemories}
           memory={memoryQuery.data ?? null}
           neighbors={neighbors}
+          neighborsState={loadState(neighborsQuery)}
           onForget={forget}
           onInspect={inspect}
         />
@@ -148,6 +165,7 @@ function MemoriesTableCard({
   const navigate = useNavigate();
   const sectionRef = useRef<HTMLElement | null>(null);
   const { memories, query, total, totalIsLowerBound } = useTablePages(search);
+  const tableState = useTenantLoadState()(query);
   const forget = useForgetMemory();
   const sorting = useMemo(
     () => parseMemorySort(search.memorySort),
@@ -213,8 +231,9 @@ function MemoriesTableCard({
     error: query.error ? formatError(query.error) : null,
     hasNextPage: query.hasNextPage,
     isFetchingNextPage: query.isFetchingNextPage,
-    isLoading: query.isPending && !query.isError,
+    isLoading: tableState === "loading",
     isStale: query.isPlaceholderData,
+    isUnavailable: tableState === "error",
     onLoadMore: loadMore,
     onRetry: retry,
     total,
@@ -235,7 +254,7 @@ function MemoriesTableCard({
       <h2 className="sr-only" id="memory-records-title">
         Memory records
       </h2>
-      {isEmptyGraph ? (
+      {isEmptyGraph || tableState === "disabled" ? (
         <OnboardingEmptyState />
       ) : (
         <MemoryDataTable
@@ -271,10 +290,15 @@ export function MemoriesPage({
   selectedMemoryId?: string;
   updateSearch: UpdateMemoriesSearch;
 }>) {
-  const graphStats = useGraphStatsQuery().data ?? null;
-  const oauthConnections =
-    useOAuthConnectionsQuery().data ?? EMPTY_OAUTH_CONNECTIONS;
-  const readiness = useReadinessQuery().data ?? null;
+  const tenantState = useTenantLoadState();
+  const sessionState = useSessionLoadState();
+  const statsQuery = useGraphStatsQuery();
+  const oauthQuery = useOAuthConnectionsQuery();
+  const readinessQuery = useReadinessQuery();
+  const graphStats = statsQuery.data ?? null;
+  const oauthConnections = oauthQuery.data ?? EMPTY_OAUTH_CONNECTIONS;
+  const readiness = readinessQuery.data ?? null;
+  const statsState = tenantState(statsQuery);
   const queryError = useMemoriesQueryError();
   const metrics = useMemo(
     () => getDashboardMetrics(graphStats, oauthConnections),
@@ -305,11 +329,17 @@ export function MemoriesPage({
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {queryError ? <ErrorBanner message={queryError} /> : null}
-      <MemoryMetricCards metrics={metrics} />
+      <MemoryMetricCards
+        metrics={metrics}
+        oauthState={sessionState(oauthQuery)}
+        statsState={statsState}
+      />
       <AnalyticsPanel
         graphStats={graphStats}
         metrics={metrics}
         readiness={readiness}
+        readinessState={tenantState(readinessQuery)}
+        statsState={statsState}
       />
       <RecallForm
         initialQuery={search.recallQuery}

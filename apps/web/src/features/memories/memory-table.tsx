@@ -141,7 +141,7 @@ function ContentCell(context: MemoryCellProps) {
   const memory = context.row.original;
   return (
     <button
-      className="line-clamp-3 cursor-pointer break-words border-0 bg-transparent p-0 text-left text-[13px] font-medium leading-snug text-foreground transition-colors hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="line-clamp-3 max-w-full cursor-pointer wrap-anywhere border-0 bg-transparent p-0 text-left text-[13px] font-medium leading-snug text-foreground transition-colors hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       onClick={() => void tableMeta(context).onInspect(memory.id)}
       type="button"
     >
@@ -310,6 +310,8 @@ export type MemoryTablePaging = {
   isLoading: boolean;
   /** Rows on screen belong to the previous filters while new ones load. */
   isStale: boolean;
+  /** The first page failed, so there is no count to show. */
+  isUnavailable: boolean;
   onLoadMore: () => void;
   onRetry: () => void;
   total: number;
@@ -388,6 +390,8 @@ export function MemoryDataTable({
         >
           {paging.isLoading ? (
             "Loading memories…"
+          ) : paging.isUnavailable ? (
+            "Memory count unavailable"
           ) : (
             <>
               {formatMemoryCount(paging.total, paging.totalIsLowerBound)}
@@ -575,7 +579,7 @@ function getColumnWidthClass(columnId: string) {
     case "status":
       return "hidden w-[96px] md:table-cell";
     case "signals":
-      return "hidden w-[72px] lg:table-cell";
+      return "hidden w-[92px] lg:table-cell";
     case "updatedAt":
       return "hidden w-[84px] sm:table-cell";
     case "actions":

@@ -26,17 +26,23 @@ function SummaryStat({
 }
 
 export function SourceIngestSummaryPanel({
+  isPending,
   result,
-}: Readonly<{ result: SourceIngestResult | null }>) {
+}: Readonly<{ isPending: boolean; result: SourceIngestResult | null }>) {
   if (!result) {
     return (
       <section
+        aria-busy={isPending}
         aria-label="Source ingest summary"
         className="grid gap-1 rounded-lg border border-border bg-muted/40 p-3.5 text-xs text-muted-foreground"
       >
-        <span className="font-semibold text-foreground">No ingest yet</span>
+        <span className="font-semibold text-foreground">
+          {isPending ? "Ingesting…" : "No ingest yet"}
+        </span>
         <p className="m-0">
-          Submit a conversation or document to index memories.
+          {isPending
+            ? "Counts appear once the source is indexed."
+            : "Submit a conversation or document to index memories."}
         </p>
       </section>
     );

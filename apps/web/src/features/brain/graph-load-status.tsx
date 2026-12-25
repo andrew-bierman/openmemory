@@ -54,19 +54,29 @@ export function GraphLoadStatus({
           <Loader2 aria-hidden="true" className="size-3 animate-spin" />
         ) : null}
         <span>
-          Loaded{" "}
-          <strong className="font-semibold text-foreground">
-            {formatCount(loaded)}
-          </strong>{" "}
-          of ~{formatCount(total)}
-          {data.memoriesTotalIsLowerBound ? "+" : ""} memories
+          {data.isAwaitingMemories ? (
+            "Loading memories…"
+          ) : (
+            <>
+              Loaded{" "}
+              <strong className="font-semibold text-foreground">
+                {data.memoriesUnavailable ? "—" : formatCount(loaded)}
+              </strong>{" "}
+              of{" "}
+              {data.memoriesUnavailable
+                ? "—"
+                : `~${formatCount(total)}${data.memoriesTotalIsLowerBound ? "+" : ""}`}{" "}
+              memories
+            </>
+          )}
         </span>
         <span aria-hidden="true">·</span>
         <span>
-          {formatCount(data.edges.length)}
-          {data.edgesTotal !== null && data.edgesLoading
-            ? ` of ~${formatCount(data.edgesTotal)}`
-            : ""}{" "}
+          {data.edgesTotal === null
+            ? "—"
+            : data.edgesLoading
+              ? `${formatCount(data.edges.length)} of ~${formatCount(data.edgesTotal)}`
+              : formatCount(data.edges.length)}{" "}
           edges
         </span>
         {data.error ? (
@@ -76,6 +86,16 @@ export function GraphLoadStatus({
         ) : null}
       </p>
       <div className="flex flex-wrap items-center gap-2">
+        {data.error ? (
+          <Button
+            onClick={data.retry}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Retry
+          </Button>
+        ) : null}
         <Select
           onValueChange={(value) =>
             onCapChange(
@@ -84,7 +104,7 @@ export function GraphLoadStatus({
           }
           value={String(cap)}
         >
-          <SelectTrigger aria-label="Node cap" className="h-9 w-[150px]">
+          <SelectTrigger aria-label="Node cap" className="h-9 w-[176px]">
             <span className="text-muted-foreground">Cap</span>
             <SelectValue />
           </SelectTrigger>

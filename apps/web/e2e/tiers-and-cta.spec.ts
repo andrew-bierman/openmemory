@@ -71,7 +71,8 @@ test("self-serve user sees Free tier badge, tucked Usage & tier quotas + GitHub 
   });
   expect(promoted.ok()).toBe(true);
 
-  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  // Coming back to the window refetches usage; there is no Refresh button.
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(navUser.getByText("Pro", { exact: true })).toBeVisible();
   await expect(page.getByText("0 / 25000")).toBeVisible();
   await expect(page.getByText("600 req/min")).toBeVisible();

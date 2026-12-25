@@ -2,11 +2,13 @@ import { Badge, Button, Card, CardContent, CardHeader } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { KeyRound } from "lucide-react";
 import { CONTEXT_PRE_CLASS } from "../memories/recall-model";
+import { PendingBlock, PendingValue } from "../workspace/pending-value";
 import { EMPTY_OAUTH_CONNECTIONS } from "../workspace/query-keys";
 import {
   useOAuthConnectionsQuery,
   useWorkspaceInvalidation,
 } from "../workspace/queries";
+import { useSessionLoadState } from "../workspace/use-load-state";
 import {
   useWorkspace,
   useWorkspaceFeedback,
@@ -16,8 +18,9 @@ export function OAuthGrantsCard() {
   const { api } = useWorkspace();
   const { reportError, setError } = useWorkspaceFeedback();
   const { invalidateOAuth } = useWorkspaceInvalidation();
-  const connections =
-    useOAuthConnectionsQuery().data ?? EMPTY_OAUTH_CONNECTIONS;
+  const connectionsQuery = useOAuthConnectionsQuery();
+  const connections = connectionsQuery.data ?? EMPTY_OAUTH_CONNECTIONS;
+  const state = useSessionLoadState()(connectionsQuery);
   const revoke = useMutation({
     mutationFn: api.revokeOAuthConnection,
     onError: reportError,
@@ -32,7 +35,11 @@ export function OAuthGrantsCard() {
           <h2 className="text-base font-semibold tracking-tight text-foreground">
             MCP client access
           </h2>
-          <Badge variant="secondary">{connections.length}</Badge>
+          <Badge variant="secondary">
+            <PendingValue className="w-3" state={state}>
+              {connections.length}
+            </PendingValue>
+          </Badge>
         </div>
         <KeyRound
           aria-hidden="true"
@@ -40,9 +47,13 @@ export function OAuthGrantsCard() {
         />
       </CardHeader>
       <CardContent>
-        {connections.length === 0 ? (
+        {state === "loading" ? (
+          <PendingBlock className="h-9" label="Loading authorized clients" />
+        ) : connections.length === 0 ? (
           <p className="py-2 text-sm text-muted-foreground">
-            No authorized clients.
+            {state === "error"
+              ? "Authorized clients are unavailable."
+              : "No authorized clients."}
           </p>
         ) : (
           <div className="flex flex-col gap-2.5">

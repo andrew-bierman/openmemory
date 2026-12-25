@@ -13,11 +13,14 @@ import {
   getTypeDistributionFromCounts,
 } from "../../dashboard-model";
 import { useMinuteClock } from "../../lib/clock";
+import type { LoadState } from "../workspace/load-state";
+import { PendingValue } from "../workspace/pending-value";
 import { EMPTY_MEMORIES } from "../workspace/query-keys";
 import {
   useMemoryTypeCountsQuery,
   useRecentMemoriesQuery,
 } from "../workspace/queries";
+import { useTenantLoadState } from "../workspace/use-load-state";
 import { DashboardOverview } from "./dashboard-overview";
 
 /**
@@ -28,16 +31,22 @@ export function AnalyticsPanel({
   graphStats,
   metrics,
   readiness,
+  readinessState,
+  statsState,
 }: Readonly<{
   graphStats: GraphStats | null;
   metrics: DashboardMetrics;
   readiness: ReadinessSnapshot | null;
+  readinessState: LoadState;
+  statsState: LoadState;
 }>) {
   const [open, setOpen] = useState(false);
   const now = useMinuteClock();
   const sinceDay = getRecentActivity(EMPTY_MEMORIES, now)[0]?.key ?? "";
-  const recentMemories =
-    useRecentMemoriesQuery(sinceDay).data ?? EMPTY_MEMORIES;
+  const loadState = useTenantLoadState();
+  const recentQuery = useRecentMemoriesQuery(sinceDay);
+  const recentState = loadState(recentQuery);
+  const recentMemories = recentQuery.data ?? EMPTY_MEMORIES;
   const recentActivity = useMemo(
     () => getRecentActivity(recentMemories, now),
     [recentMemories, now],
@@ -64,7 +73,10 @@ export function AnalyticsPanel({
             />
             <span>Analytics &amp; graph health</span>
             <span className="text-xs font-normal text-muted-foreground tabular-nums">
-              {recentCaptureCount} captures (7d)
+              <PendingValue className="w-4" state={recentState}>
+                {recentCaptureCount}
+              </PendingValue>{" "}
+              captures (7d)
             </span>
           </span>
           <ChevronDown
@@ -82,7 +94,10 @@ export function AnalyticsPanel({
           graphStats={graphStats}
           metrics={metrics}
           readiness={readiness}
+          readinessState={readinessState}
           recentActivity={recentActivity}
+          recentState={recentState}
+          statsState={statsState}
         />
       </CollapsibleContent>
     </Collapsible>
@@ -94,14 +109,22 @@ function AnalyticsContent({
   graphStats,
   metrics,
   readiness,
+  readinessState,
   recentActivity,
+  recentState,
+  statsState,
 }: Readonly<{
   graphStats: GraphStats | null;
   metrics: DashboardMetrics;
   readiness: ReadinessSnapshot | null;
+  readinessState: LoadState;
   recentActivity: ReturnType<typeof getRecentActivity>;
+  recentState: LoadState;
+  statsState: LoadState;
 }>) {
-  const typeCounts = useMemoryTypeCountsQuery("historical").data;
+  const typeCountsQuery = useMemoryTypeCountsQuery("historical");
+  const typesState = useTenantLoadState()(typeCountsQuery);
+  const typeCounts = typeCountsQuery.data;
   const typeDistribution = useMemo(
     () => getTypeDistributionFromCounts(typeCounts ?? []),
     [typeCounts],
@@ -116,8 +139,12 @@ function AnalyticsContent({
       lifecycleDistribution={lifecycleDistribution}
       metrics={metrics}
       readiness={readiness}
+      readinessState={readinessState}
       recentActivity={recentActivity}
+      recentState={recentState}
+      statsState={statsState}
       typeDistribution={typeDistribution}
+      typesState={typesState}
     />
   );
 }

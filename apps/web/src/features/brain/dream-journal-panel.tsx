@@ -15,6 +15,7 @@ import { EMPTY_DREAM_RUNS, workspaceKeys } from "../workspace/query-keys";
 import {
   useAccountQuery,
   DREAM_JOURNAL_PAGE_SIZE,
+  useAwaitingData,
   useDreamRunsQuery,
   useWorkspaceInvalidation,
 } from "../workspace/queries";
@@ -216,6 +217,7 @@ function DreamJournal({
 }: Readonly<{ busy: boolean; onRevert: (runId: string) => void }>) {
   const [limit, setLimit] = useState(DREAM_JOURNAL_PAGE_SIZE);
   const runsQuery = useDreamRunsQuery(limit);
+  const isAwaiting = useAwaitingData()(runsQuery);
   const runs = runsQuery.data ?? EMPTY_DREAM_RUNS;
   // A full page means older runs may exist; grow the limit to show them.
   const hasMore = runs.length >= limit || runsQuery.isPlaceholderData;
@@ -225,7 +227,13 @@ function DreamJournal({
         Dream Journal
       </h4>
       {runs.length === 0 ? (
-        <p className="m-0 text-xs text-muted-foreground">No dream runs yet.</p>
+        <p className="m-0 text-xs text-muted-foreground">
+          {isAwaiting
+            ? "Loading dream runs…"
+            : runsQuery.isError
+              ? "Dream runs unavailable."
+              : "No dream runs yet."}
+        </p>
       ) : (
         <ul className="m-0 grid list-none gap-1.5 p-0">
           {runs.map((run) => (

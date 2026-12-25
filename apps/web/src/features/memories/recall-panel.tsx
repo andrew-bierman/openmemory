@@ -20,6 +20,8 @@ import { toast } from "sonner";
 import { formatError } from "../../lib/format";
 import { useMemoryLabConfig } from "../../memory-lab-store";
 import { useContextQuery, useProfileQuery } from "../workspace/queries";
+import type { LoadState } from "../workspace/load-state";
+import { useTenantLoadState } from "../workspace/use-load-state";
 import { useWorkspace } from "../workspace/workspace-context";
 import {
   averageUtility,
@@ -251,6 +253,19 @@ function RecallSources({
   );
 }
 
+const CONTEXT_MESSAGES: Record<LoadState, string> = {
+  disabled: "Run recall to assemble graph context.",
+  error: "Couldn’t assemble graph context.",
+  loading: "Assembling graph context...",
+  ready: "Run recall to assemble graph context.",
+};
+const PROFILE_MESSAGES: Record<LoadState, string> = {
+  disabled: "No profile yet.",
+  error: "Profile unavailable.",
+  loading: "Loading profile…",
+  ready: "No profile yet.",
+};
+
 export function ContextAndProfile({
   onInspect,
   recallQuery,
@@ -261,9 +276,11 @@ export function ContextAndProfile({
   selectedMemoryId?: string;
 }>) {
   const contextQuery = useContextQuery(recallQuery);
-  const profile = useProfileQuery().data?.summary ?? "";
+  const profileQuery = useProfileQuery();
+  const loadState = useTenantLoadState();
+  // Without a recall query there is nothing to wait for.
+  const contextState = recallQuery ? loadState(contextQuery) : "disabled";
   const recalled = contextQuery.data?.memories ?? [];
-  const showTrace = !contextQuery.isFetching && recalled.length > 0;
   return (
     <>
       <Card className="flex min-w-0 flex-col gap-2.5 overflow-hidden p-4">
@@ -271,12 +288,9 @@ export function ContextAndProfile({
           Context
         </h2>
         <pre className={CONTEXT_PRE_CLASS}>
-          {contextQuery.isFetching
-            ? "Assembling graph context..."
-            : contextQuery.data?.context ||
-              "Run recall to assemble graph context."}
+          {contextQuery.data?.context || CONTEXT_MESSAGES[contextState]}
         </pre>
-        {showTrace ? (
+        {recalled.length > 0 ? (
           <>
             <RecallSources
               key={recallQuery ?? ""}
@@ -292,7 +306,10 @@ export function ContextAndProfile({
         <h2 className="mb-2.5 text-sm font-semibold tracking-tight text-foreground">
           Profile
         </h2>
-        <pre className={CONTEXT_PRE_CLASS}>{profile || "No profile yet."}</pre>
+        <pre className={CONTEXT_PRE_CLASS}>
+          {profileQuery.data?.summary ||
+            PROFILE_MESSAGES[loadState(profileQuery)]}
+        </pre>
       </Card>
     </>
   );

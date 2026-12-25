@@ -23,5 +23,5 @@
 - Brain 2D/3D graph, Memory Lab presets, and a Connect hub with client presets in the dashboard.
 - Versioned JSON export and dry-run import (merge or replace).
 - Authenticated OAuth/MCP client registration management, connection listing, and grant revocation.
-- Worker-hosted TanStack Start dashboard for capture, recall, forgetting, team sharing, and local inspection. The Memories table pages, searches, filters (type, status) and sorts on the server with infinite scroll, keeping filters in the URL; the Brain streams memory and edge pages progressively behind an explicit, user-adjustable node cap.
+- Worker-hosted TanStack Start dashboard for capture, recall, forgetting, team sharing, and local inspection. The Memories table pages, searches, filters (type, status) and sorts on the server with infinite scroll, keeping filters in the URL; the Brain streams memory and edge pages progressively behind an explicit, user-adjustable node cap (5,000 by default, or all), always showing loaded and total counts. Data refetches when the window regains focus and after every change, so there is no manual refresh; a Retry button appears only when a load fails.
 - Wrangler-backed integration tests and optional Docker reproduction.

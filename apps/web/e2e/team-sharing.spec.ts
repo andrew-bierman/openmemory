@@ -154,9 +154,7 @@ test("accepted teammates see only explicitly shared versions and lose revoked ac
     await expect(
       owner.page.getByLabel("Shared memory results"),
     ).not.toContainText(sharedText);
-    await member.page
-      .getByRole("button", { name: "Refresh shared memories" })
-      .click();
+    await member.page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(results).not.toContainText(sharedText);
     await member.page
       .getByRole("button", { name: "Leave team", exact: true })
@@ -198,9 +196,7 @@ test("accepted teammates see only explicitly shared versions and lose revoked ac
         },
       );
       expect(changed.ok(), await changed.text()).toBe(true);
-      await owner.page
-        .getByRole("button", { name: "Refresh", exact: true })
-        .click();
+      await owner.page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await expect.poll(() => memoryRequested).toBe(true);
       await expect(owner.page.getByTestId("nav-user")).toContainText(
         member.email.toLowerCase(),

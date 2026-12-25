@@ -2,6 +2,7 @@ import type {
   Account,
   GraphEdge,
   GraphEdgePage,
+  GraphStats,
   Memory,
   MemoryListStatus,
   MemoryPage,
@@ -11,14 +12,17 @@ import { MEMORY_TYPES } from "@openmemory/core";
 import {
   keepPreviousData,
   useInfiniteQuery,
-  useIsFetching,
-  useIsMutating,
   useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useMemoryLabConfig } from "../../memory-lab-store";
+import {
+  LIVE_QUERY,
+  LIVE_PAGED_QUERY,
+  shouldRefreshPagesAfterStats,
+} from "./live-queries";
 import { summarizeMemoryPages } from "./memory-pages";
 import {
   ACCOUNT_PREFIXES,
@@ -27,6 +31,7 @@ import {
   isKeyInScope,
   MEMORY_GRAPH_PREFIXES,
   OAUTH_PREFIXES,
+  type QueryScope,
   workspaceKeys,
 } from "./query-keys";
 import { useWorkspace } from "./workspace-context";
@@ -46,6 +51,7 @@ export function useMemoryPagesQuery(
 ) {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useInfiniteQuery({
+    ...LIVE_PAGED_QUERY,
     enabled: canQueryTenant && (options?.enabled ?? true),
     getNextPageParam: (lastPage: MemoryPage) =>
       lastPage.nextCursor ?? undefined,
@@ -79,6 +85,7 @@ export const GRAPH_EDGE_PAGE_SIZE = 5000;
 export function useGraphEdgePagesQuery() {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useInfiniteQuery({
+    ...LIVE_PAGED_QUERY,
     enabled: canQueryTenant,
     getNextPageParam: (lastPage: GraphEdgePage) =>
       lastPage.nextCursor ?? undefined,
@@ -226,6 +233,7 @@ export function useNeighborMemories(
 export function useProfileQuery() {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useQuery({
+    ...LIVE_QUERY,
     enabled: canQueryTenant,
     queryKey: workspaceKeys.profile(queryScope),
     queryFn: ({ signal }) => api.getProfile({ signal }),
@@ -235,6 +243,7 @@ export function useProfileQuery() {
 export function useGraphStatsQuery() {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useQuery({
+    ...LIVE_QUERY,
     enabled: canQueryTenant,
     queryKey: workspaceKeys.graphStats(queryScope),
     queryFn: ({ signal }) => api.getGraphStats({ signal }),
@@ -244,6 +253,7 @@ export function useGraphStatsQuery() {
 export function useGraphRelationshipsQuery() {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useQuery({
+    ...LIVE_QUERY,
     enabled: canQueryTenant,
     queryKey: workspaceKeys.graphRelationships(queryScope),
     queryFn: ({ signal }) => api.getGraphRelationships({ signal }),
@@ -253,6 +263,7 @@ export function useGraphRelationshipsQuery() {
 export function useMemoryQuery(memoryId: string | undefined) {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useQuery({
+    ...LIVE_QUERY,
     enabled: canQueryTenant && Boolean(memoryId),
     queryKey: workspaceKeys.memory(queryScope, memoryId),
     queryFn: ({ signal }) => api.getMemory(memoryId ?? "", { signal }),
@@ -262,6 +273,7 @@ export function useMemoryQuery(memoryId: string | undefined) {
 export function useNeighborsQuery(memoryId: string | undefined) {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useQuery({
+    ...LIVE_QUERY,
     enabled: canQueryTenant && Boolean(memoryId),
     queryKey: workspaceKeys.neighbors(queryScope, memoryId),
     queryFn: ({ signal }) => api.getNeighbors(memoryId ?? "", { signal }),
@@ -271,28 +283,30 @@ export function useNeighborsQuery(memoryId: string | undefined) {
 export function useOAuthConnectionsQuery() {
   const { api, hasLoadedConnection, queryScope, sessionUser } = useWorkspace();
   return useQuery({
+    ...LIVE_QUERY,
     enabled: hasLoadedConnection && Boolean(sessionUser),
     queryKey: workspaceKeys.oauthConnections(queryScope),
-    queryFn: ({ signal }) =>
-      api.listOAuthConnections({ signal }).catch(() => []),
+    queryFn: ({ signal }) => api.listOAuthConnections({ signal }),
   });
 }
 
 export function useOAuthClientsQuery() {
   const { api, hasLoadedConnection, queryScope, sessionUser } = useWorkspace();
   return useQuery({
+    ...LIVE_QUERY,
     enabled: hasLoadedConnection && Boolean(sessionUser),
     queryKey: workspaceKeys.oauthClients(queryScope),
-    queryFn: ({ signal }) => api.listOAuthClients({ signal }).catch(() => []),
+    queryFn: ({ signal }) => api.listOAuthClients({ signal }),
   });
 }
 
 export function useReadinessQuery() {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useQuery({
+    ...LIVE_QUERY,
     enabled: canQueryTenant,
     queryKey: workspaceKeys.readiness(queryScope),
-    queryFn: ({ signal }) => api.getReadiness({ signal }).catch(() => null),
+    queryFn: ({ signal }) => api.getReadiness({ signal }),
   });
 }
 
@@ -302,6 +316,7 @@ export const DREAM_JOURNAL_PAGE_SIZE = 10;
 export function useDreamRunsQuery(limit: number = DREAM_JOURNAL_PAGE_SIZE) {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useQuery({
+    ...LIVE_QUERY,
     enabled: canQueryTenant,
     placeholderData: keepPreviousData,
     // The limit sits after the scope, so `["openmemory", "dream-runs"]`
@@ -314,6 +329,7 @@ export function useDreamRunsQuery(limit: number = DREAM_JOURNAL_PAGE_SIZE) {
 export function useAccountQuery() {
   const { api, hasLoadedConnection, queryScope, sessionUser } = useWorkspace();
   return useQuery<Account | null>({
+    ...LIVE_QUERY,
     enabled: hasLoadedConnection && Boolean(sessionUser),
     queryKey: workspaceKeys.account(queryScope),
     queryFn: ({ signal }) => api.getAccount({ signal }),
@@ -345,6 +361,22 @@ export function useContextQuery(recallQuery: string | undefined) {
   });
 }
 
+/**
+ * True while a query has never resolved but still can: covers the first
+ * request and the hydration/session check before it starts. Signed-out
+ * visitors (disabled forever) and failed queries are not "awaiting", so UI
+ * never shows an endless skeleton. A real `0` only renders once this is false.
+ */
+export function useAwaitingData() {
+  const { requiresHostedSignIn } = useWorkspace();
+  const canStillLoad = !requiresHostedSignIn;
+  return useCallback(
+    (query: { data: unknown; isError: boolean }) =>
+      canStillLoad && query.data === undefined && !query.isError,
+    [canStillLoad],
+  );
+}
+
 /** Graph edges merged with the selected memory's neighbors, de-duplicated. */
 export function useMergedGraphEdges(
   graphEdges: GraphEdge[],
@@ -371,11 +403,39 @@ export function useMergedGraphEdges(
   }, [graphEdges, neighbors]);
 }
 
-/** True while any workspace query refetches or any mutation is in flight. */
-export function useWorkspaceBusy() {
-  const fetching = useIsFetching({ queryKey: ["openmemory"] });
-  const mutating = useIsMutating();
-  return fetching + mutating > 0;
+/**
+ * Replaces the old manual "Refresh": graph stats refetch when the window
+ * regains focus, and when a count moved (another tab, an MCP client) the
+ * lists too expensive to refetch on every focus are invalidated once.
+ */
+export function useGraphFreshness() {
+  const { api, queryScope } = useWorkspace();
+  const queryClient = useQueryClient();
+  // Observes the cache only; the routes that show stats do the fetching.
+  const { data: stats, dataUpdatedAt } = useQuery({
+    enabled: false,
+    queryKey: workspaceKeys.graphStats(queryScope),
+    queryFn: ({ signal }) => api.getGraphStats({ signal }),
+  });
+  const previous = useRef<{ scope: QueryScope; stats: GraphStats } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (!stats) {
+      return;
+    }
+    const last = previous.current;
+    previous.current = { scope: queryScope, stats };
+    // Structural sharing keeps `stats` identical when nothing changed.
+    if (!last || last.scope !== queryScope || last.stats === stats) {
+      return;
+    }
+    void queryClient.invalidateQueries({
+      predicate: (query) =>
+        isKeyInScope(query.queryKey, queryScope) &&
+        shouldRefreshPagesAfterStats(query, dataUpdatedAt),
+    });
+  }, [dataUpdatedAt, queryClient, queryScope, stats]);
 }
 
 function prefixInvalidator(
@@ -412,14 +472,9 @@ export function useWorkspaceInvalidation() {
     () => prefixInvalidator(queryClient, HISTORY_PREFIXES),
     [queryClient],
   );
-  const invalidateAll = useCallback(
-    () => queryClient.invalidateQueries({ queryKey: ["openmemory"] }),
-    [queryClient],
-  );
   return useMemo(
     () => ({
       invalidateAccount,
-      invalidateAll,
       invalidateHistory,
       invalidateIndexHealth,
       invalidateMemoryGraph,
@@ -427,7 +482,6 @@ export function useWorkspaceInvalidation() {
     }),
     [
       invalidateAccount,
-      invalidateAll,
       invalidateHistory,
       invalidateIndexHealth,
       invalidateMemoryGraph,

@@ -20,7 +20,6 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Skeleton,
 } from "@openmemory/ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { GitBranch, GitMerge, Trash2 } from "lucide-react";
@@ -31,11 +30,14 @@ import {
   useSafetySnapshotNotice,
   useSnapshotRestore,
 } from "../history/snapshot-restore";
+import type { LoadState } from "../workspace/load-state";
+import { PendingBlock, PendingValue } from "../workspace/pending-value";
 import {
   useAccountQuery,
   useForgottenMemoryIdsQuery,
   useWorkspaceInvalidation,
 } from "../workspace/queries";
+import { useTenantLoadState } from "../workspace/use-load-state";
 import { workspaceKeys } from "../workspace/query-keys";
 import { useWorkspace } from "../workspace/workspace-context";
 import {
@@ -70,7 +72,9 @@ export function ForkSandboxDialog({ onOpenChange, open }: DialogProps) {
   const switchSandbox = useSwitchSandbox();
   const { invalidateHistory } = useWorkspaceInvalidation();
   const plan = useAccountQuery().data?.plan;
-  const list = useSandboxesQuery().data;
+  const sandboxesQuery = useSandboxesQuery();
+  const list = sandboxesQuery.data;
+  const listState = useTenantLoadState()(sandboxesQuery);
   const used = list?.sandboxes.length ?? 0;
   const cap = list?.limits.maxSandboxes;
   const atCap = cap !== undefined && used >= cap;
@@ -105,7 +109,7 @@ export function ForkSandboxDialog({ onOpenChange, open }: DialogProps) {
         <form className="grid gap-4" onSubmit={submit}>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <GitBranch aria-hidden="true" className="size-4" />
+              <GitBranch aria-hidden="true" className="size-4 shrink-0" />
               Fork to sandbox
             </DialogTitle>
             <DialogDescription>
@@ -129,7 +133,9 @@ export function ForkSandboxDialog({ onOpenChange, open }: DialogProps) {
             data-testid="sandbox-quota"
           >
             {cap === undefined
-              ? "Checking plan…"
+              ? listState === "loading"
+                ? "Checking plan…"
+                : "Plan limits unavailable."
               : `${used} of ${cap} sandboxes${plan ? ` · ${plan === "pro" ? "Pro" : "Free"}` : ""}`}
             <InfoTooltip
               content="Forking copies every memory and uses one daily export. Writes inside a sandbox count toward your daily limits."
@@ -279,14 +285,16 @@ function ConflictPolicySelect({
 function PromotePreviewStats({
   counts,
   error,
+  forgottenState,
   isPending,
 }: Readonly<{
   counts: PromoteCounts | null;
   error: unknown;
+  forgottenState: LoadState;
   isPending: boolean;
 }>) {
   if (isPending) {
-    return <Skeleton className="h-16 w-full" />;
+    return <PendingBlock className="h-16" label="Loading promote preview" />;
   }
   if (error) {
     return <InlineError error={error} />;
@@ -300,7 +308,12 @@ function PromotePreviewStats({
       stats={[
         ["New", `${counts.new}${counts.isTruncated ? "+" : ""}`],
         ["Changed", counts.changed],
-        ["Forgotten", counts.forgotten],
+        [
+          "Forgotten",
+          <PendingValue key="forgotten" state={forgottenState}>
+            {counts.forgotten}
+          </PendingValue>,
+        ],
         ["Edges", counts.edges],
       ]}
     />
@@ -328,8 +341,11 @@ function PromotePreviewStep({
   const [policy, setPolicy] = useState<GraphImportConflictPolicy>("skip");
   // Forget counts need the sandbox's forgotten ids, readable while active.
   const isActiveSandbox = sandboxId === sandbox.id;
-  const forgottenIds =
-    useForgottenMemoryIdsQuery({ enabled: isActiveSandbox }).data ?? EMPTY_IDS;
+  const forgottenQuery = useForgottenMemoryIdsQuery({
+    enabled: isActiveSandbox,
+  });
+  const forgottenIds = forgottenQuery.data ?? EMPTY_IDS;
+  const loadState = useTenantLoadState();
   const preview = useQuery({
     gcTime: 0,
     queryKey: workspaceKeys.promotePreview(mainScope, sandbox.id, policy),
@@ -362,6 +378,9 @@ function PromotePreviewStep({
       <PromotePreviewStats
         counts={counts}
         error={preview.error}
+        forgottenState={
+          isActiveSandbox ? loadState(forgottenQuery) : "disabled"
+        }
         isPending={preview.isPending}
       />
       <ConflictPolicySelect
@@ -405,7 +424,7 @@ export function PromoteSandboxDialog({
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <GitMerge aria-hidden="true" className="size-4" />
+            <GitMerge aria-hidden="true" className="size-4 shrink-0" />
             {result ? "Promoted" : `Promote ${sandbox.name}`}
           </DialogTitle>
           <DialogDescription>
@@ -462,7 +481,7 @@ export function DeleteSandboxDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Trash2 aria-hidden="true" className="size-4" />
+            <Trash2 aria-hidden="true" className="size-4 shrink-0" />
             Delete {sandbox.name}?
           </DialogTitle>
           <DialogDescription>

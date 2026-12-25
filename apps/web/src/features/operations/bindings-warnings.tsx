@@ -1,5 +1,7 @@
 import type { ReadinessSnapshot } from "@openmemory/client";
 import { StatusDot } from "@openmemory/ui";
+import type { LoadState } from "../workspace/load-state";
+import { PendingBlock, PendingValue } from "../workspace/pending-value";
 import {
   formatBindingLabel,
   formatWarningLabel,
@@ -10,9 +12,11 @@ import {
 export function BindingsSection({
   configuredBindings,
   readiness,
+  readinessState = readiness ? "ready" : "loading",
 }: Readonly<{
   configuredBindings: number;
   readiness: ReadinessSnapshot | null;
+  readinessState?: LoadState;
 }>) {
   const bindings = readiness ? Object.entries(readiness.bindings) : [];
   return (
@@ -20,7 +24,10 @@ export function BindingsSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className={SECTION_LABEL_CLASS}>Cloudflare bindings</span>
         <strong className="text-xs font-semibold text-foreground tabular-nums">
-          {configuredBindings} configured
+          <PendingValue className="w-4" state={readinessState}>
+            {configuredBindings}
+          </PendingValue>{" "}
+          configured
         </strong>
       </div>
       <div className="binding-grid grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
@@ -37,7 +44,11 @@ export function BindingsSection({
           </div>
         ))}
         {bindings.length === 0 ? (
-          <p className="text-xs text-muted-foreground">Readiness loading…</p>
+          <p className="text-xs text-muted-foreground">
+            {readinessState === "loading"
+              ? "Readiness loading…"
+              : "Readiness unavailable."}
+          </p>
         ) : null}
       </div>
     </section>
@@ -45,17 +56,26 @@ export function BindingsSection({
 }
 
 export function WarningsSection({
+  readinessState = "ready",
   warnings,
-}: Readonly<{ warnings: readonly string[] }>) {
+}: Readonly<{ readinessState?: LoadState; warnings: readonly string[] }>) {
   return (
     <section className={PANEL_SECTION_CLASS}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className={SECTION_LABEL_CLASS}>Warnings</span>
         <strong className="text-xs font-semibold text-foreground tabular-nums">
-          {warnings.length}
+          <PendingValue className="w-4" state={readinessState}>
+            {warnings.length}
+          </PendingValue>
         </strong>
       </div>
-      {warnings.length === 0 ? (
+      {readinessState === "loading" ? (
+        <PendingBlock className="h-10" label="Loading readiness warnings" />
+      ) : readinessState !== "ready" ? (
+        <p className="text-xs text-muted-foreground">
+          Readiness warnings are unavailable.
+        </p>
+      ) : warnings.length === 0 ? (
         <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-xs">
           <StatusDot tone="ok" />
           <span className="font-medium text-foreground">
