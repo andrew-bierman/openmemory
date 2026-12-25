@@ -74,7 +74,7 @@ storage.
 | Memory tag | `memory_id`, `tag`. | Used for filtering and dashboard stats. |
 | Memory entity | `memory_id`, `entity_id`. | Used for deterministic graph expansion and related-memory links. |
 | Graph revision | `graph_revisions`: `kind` (`memory`/`edge`), `memory_id`, `target_id`, `cause`, `ref_id`, `record_json`, `created_at`. | Append-only copies taken before a rewrite. |
-| Lens | `memory_lenses`: `id`, `rules_json`, timestamps; `lens_assignments`: `lens_id`, `memory_id`, `included`. | User-defined read views. Copied into sandboxes, not into exports. |
+| Lens | `memory_lenses`: `id`, `rules_json`, timestamps; `lens_assignments`: `lens_id`, `memory_id`, `included`, `derived`. | User-defined read views. Copied into sandboxes, not into exports. |
 | Ingestion job | `sourceId`, `status`, `input`, `metadata`, `result`, timestamps. | Async source ingestion state for Queue/Workflow processing. |
 | Profile summary | Derived from current profile/preference/fact memories. | Returned by `/v1/profile` and MCP `profile`. |
 | Graph snapshot | `graph_snapshots`: `id`, `label`, `reason` (`manual`/`auto`), `trigger`, `r2_key`, `memory_count`, `edge_count`, `bytes`, `created_at`. | Metadata for R2 snapshot objects. Survives tenant purge and graph restore; cleared on account deletion. |
@@ -103,7 +103,7 @@ place. The few operations that rewrite a row or replace an edge first copy it to
 | `import_overwrite`, `import_semantic_merge` | A merge import rewrites a memory |
 | `import_edge` | An import replaces an edge, whatever its conflict policy |
 | `edge_update` | An edge is saved again with other values |
-| `dream_apply`, `dream_revert` | Dreaming, or its undo, rewrites the kept memory, or replaces or unlinks an edge |
+| `dream_apply`, `dream_revert` | Dreaming, or its undo, rewrites the kept memory, replaces an expiry the superseded memory had, or replaces or unlinks an edge |
 | `supersede` | A new version replaces an expiry the old one had |
 
 Background extraction adds tags and entities in place and lists them in
@@ -116,11 +116,15 @@ Limits: lifecycle fields (`status`, `isLatest`, `updatedAt`), feedback counters
 and background refreshes of an automatic link are not logged. Tags found in the
 text while a memory is first saved are part of the raw record. Snapshots and
 exports do not contain the log. A restore or replace import keeps the log of
-this tenant; a tenant purge and account deletion erase it.
+this tenant; a tenant purge and account deletion erase it. The restore itself
+does not log what it replaces: a row it drops or changes survives only in the
+safety snapshot. History returns the newest 200 revisions at most and sets
+`truncated` when there are more.
 
 **Lenses.** A lens is a saved, read-only view with an id and rules the user
 chooses. OpenMemory ships none. `memory_lenses` holds the rules and
-`lens_assignments` holds memories put in or out by hand. A lens is applied when
+`lens_assignments` holds memories put in or out by hand, and distilled procedures
+judged by their sources (`derived` = 1). A lens is applied when
 reading and never changes a memory. See [Lenses](api.md#lenses).
 
 ## Relationship Taxonomy

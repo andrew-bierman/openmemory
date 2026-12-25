@@ -16,7 +16,7 @@
     },
     "apps/api": {
       "name": "@openmemory/api",
-      "version": "0.10.0",
+      "version": "0.10.1",
       "dependencies": {
         "@better-auth/cimd": "^1.7.31",
         "@better-auth/core": "^1.7.31",
@@ -44,7 +44,7 @@
     },
     "apps/web": {
       "name": "@openmemory/web",
-      "version": "0.5.8",
+      "version": "0.5.9",
       "dependencies": {
         "@openmemory/client": "workspace:*",
         "@openmemory/core": "workspace:*",

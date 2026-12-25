@@ -21,6 +21,7 @@ import {
   getAtlasRadius,
   getLobeAnchor,
   getSynapticParticleCount,
+  haveSameEntries,
   mixHexColor,
   type Vec3,
 } from "./brain-atlas-geometry";
@@ -198,6 +199,35 @@ describe("computeAtlasTargets", () => {
     for (const target of targets.values()) {
       expect([target.x, target.y, target.z].every(Number.isFinite)).toBe(true);
     }
+  });
+});
+
+describe("haveSameEntries", () => {
+  const lobes = () =>
+    new Map<string, BrainLobe>(
+      Array.from({ length: 5000 }, (_, index) => [
+        `mem-${index}`,
+        BRAIN_LOBES[index % BRAIN_LOBES.length],
+      ]),
+    );
+
+  test("a rebuilt but equal lobe map counts as unchanged", () => {
+    expect(haveSameEntries(lobes(), lobes())).toBe(true);
+    expect(
+      haveSameEntries(lobes(), new Map([...lobes().entries()].reverse())),
+    ).toBe(true);
+  });
+
+  test("one moved, added or replaced node counts as a change", () => {
+    const moved = lobes().set("mem-4999", "frontal");
+    expect(haveSameEntries(lobes(), moved)).toBe(false);
+    const added = lobes().set("mem-5000", "frontal");
+    expect(haveSameEntries(lobes(), added)).toBe(false);
+    expect(haveSameEntries(added, lobes())).toBe(false);
+    const replaced = lobes();
+    replaced.delete("mem-0");
+    replaced.set("mem-new", "frontal");
+    expect(haveSameEntries(lobes(), replaced)).toBe(false);
   });
 });
 

@@ -84,13 +84,13 @@ bun run test:scale:local
 ```
 
 It runs the same bounded graph benchmark with `OPENMEMORY_SCALE_GRAPH_SIZE=360`
-by default. The test clamps custom sizes between 220 and 1,000 memories so local
+by default. The test clamps custom sizes between 220 and 5,000 memories so local
 runs cannot accidentally create unbounded Durable Object state.
 
 To run the largest supported local graph gate explicitly:
 
 ```sh
-OPENMEMORY_SCALE_GRAPH_SIZE=1000 bun run test:scale:local
+OPENMEMORY_SCALE_GRAPH_SIZE=5000 bun run test:scale:local
 ```
 
 The hosted production graph benchmark is separate from `release:validate`

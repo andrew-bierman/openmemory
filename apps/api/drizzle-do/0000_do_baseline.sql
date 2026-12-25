@@ -118,6 +118,7 @@ CREATE TABLE `lens_assignments` (
 	`memory_id` text NOT NULL,
 	`included` integer NOT NULL,
 	`created_at` text NOT NULL,
+	`derived` integer DEFAULT 0 NOT NULL,
 	PRIMARY KEY(`lens_id`, `memory_id`)
 );
 --> statement-breakpoint

@@ -302,6 +302,7 @@ export const lensAssignments = sqliteTable(
     memoryId: text("memory_id").notNull(),
     included: integer("included").notNull(),
     createdAt: text("created_at").notNull(),
+    derived: integer("derived").notNull().default(0),
   },
   (t) => [
     primaryKey({ columns: [t.lensId, t.memoryId] }),

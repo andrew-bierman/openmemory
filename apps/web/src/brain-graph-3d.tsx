@@ -34,6 +34,7 @@ import {
   getAtlasRadius,
   getLobeAnchor,
   getSynapticParticleCount,
+  haveSameEntries,
   mixHexColor,
 } from "./brain-atlas-geometry";
 import { escapeTooltipHtml } from "./brain-tooltip";
@@ -192,7 +193,7 @@ function buildSimGraph(
  * they never re-feed graphData or reheat the force simulation.
  */
 function useStableSimGraph(nodes: Brain3DNode[], links: Brain3DLink[]) {
-  const key = getTopologyKey(nodes, links);
+  const key = useMemo(() => getTopologyKey(nodes, links), [nodes, links]);
   const [state, setState] = useState(() => ({
     data: buildSimGraph(nodes, links, null),
     key,
@@ -246,6 +247,16 @@ function createLobeLabels(
 
 type GraphRef = RefObject<ForceGraphMethods | undefined>;
 
+/** Keeps the previous map until an entry really changes. */
+function useStableMap<Key, Value>(next: ReadonlyMap<Key, Value>) {
+  const [stable, setStable] = useState(next);
+  if (stable !== next && !haveSameEntries(stable, next)) {
+    setStable(next);
+    return next;
+  }
+  return stable;
+}
+
 /** Lobe assignment, atlas targets and lookup tables derived from topology. */
 function useAtlasModel(nodes: Brain3DNode[], links: Brain3DLink[]) {
   const nodeById = useMemo(
@@ -256,10 +267,12 @@ function useAtlasModel(nodes: Brain3DNode[], links: Brain3DLink[]) {
     () => new Map(links.map((link) => [link.key, link])),
     [links],
   );
-  const lobeById = useMemo(
+  const nextLobeById = useMemo(
     () => new Map(nodes.map((node) => [node.id, classifyMemoryLobe(node)])),
     [nodes],
   );
+  // Recoloring or resizing nodes must not move targets and reheat the layout.
+  const lobeById = useStableMap(nextLobeById);
   const lobeCounts = useMemo(() => {
     const counts = new Map<BrainLobe, number>();
     for (const lobe of lobeById.values()) {

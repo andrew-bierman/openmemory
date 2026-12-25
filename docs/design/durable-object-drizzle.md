@@ -65,7 +65,7 @@ so one code path serves fresh and old tenants. Order a tenant sees it:
    (+`ingestion_jobs_status_updated_idx`), `daily_usage_counters`, `dream_runs`
    (+`dream_runs_created_at_idx`), `dream_proposals` (+`dream_proposals_run_idx`),
    `graph_revisions` (+`graph_revisions_memory_idx`, `graph_revisions_target_idx`),
-   `memory_lenses`, `lens_assignments` (+`lens_assignments_memory_idx`),
+   `memory_lenses`, `lens_assignments` (+`lens_assignments_memory_idx`, then `addColumn` `derived`),
    `memory_plugins` (+`memory_plugins_created_at_idx`), `graph_snapshots`
    (+`graph_snapshots_reason_created_idx`), `graph_sandboxes`.
 6. `initFts5()`: virtual table `memories_fts` (fts5, porter unicode61) and a

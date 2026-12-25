@@ -786,16 +786,15 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       };
     }
 
-    // Existing values come first, so the caps only ever drop derived ones.
-    // Longer lists would fail schema validation when a snapshot is restored.
-    const entityIds = mergeUnique([
-      ...memory.entityIds,
-      ...input.entityIds,
-    ]).slice(0, MEMORY_ENTITY_LIMIT);
-    const tags = mergeUnique([...memory.tags, ...input.tags]).slice(
-      0,
-      MEMORY_TAG_LIMIT,
+    // Stored values stay exactly as they are; derived ones fill what is left
+    // under the caps. Longer lists would fail schema validation when a
+    // snapshot is restored.
+    const entityIds = appendDerived(
+      memory.entityIds,
+      input.entityIds,
+      MEMORY_ENTITY_LIMIT,
     );
+    const tags = appendDerived(memory.tags, input.tags, MEMORY_TAG_LIMIT);
     const previousExtraction = isRecord(memory.metadata.extraction)
       ? memory.metadata.extraction
       : {};
@@ -1034,8 +1033,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       this.upsertEntities(next.id, next.entityIds);
       // A new version stays in, or out of, the lenses the old one was put in.
       this.sqlState.storage.sql.exec(
-        `insert into lens_assignments (lens_id, memory_id, included, created_at)
-         select lens_id, ?, included, ? from lens_assignments where memory_id = ?`,
+        `insert into lens_assignments (lens_id, memory_id, included, derived, created_at)
+         select lens_id, ?, included, derived, ? from lens_assignments where memory_id = ?`,
         next.id,
         now,
         current.id,
@@ -1892,7 +1891,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   async addEdge(input: unknown, generation?: number) {
-    return this.upsertEdgeSync(input, generation);
+    // The log entry and the edge it was taken from commit together.
+    return this.runTransactionSync(() =>
+      this.upsertEdgeSync(input, generation),
+    );
   }
 
   /**
@@ -3062,6 +3064,14 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       );
     `);
 
+    // 1 when set from the sources of a distilled procedure, not by hand.
+    addColumn(
+      this.sqlState,
+      "lens_assignments",
+      "derived",
+      "integer not null default 0",
+    );
+
     this.initFts5();
     this.initSearchIndex();
   }
@@ -3443,13 +3453,28 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         this.disableSearchIndex();
       }
     }
-    if (!this.fts5Available) {
-      return;
+    // An index that was turned off still holds text. The next start makes a
+    // new one.
+    if (!this.searchIndexWritable) {
+      this.dropSearchTable("memories_search");
     }
     try {
       this.sqlState.storage.sql.exec(`delete from memories_fts`);
+      // Deleting rows only marks their words as deleted; this drops them.
+      this.sqlState.storage.sql.exec(
+        `insert into memories_fts (memories_fts) values ('rebuild')`,
+      );
     } catch {
       this.fts5Available = false;
+      this.dropSearchTable("memories_fts");
+    }
+  }
+
+  private dropSearchTable(table: "memories_search" | "memories_fts") {
+    try {
+      this.sqlState.storage.sql.exec(`drop table if exists ${table}`);
+    } catch {
+      // Without FTS5 there is no such table to erase.
     }
   }
 
@@ -3695,15 +3720,19 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
     const now = new Date().toISOString();
     const createdAt = existing?.createdAt ?? now;
-    this.sqlState.storage.sql.exec(
-      `insert or replace into memory_lenses (id, rules_json, created_at, updated_at)
-       values (?, ?, ?, ?)`,
-      lensId,
-      JSON.stringify(rules),
-      createdAt,
-      now,
-    );
-    return { ...rules, id: lensId, createdAt, updatedAt: now };
+    const lens = { ...rules, id: lensId, createdAt, updatedAt: now };
+    this.runTransactionSync(() => {
+      this.sqlState.storage.sql.exec(
+        `insert or replace into memory_lenses (id, rules_json, created_at, updated_at)
+         values (?, ?, ?, ?)`,
+        lensId,
+        JSON.stringify(rules),
+        createdAt,
+        now,
+      );
+      this.assignDistilledProcedures(lens, now);
+    });
+    return lens;
   }
 
   /** Removes the view and its assignments. No memory changes. */
@@ -3726,7 +3755,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   async assignLens(id: string, input: unknown) {
     this.assertTenantActive();
     const data = LensAssignmentSchema.parse(input);
-    if (!this.readLens(id)) return undefined;
+    const lens = this.readLens(id);
+    if (!lens) return undefined;
     const now = new Date().toISOString();
     const notFound: string[] = [];
     this.runTransactionSync(() => {
@@ -3749,6 +3779,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           memoryId,
         );
       }
+      this.assignDistilledProcedures(lens, now);
     });
     return { lensId: id, notFound };
   }
@@ -3758,13 +3789,15 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     memoryId: string,
     included: 0 | 1,
     now: string,
+    derived: 0 | 1 = 0,
   ) {
     this.sqlState.storage.sql.exec(
-      `insert or replace into lens_assignments (lens_id, memory_id, included, created_at)
-       values (?, ?, ?, ?)`,
+      `insert or replace into lens_assignments (lens_id, memory_id, included, derived, created_at)
+       values (?, ?, ?, ?, ?)`,
       lensId,
       memoryId,
       included,
+      derived,
       now,
     );
   }
@@ -3800,6 +3833,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           row.memory_id,
           row.included ? 1 : 0,
           row.created_at,
+          row.derived ? 1 : 0,
         );
       }
     });
@@ -3824,17 +3858,19 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
          where source_id in (select value from json_each(?))
            and target_id in (select value from json_each(?))
          order by weight desc, source_id asc, relationship asc, target_id asc
-         limit 5000`,
+         limit ?`,
         ids,
         ids,
+        LENS_GRAPH_EDGE_LIMIT + 1,
       )
       .toArray()
       .map(rowToEdge);
     return {
       lens,
       memories: shown,
-      edges,
-      truncated: memories.length > safeLimit,
+      edges: edges.slice(0, LENS_GRAPH_EDGE_LIMIT),
+      truncated:
+        memories.length > safeLimit || edges.length > LENS_GRAPH_EDGE_LIMIT,
     };
   }
 
@@ -3862,8 +3898,22 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   private lensScopeView(lens: Lens): LensView {
-    const lower = (tags: string[]) =>
-      JSON.stringify(tags.map((tag) => tag.toLowerCase()));
+    // SQLite's lower() only changes ASCII letters, so for other tags the
+    // spellings in use are listed as well: "École" is stored as it was typed.
+    const lower = (tags: string[]) => {
+      const wanted = new Set(tags.map((tag) => tag.toLowerCase()));
+      if ([...wanted].some((tag) => /[^ -~]/.test(tag))) {
+        const used = this.sqlState.storage.sql
+          .exec<{ tag: string }>(
+            `select distinct lower(tag) as tag from memory_tags`,
+          )
+          .toArray();
+        for (const { tag } of used) {
+          if (wanted.has(tag.toLowerCase())) wanted.add(tag);
+        }
+      }
+      return JSON.stringify([...wanted]);
+    };
     const bindings = [lens.id];
     const rules: string[] = [];
     const tagMatch = (alias: string) =>
@@ -3928,16 +3978,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
    * Memories a consolidated lens leaves out: duplicates and outdated facts
    * from the newest dream run that is still open, and episodes an active
    * procedure was distilled from. Nothing is written. A memory is hidden only
-   * while the one that stands in for it is active and shown by the same lens.
+   * while the one that stands in for it is current and shown by the same lens.
    */
   private findRedundantMemoryIds(scope: LensView) {
-    const hidden = new Set<string>();
-    const hide = (id: string, standInId: string) => {
-      if (id === standInId || hidden.has(standInId)) return;
-      const standIn = this.readMemoryRecord(standInId);
-      if (standIn?.status !== "active" || !standIn.isLatest) return;
-      if (scope.has(standInId)) hidden.add(id);
-    };
+    const pairs: Array<[id: string, standInId: string]> = [];
     const proposals = this.sqlState.storage.sql
       .exec<DreamProposalRow>(
         `select p.* from dream_proposals p
@@ -3952,24 +3996,58 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       .map(rowToDreamProposal);
     for (const proposal of proposals) {
       if (proposal.kind === "merge_duplicate") {
-        hide(proposal.payload.duplicateId, proposal.payload.keepId);
+        pairs.push([proposal.payload.duplicateId, proposal.payload.keepId]);
       } else if (proposal.kind === "supersede_outdated") {
-        hide(proposal.payload.outdatedId, proposal.payload.newerId);
+        pairs.push([proposal.payload.outdatedId, proposal.payload.newerId]);
       }
     }
+    // `cross join` keeps this order. Left to choose, SQLite pairs every episode
+    // with every active memory before it looks at an edge.
     const distilled = this.sqlState.storage.sql
       .exec<{ id: string; procedure_id: string }>(
         `select e.target_id as id, e.source_id as procedure_id
-         from edges e
-         join memories p on p.id = e.source_id
-         join memories m on m.id = e.target_id
-         where e.relationship = 'derived_from'
+         from memories p
+         cross join edges e on e.source_id = p.id
+         cross join memories m on m.id = e.target_id
+         where p.type = 'procedure' and e.relationship = 'derived_from'
            and json_extract(e.metadata_json, '$.origin') = 'dream_distill'
            and p.status = 'active' and p.is_latest = 1
            and m.type = 'episode' and m.status = 'active' and m.is_latest = 1`,
       )
       .toArray();
-    for (const row of distilled) hide(row.id, row.procedure_id);
+    for (const row of distilled) pairs.push([row.id, row.procedure_id]);
+
+    const hidden = new Set<string>();
+    if (pairs.length === 0) return hidden;
+    // Recall leaves out a memory outside its validity window, so one of those
+    // cannot stand in for another. One query, however many pairs there are.
+    const now = new Date().toISOString();
+    const standIns = new Set(
+      this.sqlState.storage.sql
+        .exec<{ id: string }>(
+          `select id from memories
+           where id in (select value from json_each(?))
+             and status = 'active' and is_latest = 1
+             and (valid_from is null or valid_from <= ?)
+             and (valid_until is null or valid_until > ?)
+             ${scope.sql}`,
+          JSON.stringify([...new Set(pairs.map(([, standInId]) => standInId))]),
+          now,
+          now,
+          ...scope.bindings,
+        )
+        .toArray()
+        .map((row) => row.id),
+    );
+    for (const [id, standInId] of pairs) {
+      if (
+        id !== standInId &&
+        !hidden.has(standInId) &&
+        standIns.has(standInId)
+      ) {
+        hidden.add(id);
+      }
+    }
     return hidden;
   }
 
@@ -3982,13 +4060,38 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   /**
+   * Applies the rule of `inheritLensScope` to the procedures that exist when a
+   * lens is made or changed. Choices made by hand stay. The sources are read
+   * from the metadata, which a new version of a procedure keeps, unlike its
+   * `derived_from` edges.
+   */
+  private assignDistilledProcedures(lens: Lens, now: string) {
+    const scope = this.lensScopeView(lens);
+    this.sqlState.storage.sql.exec(
+      `insert into lens_assignments (lens_id, memory_id, included, derived, created_at)
+       select ?, p.id, min(case when true ${scope.sqlFor("s")} then 1 else 0 end), 1, ?
+       from memories p
+       join json_each(p.metadata_json, '$.sourceIds') source
+       join memories s on s.id = source.value
+       where p.type = 'procedure'
+         and json_extract(p.metadata_json, '$.origin') = 'dream_distill'
+       group by p.id
+       on conflict (lens_id, memory_id) do update set included = excluded.included
+       where lens_assignments.derived = 1`,
+      lens.id,
+      ...scope.bindings,
+      now,
+    );
+  }
+
+  /**
    * Text distilled from several memories belongs only where all of them do, so
    * a lens that leaves out any source leaves out the result.
    */
   private inheritLensScope(id: string, sourceIds: string[], now: string) {
     for (const { lens, scope } of this.readLensScopes()) {
       const inside = sourceIds.every((sourceId) => scope.has(sourceId));
-      this.writeLensAssignment(lens.id, id, inside ? 1 : 0, now);
+      this.writeLensAssignment(lens.id, id, inside ? 1 : 0, now, 1);
     }
   }
 
@@ -4108,7 +4211,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     if (options.includeForgotten) {
       const forgottenRows = this.sqlState.storage.sql
         .exec<MemoryRow>(
-          `select * from memories where status = 'forgotten' order by updated_at desc limit 200`,
+          `select * from memories where status = 'forgotten' ${options.view.sql} order by updated_at desc limit 200`,
+          ...options.view.bindings,
         )
         .toArray();
       for (const row of forgottenRows) {
@@ -4166,25 +4270,25 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       const fetchLimit = Math.max(limit * 3, limit);
       const rows = this.sqlState.storage.sql
         .exec<EdgeRow>(
-          isLiveQuery
-            ? // Old versions keep their edges, so drop them before the limit.
-              `select e.* from edges e
-               cross join memories other on other.id =
-                 case when e.source_id = ? then e.target_id else e.source_id end
-               where (e.source_id = ? or e.target_id = ?)
-                 and e.relationship != 'updates'
-                 and other.status = 'active' and other.is_latest = 1
-                 ${view.sqlFor("other")}
-               order by e.weight desc, e.updated_at desc
-               limit ?`
-            : `select * from edges
-               where source_id = ? or target_id = ?
-               order by weight desc, updated_at desc
-               limit ?`,
-          ...(isLiveQuery ? [nodeId] : []),
+          // Drop neighbours the lens leaves out before the limit, and for a
+          // live query old versions too, which keep their edges.
+          `select e.* from edges e
+           cross join memories other on other.id =
+             case when e.source_id = ? then e.target_id else e.source_id end
+           where (e.source_id = ? or e.target_id = ?)
+             ${
+               isLiveQuery
+                 ? `and e.relationship != 'updates'
+                    and other.status = 'active' and other.is_latest = 1`
+                 : ""
+             }
+             ${view.sqlFor("other")}
+           order by e.weight desc, e.updated_at desc
+           limit ?`,
           nodeId,
           nodeId,
-          ...(isLiveQuery ? view.bindings : []),
+          nodeId,
+          ...view.bindings,
           fetchLimit,
         )
         .toArray();
@@ -5368,16 +5472,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       }
 
       this.invalidateMemoryShares(duplicate.id);
-      this.sqlState.storage.sql.exec(
-        `update memories
-         set status = 'superseded', is_latest = 0, valid_until = min(coalesce(valid_until, ?), ?), superseded_at = ?, updated_at = ?
-         where id = ?`,
-        now,
-        now,
-        now,
-        now,
-        duplicate.id,
-      );
+      this.supersedeForDream(duplicate, now, dreamArchive);
 
       this.upsertEdgeSync(
         {
@@ -5437,16 +5532,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       };
 
       this.invalidateMemoryShares(outdated.id);
-      this.sqlState.storage.sql.exec(
-        `update memories
-         set status = 'superseded', is_latest = 0, valid_until = min(coalesce(valid_until, ?), ?), superseded_at = ?, updated_at = ?
-         where id = ?`,
-        now,
-        now,
-        now,
-        now,
-        outdated.id,
-      );
+      this.supersedeForDream(outdated, now, dreamArchive);
 
       this.upsertEdgeSync(
         {
@@ -5532,6 +5618,27 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       },
       createdMemoryId: created.id,
     };
+  }
+
+  /** Ends a memory now, archiving a later expiry that this replaces. */
+  private supersedeForDream(
+    memory: MemoryRecord,
+    now: string,
+    archive: { cause: GraphRevisionCause; refId: string },
+  ) {
+    if (memory.validUntil && memory.validUntil > now) {
+      this.archiveMemory(memory.id, archive.cause, archive.refId);
+    }
+    this.sqlState.storage.sql.exec(
+      `update memories
+       set status = 'superseded', is_latest = 0, valid_until = min(coalesce(valid_until, ?), ?), superseded_at = ?, updated_at = ?
+       where id = ?`,
+      now,
+      now,
+      now,
+      now,
+      memory.id,
+    );
   }
 
   private revertSingleDreamProposal(
@@ -5976,6 +6083,7 @@ export type MemoryHistory = {
 };
 
 const DREAM_REVERT_FORGET_REASON = "dream_reverted";
+const LENS_GRAPH_EDGE_LIMIT = 5_000;
 const MEMORY_HISTORY_DEFAULT_LIMIT = 50;
 const MEMORY_HISTORY_MAX_LIMIT = 200;
 
@@ -6034,6 +6142,7 @@ type LensAssignmentRow = {
   memory_id: string;
   included: number;
   created_at: string;
+  derived: number;
 };
 
 function rowToLens(row: LensRow): Lens {
@@ -6545,6 +6654,13 @@ function parseJson<T>(value: string, fallback: T): T {
 
 function mergeUnique(values: string[]) {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
+/** Adds derived values up to `cap` without changing the stored ones. */
+function appendDerived(stored: string[], derived: string[], cap: number) {
+  const known = new Set(stored.map((value) => value.trim()));
+  const added = mergeUnique(derived).filter((value) => !known.has(value));
+  return [...stored, ...added.slice(0, Math.max(0, cap - stored.length))];
 }
 
 function readStringArray(value: unknown): string[] {
