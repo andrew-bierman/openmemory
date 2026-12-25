@@ -19,6 +19,7 @@
 - `GET /v1/memories/:id`
 - `PATCH /v1/memories/:id`
 - `DELETE /v1/memories/:id`
+- `POST /v1/memories/forget` (bulk forget by id, session only; takes a safety snapshot first; see [Bulk forget](#bulk-forget))
 - `POST /v1/search`
 - `POST /v1/context`
 - `POST /v1/ingest`
@@ -100,6 +101,59 @@ response: a bare `Memory[]` ordered by `created_at desc`, with `limit`
 `x-total-count`/`x-has-more` headers. In page mode,
 `includeHistorical=true` changes the default `status` to `historical`.
 
+### Bulk forget
+
+`POST /v1/memories/forget` forgets up to 1,000 memories in one request. It
+takes a safety snapshot of the graph first.
+
+Body:
+
+```json
+{ "ids": ["mem_1", "mem_2"], "reason": "optional" }
+```
+
+- `ids` holds 1 to 1,000 ids, each 1 to 200 characters. Duplicates are
+  collapsed. There are no tag or type filters: to forget by filter, page
+  `GET /v1/memories` and pass the ids.
+- The forget is one transaction: every listed memory is forgotten or none is.
+- It uses no daily writes.
+
+Response (`200`):
+
+```json
+{
+  "forgotten": ["mem_1"],
+  "alreadyForgotten": ["mem_2"],
+  "notFound": [],
+  "vectorIndex": { },
+  "safetySnapshot": { "status": "created", "snapshotId": "…", "createdAt": "…" }
+}
+```
+
+- `notFound` lists unknown ids. They do not fail the request.
+- `alreadyForgotten` lists memories that were forgotten before this request.
+  They are left untouched.
+- `vectorIndex` reports the vector deindex, which is best-effort as it is for
+  `DELETE /v1/memories/:id`.
+- `safetySnapshot` and the `x-openmemory-safety-snapshot` header are the same
+  as on the other snapshotting routes. The snapshot has trigger `bulk_forget`,
+  is never debounced, and does not count against the manual snapshot limit.
+  When no listed id is a live memory, nothing is written and no snapshot is
+  taken: `safetySnapshot` is `{ status: "skipped", reason: "nothing_to_forget" }`.
+
+Errors:
+
+| Status | When |
+| --- | --- |
+| `403 session_required` | The request used an OAuth bearer token. |
+| `409 safety_snapshot_unrestorable` | The graph is over the snapshot restore limits (10,000 memories including forgotten ones and other history, or 50,000 edges). Nothing is forgotten. |
+| `503` with the snapshot warning code (`snapshot_storage_unavailable`, `snapshot_write_failed`, `snapshot_timeout`) | The safety snapshot could not be taken. Nothing is forgotten. The body carries the failed `safetySnapshot`. |
+
+Unlike the other snapshotting routes, bulk forget does not run without its
+snapshot. `DELETE /v1/memories/:id` still works when snapshots are
+unavailable. On a sandbox the snapshot is skipped and the forget proceeds. See
+[snapshots and sandboxes](snapshots-and-sandboxes.md#bulk-forget).
+
 ### Listing graph edges
 
 `GET /v1/graph/edges?format=page` (or any request with `cursor`) returns
@@ -122,6 +176,7 @@ These caps are deliberate and reported, not silent:
 | `GET /v1/graph/edges` (page mode) | 5000 per page | `nextCursor` continues |
 | `GET /v1/graph/:id/neighbors` | `limit` default 100, max 500 | `x-openmemory-truncated: true` header; `format=page` returns `{ items, truncated }` |
 | `POST /v1/exports` / imports | 10,000 memories, 50,000 edges per payload | `400 invalid_graph_export` |
+| `POST /v1/memories/forget` | 1,000 ids per request | the request is rejected by body validation |
 
 ### Snapshots & Sandboxes
 Full details: [snapshots and sandboxes](snapshots-and-sandboxes.md).
@@ -144,7 +199,9 @@ applies, tenant purges, and sandbox promotes take an automatic safety snapshot
 first. Responses carry `safetySnapshot` in the body and either
 `x-openmemory-safety-snapshot: <id>` or
 `x-openmemory-safety-snapshot-warning: <code>`. If R2 is unavailable, the
-operation still runs and the warning is returned.
+operation still runs and the warning is returned. Bulk forget
+(`POST /v1/memories/forget`) is the exception: it returns `503` and forgets
+nothing.
 
 ### Custom Memory Plugins
 Per-tenant plugin registry stored in the tenant's `MemoryGraph` Durable Object
@@ -233,13 +290,13 @@ curl "$OPENMEMORY_API_URL/v1/memories" \
 | --- | --- | --- |
 | Read | `memory:read` | `GET /v1/memories`, `GET /v1/memories/:id`, `GET /v1/sources/:sourceId`, `GET /v1/profile`, `GET /v1/readiness`, `GET /v1/snapshots`, `GET /v1/graph/edges`, `GET /v1/graph/stats`, `GET /v1/graph/relationships`, `GET /v1/graph/:id/neighbors`, `GET /v1/dream/runs`, `POST /v1/search`, `POST /v1/recall`, `POST /v1/context`, `POST /v1/imports/preview` |
 | Write | `memory:read` and `memory:write` | `POST /v1/memories`, `POST /v1/ingest`, `POST /v1/sources`, `POST /v1/sources/async`, `POST /v1/conversations`, `POST /v1/conversations/async`, `PATCH /v1/memories/:id`, `DELETE /v1/memories/:id`, `POST /v1/memories/:id/feedback`, `POST /v1/graph/edges`, `POST /v1/snapshots`, `POST /v1/exports`, `POST /v1/dream/analyze` |
-| Session only | none: a token answers `403 { "error": "session_required" }` | every method on `/v1/plugins*` and `/v1/sandboxes*`, including `GET`; `DELETE /v1/tenant`; `POST /v1/imports`; `POST /v1/snapshots/:snapshotId/restore`; `DELETE /v1/snapshots/:snapshotId`; `POST /v1/index/repair`; `POST /v1/dream/runs/:runId/apply`; `POST /v1/dream/runs/:runId/revert`; any request that sends `x-openmemory-sandbox` |
+| Session only | none: a token answers `403 { "error": "session_required" }` | every method on `/v1/plugins*` and `/v1/sandboxes*`, including `GET`; `DELETE /v1/tenant`; `POST /v1/memories/forget`; `POST /v1/imports`; `POST /v1/snapshots/:snapshotId/restore`; `DELETE /v1/snapshots/:snapshotId`; `POST /v1/index/repair`; `POST /v1/dream/runs/:runId/apply`; `POST /v1/dream/runs/:runId/revert`; any request that sends `x-openmemory-sandbox` |
 
 What a token cannot do, whatever its scopes:
 
 - **Sandboxes.** A token reaches only the personal graph. A request with the `x-openmemory-sandbox` header answers `403 session_required` before the sandbox is looked up, and the sandbox routes are closed to tokens.
 - **Plugins.** Listing, creating, changing, deleting and testing plugins all need the session; the list holds webhook endpoints.
-- **Purge, replace and bulk rewrite.** Tenant purge, graph import, snapshot restore and delete, index repair, and dream apply or revert are more than the `memory:write` consent covers.
+- **Purge, replace and bulk rewrite.** Tenant purge, bulk forget (`POST /v1/memories/forget`), graph import, snapshot restore and delete, index repair, and dream apply or revert are more than the `memory:write` consent covers. A token can still forget one memory at a time with `DELETE /v1/memories/:id`.
 - **New routes.** A write route that is not in the Write row is session only until it is added there.
 
 Scope and route class are checked before the tenant's graph or sandbox registry is touched, so an under-scoped token learns nothing about them. `/v1/account*`, `/v1/oauth/*`, `/v1/workspaces*` and `/v1/workspace-invitations*` accept only the session cookie, and `/v1/operator/*` only operator credentials. Plan quotas and the per-tenant rate limit apply to token calls as they do to session calls. The session cookie's origin and JSON content-type checks do not apply to token calls.

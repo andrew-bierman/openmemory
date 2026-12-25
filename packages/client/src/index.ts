@@ -580,6 +580,23 @@ export type CreateMemoryInput = {
   validUntil?: string;
 };
 
+export type BulkForgetInput = {
+  ids: string[];
+  reason?: string;
+};
+
+export type BulkForgetResult = {
+  forgotten: string[];
+  alreadyForgotten: string[];
+  notFound: string[];
+  vectorIndex: {
+    attempted: number;
+    deleted: number;
+    vectorizeConfigured: boolean;
+  };
+  safetySnapshot: SafetySnapshotOutcome;
+};
+
 export type MemoryFeedbackInput = {
   helpful: boolean;
   weight?: number;
@@ -869,7 +886,10 @@ export type SnapshotList = {
 /** Outcome of the automatic snapshot taken before a destructive operation. */
 export type SafetySnapshotOutcome =
   | { status: "created" | "reused"; snapshotId: string; createdAt: string }
-  | { status: "skipped"; reason: "sandbox" | "empty_graph" }
+  | {
+      status: "skipped";
+      reason: "sandbox" | "empty_graph" | "nothing_to_forget";
+    }
   | {
       status: "failed";
       warning:
@@ -1575,6 +1595,14 @@ export function createOpenMemoryClient(
       unwrap<Memory>(client.v1.memories.post(input)),
     forgetMemory: (id: string) =>
       unwrap<Memory>(client.v1.memories({ id }).delete({ reason: "web" })),
+    /**
+     * Forgets up to 1,000 memories at once, after one safety snapshot. Nothing
+     * is forgotten when that snapshot cannot be taken (503).
+     */
+    forgetMemories: (input: BulkForgetInput, requestOptions?: RequestOptions) =>
+      unwrap<BulkForgetResult>(
+        client.v1.memories.forget.post(input, edenOptions(requestOptions)),
+      ),
     feedbackMemory: (id: string, input: MemoryFeedbackInput) =>
       unwrap<Memory>(client.v1.memories({ id }).feedback.post(input)),
     getMemory: (id: string, requestOptions?: RequestOptions) =>
@@ -1932,6 +1960,9 @@ type EdenClient = {
     memories: {
       get(input?: EdenRequestOptions): EdenResult;
       post(input: CreateMemoryInput): EdenResult;
+      forget: {
+        post(input: BulkForgetInput, options?: EdenRequestOptions): EdenResult;
+      };
     } & ((params: { id: string }) => {
       get(options?: EdenRequestOptions): EdenResult;
       delete(input?: { reason?: string }): EdenResult;

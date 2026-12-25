@@ -777,6 +777,35 @@ describe("review hardening", () => {
     expect((await take("snapshot_restore", 5)).status).toBe("created");
   });
 
+  test("back to back bulk forget snapshots are both taken, never reused", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    await seed(graph, ["first"]);
+    const start = Date.now();
+    const take = (offset: number) =>
+      takeSafetySnapshot({
+        env: h.env,
+        tenantId: "user-a",
+        graph,
+        limits: PRO,
+        trigger: "bulk_forget",
+        now: start + offset,
+      });
+    // Unchanged graph, well inside the debounce window.
+    const first = await take(0);
+    const second = await take(1);
+    expect(first.status).toBe("created");
+    expect(second.status).toBe("created");
+    if (first.status !== "created" || second.status !== "created") {
+      throw new Error("expected two created snapshots");
+    }
+    expect(second.snapshotId).not.toBe(first.snapshotId);
+    const snapshots = await graph.listSnapshots();
+    expect(snapshots.map((snapshot) => snapshot.id)).toEqual(
+      expect.arrayContaining([first.snapshotId, second.snapshotId]),
+    );
+  });
+
   test("a slow snapshot times out and the operation proceeds with a warning", async () => {
     const h = await createHarness();
     const graph = await h.getGraph("user-a");

@@ -73,6 +73,8 @@ describe("REST access for OAuth bearer tokens", () => {
     ["POST", "/v1/whatever"],
     ["PUT", "/v1/memories/mem_1"],
     ["DELETE", "/v1/memories"],
+    // Bulk forget is destructive at scale: dashboard session only.
+    ["POST", "/v1/memories/forget"],
     ["POST", "/v1/memories/mem_1/feedback/extra"],
     ["POST", "/v1/search/extra"],
     ["DELETE", "/v1/search"],

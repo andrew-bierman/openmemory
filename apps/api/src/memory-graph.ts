@@ -9,6 +9,7 @@ import {
   DreamProposalSchema,
   type DreamRun,
   DreamRunSchema,
+  BulkForgetMemoriesSchema,
   ForgetMemorySchema,
   createPluginId,
   CreatePluginSchema,
@@ -1065,19 +1066,84 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       return undefined;
     }
 
+    this.markMemoryForgottenSync(id, data.reason, new Date().toISOString());
+
+    return this.getMemoryById(id);
+  }
+
+  /**
+   * Sorts ids into live, already forgotten and unknown without writing, so a
+   * caller can tell whether a bulk forget would change anything.
+   */
+  async classifyMemoriesForForget(ids: string[]) {
+    this.assertTenantActive();
+    const live: string[] = [];
+    const alreadyForgotten: string[] = [];
+    const notFound: string[] = [];
+    for (const id of new Set(ids)) {
+      const memory = this.readMemoryRecord(id);
+      if (!memory) {
+        notFound.push(id);
+      } else if (memory.status === "forgotten") {
+        alreadyForgotten.push(id);
+      } else {
+        live.push(id);
+      }
+    }
+    return { live, alreadyForgotten, notFound };
+  }
+
+  /**
+   * Forgets many memories in one transaction: either every live id is
+   * forgotten or none is. Already-forgotten memories keep their original
+   * `forgotten_at` and reason.
+   */
+  async forgetMemories(ids: string[], input: unknown) {
+    this.assertTenantActive();
+    const data = BulkForgetMemoriesSchema.parse({
+      ...ForgetMemorySchema.parse(input),
+      ids,
+    });
+    const forgotten: string[] = [];
+    const alreadyForgotten: string[] = [];
+    const notFound: string[] = [];
     const now = new Date().toISOString();
+
+    this.runGraphWriteSync(() => {
+      for (const id of new Set(data.ids)) {
+        const memory = this.readMemoryRecord(id);
+        if (!memory) {
+          notFound.push(id);
+          continue;
+        }
+        if (memory.status === "forgotten") {
+          alreadyForgotten.push(id);
+          continue;
+        }
+        this.invalidateMemoryShares(id);
+        this.markMemoryForgottenSync(id, data.reason, now);
+        forgotten.push(id);
+      }
+    });
+
+    return { forgotten, alreadyForgotten, notFound };
+  }
+
+  private markMemoryForgottenSync(
+    id: string,
+    reason: string | undefined,
+    now: string,
+  ) {
     this.sqlState.storage.sql.exec(
       `update memories
        set status = 'forgotten', is_latest = 0, forgotten_at = ?, forget_reason = ?, updated_at = ?
        where id = ?`,
       now,
-      data.reason ?? null,
+      reason ?? null,
       now,
       id,
     );
     this.deleteFts5Memory(id);
-
-    return this.getMemoryById(id);
   }
 
   async reinforceMemory(id: string, input: unknown) {

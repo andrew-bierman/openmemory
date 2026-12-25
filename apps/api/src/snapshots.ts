@@ -79,7 +79,8 @@ export type SafetySnapshotTrigger =
   | "snapshot_restore"
   | "dream_apply"
   | "tenant_purge"
-  | "sandbox_promote";
+  | "sandbox_promote"
+  | "bulk_forget";
 
 export type SafetySnapshotOutcome =
   | {
@@ -87,7 +88,10 @@ export type SafetySnapshotOutcome =
       snapshotId: string;
       createdAt: string;
     }
-  | { status: "skipped"; reason: "sandbox" | "empty_graph" }
+  | {
+      status: "skipped";
+      reason: "sandbox" | "empty_graph" | "nothing_to_forget";
+    }
   | {
       status: "failed";
       warning:

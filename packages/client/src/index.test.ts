@@ -1036,3 +1036,75 @@ test("sandbox option routes tenant memory requests to the sandbox", async () => 
   await api.listMemories(10);
   expect(seen).toEqual(["abcdef123456"]);
 });
+
+test("forgetMemories posts the ids and reason to the bulk forget route", async () => {
+  const requests: Array<{
+    url: string;
+    method: string;
+    body?: unknown;
+    signal?: AbortSignal | null;
+  }> = [];
+  const result = {
+    forgotten: ["mem_1"],
+    alreadyForgotten: ["mem_2"],
+    notFound: ["mem_3"],
+    vectorIndex: { status: "ok" },
+    safetySnapshot: {
+      status: "created",
+      snapshotId: "snap_1",
+      createdAt: "2026-12-24T00:00:00.000Z",
+    },
+  };
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "user-a",
+    fetch: fakeFetch(async (input, init) => {
+      requests.push({
+        url: typeof input === "string" ? input : input.toString(),
+        method: init?.method ?? "GET",
+        body:
+          typeof init?.body === "string" && init.body.length > 0
+            ? JSON.parse(init.body)
+            : undefined,
+        signal: init?.signal,
+      });
+      return Response.json(result);
+    }),
+  });
+  const controller = new AbortController();
+  const input = { ids: ["mem_1", "mem_2", "mem_3"], reason: "cleanup" };
+
+  expect(
+    await api.forgetMemories(input, { signal: controller.signal }),
+  ).toEqual(result);
+
+  expect(requests).toHaveLength(1);
+  expect(`${requests[0]?.method} ${requests[0]?.url}`).toBe(
+    "POST https://api.openmemory.test/v1/memories/forget",
+  );
+  expect(requests[0]?.body).toEqual(input);
+  expect(requests[0]?.signal).toBe(controller.signal);
+});
+
+test("forgetMemories surfaces a failed safety snapshot as a typed API error", async () => {
+  const message =
+    "Nothing was forgotten: the safety snapshot could not be taken. Forgetting a single memory is still available.";
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    fetch: fakeFetch(async () =>
+      Response.json(
+        {
+          error: "snapshot_storage_unavailable",
+          message,
+          status: "failed",
+          warning: "snapshot_storage_unavailable",
+        },
+        { status: 503 },
+      ),
+    ),
+  });
+
+  await expect(api.forgetMemories({ ids: ["mem_1"] })).rejects.toMatchObject({
+    status: 503,
+    code: "snapshot_storage_unavailable",
+    message,
+  });
+});

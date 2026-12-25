@@ -77,6 +77,7 @@ import { createOpenMemoryMcpHandler } from "./mcp";
 import { MemoryGraph } from "./memory-graph";
 import {
   createAndIndexMemory,
+  forgetAndDeindexMemories,
   forgetAndDeindexMemory,
   syncDreamVectorChanges,
 } from "./memory-lifecycle";
@@ -290,6 +291,14 @@ const updateBody = t.Object({
 
 const forgetBody = t.Object({
   reason: t.Optional(t.String({ minLength: 1, maxLength: 500 })),
+});
+
+const bulkForgetBody = t.Object({
+  ids: t.Array(t.String({ minLength: 1, maxLength: 200 }), {
+    minItems: 1,
+    maxItems: 1_000,
+  }),
+  reason: forgetBody.properties.reason,
 });
 
 const feedbackBody = t.Object({
@@ -1472,6 +1481,74 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       set.headers["x-has-more"] = String(offset + memories.length < total);
       return memories;
     },
+  )
+  // Registered ahead of the `/v1/memories/:id` routes so the static path is
+  // never read as a memory id.
+  .post(
+    "/v1/memories/forget",
+    async ({ body, headers, request, requestEnv, set, status }) => {
+      const context = await withTenant(requestEnv, request, headers);
+      const { tenant, graph, limits } = context;
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
+      const ids = [...new Set(body.ids)];
+      // A request that would forget nothing (a retry, or only unknown ids)
+      // takes no snapshot and writes nothing. Snapshots here are never
+      // debounced, so repeats would otherwise push the snapshot that holds
+      // the real undo out of the retention window.
+      const preview = await graph.classifyMemoriesForForget(ids);
+      if (preview.live.length === 0) {
+        return {
+          forgotten: [],
+          alreadyForgotten: preview.alreadyForgotten,
+          notFound: preview.notFound,
+          vectorIndex: await deleteTenantVectors(requestEnv, tenantId, []),
+          safetySnapshot: {
+            status: "skipped" as const,
+            reason: "nothing_to_forget" as const,
+          },
+        };
+      }
+      const safetySnapshot = await takeSafetySnapshot({
+        env: requestEnv,
+        tenantId,
+        graph,
+        limits,
+        trigger: "bulk_forget",
+        isSandbox: Boolean(context.sandboxId),
+      });
+      // Fails closed, unlike the other destructive routes: single forget is
+      // still available, so refusing here never locks anyone out of managing
+      // their data, and a bulk forget with no snapshot has no undo.
+      if (safetySnapshot.status === "failed") {
+        throw new RouteError(
+          503,
+          safetySnapshot.warning,
+          "Nothing was forgotten: the safety snapshot could not be taken. Forgetting a single memory is still available.",
+          safetySnapshot,
+        );
+      }
+      Object.assign(set.headers, safetySnapshotHeaders(safetySnapshot));
+      const result = await forgetAndDeindexMemories({
+        env: requestEnv,
+        tenantId,
+        graph,
+        memoryIds: ids,
+        input: { reason: body.reason },
+      });
+
+      return {
+        forgotten: result.forgotten,
+        alreadyForgotten: result.alreadyForgotten,
+        notFound: result.notFound,
+        vectorIndex: result.vectorIndex,
+        safetySnapshot,
+      };
+    },
+    { body: bulkForgetBody },
   )
   .get(
     "/v1/memories/:id",
