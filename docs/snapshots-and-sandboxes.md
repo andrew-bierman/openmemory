@@ -78,7 +78,7 @@ their own validation and quota checks pass:
 | --- | --- |
 | `POST /v1/imports` with `mode: "replace"`, or a merge with `conflictPolicy` set to `overwrite` or `semantic_merge` | `import_replace` |
 | `POST /v1/snapshots/:id/restore` that replaces the graph or overwrites/merges existing memories | `snapshot_restore` |
-| `POST /v1/dream/runs/:id/apply` that applies 10 or more proposals, or any `merge_duplicate` or `supersede_outdated` proposal | `dream_apply` |
+| `POST /v1/dream/runs/:id/apply` that applies 10 or more proposals, or any `merge_duplicate` or `supersede_outdated` proposal, unless the run is [non-destructive](api.md#dreaming) | `dream_apply` |
 | `DELETE /v1/tenant` (purge) | `tenant_purge` |
 | `POST /v1/sandboxes/:id/promote` (apply) | `sandbox_promote` |
 | `POST /v1/memories/forget` (bulk forget) | `bulk_forget` |

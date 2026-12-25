@@ -108,6 +108,8 @@ export type ReadinessSnapshot = {
       | "shared_search"
       | "snapshot_list"
       | "snapshot_create"
+      | "dream"
+      | "dream_list"
     >;
   };
   rateLimit: {
@@ -252,6 +254,8 @@ export async function getReadinessSnapshot({
         "shared_search",
         "snapshot_list",
         "snapshot_create",
+        "dream",
+        "dream_list",
       ],
     },
     rateLimit: {

@@ -25,6 +25,8 @@ const WRITE_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp]> = [
   ["POST", /^\/v1\/snapshots$/],
   ["POST", /^\/v1\/exports$/],
   ["POST", /^\/v1\/dream\/analyze$/],
+  // The routes refuse a token when the run would rewrite memories.
+  ["POST", /^\/v1\/dream\/runs\/[^/]+\/(?:apply|revert)$/],
 ];
 
 // Admin surfaces managed from the dashboard. Closed to tokens even for GET:

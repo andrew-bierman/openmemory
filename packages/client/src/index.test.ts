@@ -583,7 +583,7 @@ describe("OpenMemory client", () => {
             ? JSON.parse(init.body)
             : undefined;
         requests.push({ url, method: init?.method ?? "GET", body });
-        if (url.endsWith("/v1/dream/runs?limit=5")) {
+        if (url.includes("/v1/dream/runs?")) {
           return Response.json([sampleRun]);
         }
         if (url.endsWith("/apply")) {
@@ -622,6 +622,10 @@ describe("OpenMemory client", () => {
     const reverted = await api.revertDreamRun("dream_1");
     expect(reverted.run.status).toBe("reverted");
 
+    await api.analyzeDream({ lens: "work", nonDestructive: true });
+    await api.listDreamRuns(undefined, { lens: "work" });
+    expect((await api.getDreamRun("dream_1")).id).toBe("dream_1");
+
     expect(requests).toEqual([
       {
         url: "https://api.openmemory.test/v1/dream/analyze",
@@ -641,6 +645,21 @@ describe("OpenMemory client", () => {
       {
         url: "https://api.openmemory.test/v1/dream/runs/dream_1/revert",
         method: "POST",
+        body: undefined,
+      },
+      {
+        url: "https://api.openmemory.test/v1/dream/analyze",
+        method: "POST",
+        body: { lens: "work", nonDestructive: true },
+      },
+      {
+        url: "https://api.openmemory.test/v1/dream/runs?lens=work",
+        method: "GET",
+        body: undefined,
+      },
+      {
+        url: "https://api.openmemory.test/v1/dream/runs/dream_1",
+        method: "GET",
         body: undefined,
       },
     ]);

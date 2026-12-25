@@ -36,6 +36,39 @@ export type Api = {
   createSource(item: SourceItem): Promise<string[]>;
   forget(id: string, reason: string): Promise<"forgotten" | "missing">;
   readiness(): Promise<unknown>;
+  /** Proposes changes inside `lens`, or over everything. Applies nothing. */
+  analyzeDream(input: DreamAnalyzeInput): Promise<DreamRun>;
+  listDreams(options: { lens?: string; limit?: number }): Promise<DreamRun[]>;
+  getDream(runId: string): Promise<DreamRun>;
+  applyDream(runId: string, proposalIds?: string[]): Promise<DreamApplied>;
+  revertDream(runId: string): Promise<DreamReverted>;
+};
+
+export type DreamAnalyzeInput = {
+  lens?: string;
+  maxProposals?: number;
+  useAi?: boolean;
+};
+
+/** The parts of a dream run the CLI reads. */
+export type DreamRun = {
+  id: string;
+  status: string;
+  lens?: string;
+  nonDestructive: boolean;
+  analyzedMemoryCount: number;
+  createdAt: string;
+  proposals: { id: string; kind: string; status: string; summary: string }[];
+};
+export type DreamApplied = {
+  run: DreamRun;
+  appliedProposalIds: string[];
+  createdMemoryIds: string[];
+};
+export type DreamReverted = {
+  run: DreamRun;
+  revertedProposalIds: string[];
+  deletedMemoryIds: string[];
 };
 
 const MAX_ATTEMPTS = 6;
@@ -52,7 +85,12 @@ const NEVER_SENT =
 
 const MEMORY_ID = /^\w[\w.:-]{0,199}$/;
 
-type Reply = { status: number; data: Record<string, unknown> };
+type Reply = {
+  status: number;
+  /** The body when it is an object, otherwise empty. */
+  data: Record<string, unknown>;
+  body: unknown;
+};
 
 const asObject = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -69,12 +107,27 @@ function neverSent(error: unknown) {
   return NEVER_SENT.test(`${code ?? ""} ${message ?? ""}`);
 }
 
-function parseJson(body: string): Record<string, unknown> {
+function parseJson(body: string): unknown {
   try {
-    return asObject(JSON.parse(body));
+    return JSON.parse(body);
   } catch {
-    return {};
+    return undefined;
   }
+}
+
+/** Refuses a reply this version cannot read, such as one from an older server. */
+function asDreamRun(value: unknown): DreamRun {
+  const run = asObject(value);
+  if (
+    typeof run.id !== "string" ||
+    typeof run.nonDestructive !== "boolean" ||
+    !Array.isArray(run.proposals)
+  ) {
+    throw new CliError(
+      "The server does not support openmemory dream. Update the server first.",
+    );
+  }
+  return run as DreamRun;
 }
 
 function describe({ status, data }: Reply) {
@@ -205,10 +258,8 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
       const { status } = response;
       // The status alone settles most cases, so a body cut short is not an
       // error here. A success without its ids is caught by the caller.
-      const reply = {
-        status,
-        data: parseJson(await response.text().catch(() => "")),
-      };
+      const parsed = parseJson(await response.text().catch(() => ""));
+      const reply = { status, data: asObject(parsed), body: parsed };
 
       if (response.ok) return reply;
       if (status >= 300 && status < 400) {
@@ -258,6 +309,9 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
       if (idempotent && status === 404 && reply.data.error === "not_found") {
         return reply;
       }
+      if (status === 404 && reply.data.error === "lens_not_found") {
+        throw new CliError(describe(reply));
+      }
       if (status === 404 || status === 405) {
         throw new CliError(
           `No OpenMemory API at ${baseUrl}: ${describe(reply)}`,
@@ -284,7 +338,51 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
     return ids as string[];
   }
 
+  function dreamPath(runId: string, action = "") {
+    // "." and ".." survive encoding and would address another route.
+    if (!MEMORY_ID.test(runId)) {
+      throw new CliError(`Not a dream run id: ${printable(runId, 80)}`, 2);
+    }
+    return `/v1/dream/runs/${encodeURIComponent(runId)}${action}`;
+  }
+
   return {
+    async analyzeDream(input) {
+      const reply = await request("POST", "/v1/dream/analyze", {
+        ...input,
+        nonDestructive: true,
+      });
+      const run = asDreamRun(reply.body);
+      if (!run.nonDestructive || run.lens !== input.lens) {
+        throw new CliError(
+          "The server ignored the requested scope. Nothing was applied.",
+        );
+      }
+      return run;
+    },
+    async listDreams({ lens, limit }) {
+      const query = new URLSearchParams();
+      if (lens !== undefined) query.set("lens", lens);
+      if (limit !== undefined) query.set("limit", String(limit));
+      const reply = await request("GET", `/v1/dream/runs?${query}`);
+      return (Array.isArray(reply.body) ? reply.body : []).map(asDreamRun);
+    },
+    async getDream(runId) {
+      const reply = await request("GET", dreamPath(runId));
+      if (reply.status === 404) {
+        throw new CliError(`No dream run ${printable(runId, 80)}.`);
+      }
+      return asDreamRun(reply.body);
+    },
+    async applyDream(runId, proposalIds) {
+      const path = dreamPath(runId, "/apply");
+      const reply = await request("POST", path, { proposalIds });
+      return reply.data as DreamApplied;
+    },
+    async revertDream(runId) {
+      const reply = await request("POST", dreamPath(runId, "/revert"), {});
+      return reply.data as DreamReverted;
+    },
     createMemory: ({ content, type, tags, metadata }) =>
       create(
         "/v1/memories",

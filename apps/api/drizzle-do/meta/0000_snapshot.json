@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "3b709a82-937a-48c5-bddc-c154be727d05",
+  "id": "14161f55-0323-4f4a-91b3-01d50196646d",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "consumed_share_intents": {
@@ -244,6 +244,21 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "lens_id": {
+          "name": "lens_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "non_destructive": {
+          "name": "non_destructive",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         }
       },
       "indexes": {

@@ -337,7 +337,19 @@ describe("core contracts", () => {
       useAi: false,
       maxMemories: 100,
       maxProposals: 25,
+      nonDestructive: false,
     });
+    expect(DreamAnalyzeRequestSchema.parse({ lens: "work" })).toMatchObject({
+      lens: "work",
+      nonDestructive: true,
+    });
+    for (const refused of [
+      { lens: "work", nonDestructive: false },
+      { lens: "Not a lens" },
+      { lens: "" },
+    ]) {
+      expect(DreamAnalyzeRequestSchema.safeParse(refused).success).toBe(false);
+    }
     expect(DreamApplyRequestSchema.parse({})).toEqual({});
 
     const runId = createDreamRunId();

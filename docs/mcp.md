@@ -34,11 +34,11 @@ https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mc
 
 - `openid`, `profile`: standard OIDC user identity claims
 - `offline_access`: issues a refresh token; it grants no additional access. A client that registered without it keeps working, without a refresh token, until it registers again. Dashboard-created clients always include it, and are granted only the scopes they registered; an authorization requesting more is narrowed to the registration
-- `memory:read`: read personal memories (`recall`, `profile`, `openmemory://profile`, `openmemory://recent`, `openmemory://procedures`, `context` prompt) and list snapshots (`snapshot_list`)
-- `memory:write`: write or soft-forget personal memories (`remember`, `forget`) and save snapshots (`snapshot_create`)
+- `memory:read`: read personal memories (`recall`, `profile`, `openmemory://profile`, `openmemory://recent`, `openmemory://procedures`, `context` prompt) and list snapshots (`snapshot_list`) and dream runs (`dream_list`)
+- `memory:write`: write or soft-forget personal memories (`remember`, `forget`) and save snapshots (`snapshot_create`), and analyze, apply and revert non-destructive dream runs (`dream`)
 - `memory:shared:read`: read-only access to explicitly shared memories in accepted workspaces (`shared_workspaces`, `shared_list`, `shared_read`, `shared_search`)
 
-The same token and scopes work on the REST API. `memory:read` reads the personal graph under `/v1`: memories, sources, profile, readiness, the snapshot list, graph edges and stats, dream runs, search, recall, context and import preview. `memory:write` (with `memory:read`) adds ordinary memory writes: creating, updating and soft-forgetting memories, feedback, edges, source and conversation ingestion, creating a snapshot or export, and dream analysis. Neither scope reaches sandboxes or plugins (reads included), a request carrying `x-openmemory-sandbox`, tenant purge, graph import, snapshot restore or delete, index repair, or dream apply and revert; those answer `403 session_required` and need a signed-in dashboard session. On `/mcp` the sandbox selector keeps working as before. `memory:shared:read` has no REST routes. See [Authenticating REST calls](api.md#authenticating-rest-calls).
+The same token and scopes work on the REST API. `memory:read` reads the personal graph under `/v1`: memories, sources, profile, readiness, the snapshot list, graph edges and stats, dream runs, search, recall, context and import preview. `memory:write` (with `memory:read`) adds ordinary memory writes: creating, updating and soft-forgetting memories, feedback, edges, source and conversation ingestion, creating a snapshot or export, dream analysis, and applying or reverting non-destructive dream runs. Neither scope reaches sandboxes or plugins (reads included), a request carrying `x-openmemory-sandbox`, tenant purge, graph import, snapshot restore or delete, index repair, or dream runs that rewrite memories; those answer `403 session_required` and need a signed-in dashboard session. On `/mcp` the sandbox selector keeps working as before. `memory:shared:read` has no REST routes. See [Authenticating REST calls](api.md#authenticating-rest-calls).
 
 Dynamic client registration (`POST /api/auth/oauth2/register`) answers `201`. It does not fail with `invalid_scope` for scopes OpenMemory does not offer (RFC 7591 section 2): they are dropped, and a registration that asks only for unknown scopes is treated as one without a `scope`. Since Better Auth 1.7 every registered client is stored with every scope listed above, whatever it asked for; the consent screen and the scopes an authorization requests decide what a token carries. The registered scope in the response shows what the client was given. A registration that omits `application_type` is native when its redirect URIs are `http://127.0.0.1`, `http://localhost`, `http://[::1]` or a custom scheme, and web otherwise, so a web client needs an `https` redirect URI.
 
@@ -77,7 +77,7 @@ DNS rebinding: the Better Auth plugin asks its transport to resolve the host onc
 
 The public OAuth endpoints answer any origin with `access-control-allow-origin: *` and no credentials, so a browser-based MCP client can discover, register and exchange a code: `/.well-known/oauth-authorization-server*`, `/.well-known/openid-configuration*`, `/.well-known/oauth-protected-resource*`, `/api/auth/oauth2/register`, `/api/auth/oauth2/token` and `/api/auth/jwks`. Preflights allow `GET`, `POST`, `authorization`, `content-type` and `mcp-protocol-version`. Every other route, including `/api/auth/get-session`, sign-in, consent and `/v1/*`, keeps the origin allowlist (`OPENMEMORY_CORS_ALLOWED_ORIGINS`) with credentials.
 
-## Tools (10 Total)
+## Tools (12 Total)
 
 ### Personal Memory Graph (`memory:read` / `memory:write`)
 
@@ -92,6 +92,11 @@ There is no MCP update tool. To correct a memory, `remember` the new statement, 
 
 - `snapshot_list` (`memory:read`): lists manual and automatic snapshots of the graph.
 - `snapshot_create` (`memory:write`): saves a named snapshot before an experiment. It stores a full copy of the graph and uses one daily export, so it needs write scope. Snapshots are restored through `POST /v1/snapshots/:id/restore` or the dashboard.
+
+### Dreaming
+
+- `dream` (`memory:write`): consolidates memories without changing any (`action`, `runId`, optional `proposalIds`, `maxProposals` and `lens`). `analyze` returns a run with proposals and applies nothing, `apply` adds the links and distilled procedures of a run, and `revert` undoes it. Runs are always [non-destructive](api.md#dreaming); one made in the dashboard that would rewrite memories is refused.
+- `dream_list` (`memory:read`): lists recent runs, or returns one with its proposals (`runId`, optional `limit` and `lens`).
 
 ### Shared Workspaces (`memory:shared:read`, OAuth required)
 
@@ -234,11 +239,13 @@ instead. On a pinned connection:
   memories in the lens.
 - `remember` puts the new memory in the lens, whatever its tags.
 - `forget` answers "Memory not found" for a memory outside it.
+- `dream` reads and links only memories in the lens, and `dream_list` shows only
+  runs made inside it.
 - Asking for another lens is an error.
 
 An unknown lens answers `404 lens_not_found`. The `shared_*` and `snapshot_*`
-tools are not affected. Without a pinned lens, `recall`, `remember` and
-`profile` take an optional `lens`. Lenses are created and changed over REST from
+tools are not affected. Without a pinned lens, `recall`, `remember`,
+`profile`, `dream` and `dream_list` take an optional `lens`. Lenses are created and changed over REST from
 a signed-in session, so an agent cannot widen its own.
 
 The URL sets what a client sees, not what its token may do: the same token
@@ -289,7 +296,7 @@ curl -X DELETE -H "Cookie: better-auth.session_token=..." \
 
 The TanStack app MCP panel shows the streamable HTTP URL, OAuth issuer, authorization metadata URL, protected resource metadata URL, client registration form, registered clients, connection list, and revoke actions.
 
-For a repeatable local SDK check across all 10 tools, resources, and prompts, run:
+For a repeatable local SDK check across all 12 tools, resources, and prompts, run:
 
 ```sh
 bun run test:mcp:sdk

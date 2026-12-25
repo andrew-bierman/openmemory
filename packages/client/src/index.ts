@@ -725,6 +725,10 @@ export type DreamRun = {
   aiUsed: boolean;
   aiModel?: string;
   aiFallbackReason?: string;
+  /** The lens the run read, and the only one its results show in. */
+  lens?: string;
+  /** Applying it only adds edges and distilled memories. */
+  nonDestructive?: boolean;
   analyzedMemoryCount: number;
   proposals: DreamProposal[];
   summary: {
@@ -798,6 +802,10 @@ export type DreamAnalyzeInput = {
   useAi?: boolean;
   maxMemories?: number;
   maxProposals?: number;
+  /** Read and link only the memories of this lens. Always non-destructive. */
+  lens?: string;
+  /** Leave every stored memory as it is. Default `true` with a lens. */
+  nonDestructive?: boolean;
 };
 
 export type DreamApplyInput = {
@@ -1769,14 +1777,31 @@ export function createOpenMemoryClient(
       ),
     analyzeDream: (input?: DreamAnalyzeInput) =>
       unwrap<DreamRun>(client.v1.dream.analyze.post(input ?? {})),
-    listDreamRuns: (limit?: number, requestOptions?: RequestOptions) =>
-      unwrap<DreamRun[]>(
+    /** Newest first. With `lens`, only the runs made inside it. */
+    listDreamRuns: (
+      limit?: number,
+      requestOptions?: RequestOptions & { lens?: string },
+    ) => {
+      const query = {
+        ...(limit !== undefined ? { limit: String(limit) } : {}),
+        ...(requestOptions?.lens !== undefined
+          ? { lens: requestOptions.lens }
+          : {}),
+      };
+      return unwrap<DreamRun[]>(
         client.v1.dream.runs.get(
           edenOptions(
             requestOptions,
-            limit !== undefined ? { limit: String(limit) } : undefined,
+            Object.keys(query).length > 0 ? query : undefined,
           ),
         ),
+      );
+    },
+    getDreamRun: (runId: string, requestOptions?: RequestOptions) =>
+      unwrap<DreamRun>(
+        client.v1.dream
+          .runs(pathParam("runId", runId))
+          .get(edenOptions(requestOptions)),
       ),
     applyDreamRun: (runId: string, input?: DreamApplyInput) =>
       unwrap<DreamApplyResult>(
@@ -2254,6 +2279,7 @@ type EdenClient = {
       runs: {
         get(input?: { query?: Record<string, string> }): EdenResult;
       } & ((params: { runId: string }) => {
+        get(input?: EdenRequestOptions): EdenResult;
         apply: {
           post(input?: DreamApplyInput): EdenResult;
         };

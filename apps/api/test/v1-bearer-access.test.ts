@@ -20,6 +20,7 @@ describe("REST access for OAuth bearer tokens", () => {
     ["GET", "/v1/graph/relationships"],
     ["GET", "/v1/graph/mem_1/neighbors"],
     ["GET", "/v1/dream/runs"],
+    ["GET", "/v1/dream/runs/run_1"],
     ["POST", "/v1/search"],
     ["POST", "/v1/recall"],
     ["POST", "/v1/context"],
@@ -45,6 +46,9 @@ describe("REST access for OAuth bearer tokens", () => {
     ["POST", "/v1/snapshots"],
     ["POST", "/v1/exports"],
     ["POST", "/v1/dream/analyze"],
+    // The routes themselves refuse a token when the run rewrites memories.
+    ["POST", "/v1/dream/runs/run_1/apply"],
+    ["POST", "/v1/dream/runs/run_1/revert"],
     ["POST", "/v1/memories/"],
   ])("%s %s is an ordinary memory write", (method, path) => {
     expect(classifyV1BearerAccess(method, path)).toBe("write");
@@ -69,8 +73,8 @@ describe("REST access for OAuth bearer tokens", () => {
     ["DELETE", "/v1/plugins/plug_1"],
     ["POST", "/v1/plugins/plug_1/test"],
     ["POST", "/v1/index/repair"],
-    ["POST", "/v1/dream/runs/run_1/apply"],
-    ["POST", "/v1/dream/runs/run_1/revert"],
+    ["POST", "/v1/dream/runs/run_1/apply/extra"],
+    ["DELETE", "/v1/dream/runs/run_1"],
     ["PUT", "/v1/lenses/a"],
     ["DELETE", "/v1/lenses/a"],
     ["POST", "/v1/lenses/a/memories"],

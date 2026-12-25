@@ -119,6 +119,14 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **Dreaming inside a lens** ([docs](docs/api.md#dreaming)): `lens` on
+  `POST /v1/dream/analyze` keeps a run, its links and its distilled procedures
+  inside one lens. `nonDestructive: true`, always on with a lens, only adds
+  edges and procedures and leaves every stored memory as it is.
+  `GET /v1/dream/runs` filters by `lens`, and `GET /v1/dream/runs/:id` returns
+  one run. MCP adds `dream` and `dream_list`, the CLI adds `openmemory dream`,
+  and an OAuth token with `memory:write` can apply and revert non-destructive
+  runs.
 - **Lenses** ([docs](docs/api.md#lenses)): user-defined, read-only views that
   scope search, recall, context and profile by tag, type or hand-picked
   memories. `/mcp?lens=<id>` keeps an MCP connection inside one. With

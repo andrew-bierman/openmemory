@@ -94,9 +94,9 @@ GitHub OAuth, email OTP and CI-gated migrations are covered in [docs/deployment.
 
 - **Brain (2D and 3D).** Explore the graph as a canvas or WebGL view, colour by type, brain region or lifecycle, and drag the time-travel scrubber to see the graph `asOf` a past date. The landing-page image above is the 3D view.
 - **Lenses.** Define your own views by tag, type or hand-picked memories, and point an agent at one with `/mcp?lens=<id>` so it sees only that context. A lens can also hide what dreaming found redundant. Memories themselves never change ([docs](docs/api.md#lenses)).
-- **Dreaming.** Analyze the graph, review proposed merges, links, supersessions and distilled procedures, apply what you pick, and undo a run from the Dream Journal. A deterministic pass is available to everyone; Pro can add a Workers AI pass.
+- **Dreaming.** Analyze the graph, review proposed merges, links, supersessions and distilled procedures, apply what you pick, and undo a run from the Dream Journal. A run can stay inside one lens, and then only adds links and procedures. A deterministic pass is available to everyone; Pro can add a Workers AI pass ([docs](docs/api.md#dreaming)).
 - **Plugins.** Signed webhooks or Cloudflare Dynamic Workers that tag, link, re-rank and propose dream operations, with every response validated and clamped. See [Plugins](#plugins-and-sdk).
-- **MCP.** Ten tools (`remember`, `recall`, `profile`, `forget`, `snapshot_list`, `snapshot_create`, and four read-only `shared_*` tools), three resources and a `context` prompt.
+- **MCP.** Twelve tools (`remember`, `recall`, `profile`, `forget`, `snapshot_list`, `snapshot_create`, `dream`, `dream_list`, and four read-only `shared_*` tools), three resources and a `context` prompt.
 - **Export and import.** Versioned JSON export, dry-run preview, merge or replace import, and a typed [`@openmemory/client`](packages/client) SDK.
 - **Tiers.** Free: 250 memories, 2 plugins, 3 snapshots, 1 sandbox. Pro: 25,000 memories, 20 plugins, 50 snapshots, 10 sandboxes, AI rerank and async ingestion. Self-hosters set their own limits (`PLAN_LIMITS` in [`packages/core`](packages/core/src/index.ts)).
 

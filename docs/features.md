@@ -15,11 +15,11 @@
 - Better Auth passwordless email OTP routes, OAuth 2.1/OIDC discovery, dynamic client registration, dashboard-managed public PKCE MCP clients, JWT/JWKS-backed resource tokens, and optional GitHub/Google login providers.
 - Session-backed workspace and team member management backed by Drizzle/D1 with explicit per-version read-only sharing.
 - Confirmed account and tenant deletion paths for graph purge, Vectorize cleanup, R2 export cleanup, and user-owned auth/workspace/OAuth control-plane rows.
-- Streamable HTTP MCP endpoint with 10 tools: `remember`, `recall`, `profile`, `forget`, `snapshot_list`, `snapshot_create`, and four read-only `shared_*` workspace tools (when `memory:shared:read` is granted), plus the `openmemory://profile`, `openmemory://recent` and `openmemory://procedures` resources and a `context` prompt.
+- Streamable HTTP MCP endpoint with 12 tools: `remember`, `recall`, `profile`, `forget`, `snapshot_list`, `snapshot_create`, `dream`, `dream_list`, and four read-only `shared_*` workspace tools (when `memory:shared:read` is granted), plus the `openmemory://profile`, `openmemory://recent` and `openmemory://procedures` resources and a `context` prompt.
 - Bi-temporal `asOf` recall, two-hop Personalized PageRank graph expansion, per-type decay, and `utilityQ` feedback (`POST /v1/memories/:id/feedback`).
 - Lenses: user-defined, read-only views that scope recall and MCP connections by tag, type or hand-picked memories, with optional consolidation ([details](api.md#lenses)).
 - Raw memory history: rewrites are logged first and readable at `GET /v1/memories/:id/history` ([details](data-model.md#raw-memories-and-derived-views)).
-- Dreaming: on-demand analyze, review, apply and undo of consolidation proposals, with an optional Pro Workers AI pass ([roadmap](roadmap.md) for scheduled runs).
+- Dreaming: on-demand analyze, review, apply and undo of consolidation proposals, with an optional Pro Workers AI pass. Runs can stay inside a lens and leave every stored memory as it is ([details](api.md#dreaming)), from the API, MCP or `openmemory dream` ([roadmap](roadmap.md) for scheduled runs).
 - Named and automatic snapshots, restorable from the History page, and isolated sandboxes that can be promoted back ([details](snapshots-and-sandboxes.md)).
 - Custom memory plugins (`on_remember`, `on_recall`, `on_dream`) as signed webhooks or Dynamic Workers ([details](plugins.md)).
 - Brain 2D/3D graph, Memory Lab presets, and a Connect hub with client presets in the dashboard.

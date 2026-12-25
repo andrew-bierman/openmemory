@@ -144,6 +144,8 @@ describe("readiness OAuth provider diagnostics", () => {
       "shared_search",
       "snapshot_list",
       "snapshot_create",
+      "dream",
+      "dream_list",
     ]);
   });
 });

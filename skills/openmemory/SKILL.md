@@ -71,8 +71,8 @@ Store before forgetting, so a failed write loses nothing. `forget` hides a memor
 
 ## Scopes
 
-- `memory:read`: `recall`, `profile`, `snapshot_list`
-- `memory:write`: `remember`, `forget`, `snapshot_create`
+- `memory:read`: `recall`, `profile`, `snapshot_list`, `dream_list`
+- `memory:write`: `remember`, `forget`, `snapshot_create`, `dream`
 - `memory:shared:read`: the shared workspace tools
 
 If a call fails with an `invalid_scope` error, tell the user to reconnect and approve that scope. Don't retry.
@@ -85,6 +85,7 @@ A lens is a view the user defined to keep areas of their memory apart. If the us
 
 - **Shared workspaces.** Read-only memories that a team chose to share. Start with `shared_workspaces()`, then `shared_search(workspaceId, q)`, `shared_list(workspaceId, limit, cursor)` or `shared_read(workspaceId, shareId)`. `remember` never writes to a workspace.
 - **Snapshots.** `snapshot_create(label)` saves the whole graph before an experiment or large cleanup and uses a daily export. `snapshot_list()` shows what exists. Restoring happens in the dashboard, not over MCP.
+- **Dreaming.** `dream(action, lens)` with action `analyze` proposes links, duplicates, outdated facts and procedures. Show the proposals, then call `dream(action, runId, proposalIds)` with `apply`. It never changes stored memories, and `revert` undoes a run. `dream_list()` shows earlier runs.
 - **Sandboxes.** To experiment on an isolated copy, the user creates a sandbox in the dashboard and connects to `https://openmemory.biermancollective.com/mcp?sandbox=<id>`. Personal memory tools then use the copy; snapshot tools are refused.
 
 To import a person's existing history in bulk, use the openmemory-backfill skill from the same repo.

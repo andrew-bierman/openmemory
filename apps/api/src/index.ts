@@ -9,6 +9,7 @@ import {
   createSourceId,
   DreamAnalyzeRequestSchema,
   DreamApplyRequestSchema,
+  type DreamRun,
   GraphEdgeSchema,
   GraphExportPayloadSchema,
   IngestConversationSchema,
@@ -59,10 +60,10 @@ import {
 } from "./better-auth";
 import { checkDeepReadiness } from "./deep-readiness";
 import {
-  analyzeDreamGraph,
-  computeDreamApplyQuota,
-  computeDreamRevertQuota,
-} from "./dreaming";
+  applyAndIndexDreamRun,
+  revertAndIndexDreamRun,
+} from "./dream-lifecycle";
+import { analyzeDreamGraph } from "./dreaming";
 import type { Env } from "./env";
 import { deleteTenantExports, tenantExportPrefix } from "./export-storage";
 import {
@@ -90,7 +91,6 @@ import {
   createAndIndexMemory,
   forgetAndDeindexMemories,
   forgetAndDeindexMemory,
-  syncDreamVectorChanges,
 } from "./memory-lifecycle";
 import { enrichMemoryInput } from "./memory-signals";
 import {
@@ -156,6 +156,7 @@ import {
   readGraphExport,
   resolveSandboxTarget,
   restoreSnapshot,
+  type SafetySnapshotOutcome,
   safetySnapshotHeaders,
   shouldSnapshotDreamApply,
   takeSafetySnapshot,
@@ -449,6 +450,8 @@ const dreamAnalyzeBody = t.Object({
   useAi: t.Optional(t.Boolean()),
   maxMemories: t.Optional(t.Number({ minimum: 2, maximum: 200 })),
   maxProposals: t.Optional(t.Number({ minimum: 1, maximum: 50 })),
+  lens: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
+  nonDestructive: t.Optional(t.Boolean()),
 });
 
 const dreamApplyBody = t.Object({
@@ -737,6 +740,22 @@ function lensNotFound() {
     404,
     "lens_not_found",
     "No lens has this id. List lenses with GET /v1/lenses.",
+  );
+}
+
+/**
+ * `memory:write` covers adding to the graph and undoing that. Only the
+ * dashboard may apply or undo a run that retires or rewrites memories.
+ */
+function assertDreamRunAccess(
+  { bearerTenant }: Pick<TenantContext, "bearerTenant">,
+  run: Pick<DreamRun, "nonDestructive">,
+) {
+  if (!bearerTenant || run.nonDestructive) return;
+  throw new RouteError(
+    403,
+    "session_required",
+    "This dream run rewrites memories and needs a signed-in dashboard session. OAuth access tokens can only apply or revert non-destructive runs.",
   );
 }
 
@@ -2584,6 +2603,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       if (parsed.useAi) {
         assertDreamAiAllowed(plan);
       }
+      await requireLens(graph, parsed.lens);
 
       await enforceWriteQuota(graph, plan, limits, {
         memoryDelta: 0,
@@ -2609,7 +2629,20 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const limit = parsePaginationParam(query.limit, 20, 1, 100);
-      return graph.listDreamRuns(limit);
+      await requireLens(graph, query.lens);
+      return graph.listDreamRuns(limit, query.lens);
+    },
+  )
+  .get(
+    "/v1/dream/runs/:runId",
+    async ({ headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const run = await graph.getDreamRun(params.runId);
+      return run ?? status(404, { error: "not_found" as const });
     },
   )
   .post(
@@ -2627,66 +2660,53 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(404, { error: "not_found" as const });
       }
 
-      const applyQuota = computeDreamApplyQuota(
-        existingRun,
-        parsed.proposalIds,
-      );
-      for (const proposal of applyQuota.targetProposals) {
-        if (proposal.kind === "distill_procedure") {
-          assertMemoryContentLength(plan, limits, proposal.payload.content);
-        }
-      }
-      if (applyQuota.writeCost > 0) {
-        await enforceWriteQuota(graph, plan, limits, {
-          memoryDelta: applyQuota.memoryDelta,
-          writeCost: applyQuota.writeCost,
-        });
-      }
+      assertDreamRunAccess(context, existingRun);
+      await requireLens(graph, existingRun.lens);
 
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
-      const safetySnapshot = shouldSnapshotDreamApply(
-        applyQuota.targetProposals,
-      )
-        ? await takeSafetySnapshot({
+      const taken: { safetySnapshot?: SafetySnapshotOutcome } = {};
+      const applied = await applyAndIndexDreamRun({
+        env: requestEnv,
+        tenantId,
+        graph,
+        plan,
+        limits,
+        run: existingRun,
+        proposalIds: parsed.proposalIds,
+        beforeApply: async (proposals) => {
+          if (
+            existingRun.nonDestructive ||
+            !shouldSnapshotDreamApply(proposals)
+          ) {
+            return;
+          }
+          taken.safetySnapshot = await takeSafetySnapshot({
             env: requestEnv,
             tenantId,
             graph,
             limits,
             trigger: "dream_apply",
             isSandbox: Boolean(context.sandboxId),
-          })
-        : undefined;
-      if (safetySnapshot) {
-        Object.assign(set.headers, safetySnapshotHeaders(safetySnapshot));
-      }
-      const applied = await graph.applyDreamRun(
-        params.runId,
-        parsed.proposalIds,
-      );
+          });
+          Object.assign(
+            set.headers,
+            safetySnapshotHeaders(taken.safetySnapshot),
+          );
+        },
+      });
       if (!applied) {
         return status(404, { error: "not_found" as const });
       }
 
-      await syncDreamVectorChanges({
-        env: requestEnv,
-        tenantId,
-        graph,
-        indexMemoryIds: applied.createdMemoryIds,
-        deindexMemoryIds: applied.supersededMemoryIds,
-      });
-
-      return safetySnapshot ? { ...applied, safetySnapshot } : applied;
+      return { ...applied, ...taken };
     },
     { body: t.Optional(dreamApplyBody) },
   )
   .post(
     "/v1/dream/runs/:runId/revert",
     async ({ headers, params, request, requestEnv, status }) => {
-      const { tenant, graph, plan, limits } = await withTenant(
-        requestEnv,
-        request,
-        headers,
-      );
+      const context = await withTenant(requestEnv, request, headers);
+      const { tenant, graph, plan, limits } = context;
       if (!graph) {
         return status(errorStatus(tenantError(tenant)), tenant);
       }
@@ -2696,27 +2716,19 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(404, { error: "not_found" as const });
       }
 
-      const revertQuota = computeDreamRevertQuota(existingRun);
-      if (revertQuota.writeCost > 0) {
-        await enforceWriteQuota(graph, plan, limits, {
-          memoryDelta: revertQuota.memoryDelta,
-          writeCost: revertQuota.writeCost,
-        });
-      }
+      assertDreamRunAccess(context, existingRun);
 
-      const reverted = await graph.revertDreamRun(params.runId);
+      const reverted = await revertAndIndexDreamRun({
+        env: requestEnv,
+        tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+        graph,
+        plan,
+        limits,
+        run: existingRun,
+      });
       if (!reverted) {
         return status(404, { error: "not_found" as const });
       }
-
-      const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
-      await syncDreamVectorChanges({
-        env: requestEnv,
-        tenantId,
-        graph,
-        indexMemoryIds: reverted.restoredMemoryIds,
-        deindexMemoryIds: reverted.deletedMemoryIds,
-      });
 
       return reverted;
     },

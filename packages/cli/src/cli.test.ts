@@ -86,6 +86,15 @@ describe("usage", () => {
     [["backfill", "--limit", "1.5"], "--limit"],
     [["backfill", "--from", "a", "--since", "2026-01-01"], "--from"],
     [["undo"], "undo needs"],
+    [["dream", "sleep"], 'Unknown dream command "sleep"'],
+    [["dream", "apply"], "needs a run id"],
+    [["dream", "revert"], "needs a run id"],
+    [["dream", "apply", "dream_1", "dream_2"], "Unexpected argument"],
+    [["dream", "runs", "--dry-run"], "--dry-run does not apply"],
+    [["dream", "--proposal", "x"], "--proposal does not apply"],
+    [["dream", "--max-proposals", "51"], "--max-proposals"],
+    [["dream", "--lens", "Not a lens"], "--lens"],
+    [["dream", "--lens", ""], "--lens"],
     [["undo", "x", "--backfill"], "undo needs"],
     [["status", "--url", "http://memory.example.test"], "https"],
   ])("%j exits 2", async (args, message) => {
@@ -329,5 +338,163 @@ describe("collect", () => {
       ),
     ).toContain("CLAUDE.md");
     expect(posted).toEqual([]);
+  });
+});
+
+describe("dream", () => {
+  const proposals = [
+    {
+      id: "dprop_1",
+      kind: "merge_duplicate",
+      status: "pending",
+      summary: "Mark mem_1 as a duplicate of mem_2; both stay stored.",
+    },
+    {
+      id: "dprop_2",
+      kind: "link_memories",
+      status: "pending",
+      summary: "Link mem_3\u001B[31m to mem_4.",
+    },
+  ];
+  const workRun = {
+    id: "dream_1",
+    status: "pending",
+    lens: "work",
+    nonDestructive: true,
+    analyzedMemoryCount: 4,
+    createdAt: "2026-12-25T00:00:00.000Z",
+    proposals,
+  };
+  let requests: { method: string; path: string; body?: unknown }[];
+  beforeEach(() => {
+    requests = [];
+  });
+  const server = (run: Record<string, unknown> = workRun): CliDeps => ({
+    fetch: async (input, init) => {
+      const { pathname, search } = new URL(String(input));
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      requests.push({ method, path: `${pathname}${search}`, body });
+      if (pathname.endsWith("/apply")) {
+        const appliedProposalIds = body.proposalIds ?? ["dprop_1", "dprop_2"];
+        return Response.json({
+          run: { ...run, status: "applied" },
+          appliedProposalIds,
+          createdMemoryIds: [],
+        });
+      }
+      if (pathname.endsWith("/revert")) {
+        return Response.json({
+          run: { ...run, status: "reverted" },
+          revertedProposalIds: ["dprop_1"],
+          deletedMemoryIds: [],
+        });
+      }
+      if (pathname === "/v1/dream/runs") return Response.json([run]);
+      if (body?.lens === "nope") {
+        return Response.json(
+          { error: "lens_not_found", message: "No lens has this id." },
+          { status: 404 },
+        );
+      }
+      if (method === "GET" && !pathname.endsWith("/dream_1")) {
+        return Response.json({ error: "not_found" }, { status: 404 });
+      }
+      return Response.json(run, { status: method === "POST" ? 201 : 200 });
+    },
+  });
+  const writes = () => requests.filter(({ path }) => !path.includes("analyze"));
+
+  test.each([[["dream"]], [["dream", "analyze"]], [["dream", "--dry-run"]]])(
+    "%j proposes inside the lens and applies nothing",
+    async (args) => {
+      const options = ["--lens", "work", "--max-proposals", "9"];
+      expect(await cli([...args, ...options], server())).toBe(0);
+      expect(requests).toEqual([
+        {
+          method: "POST",
+          path: "/v1/dream/analyze",
+          body: { lens: "work", maxProposals: 9, nonDestructive: true },
+        },
+      ]);
+      expect(out[0]).toContain("lens work");
+      expect(out[0]).toContain("Nothing was applied");
+      expect(out[0]).toContain("openmemory dream apply dream_1");
+      // Text from the server cannot drive the terminal.
+      expect(out[0]).not.toContain("\u001B");
+    },
+  );
+
+  test("without a lens it still never asks for a rewrite", async () => {
+    const run = { ...workRun, lens: undefined };
+    expect(await cli(["dream", "--ai", "--json"], server(run))).toBe(0);
+    expect(requests[0]?.body).toEqual({ useAi: true, nonDestructive: true });
+    expect(JSON.parse(out[0] ?? "")).toMatchObject({ id: "dream_1" });
+  });
+
+  test("a server that ignores the scope is an error", async () => {
+    for (const run of [
+      { ...workRun, lens: undefined },
+      { ...workRun, nonDestructive: false },
+      { ...workRun, nonDestructive: undefined },
+    ]) {
+      expect(await cli(["dream", "--lens", "work"], server(run))).toBe(1);
+    }
+    expect(err[0]).toContain("ignored the requested scope");
+    expect(err[2]).toContain("Update the server");
+    expect(writes()).toEqual([]);
+  });
+
+  test("an unknown lens or run is named", async () => {
+    expect(await cli(["dream", "--lens", "nope"], server())).toBe(1);
+    expect(err[0]).toContain("No lens has this id");
+    expect(await cli(["dream", "apply", "dream_9"], server())).toBe(1);
+    expect(err[1]).toContain("No dream run dream_9");
+    expect(await cli(["dream", "apply", ".."], server())).toBe(2);
+    expect(requests.some(({ path }) => path.endsWith("/apply"))).toBe(false);
+  });
+
+  test("lists runs, scoped by lens", async () => {
+    const args = ["dream", "runs", "--lens", "work", "--limit", "5"];
+    expect(await cli(args, server())).toBe(0);
+    expect(requests[0]?.path).toBe("/v1/dream/runs?lens=work&limit=5");
+    expect(out[0]).toContain("dream_1");
+    expect(out[0]).toContain("2 proposals");
+  });
+
+  test("applies all or some proposals of a run", async () => {
+    expect(await cli(["dream", "apply", "dream_1"], server())).toBe(0);
+    expect(requests.at(-1)).toEqual({
+      method: "POST",
+      path: "/v1/dream/runs/dream_1/apply",
+      body: {},
+    });
+    expect(out[0]).toContain("Applied 2 of 2");
+    const some = ["dream", "apply", "dream_1", "--proposal", "dprop_2"];
+    expect(await cli(some, server())).toBe(0);
+    expect(requests.at(-1)?.body).toEqual({ proposalIds: ["dprop_2"] });
+    expect(out[1]).toContain("Applied 1 of 1");
+    expect(await cli([...some.slice(0, 4), "dprop_9"], server())).toBe(1);
+    expect(err[0]).toContain("dprop_9");
+  });
+
+  test("reverts a run", async () => {
+    expect(await cli(["dream", "revert", "dream_1"], server())).toBe(0);
+    expect(requests.at(-1)?.path).toBe("/v1/dream/runs/dream_1/revert");
+    expect(out[0]).toContain("Reverted 1");
+  });
+
+  test("a dry run, another lens and a rewriting run change nothing", async () => {
+    for (const action of ["apply", "revert"]) {
+      const args = ["dream", action, "dream_1"];
+      expect(await cli([...args, "--dry-run"], server())).toBe(0);
+      expect(out.at(-1)).toContain("Dry run");
+      expect(await cli([...args, "--lens", "personal"], server())).toBe(1);
+      expect(err.at(-1)).toContain("not lens personal");
+      const rewriting = server({ ...workRun, nonDestructive: false });
+      expect(await cli(args, rewriting)).toBe(1);
+      expect(err.at(-1)).toContain("dashboard");
+    }
+    expect(requests.every(({ method }) => method === "GET")).toBe(true);
   });
 });

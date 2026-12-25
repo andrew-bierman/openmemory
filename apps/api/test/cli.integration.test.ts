@@ -202,6 +202,62 @@ describe("openmemory CLI on a headless machine", () => {
     expect(await memories()).toEqual([]);
   }, 90_000);
 
+  test("dreams inside a lens and leaves stored memories alone", async () => {
+    const login = await signIn("approve");
+    expect(login.code, login.stderr).toBe(0);
+    const lens = await request("/v1/lenses/work", {
+      method: "PUT",
+      headers: {
+        cookie,
+        origin: worker.baseUrl,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ includeTags: ["work"] }),
+    });
+    expect(lens.status).toBe(200);
+    const file = join(directory, "dream.jsonl");
+    const statement = "Release checklist runs verify and wrangler tests before";
+    await writeFile(
+      file,
+      [
+        { content: `${statement} deploy`, tags: ["work"] },
+        { content: `${statement} deploy heron`, tags: ["work"] },
+        { content: `${statement} deploy osprey`, tags: ["personal"] },
+      ]
+        .map((line) => JSON.stringify(line))
+        .join("\n"),
+    );
+    const ingested = await run(["ingest", file]).done;
+    expect(ingested.code, ingested.stderr).toBe(0);
+    const before = await memories();
+
+    const analyzed = await run(["dream", "--lens", "work", "--json"]).done;
+    expect(analyzed.code, analyzed.stderr).toBe(0);
+    const proposed = JSON.parse(analyzed.stdout);
+    expect(proposed).toMatchObject({
+      lens: "work",
+      nonDestructive: true,
+      analyzedMemoryCount: 2,
+      proposals: [{ kind: "merge_duplicate" }],
+    });
+
+    const applied = await run(["dream", "apply", proposed.id, "--json"]).done;
+    expect(applied.code, applied.stderr).toBe(0);
+    expect(JSON.parse(applied.stdout).run.status).toBe("applied");
+    expect(await memories()).toEqual(before);
+    const listed = await run(["dream", "runs", "--lens", "work"]).done;
+    expect(listed.stdout).toContain(proposed.id);
+    const reverted = await run(["dream", "revert", proposed.id]).done;
+    expect(reverted.code, reverted.stderr).toBe(0);
+    expect(await memories()).toEqual(before);
+
+    const unknown = await run(["dream", "--lens", "nope"]).done;
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain("No lens has this id");
+    const undo = await run(["undo", file]).done;
+    expect(undo.code, undo.stderr).toBe(0);
+  }, 90_000);
+
   test("disconnecting the CLI from the dashboard ends its access", async () => {
     const login = await signIn("approve");
     expect(login.code, login.stderr).toBe(0);

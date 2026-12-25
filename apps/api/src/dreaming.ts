@@ -34,7 +34,7 @@ export type DreamGraphEdge = {
 
 export type DreamAnalyzeGraph = Pick<
   MemoryGraph,
-  "listEdges" | "listMemories" | "saveDreamRun"
+  "readDreamScope" | "saveDreamRun"
 >;
 
 export type DeterministicDreamOptions = {
@@ -311,7 +311,9 @@ export function computeDreamApplyQuota(
   };
 }
 
-export function computeDreamRevertQuota(run: Pick<DreamRun, "proposals">): {
+export function computeDreamRevertQuota(
+  run: Pick<DreamRun, "proposals"> & Partial<Pick<DreamRun, "nonDestructive">>,
+): {
   appliedCount: number;
   restoreCount: number;
   memoryDelta: number;
@@ -323,11 +325,14 @@ export function computeDreamRevertQuota(run: Pick<DreamRun, "proposals">): {
   if (appliedProposals.length === 0) {
     return { appliedCount: 0, restoreCount: 0, memoryDelta: 0, writeCost: 0 };
   }
-  const restoreCount = appliedProposals.filter(
-    (proposal) =>
-      proposal.kind === "merge_duplicate" ||
-      proposal.kind === "supersede_outdated",
-  ).length;
+  // A non-destructive run retired nothing, so its undo restores nothing.
+  const restoreCount = run.nonDestructive
+    ? 0
+    : appliedProposals.filter(
+        (proposal) =>
+          proposal.kind === "merge_duplicate" ||
+          proposal.kind === "supersede_outdated",
+      ).length;
   return {
     appliedCount: appliedProposals.length,
     restoreCount,
@@ -349,12 +354,18 @@ export async function analyzeDreamGraph(options: {
   const now = options.now ?? new Date().toISOString();
   const runId = createDreamRunId();
 
-  const [memories, edges] = await Promise.all([
-    options.graph.listMemories(parsed.maxMemories, false, 0),
-    options.graph.listEdges(2_000, 0, false),
-  ]);
+  const { memories, edges, redundantIds } = await options.graph.readDreamScope(
+    parsed.maxMemories,
+    parsed.lens,
+  );
+  // Non-destructive runs leave redundant memories active, so without this
+  // every later run would propose them again.
+  const redundant = new Set(parsed.nonDestructive ? redundantIds : []);
   const activeMemories = memories.filter(
-    (memory) => memory.status === "active" && memory.isLatest,
+    (memory) =>
+      memory.status === "active" &&
+      memory.isLatest &&
+      !redundant.has(memory.id),
   );
 
   const deterministicProposals = runDeterministicDreamPass(
@@ -395,6 +406,8 @@ export async function analyzeDreamGraph(options: {
     deterministicProposals,
     aiProposals,
     parsed.maxProposals,
+  ).map((proposal) =>
+    parsed.nonDestructive ? describeNonDestructive(proposal) : proposal,
   );
 
   const run = DreamRunSchema.parse({
@@ -404,6 +417,8 @@ export async function analyzeDreamGraph(options: {
     aiUsed,
     aiModel,
     aiFallbackReason,
+    lens: parsed.lens,
+    nonDestructive: parsed.nonDestructive,
     analyzedMemoryCount: activeMemories.length,
     proposals: mergedProposals,
     summary: summarizeDreamProposals(mergedProposals),
@@ -412,6 +427,25 @@ export async function analyzeDreamGraph(options: {
 
   await options.graph.saveDreamRun(run);
   return run;
+}
+
+/** Says what applying does when both memories stay as they are. */
+function describeNonDestructive(proposal: DreamProposal): DreamProposal {
+  if (proposal.kind === "merge_duplicate") {
+    const { keepId, duplicateId } = proposal.payload;
+    return {
+      ...proposal,
+      summary: `Mark ${duplicateId} as a duplicate of ${keepId}; both stay stored.`,
+    };
+  }
+  if (proposal.kind === "supersede_outdated") {
+    const { newerId, outdatedId } = proposal.payload;
+    return {
+      ...proposal,
+      summary: `Mark ${outdatedId} as outdated by ${newerId}; both stay stored.`,
+    };
+  }
+  return proposal;
 }
 
 export function runDeterministicDreamPass(

@@ -18,6 +18,7 @@ import {
   collect,
   planBackfill,
 } from "./backfill/index";
+import { DREAM_ACTIONS, type DreamAction, runDream } from "./dream";
 import {
   createApi,
   defaultLedgerPath,
@@ -36,7 +37,7 @@ import {
   type Runtime,
 } from "./types";
 
-const USAGE = `openmemory: sign in, ingest files and backfill history into OpenMemory
+const USAGE = `openmemory: sign in, ingest files, backfill history and consolidate memories
 
 Usage: openmemory <command> [options]
 
@@ -58,10 +59,19 @@ Usage: openmemory <command> [options]
     --yes                 Upload without asking (required without a terminal)
   undo <path...>          Forget what ingesting these paths created
     --backfill            Forget what backfill created instead
+  dream [analyze]         Propose links, duplicates, outdated facts and procedures;
+                          applies nothing
+    --max-proposals <n>   Propose at most n changes, 1 to 50 (default 25)
+    --ai                  Also ask the server's AI model (Pro plan)
+  dream runs              List recent runs (--limit <n>, 1 to 100)
+  dream apply <run-id>    Add what a run proposed. Never changes existing memories
+    --proposal <id>       Apply only this proposal (repeatable)
+  dream revert <run-id>   Undo a run
+    --lens <id>           For every dream command: stay inside this lens
   collect                 Write local history digests for review; uploads nothing
     --out <dir>, --source <list>, --github <user>
 
-ingest, backfill and undo also take:
+dream apply and dream revert take --dry-run. ingest, backfill and undo take:
     --dry-run             Report what would happen and change nothing
     --ledger <file>       Progress file (makes reruns skip finished items)
     --concurrency <n>     Parallel uploads, 1 to 16 (default 4; not for undo)
@@ -611,6 +621,67 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
           : `Forgot ${result.forgotten}, ${result.missing} already gone, ${result.failed} failed, of ${result.total}.${old}`,
       );
       return result.failed ? 1 : 0;
+    }
+
+    case "dream": {
+      const { values, positionals } = parse(args, {
+        lens: { type: "string" },
+        proposal: { type: "string", multiple: true },
+        "max-proposals": { type: "string" },
+        limit: { type: "string" },
+        ai: { type: "boolean" },
+        "dry-run": { type: "boolean" },
+      });
+      if (values.help) break;
+      const [name = "analyze", ...rest] = positionals;
+      if (!(DREAM_ACTIONS as readonly string[]).includes(name))
+        throw usageError(
+          `Unknown dream command "${name}". Use ${DREAM_ACTIONS.join(", ")}.`,
+        );
+      const action = name as DreamAction;
+      const needsRun = action === "apply" || action === "revert";
+      if (needsRun && !rest.length)
+        throw usageError(`dream ${action} needs a run id`);
+      noPaths(needsRun ? rest.slice(1) : rest);
+      // Analyzing is itself a dry run, so the flag is accepted there.
+      const allowed: Record<DreamAction, string[]> = {
+        analyze: ["max-proposals", "ai", "dry-run"],
+        runs: ["limit"],
+        apply: ["proposal", "dry-run"],
+        revert: ["dry-run"],
+      };
+      for (const option of [
+        "proposal",
+        "max-proposals",
+        "limit",
+        "ai",
+        "dry-run",
+      ] as const)
+        if (values[option] !== undefined && !allowed[action].includes(option))
+          throw usageError(`--${option} does not apply to dream ${action}`);
+      if (
+        values.lens !== undefined &&
+        !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(values.lens)
+      )
+        throw usageError(
+          "--lens must be 1 to 64 lowercase letters, digits, - or _",
+        );
+      const options = {
+        runId: rest[0],
+        lens: values.lens,
+        proposalIds: values.proposal,
+        maxProposals: integer("max-proposals", values["max-proposals"], 50),
+        limit: integer("limit", values.limit, 100),
+        useAi: values.ai,
+        dryRun: values["dry-run"],
+      };
+      const { data, text } = await runDream(
+        apiFor(runtimeFor(values.url)),
+        action,
+        options,
+      );
+      print(values.json, data, text);
+      return 0;
     }
 
     case "collect": {

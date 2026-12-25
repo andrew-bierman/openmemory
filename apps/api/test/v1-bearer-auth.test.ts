@@ -613,6 +613,96 @@ describe("OAuth bearer tokens on /v1 tenant routes", () => {
   });
 });
 
+describe("dreaming with an OAuth token", () => {
+  async function dreamFixture() {
+    const f = await fixture();
+    await f.graph.saveLens("work", { includeTags: ["work"] });
+    for (const suffix of ["", " heron"]) {
+      await f.graph.createMemory({
+        content: `Release checklist runs verify and wrangler tests before deploy${suffix}`,
+        tags: ["work"],
+      });
+    }
+    const send = async (
+      method: string,
+      path: string,
+      body?: unknown,
+      scope = "memory:read memory:write",
+    ) => {
+      const response = await f.send(method, path, {
+        bearer: await token({ scope }),
+        body,
+      });
+      return { status: response.status, data: await response.json() };
+    };
+    return { ...f, send };
+  }
+  type Run = { id: string; lens?: string; nonDestructive: boolean };
+
+  test("a write token applies and reverts a run inside a lens", async () => {
+    const { graph, send } = await dreamFixture();
+    const before = await graph.listMemories();
+    const analyzed = await send("POST", "/v1/dream/analyze", { lens: "work" });
+    expect(analyzed).toMatchObject({
+      status: 201,
+      data: { lens: "work", nonDestructive: true },
+    });
+    const { id } = analyzed.data as Run;
+    expect(await send("GET", `/v1/dream/runs/${id}`)).toMatchObject({
+      status: 200,
+      data: { id },
+    });
+    expect(await send("GET", "/v1/dream/runs?lens=work")).toMatchObject({
+      status: 200,
+      data: [{ id }],
+    });
+    const applied = await send("POST", `/v1/dream/runs/${id}/apply`, {});
+    expect(applied).toMatchObject({
+      status: 200,
+      data: { run: { status: "applied" }, supersededMemoryIds: [] },
+    });
+    expect(await graph.listMemories()).toEqual(before);
+    expect((await send("POST", `/v1/dream/runs/${id}/revert`, {})).status).toBe(
+      200,
+    );
+  });
+
+  test("a run that rewrites memories still needs the dashboard", async () => {
+    const { graph, send } = await dreamFixture();
+    const { data } = await send("POST", "/v1/dream/analyze", {});
+    const run = data as Run;
+    expect(run.nonDestructive).toBe(false);
+    for (const action of ["apply", "revert"]) {
+      expect(
+        await send("POST", `/v1/dream/runs/${run.id}/${action}`, {}),
+      ).toMatchObject({ status: 403, data: { error: "session_required" } });
+    }
+    expect((await graph.getDreamRun(run.id))?.status).toBe("pending");
+  });
+
+  test("a read token cannot write, and an unknown lens is refused", async () => {
+    const { graph, send } = await dreamFixture();
+    for (const path of ["analyze", "runs/x/apply", "runs/x/revert"]) {
+      expect(
+        await send("POST", `/v1/dream/${path}`, {}, "memory:read"),
+      ).toMatchObject({ status: 403, data: { error: "invalid_scope" } });
+    }
+    const unknown = { status: 404, data: { error: "lens_not_found" } };
+    expect(
+      await send("POST", "/v1/dream/analyze", { lens: "nope" }),
+    ).toMatchObject(unknown);
+    expect(await send("GET", "/v1/dream/runs?lens=nope")).toMatchObject(
+      unknown,
+    );
+    const contradictory = { lens: "work", nonDestructive: false };
+    expect(
+      (await send("POST", "/v1/dream/analyze", contradictory)).status,
+    ).toBe(400);
+    expect(await graph.listDreamRuns()).toEqual([]);
+    expect((await send("GET", "/v1/dream/runs/nope")).status).toBe(404);
+  });
+});
+
 describe("the route table", () => {
   // Every tenant route that is not a GET, with what a bearer token may do.
   // A new route fails this test until someone decides, on purpose.
@@ -643,8 +733,8 @@ describe("the route table", () => {
     "POST /v1/index/repair": "session_only",
     "POST /v1/graph/edges": "write",
     "POST /v1/dream/analyze": "write",
-    "POST /v1/dream/runs/:runId/apply": "session_only",
-    "POST /v1/dream/runs/:runId/revert": "session_only",
+    "POST /v1/dream/runs/:runId/apply": "write",
+    "POST /v1/dream/runs/:runId/revert": "write",
     "PUT /v1/lenses/:lensId": "session_only",
     "DELETE /v1/lenses/:lensId": "session_only",
     "POST /v1/lenses/:lensId/memories": "session_only",
@@ -695,6 +785,7 @@ describe("the route table", () => {
       "GET /v1/graph/relationships": "read",
       "GET /v1/graph/:id/neighbors": "read",
       "GET /v1/dream/runs": "read",
+      "GET /v1/dream/runs/:runId": "read",
       "GET /v1/plugins": "session_only",
     });
   });

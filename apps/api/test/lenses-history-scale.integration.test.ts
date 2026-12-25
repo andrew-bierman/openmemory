@@ -306,6 +306,7 @@ test("an MCP connection pinned to a lens reads nothing outside it", async () => 
       shared_read: [{ workspaceId: "out", shareId: "out-fact" }],
       shared_search: [{ workspaceId: "out", q: query }],
       snapshot_list: [{}],
+      dream_list: [{}, { lens: "" }],
     };
     // A new read tool must be added above before it can ship unscoped.
     expect(readTools.sort()).toEqual(Object.keys(calls).sort());
