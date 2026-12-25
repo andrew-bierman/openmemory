@@ -259,6 +259,35 @@ export const oauthConsent = sqliteTable(
   ],
 );
 
+// RFC 8628 device authorization requests. `grantId` and `grantVersion` are ours:
+// approval records the consent it was given under, and redemption refuses the
+// code if that consent has since been revoked or changed.
+export const deviceCode = sqliteTable(
+  "device_code",
+  {
+    id: text("id").primaryKey(),
+    deviceCode: text("device_code").notNull().unique(),
+    userCode: text("user_code").notNull().unique(),
+    userId: text("user_id").references(() => authUser.id, {
+      onDelete: "cascade",
+    }),
+    expiresAt: integer("expires_at", { mode: "timestamp" }).notNull(),
+    status: text("status").notNull(),
+    lastPolledAt: integer("last_polled_at", { mode: "timestamp" }),
+    pollingInterval: integer("polling_interval"),
+    clientId: text("client_id"),
+    scope: text("scope"),
+    resources: text("resources"),
+    oauthClientId: text("oauth_client_id"),
+    grantId: text("grant_id"),
+    grantVersion: text("grant_version"),
+  },
+  (table) => [
+    index("device_code_expires_at_idx").on(table.expiresAt),
+    index("device_code_user_id_idx").on(table.userId),
+  ],
+);
+
 export const workspace = sqliteTable(
   "workspace",
   {

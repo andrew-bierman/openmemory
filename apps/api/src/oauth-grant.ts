@@ -1,3 +1,4 @@
+import { DEVICE_CODE_GRANT_TYPE } from "@better-auth/oauth-provider";
 import { APIError } from "better-auth/api";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
@@ -13,6 +14,7 @@ export function createGrantClaimsResolver(env: Env, request: Request) {
   const refreshSnapshot = request.clone();
   let captured: Promise<GrantClaims> | undefined;
   let capturedUser: string | undefined;
+  let redeemedDeviceCode: Partial<GrantClaims> | undefined;
   async function load(userId: string | undefined): Promise<GrantClaims> {
     if (!env.AUTH_DB || !userId) throw invalidGrant();
     const clientId = await readTokenClientId(identitySnapshot);
@@ -59,17 +61,27 @@ export function createGrantClaimsResolver(env: Env, request: Request) {
   }
   return {
     claims,
+    /** Takes the device code row that this request just redeemed. */
+    captureDeviceCode(row: unknown) {
+      redeemedDeviceCode = (row as Partial<GrantClaims> | null) ?? undefined;
+    },
     async prepare(
       userId: string | undefined,
       grantType: string,
       verificationValue?: unknown,
     ) {
       const current = await claims(userId);
-      if (grantType === "authorization_code") {
-        const prior = (
-          verificationValue as
-            { openMemoryGrant?: Partial<GrantClaims> } | undefined
-        )?.openMemoryGrant;
+      if (
+        grantType === "authorization_code" ||
+        grantType === DEVICE_CODE_GRANT_TYPE
+      ) {
+        const prior =
+          grantType === DEVICE_CODE_GRANT_TYPE
+            ? redeemedDeviceCode
+            : (
+                verificationValue as
+                  { openMemoryGrant?: Partial<GrantClaims> } | undefined
+              )?.openMemoryGrant;
         if (
           !prior ||
           prior.grantId !== current.grantId ||

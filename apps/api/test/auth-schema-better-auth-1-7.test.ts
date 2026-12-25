@@ -5,6 +5,7 @@ import {
   authSession,
   authUser,
   authVerification,
+  deviceCode,
   jwks,
   oauthAccessToken,
   oauthClient,
@@ -32,6 +33,7 @@ const tables = {
   oauthAccessToken,
   oauthConsent,
   oauthClientAssertion,
+  deviceCode,
 } as const;
 
 const dataTypeFor: Record<string, string> = {

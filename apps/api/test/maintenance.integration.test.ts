@@ -44,6 +44,7 @@ test("actual workerd maintenance gates assets and API, then serves normal applic
       "/mcp",
       "/login",
       "/consent",
+      "/device",
       "/.well-known/oauth-authorization-server",
     ]) {
       for (const method of ["GET", "POST", "OPTIONS"]) {

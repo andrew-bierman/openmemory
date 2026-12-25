@@ -15,7 +15,7 @@ type MaintenanceEnv = Env & {
 };
 
 const applicationPath =
-  /^\/(?:api|v1|mcp|consent|\.well-known)(?:\/|$)|^\/(?:health(?:\/ready)?|login)$/;
+  /^\/(?:api|v1|mcp|consent|device|\.well-known)(?:\/|$)|^\/(?:health(?:\/ready)?|login)$/;
 
 export default {
   fetch(request: Request, env: MaintenanceEnv, ctx: ExecutionContext) {

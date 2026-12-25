@@ -1,0 +1,320 @@
+import {
+  CliError,
+  type MemoryItem,
+  type Runtime,
+  type SourceItem,
+  type TokenProvider,
+} from "../types";
+import {
+  errorText,
+  printable,
+  RejectedError,
+  StopError,
+  UncertainError,
+} from "./errors";
+import { interrupt } from "./signals";
+
+/*
+ * Ambiguous failures
+ *
+ * No POST is idempotent server-side, and the API stores a memory before it
+ * indexes and links it. So a lost connection, a timeout, any 5xx except 503, or
+ * a success reply without usable ids may all mean "stored". Such a POST is
+ * never sent again: it throws UncertainError, the run counts it as failed and
+ * says so, and the ledger gets `<key> ?`. Later runs skip that item and repeat
+ * the notice until the person deletes the line to allow another upload.
+ *
+ * Everything that proves nothing was stored is safe to retry: a connection that
+ * was never made, 401, 429, and 503 (raised by auth, plan lookup and
+ * maintenance mode, all before the write). GET and DELETE are idempotent and
+ * are retried in every case.
+ */
+
+export type Api = {
+  /** Returns the ids of the memories it created. */
+  createMemory(item: MemoryItem): Promise<string[]>;
+  createSource(item: SourceItem): Promise<string[]>;
+  forget(id: string, reason: string): Promise<"forgotten" | "missing">;
+  readiness(): Promise<unknown>;
+};
+
+const MAX_ATTEMPTS = 6;
+const MAX_WAIT_MS = 120_000;
+/** Waits are sliced so a stop or an interrupt ends them early. */
+const WAIT_SLICE_MS = 1_000;
+/** A source is chunked and indexed before the server answers. */
+const WRITE_TIMEOUT_MS = 120_000;
+const TIMEOUT_MS = 30_000;
+
+/** Failures from before any request byte left, whatever the method. */
+const NEVER_SENT =
+  /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ConnectionRefused|FailedToOpenSocket|CERT|SELF_SIGNED|UNABLE_TO_/i;
+
+const MEMORY_ID = /^\w[\w.:-]{0,199}$/;
+
+type Reply = { status: number; data: Record<string, unknown> };
+
+const asObject = (value: unknown): Record<string, unknown> =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+const text = (value: unknown) => (typeof value === "string" ? value : "");
+
+function neverSent(error: unknown) {
+  const { code, message } = asObject(error) as {
+    code?: unknown;
+    message?: unknown;
+  };
+  return NEVER_SENT.test(`${code ?? ""} ${message ?? ""}`);
+}
+
+function parseJson(body: string): Record<string, unknown> {
+  try {
+    return asObject(JSON.parse(body));
+  } catch {
+    return {};
+  }
+}
+
+function describe({ status, data }: Reply) {
+  const message = text(data.message) || text(data.error);
+  const url = text(data.limitRequestUrl);
+  return printable(
+    [
+      message ? `${message} (HTTP ${status})` : `HTTP ${status}`,
+      url && !message.includes(url) ? `Request a higher limit: ${url}` : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
+}
+
+/**
+ * `plan_rate_limited` and `rate_limited` are per-minute throttles. The plan's
+ * daily and total caps are also 429, but waiting a minute does not help.
+ */
+function isExhaustedQuota({ data }: Reply) {
+  return text(data.error).endsWith("_limit_exceeded") || Boolean(data.resetAt);
+}
+
+function retryDelay(
+  runtime: Runtime,
+  headers: Headers,
+  data: Record<string, unknown>,
+  attempt: number,
+) {
+  const header = headers.get("retry-after")?.trim();
+  let wait = Number.NaN;
+  if (header) {
+    wait = /^\d+$/.test(header)
+      ? Number(header) * 1_000
+      : Date.parse(header) - runtime.now();
+  }
+  if (Number.isNaN(wait) && typeof data.retryAfterSeconds === "number") {
+    wait = data.retryAfterSeconds * 1_000;
+  }
+  if (Number.isNaN(wait)) wait = backoff(attempt);
+  return Math.min(Math.max(wait, WAIT_SLICE_MS), MAX_WAIT_MS);
+}
+
+const backoff = (attempt: number) =>
+  Math.min(1_000 * 2 ** (attempt - 1), 30_000);
+
+export function createApi(runtime: Runtime, token: TokenProvider): Api {
+  const baseUrl = runtime.baseUrl.replace(/\/+$/, "");
+  let refresh: { rejected: string; next: Promise<string> } | undefined;
+  /** Ends the waits of parallel requests once one of them hits a quota. */
+  let lastStop: StopError | undefined;
+  let announcedUntil = 0;
+
+  async function getToken(options?: { rejected: string }) {
+    try {
+      return await token(options);
+    } catch (error) {
+      if (error instanceof CliError) throw error;
+      throw new CliError(`Could not get an access token: ${errorText(error)}`);
+    }
+  }
+
+  /** Parallel requests refused with the same token share one refresh. */
+  function refreshToken(rejected: string) {
+    if (refresh?.rejected !== rejected) {
+      refresh = { rejected, next: getToken({ rejected }) };
+    }
+    return refresh.next;
+  }
+
+  function stop(message: string): never {
+    lastStop = new StopError(message);
+    throw lastStop;
+  }
+
+  async function wait(ms: number, why: string) {
+    const now = runtime.now();
+    if (now >= announcedUntil) {
+      announcedUntil = now + ms;
+      runtime.err(`${why}; retrying in ${Math.ceil(ms / 1_000)}s`);
+    }
+    const before = lastStop;
+    for (let left = ms; left > 0; left -= WAIT_SLICE_MS) {
+      if (interrupt.requested) throw new StopError("Interrupted.");
+      await runtime.sleep(Math.min(left, WAIT_SLICE_MS));
+      if (lastStop && lastStop !== before) throw lastStop;
+    }
+  }
+
+  async function request(
+    method: "GET" | "POST" | "DELETE",
+    path: string,
+    body?: unknown,
+  ): Promise<Reply> {
+    const idempotent = method !== "POST";
+    let refreshed: string | undefined;
+
+    for (let attempt = 1; ; attempt++) {
+      const last = attempt >= MAX_ATTEMPTS;
+      const bearer = refreshed ?? (await getToken());
+      let response: Response;
+      try {
+        response = await runtime.fetch(`${baseUrl}${path}`, {
+          method,
+          // A redirect target must never see the bearer token.
+          redirect: "manual",
+          headers: {
+            accept: "application/json",
+            authorization: `Bearer ${bearer}`,
+            ...(body === undefined
+              ? {}
+              : { "content-type": "application/json" }),
+          },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: AbortSignal.timeout(
+            idempotent ? TIMEOUT_MS : WRITE_TIMEOUT_MS,
+          ),
+        });
+      } catch (error) {
+        if (!idempotent && !neverSent(error)) {
+          throw new UncertainError(`no reply (${errorText(error)})`);
+        }
+        if (last) stop(`Cannot reach ${baseUrl}: ${errorText(error)}`);
+        await wait(backoff(attempt), `Cannot reach ${baseUrl}`);
+        continue;
+      }
+
+      const { status } = response;
+      // The status alone settles most cases, so a body cut short is not an
+      // error here. A success without its ids is caught by the caller.
+      const reply = {
+        status,
+        data: parseJson(await response.text().catch(() => "")),
+      };
+
+      if (response.ok) return reply;
+      if (status >= 300 && status < 400) {
+        throw new CliError(
+          `${baseUrl} redirects to ${printable(response.headers.get("location") ?? "another address")}. Use the final address as the server URL.`,
+        );
+      }
+      if (status === 401) {
+        if (refreshed !== undefined) {
+          throw new CliError(
+            `The server refused the access token: ${describe(reply)}. Log in again.`,
+          );
+        }
+        refreshed = await refreshToken(bearer);
+        continue;
+      }
+      if (status === 403) {
+        const scope = text(reply.data.required_scope);
+        throw new CliError(
+          scope
+            ? `The access token lacks the ${printable(scope)} scope. Log in again.`
+            : `The server refused access: ${describe(reply)}`,
+        );
+      }
+      if (status === 429 && isExhaustedQuota(reply)) {
+        const resetAt = printable(text(reply.data.resetAt));
+        const reset =
+          resetAt && !text(reply.data.message).includes(resetAt)
+            ? ` Resets at ${resetAt}.`
+            : "";
+        stop(`${describe(reply)}${reset}`);
+      }
+      if (status === 429 || status === 503) {
+        if (last) stop(`The server is still busy: ${describe(reply)}`);
+        await wait(
+          retryDelay(runtime, response.headers, reply.data, attempt),
+          status === 429 ? "Rate limited" : "Server unavailable",
+        );
+        continue;
+      }
+      if (status >= 500) {
+        if (!idempotent) throw new UncertainError(describe(reply));
+        if (last) throw new RejectedError(describe(reply));
+        await wait(backoff(attempt), `Server error ${status}`);
+        continue;
+      }
+      if (idempotent && status === 404 && reply.data.error === "not_found") {
+        return reply;
+      }
+      if (status === 404 || status === 405) {
+        throw new CliError(
+          `No OpenMemory API at ${baseUrl}: ${describe(reply)}`,
+        );
+      }
+      throw new RejectedError(describe(reply));
+    }
+  }
+
+  async function create(path: string, body: unknown, multiple: boolean) {
+    const reply = await request("POST", path, body);
+    const records = multiple ? reply.data.memories : [reply.data];
+    const ids = Array.isArray(records)
+      ? records.map((record) => asObject(record).id)
+      : [];
+    if (
+      !ids.length ||
+      !ids.every((id) => typeof id === "string" && MEMORY_ID.test(id))
+    ) {
+      throw new UncertainError(
+        `the reply had no memory id (HTTP ${reply.status})`,
+      );
+    }
+    return ids as string[];
+  }
+
+  return {
+    createMemory: ({ content, type, tags, metadata }) =>
+      create(
+        "/v1/memories",
+        { content, type, tags, metadata, source: "cli" },
+        false,
+      ),
+    createSource: ({ title, content, tags, metadata }) =>
+      create(
+        "/v1/sources",
+        { title, content, tags, metadata, source: "cli" },
+        true,
+      ),
+    async forget(id, reason) {
+      // "." and ".." survive encoding and would address another route.
+      if (!MEMORY_ID.test(id)) {
+        throw new RejectedError(`not a memory id: ${printable(id, 80)}`);
+      }
+      const reply = await request(
+        "DELETE",
+        `/v1/memories/${encodeURIComponent(id)}`,
+        { reason: reason.slice(0, 500) || "undo import" },
+      );
+      return reply.status === 404 ? "missing" : "forgotten";
+    },
+    async readiness() {
+      const reply = await request("GET", "/v1/readiness");
+      if (reply.status === 404) {
+        throw new CliError(`No OpenMemory API at ${baseUrl}`);
+      }
+      return reply.data;
+    },
+  };
+}

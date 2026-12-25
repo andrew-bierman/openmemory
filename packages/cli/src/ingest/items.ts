@@ -1,0 +1,265 @@
+import { createHash } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, extname, join, relative, resolve, sep } from "node:path";
+import {
+  CliError,
+  type IngestItem,
+  MEMORY_TYPES,
+  type MemoryItem,
+  type MemoryType,
+  type SourceItem,
+} from "../types";
+import { printable } from "./errors";
+
+/** Schema limits of the API. A plan may allow less; the server then says so. */
+export const MAX_MEMORY_CHARS = 200_000;
+/** Kept under the smallest plan's source cap (32,000), so every plan takes it. */
+export const MAX_SOURCE_CHARS = 30_000;
+const MAX_TITLE_CHARS = 200;
+const MAX_TAGS = 50;
+const MAX_TAG_CHARS = 80;
+
+const WALKED_EXTENSIONS = new Set([".md", ".markdown", ".txt", ".jsonl"]);
+
+const extension = (path: string) => extname(path).toLowerCase();
+export const isJsonl = (path: string) => extension(path) === ".jsonl";
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+function tagsProblem(tags: unknown): string | undefined {
+  if (!Array.isArray(tags)) return "tags must be an array";
+  if (tags.length > MAX_TAGS) return `more than ${MAX_TAGS} tags`;
+  return tags.every(
+    (tag) =>
+      typeof tag === "string" && tag.length > 0 && tag.length <= MAX_TAG_CHARS,
+  )
+    ? undefined
+    : `each tag must be a string of 1 to ${MAX_TAG_CHARS} characters`;
+}
+
+/**
+ * One JSON object per line: {"content", "type"?, "tags"?, "metadata"?}. Any
+ * other field moves into metadata, where an explicit metadata field wins.
+ */
+export function parseRecords(text: string): MemoryItem[] {
+  const items: MemoryItem[] = [];
+  const lines = text.replace(/^\uFEFF/, "").split("\n");
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim();
+    if (!line) continue;
+    const fail = (problem: string): never => {
+      throw new CliError(`line ${index + 1}: ${problem}`);
+    };
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      fail("not valid JSON");
+    }
+    if (!isObject(value)) return fail("must be a JSON object");
+    const { content, type, tags, metadata, ...extra } = value;
+    if (typeof content !== "string" || !content.trim()) {
+      return fail("content must be a non-empty string");
+    }
+    const trimmed = content.trim();
+    if (trimmed.length > MAX_MEMORY_CHARS) {
+      fail(`content is longer than ${MAX_MEMORY_CHARS} characters`);
+    }
+    if (type && !MEMORY_TYPES.includes(type as MemoryType)) {
+      fail(`unknown type ${printable(String(type), 80)}`);
+    }
+    const problem = tags ? tagsProblem(tags) : undefined;
+    if (problem) fail(problem);
+    if (metadata && !isObject(metadata)) fail("metadata must be an object");
+    const known = (metadata || undefined) as MemoryItem["metadata"];
+    items.push({
+      kind: "memory",
+      content: trimmed,
+      type: (type || undefined) as MemoryType | undefined,
+      tags: (tags || undefined) as string[] | undefined,
+      metadata: Object.keys(extra).length ? { ...extra, ...known } : known,
+    });
+  }
+  return items;
+}
+
+const digest = (text: string) =>
+  createHash("sha256").update(text).digest("hex").slice(0, 32);
+
+/**
+ * Identifies an item in a ledger. A memory key must stay equal to `recordKey`
+ * in scripts/memory-import.ts, or existing ledgers would import again.
+ */
+export function itemKey(item: IngestItem): string {
+  if (item.identity !== undefined)
+    return `src_${digest(JSON.stringify(["identity", item.kind, item.identity]))}`;
+  return item.kind === "memory"
+    ? digest(item.content.replace(/\s+/g, " ").toLowerCase())
+    : `src_${digest(JSON.stringify([item.title, item.content]))}`;
+}
+
+/** Never ends a slice between the two halves of a surrogate pair. */
+function safeEnd(text: string, end: number) {
+  const code = text.charCodeAt(end - 1);
+  return end < text.length && code >= 0xd800 && code <= 0xdbff ? end - 1 : end;
+}
+
+/** Cuts at the last paragraph, else line, else word that fits in the limit. */
+function splitText(text: string, limit: number): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > limit) {
+    const window = rest.slice(0, limit);
+    let end = 0;
+    for (const boundary of ["\n\n", "\n", " "]) {
+      const found = window.lastIndexOf(boundary);
+      // An early boundary would leave a needlessly small part.
+      if (found >= limit / 2) {
+        end = found + boundary.length;
+        break;
+      }
+    }
+    end ||= safeEnd(rest, limit);
+    parts.push(rest.slice(0, end));
+    rest = rest.slice(end);
+  }
+  parts.push(rest);
+  return parts.filter((part) => part.trim());
+}
+
+/** Keeps the end of a long path, which holds the file name. */
+function fitTitle(title: string, suffix = "") {
+  const room = MAX_TITLE_CHARS - suffix.length;
+  if (title.length <= room) return `${title}${suffix}`;
+  const tail = title.slice(-(room - 1)).replace(/^[\uDC00-\uDFFF]/, "");
+  return `…${tail}${suffix}`;
+}
+
+export function documentItems(
+  title: string,
+  content: string,
+  limit = MAX_SOURCE_CHARS,
+): SourceItem[] {
+  const parts = splitText(content, limit);
+  return parts.map((part, index) => ({
+    kind: "source",
+    title: fitTitle(title, parts.length > 1 ? ` (part ${index + 1})` : ""),
+    content: part,
+  }));
+}
+
+function reading<T>(path: string, read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    throw new CliError(
+      code === "ENOENT"
+        ? `No such file or directory: ${printable(path)}`
+        : `Cannot read ${printable(path)}: ${code ?? "unknown error"}`,
+    );
+  }
+}
+
+function readText(path: string) {
+  const bytes = reading(path, () => readFileSync(path));
+  try {
+    if (!bytes.includes(0)) {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    }
+  } catch {
+    // Not UTF-8: the same answer as for a NUL byte.
+  }
+  throw new CliError(`Not a UTF-8 text file: ${printable(path)}`);
+}
+
+function* walk(directory: string): Generator<string> {
+  const entries = reading(directory, () =>
+    readdirSync(directory, { withFileTypes: true }),
+  ).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const entry of entries) {
+    const path = join(directory, entry.name);
+    // Some filesystems do not report the type with the name.
+    const known =
+      entry.isFile() || entry.isDirectory() || entry.isSymbolicLink();
+    const type = known ? entry : reading(path, () => lstatSync(path));
+    if (type.isDirectory()) {
+      if (!entry.name.startsWith(".") && entry.name !== "node_modules") {
+        yield* walk(path);
+      }
+    } else if (type.isFile() && WALKED_EXTENSIONS.has(extension(path))) {
+      yield path;
+    }
+  }
+}
+
+function parseFile(name: string, text: string) {
+  try {
+    return parseRecords(text);
+  } catch (error) {
+    if (!(error instanceof CliError)) throw error;
+    throw new CliError(`${printable(name)}: ${error.message}`);
+  }
+}
+
+/**
+ * Reads files, directories and "-" (JSONL on stdin). A document's title is part
+ * of its ledger key, so it does not depend on the working directory: the path
+ * inside the given directory, or the file name for a file given directly.
+ */
+export async function loadItems(
+  paths: string[],
+  options: { tags?: string[]; stdin?: () => Promise<string> } = {},
+): Promise<IngestItem[]> {
+  const extraTags = options.tags ?? [];
+  const items: IngestItem[] = [];
+  const seen = new Set<string>();
+
+  const add = (name: string, loaded: IngestItem[]) => {
+    for (const item of loaded) {
+      if (extraTags.length) {
+        item.tags = [...new Set([...(item.tags ?? []), ...extraTags])];
+        const problem = tagsProblem(item.tags);
+        if (problem) throw new CliError(`${printable(name)}: ${problem}`);
+      }
+      items.push(item);
+    }
+  };
+  const addFile = (path: string, title: string) => {
+    // The same file can be named directly and again through its directory.
+    if (seen.has(resolve(path))) return;
+    seen.add(resolve(path));
+    const text = readText(path);
+    add(
+      path,
+      isJsonl(path) ? parseFile(path, text) : documentItems(title, text),
+    );
+  };
+
+  for (const path of paths) {
+    if (path === "-") {
+      if (seen.has(path)) continue;
+      seen.add(path);
+      const text = await (options.stdin ?? (() => Bun.stdin.text()))();
+      add("stdin", parseFile("stdin", text));
+      continue;
+    }
+    const stats = reading(path, () => statSync(path));
+    if (stats.isDirectory()) {
+      for (const file of walk(path)) {
+        addFile(file, relative(path, file).split(sep).join("/"));
+      }
+    } else if (stats.isFile()) {
+      addFile(path, basename(path));
+    } else {
+      throw new CliError(`Not a regular file: ${printable(path)}`);
+    }
+  }
+  if (!items.length) {
+    throw new CliError(
+      "Nothing to ingest: no .jsonl records or .md, .markdown or .txt documents found.",
+    );
+  }
+  return items;
+}

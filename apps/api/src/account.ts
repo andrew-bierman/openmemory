@@ -13,6 +13,7 @@ import {
   authAccount,
   authSession,
   authUser,
+  deviceCode,
   oauthAccessToken,
   oauthClient,
   oauthConsent,
@@ -273,6 +274,9 @@ export async function deleteAccountControlPlane(
     .from(workspace)
     .where(eq(workspace.ownerUserId, context.user.id));
 
+  await context.db
+    .delete(deviceCode)
+    .where(eq(deviceCode.userId, context.user.id));
   const oauthAccessTokensDeleted = (
     await context.db
       .delete(oauthAccessToken)

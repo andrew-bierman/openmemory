@@ -1,0 +1,333 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { type CliDeps, parseBaseUrl, parsePlan, runCli } from "./cli";
+
+const baseUrl = "https://memory.example.test";
+let directory: string;
+let out: string[];
+let err: string[];
+let posted: { path: string; body: Record<string, unknown> }[];
+
+const deps = (overrides: CliDeps = {}): CliDeps => ({
+  baseUrl,
+  configDir: join(directory, "config"),
+  home: directory,
+  env: { OPENMEMORY_ACCESS_TOKEN: "test-access-value" },
+  sleep: async () => {},
+  run: () => undefined,
+  confirm: undefined,
+  out: (line) => out.push(line),
+  err: (line) => err.push(line),
+  fetch: async (input, init) => {
+    const { pathname } = new URL(String(input));
+    if (init?.method !== "POST") return Response.json({ ok: true });
+    posted.push({ path: pathname, body: JSON.parse(String(init.body)) });
+    const id = `mem_${posted.length}`;
+    return Response.json(
+      pathname === "/v1/sources"
+        ? { sourceId: "src_1", chunkCount: 1, memories: [{ id }], edges: [] }
+        : { id },
+      { status: 201 },
+    );
+  },
+  ...overrides,
+});
+const cli = (args: string[], overrides?: CliDeps) =>
+  runCli(args, deps(overrides));
+
+beforeEach(() => {
+  const root = join(homedir(), ".cache", "openmemory-cli-test");
+  mkdirSync(root, { recursive: true });
+  directory = mkdtempSync(join(root, "cli-"));
+  out = [];
+  err = [];
+  posted = [];
+});
+afterEach(() => rmSync(directory, { recursive: true, force: true }));
+
+function writeInstructions() {
+  mkdirSync(join(directory, ".claude"));
+  writeFileSync(join(directory, ".claude", "CLAUDE.md"), "Prefer small PRs.\n");
+}
+
+describe("usage", () => {
+  test("help and version succeed on stdout; no command is a usage error", async () => {
+    expect(await cli(["--help"])).toBe(0);
+    expect(out[0]).toContain("Usage: openmemory");
+    expect(await cli(["ingest", "--help"])).toBe(0);
+    expect(await cli(["--version"])).toBe(0);
+    expect(out.at(-1)).toMatch(/^\d+\.\d+\.\d+$/);
+    out = [];
+    expect(await cli([])).toBe(2);
+    expect(out).toEqual([]);
+  });
+
+  test.each([
+    [["frobnicate"], "Unknown command"],
+    [["ingest"], "ingest needs"],
+    [["ingest", "x", "--bogus"], "--bogus"],
+    [["ingest", "x", "--concurrency", "0"], "--concurrency"],
+    [["ingest", "x", "--concurrency", "17"], "--concurrency"],
+    [["login", "extra"], "Unexpected argument"],
+    [["login", "--port", "80"], "--browser"],
+    [["backfill", "--source", "threads,mail"], 'Unknown source "mail"'],
+    [["backfill", "--since", "2026-02-30"], "--since"],
+    [["backfill", "--limit", "1.5"], "--limit"],
+    [["backfill", "--from", "a", "--since", "2026-01-01"], "--from"],
+    [["undo"], "undo needs"],
+    [["undo", "x", "--backfill"], "undo needs"],
+    [["status", "--url", "http://memory.example.test"], "https"],
+  ])("%j exits 2", async (args, message) => {
+    expect(await cli(args)).toBe(2);
+    expect(err.join("\n")).toContain(message);
+    expect(posted).toEqual([]);
+  });
+
+  test("the server must be a bare https origin, or http on loopback", () => {
+    expect(parseBaseUrl("https://a.test/")).toBe("https://a.test");
+    expect(parseBaseUrl("http://127.0.0.1:8787")).toBe("http://127.0.0.1:8787");
+    for (const bad of [
+      "http://a.test",
+      "https://u:p@a.test",
+      "https://a.test/path",
+      "https://a.test/?q=1",
+      "file:///etc/passwd",
+      "nope",
+    ])
+      expect(() => parseBaseUrl(bad)).toThrow();
+  });
+});
+
+describe("status", () => {
+  test("without a sign-in names the command to run", async () => {
+    expect(await cli(["status"], { env: {} })).toBe(1);
+    expect(err.join("\n")).toContain("openmemory login");
+  });
+
+  test("--json prints one JSON document", async () => {
+    expect(await cli(["status", "--json"])).toBe(0);
+    expect(out).toHaveLength(1);
+    expect(JSON.parse(out[0] ?? "")).toMatchObject({ ok: true, baseUrl });
+  });
+});
+
+describe("ingest", () => {
+  test("reads stdin, tags items and skips them on a rerun", async () => {
+    const stdin = async () => '{"content":"Heron is staging"}\n';
+    expect(await cli(["ingest", "-", "--tag", "a", "--json"], { stdin })).toBe(
+      0,
+    );
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      path: "/v1/memories",
+      body: { content: "Heron is staging", tags: ["a"] },
+    });
+    expect(await cli(["ingest", "-", "--tag", "a", "--json"], { stdin })).toBe(
+      0,
+    );
+    expect(JSON.parse(out[1] ?? "")).toMatchObject({ imported: 0, skipped: 1 });
+    expect(posted).toHaveLength(1);
+  });
+
+  test("adding a path sends only the new one, and undo takes one back", async () => {
+    const paths = ["a", "b", "c"].map((name) => {
+      const path = join(directory, `${name}.md`);
+      writeFileSync(path, `Note ${name}\n`);
+      return path;
+    });
+    expect(await cli(["ingest", ...paths.slice(0, 2)])).toBe(0);
+    expect(await cli(["ingest", ...paths, "--json"])).toBe(0);
+    expect(posted.map(({ body }) => body.title)).toEqual([
+      "a.md",
+      "b.md",
+      "c.md",
+    ]);
+    expect(JSON.parse(out.at(-1) ?? "")).toMatchObject({
+      total: 3,
+      imported: 1,
+      skipped: 2,
+    });
+    expect(await cli(["undo", paths[1] ?? "", "--json"])).toBe(0);
+    expect(JSON.parse(out.at(-1) ?? "")).toMatchObject({ forgotten: 1 });
+    expect(await cli(["ingest", ...paths])).toBe(0);
+    expect(posted.at(-1)?.body.title).toBe("b.md");
+    expect(posted).toHaveLength(4);
+  });
+
+  test("another account on the same server gets its own upload", async () => {
+    const file = join(directory, "m.jsonl");
+    writeFileSync(file, '{"content":"x"}\n');
+    const as = (sub: string) => ({
+      env: {
+        OPENMEMORY_ACCESS_TOKEN: `h.${Buffer.from(JSON.stringify({ sub })).toString("base64url")}.s`,
+      },
+    });
+    for (const sub of ["one", "two", "one", "two"])
+      expect(await cli(["ingest", file], as(sub))).toBe(0);
+    expect(posted).toHaveLength(2);
+  });
+
+  test("a rejected item makes the exit code 1", async () => {
+    const file = join(directory, "m.jsonl");
+    writeFileSync(file, '{"content":"x"}\n');
+    const fetch = async () =>
+      Response.json({ error: "invalid" }, { status: 400 });
+    expect(await cli(["ingest", file, "--json"], { fetch })).toBe(1);
+    expect(JSON.parse(out[0] ?? "")).toMatchObject({ failed: 1 });
+  });
+});
+
+describe("backfill", () => {
+  const args = ["backfill", "--source", "instructions"];
+
+  test("uploads nothing without a terminal, a yes or --yes", async () => {
+    writeInstructions();
+    expect(await cli(args)).toBe(2);
+    expect(err.join("\n")).toContain("--yes");
+    expect(await cli(args, { confirm: async () => false })).toBe(1);
+    expect(posted).toEqual([]);
+    expect(await cli([...args, "--yes"])).toBe(0);
+    expect(posted.map(({ path }) => path)).toEqual(["/v1/sources"]);
+  });
+
+  test("the question names the destination and the count", async () => {
+    writeInstructions();
+    const asked: string[] = [];
+    const confirm = async (question: string) => {
+      asked.push(question);
+      return true;
+    };
+    expect(await cli(args, { confirm })).toBe(0);
+    expect(asked).toEqual([`Upload 1 items from this machine to ${baseUrl}?`]);
+  });
+
+  test("--dry-run asks nothing and writes nothing", async () => {
+    writeInstructions();
+    const plan = join(directory, "plan.jsonl");
+    expect(await cli([...args, "--dry-run", "--out", plan])).toBe(0);
+    expect(posted).toEqual([]);
+    expect(existsSync(plan)).toBe(false);
+    expect(existsSync(join(directory, "config"))).toBe(false);
+  });
+
+  test("--out writes a private review file that --from uploads as edited", async () => {
+    writeInstructions();
+    const plan = join(directory, "plan.jsonl");
+    writeFileSync(plan, "old");
+    chmodSync(plan, 0o644);
+    expect(await cli([...args, "--out", plan])).toBe(0);
+    expect(posted).toEqual([]);
+    expect(statSync(plan).mode & 0o777).toBe(0o600);
+    writeFileSync(
+      plan,
+      readFileSync(plan, "utf8").replace("small PRs", "tiny PRs"),
+    );
+    expect(await cli(["backfill", "--from", plan, "--yes"])).toBe(0);
+    expect(posted).toHaveLength(1);
+    expect(String(posted[0]?.body.content)).toContain("tiny PRs");
+  });
+
+  test("reports an empty history as success", async () => {
+    expect(await cli([...args, "--yes"])).toBe(0);
+    expect(out).toEqual(["Nothing to backfill."]);
+  });
+
+  test("a review file cannot write to the terminal", () => {
+    const escape = JSON.stringify("\u001B]0;pwn\u0007");
+    try {
+      parsePlan(`{"kind":"memory","content":"x","type":${escape}}`);
+      throw new Error("accepted");
+    } catch (error) {
+      expect((error as Error).message).toContain("unknown type");
+      expect((error as Error).message).not.toMatch(/\p{Cc}/u);
+    }
+  });
+
+  test("a broken review file fails with its line number", () => {
+    const good = '{"kind":"memory","content":"x"}';
+    expect(parsePlan(`${good}\n\n`)).toHaveLength(1);
+    for (const bad of [
+      "{",
+      "[]",
+      "null",
+      '{"content":"x"}',
+      '{"kind":"memory","content":" "}',
+      '{"kind":"source","content":"x"}',
+      '{"kind":"memory","content":"x","type":"rumor"}',
+      '{"kind":"memory","content":"x","tags":[1]}',
+      '{"kind":"memory","content":"x","metadata":[]}',
+    ])
+      expect(() => parsePlan(`${good}\n${bad}`)).toThrow("line 2");
+  });
+});
+
+describe("the server that was signed in to", () => {
+  const save = () => {
+    mkdirSync(join(directory, "config"));
+    writeFileSync(
+      join(directory, "config", "credentials.json"),
+      JSON.stringify({
+        baseUrl: "https://self.example.test",
+        clientId: "c",
+        accessToken: "a",
+        refreshToken: "r",
+        expiresAt: Date.now() + 3_600_000,
+      }),
+    );
+  };
+
+  test("is the default, so logout revokes where the token came from", async () => {
+    save();
+    const urls: string[] = [];
+    const overrides: CliDeps = {
+      baseUrl: undefined,
+      env: {},
+      fetch: async (input) => {
+        urls.push(String(input));
+        return Response.json({ ok: true });
+      },
+    };
+    expect(await cli(["status"], overrides)).toBe(0);
+    expect(await cli(["logout", "--json"], overrides)).toBe(0);
+    expect(JSON.parse(out.at(-1) ?? "")).toEqual({
+      removed: true,
+      revoked: true,
+    });
+    expect(new Set(urls.map((url) => new URL(url).origin))).toEqual(
+      new Set(["https://self.example.test"]),
+    );
+  });
+
+  test("never lends its token to another server", async () => {
+    save();
+    const fetch = async () => {
+      throw new Error("must not be called");
+    };
+    expect(await cli(["status"], { env: {}, fetch })).toBe(1);
+  });
+});
+
+describe("collect", () => {
+  test("writes digests under the home cache and uploads nothing", async () => {
+    writeInstructions();
+    expect(await cli(["collect", "--source", "instructions"])).toBe(0);
+    expect(
+      readFileSync(
+        join(directory, ".cache/openmemory-backfill/digests/instructions.txt"),
+        "utf8",
+      ),
+    ).toContain("CLAUDE.md");
+    expect(posted).toEqual([]);
+  });
+});

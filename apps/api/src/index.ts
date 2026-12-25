@@ -1012,6 +1012,13 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         headers: HTML_SECURITY_HEADERS,
       }),
   )
+  .get(
+    "/device",
+    () =>
+      new Response(DEVICE_HTML, {
+        headers: HTML_SECURITY_HEADERS,
+      }),
+  )
   .get("/health", () => ({
     ok: true,
     service: "openmemory-api",
@@ -3483,6 +3490,224 @@ const CONSENT_HTML = `<!doctype html>
     }
     approve.onclick = () => consent(true).catch((caught) => showError(caught.message));
     deny.onclick = () => consent(false).catch((caught) => showError(caught.message));
+  </script>
+</body>
+</html>`;
+
+// RFC 8628 verification page. Opening it, or the link a device prints, never
+// claims or approves a code: Continue looks the code up and Allow approves it.
+const DEVICE_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenMemory Device Sign-in</title>
+  <style>${PAGE_STYLE}
+  h2:focus { outline:none; }
+  a { color:var(--ink); }
+  ul { margin:0; padding-left:18px; font-size:13.5px; line-height:1.6; }
+  .wrap { overflow-wrap:anywhere; }
+  .code { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:24px; font-weight:650; letter-spacing:0.06em; color:var(--ink); }
+  .warning { border:1px solid var(--input); border-radius:8px; background:var(--secondary); color:var(--secondary-fg); padding:10px 12px; }
+  </style>
+</head>
+<body>
+  <header><h1>OpenMemory</h1><a href="/">Dashboard</a></header>
+  <main>
+    <div class="panel auth-card stack">
+      <form id="codeStep" class="stack">
+        <h2 id="codeTitle" tabindex="-1">Connect a device</h2>
+        <p id="codeHelp">Enter the code shown on the device you want to connect.</p>
+        <div><label for="userCode">Device code</label><input id="userCode" aria-describedby="codeHelp" autocapitalize="characters" autocomplete="off" maxlength="64" placeholder="ABCD-2345" required spellcheck="false" /></div>
+        <p id="codeAccountRow" class="wrap" hidden>Signed in as <strong><bdi id="codeAccount"></bdi></strong>. <a id="switchAccount" href="/login">Use a different account</a></p>
+        <button id="continue" type="submit">Continue</button>
+      </form>
+      <section id="reviewStep" class="stack" aria-labelledby="reviewTitle" hidden>
+        <h2 id="reviewTitle" tabindex="-1">Allow this device?</h2>
+        <div>
+          <p>Allow only if this code matches the one on your own device:</p>
+          <p id="reviewCode" class="code wrap"></p>
+        </div>
+        <p class="warning"><strong>Do not allow this if you did not start it yourself, or if someone sent you this link or code.</strong> They would get access to your memories.</p>
+        <p id="clientSiteRow" class="wrap" hidden>Claims to be from the website <strong><bdi id="clientSite"></bdi></strong>. This is not verified: any device can claim it, even if you trust that site.</p>
+        <p class="wrap">App name (chosen by the app, not verified): <strong><bdi id="clientName"></bdi></strong></p>
+        <p class="wrap">Your account: <strong><bdi id="reviewAccount"></bdi></strong></p>
+        <div>
+          <p>This device will be able to:</p>
+          <ul id="access"></ul>
+          <p class="wrap status-note">Requested scopes: <bdi id="scopes"></bdi></p>
+        </div>
+        <div class="row"><button id="allow" type="button">Allow</button><button id="deny" type="button" class="secondary">Deny</button></div>
+      </section>
+      <section id="endStep" class="stack" aria-labelledby="endTitle" hidden>
+        <h2 id="endTitle" tabindex="-1" aria-describedby="endText"></h2>
+        <p id="endText"></p>
+        <button id="restart" type="button" class="secondary">Enter another code</button>
+      </section>
+      <div id="error" role="alert" class="error hidden"></div>
+      <p id="progress" role="status" class="status-note"></p>
+    </div>
+  </main>
+  <script>
+    const el = (id) => document.getElementById(id);
+    const input = el("userCode");
+    let reviewed = "";
+    let busy = false;
+    const NETWORK = "Could not reach OpenMemory. Check your connection and try again.";
+    const UNAVAILABLE = "Something went wrong. Please try again in a minute.";
+    const UNKNOWN = "That code was not recognized. Check it against your device, or start again there to get a new code.";
+    const ENDINGS = {
+      allowed: ["Device allowed", "Return to your device to finish. You can close this page."],
+      denied: ["Request denied", "The device was not given access. You can close this page."],
+      expired: ["This code has expired", "Start again on your device to get a new code."],
+      used: ["This code was already used", "It has already been allowed or denied. If your device is still waiting, start again there to get a new code."],
+      other: ["This code belongs to another account", "It was opened by someone signed in to a different account, so you cannot allow it here. If this is your device, start again there to get a new code."],
+    };
+    const ACCESS = new Map([
+      ["openid", "Confirm who you are"],
+      ["profile", "See your name and picture"],
+      ["email", "See your email address"],
+      ["offline_access", "Stay connected without asking you again"],
+      ["memory:read", "Read your memories"],
+      ["memory:write", "Add, change and forget your memories"],
+      ["memory:shared:read", "Read memories shared with you in workspaces"],
+    ]);
+    const normalize = (value) => value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+    const grouped = (code) => (code.match(/.{1,4}/g) || []).join("-");
+    const loginURL = (code) =>
+      "/login?redirect=" + encodeURIComponent("/device" + (code ? "?user_code=" + encodeURIComponent(code) : ""));
+
+    // Only fixed messages are shown. Server and query text is never repeated.
+    function showError(message) {
+      el("error").textContent = message;
+      el("error").classList.toggle("hidden", !message);
+    }
+    function setBusy(value, message) {
+      busy = value;
+      for (const id of ["continue", "allow", "deny"]) el(id).disabled = value;
+      el("progress").textContent = value ? message : "";
+    }
+    function show(step) {
+      showError("");
+      for (const name of ["code", "review", "end"]) el(name + "Step").hidden = name !== step;
+      el(step + "Title").focus();
+    }
+    function end(kind) {
+      el("endTitle").textContent = ENDINGS[kind][0];
+      el("endText").textContent = ENDINGS[kind][1];
+      el("restart").hidden = kind === "allowed" || kind === "denied";
+      show("end");
+    }
+    async function request(path, body) {
+      const response = await fetch("/api/auth" + path, {
+        credentials: "include",
+        signal: AbortSignal.timeout(20000),
+        ...(body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}),
+      });
+      const data = await response.json().catch(() => null);
+      return { ok: response.ok, status: response.status, data, error: data && data.error };
+    }
+    // The signed-in account, or null when signed out. Throws when unknown, so
+    // an outage is never mistaken for being signed out.
+    async function currentAccount() {
+      const session = await request("/get-session");
+      if (session.status === 401) return null;
+      if (!session.ok) throw new Error("unavailable");
+      const user = session.data && session.data.user;
+      return user ? user.email || user.name || "Unknown account" : null;
+    }
+    async function clientLabel(clientId) {
+      try {
+        const client = await request("/oauth2/public-client?client_id=" + encodeURIComponent(clientId));
+        if (client.ok && client.data && client.data.client_name) return client.data.client_name;
+      } catch {}
+      return "Unnamed app " + clientId;
+    }
+    function describeAccess(scope) {
+      const scopes = [...new Set(String(scope || "").split(" ").filter(Boolean))];
+      const lines = scopes.map((name) => ACCESS.get(name) || "Other access: " + name);
+      el("access").replaceChildren(...(lines.length ? lines : ["Nothing specific was requested"]).map((line) => {
+        const item = document.createElement("li");
+        item.className = "wrap";
+        item.textContent = line;
+        return item;
+      }));
+      el("scopes").textContent = scopes.join(" ") || "none";
+    }
+    function describeSite(clientId) {
+      el("clientSiteRow").hidden = true;
+      try {
+        const site = new URL(clientId);
+        if (site.protocol !== "https:") return;
+        el("clientSite").textContent = site.hostname;
+        el("clientSiteRow").hidden = false;
+      } catch {}
+    }
+    async function lookUp(code) {
+      const account = await currentAccount();
+      if (!account) { location.href = loginURL(code); return; }
+      const { ok, data, error } = await request("/device?user_code=" + encodeURIComponent(code));
+      if (error === "expired_token") return end("expired");
+      if (error === "invalid_request") { showError(UNKNOWN); input.focus(); return; }
+      if (!ok || !data) return showError(UNAVAILABLE);
+      if (data.status === "approved" || data.status === "denied") return end("used");
+      if (data.status !== "pending") return showError(UNAVAILABLE);
+      // Only the account that claimed the code is told which app is asking.
+      if (!data.client_id) return end("other");
+      const name = await clientLabel(data.client_id);
+      reviewed = code;
+      el("reviewCode").textContent = grouped(code);
+      el("clientName").textContent = name;
+      el("reviewAccount").textContent = account;
+      describeSite(data.client_id);
+      describeAccess(data.scope);
+      show("review");
+    }
+    async function decide(accept) {
+      const { ok, status, data, error } = await request(accept ? "/device/approve" : "/device/deny", { userCode: reviewed });
+      if (ok && data && data.success === true) return end(accept ? "allowed" : "denied");
+      if (status === 401) { location.href = loginURL(reviewed); return; }
+      if (error === "expired_token") return end("expired");
+      if (error === "access_denied") return end("other");
+      // The code was known a moment ago, so it has been decided since.
+      if (error === "invalid_request") return end("used");
+      showError(UNAVAILABLE);
+    }
+    async function run(message, action) {
+      if (busy) return;
+      const focused = document.activeElement;
+      setBusy(true, message);
+      showError("");
+      try { await action(); }
+      catch (caught) { showError(caught instanceof Error && caught.message === "unavailable" ? UNAVAILABLE : NETWORK); }
+      finally {
+        setBusy(false);
+        // Disabling the pressed button drops focus. Give it back on failure.
+        if (focused && document.activeElement === document.body) focused.focus();
+      }
+    }
+    el("codeStep").onsubmit = (event) => {
+      event.preventDefault();
+      const code = normalize(input.value);
+      if (!code) { showError("Enter the code shown on your device."); input.focus(); return; }
+      input.value = grouped(code);
+      run("Checking the code…", () => lookUp(code));
+    };
+    el("allow").onclick = () => run("Allowing…", () => decide(true));
+    el("deny").onclick = () => run("Denying…", () => decide(false));
+    el("switchAccount").onclick = () => { el("switchAccount").href = loginURL(normalize(input.value)); };
+    el("restart").onclick = () => { reviewed = ""; input.value = ""; show("code"); };
+
+    const linked = normalize(new URLSearchParams(location.search).get("user_code") || "");
+    input.value = grouped(linked);
+    // Sign in first when a link brought a code. A failure here is reported when
+    // the person presses Continue.
+    currentAccount().then((account) => {
+      if (account) {
+        el("codeAccount").textContent = account;
+        el("codeAccountRow").hidden = false;
+      } else if (linked && !busy) location.replace(loginURL(linked));
+    }).catch(() => {});
   </script>
 </body>
 </html>`;

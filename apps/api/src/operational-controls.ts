@@ -100,7 +100,7 @@ async function checkSharedBucket(
 // Not `openmemory.request_error`: that event pages, and these are handled.
 function logLimiterFailure(
   outcome: "failed_open" | "failed_closed",
-  limiter: "global" | "oauth_registration" | "cimd_fetch",
+  limiter: "global" | "cimd_fetch" | OAuthLimiter["name"],
   error: unknown,
   requestId?: string,
 ) {
@@ -242,34 +242,75 @@ export function isOAuthClientRegistrationRequest(request: Request) {
   );
 }
 
-/** `undefined` when the request is not a client registration. */
+// Asking for a device code is unauthenticated and writes a row too, on the same
+// budget: one sign-in needs one code.
+export const DEVICE_AUTHORIZATION_LIMITS = { caller: 10, global: 60 };
+
+// Looking up, approving and denying take the short code a person types, so they
+// are limited per caller to keep it from being guessed. A sign-in needs two;
+// the rest is for typos and reloads. There is no total, which anyone could
+// exhaust to stop everyone signing in.
+export const DEVICE_VERIFICATION_LIMITS = { caller: 30 };
+
+type OAuthLimiter = {
+  name: "oauth_registration" | "device_authorization" | "device_verification";
+  key: string;
+  limits: { caller: number; global?: number };
+};
+
+function oauthLimiter(request: Request): OAuthLimiter | undefined {
+  if (isOAuthClientRegistrationRequest(request))
+    return {
+      name: "oauth_registration",
+      key: "oauth-register",
+      limits: OAUTH_REGISTRATION_LIMITS,
+    };
+  switch (`${request.method} ${new URL(request.url).pathname}`) {
+    case "POST /api/auth/device/code":
+      return {
+        name: "device_authorization",
+        key: "device-code",
+        limits: DEVICE_AUTHORIZATION_LIMITS,
+      };
+    case "GET /api/auth/device":
+    case "POST /api/auth/device/approve":
+    case "POST /api/auth/device/deny":
+      return {
+        name: "device_verification",
+        key: "device-verify",
+        limits: DEVICE_VERIFICATION_LIMITS,
+      };
+  }
+  return undefined;
+}
+
+/**
+ * Limits client registration and the device authorization endpoints.
+ * `undefined` when the request is neither.
+ */
 export async function checkOAuthRegistrationRateLimit(
   request: Request,
   env: Env,
   now = Date.now(),
   requestId?: string,
 ): Promise<RateLimitResult | undefined> {
-  if (!isOAuthClientRegistrationRequest(request)) {
-    return undefined;
-  }
+  const limiter = oauthLimiter(request);
+  if (!limiter) return undefined;
 
+  const { name, key: prefix, limits } = limiter;
   const caller = request.headers.get("cf-connecting-ip")?.trim() || "no-ip";
+  const budgets: [string, number][] = [
+    [`${prefix}:caller:${caller}`, limits.caller],
+  ];
+  if (limits.global) budgets.push([`${prefix}:global`, limits.global]);
   let result: RateLimitResult | undefined;
-  for (const [key, limit] of [
-    [`oauth-register:caller:${caller}`, OAUTH_REGISTRATION_LIMITS.caller],
-    ["oauth-register:global", OAUTH_REGISTRATION_LIMITS.global],
-  ] as const) {
+  for (const [key, limit] of budgets) {
     try {
       result = await checkSharedBucket(env, key, limit, now);
     } catch (error) {
       // Falling back to the isolate would multiply the shared budget by the
-      // number of isolates, on a route anyone can call and that writes rows.
-      logLimiterFailure(
-        "failed_closed",
-        "oauth_registration",
-        error,
-        requestId,
-      );
+      // number of isolates, on routes anyone can call.
+      logLimiterFailure("failed_closed", name, error, requestId);
       return rateLimitResult({
         enabled: true,
         limited: true,
@@ -281,10 +322,7 @@ export async function checkOAuthRegistrationRateLimit(
     }
     if (result.limited) {
       console.warn(
-        JSON.stringify({
-          event: "openmemory.oauth_registration_limited",
-          key,
-        }),
+        JSON.stringify({ event: `openmemory.${name}_limited`, key }),
       );
       return result;
     }

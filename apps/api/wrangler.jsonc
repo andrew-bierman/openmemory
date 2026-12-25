@@ -39,6 +39,8 @@
       "/login",
       "/consent",
       "/consent/*",
+      "/device",
+      "/device/*",
       "/.well-known",
       "/.well-known/*"
     ]
