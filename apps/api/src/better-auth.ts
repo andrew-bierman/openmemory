@@ -17,6 +17,7 @@ import {
   authSession,
   authUser,
   authVerification,
+  deviceCode,
   jwks,
   oauthAccessToken,
   oauthClient,
@@ -26,6 +27,10 @@ import {
   oauthRefreshToken,
   oauthResource,
 } from "./db/schema";
+import {
+  deviceAuthorizationPlugin,
+  deviceRequestGuard,
+} from "./device-authorization";
 import type { Env } from "./env";
 import {
   bindAuthorizationCode,
@@ -98,8 +103,10 @@ function resolveAuthSecret(env: Env, request: Request, baseURL: string) {
 
 function beforeAuthRequest(env: Env) {
   const guard = passwordlessGuard(env);
+  const deviceGuard = deviceRequestGuard(env, OFFERED_SCOPES);
   return createAuthMiddleware(async (ctx) => {
     await guard(ctx);
+    await deviceGuard(ctx);
     // RFC 7591 section 2 lets the server narrow a registration to what it
     // offers. Clients often ask for scopes from other servers, and rejecting
     // them with invalid_scope blocks the connection. With nothing left, register
@@ -186,7 +193,7 @@ export function createOpenMemoryAuth(
     basePath: AUTH_BASE_PATH,
     baseURL,
     secret,
-    database: createAuthDatabase(env),
+    database: createAuthDatabase(env, resolveGrantClaims.captureDeviceCode),
     trustedOrigins,
     hooks: { before: beforeAuthRequest(env), after: retireOverbroadGrant },
     session: { cookieCache: { enabled: false } },
@@ -303,6 +310,7 @@ export function createOpenMemoryAuth(
         }),
       }),
       openMemoryCimd(env, request, options.cimdFetch),
+      deviceAuthorizationPlugin(baseURL),
     ],
   } satisfies BetterAuthOptions);
   // Better Auth exposes setPassword only through auth.api, without a
@@ -485,12 +493,15 @@ function json(body: unknown, status = 200, headers?: Record<string, string>) {
   });
 }
 
-function createAuthDatabase(env: Env): BetterAuthOptions["database"] {
+function createAuthDatabase(
+  env: Env,
+  onDeviceCodeConsumed: (row: unknown) => void,
+): BetterAuthOptions["database"] {
   if (!env.AUTH_DB) {
     return memoryAdapter(memoryDb);
   }
 
-  return drizzleAdapter(drizzle(env.AUTH_DB), {
+  const createAdapter = drizzleAdapter(drizzle(env.AUTH_DB), {
     provider: "sqlite",
     schema: {
       user: authUser,
@@ -505,9 +516,26 @@ function createAuthDatabase(env: Env): BetterAuthOptions["database"] {
       oauthAccessToken,
       oauthRefreshToken,
       oauthConsent,
+      deviceCode,
     },
     transaction: false,
   });
+  return (options: BetterAuthOptions) => {
+    const adapter = createAdapter(options);
+    return {
+      ...adapter,
+      // Redeeming a device code deletes its row and passes none of it to the
+      // token hooks. Taking the grant from the deleted row itself, not from an
+      // earlier read, leaves no gap for an approval to land in.
+      consumeOne: async <T>(
+        data: Parameters<typeof adapter.consumeOne<T>>[0],
+      ) => {
+        const row = await adapter.consumeOne<T>(data);
+        if (data.model === "deviceCode") onDeviceCodeConsumed(row);
+        return row;
+      },
+    };
+  };
 }
 
 function createSocialProviders(env: Env) {

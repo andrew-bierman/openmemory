@@ -7,6 +7,7 @@ import {
 } from "./better-auth";
 import {
   authUser,
+  deviceCode,
   oauthAccessToken,
   oauthClient,
   oauthConsent,
@@ -353,6 +354,14 @@ async function revokeOAuthTokens(
   clientId: string,
   userId: string,
 ) {
+  await db
+    .delete(deviceCode)
+    .where(
+      and(
+        eq(deviceCode.oauthClientId, clientId),
+        eq(deviceCode.userId, userId),
+      ),
+    );
   await db
     .delete(oauthAccessToken)
     .where(

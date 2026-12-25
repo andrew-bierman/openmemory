@@ -78,6 +78,13 @@
       "when": 1797827139493,
       "tag": "0010_auth_schema_better_auth_1_7",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798177392215,
+      "tag": "0011_device_authorization",
+      "breakpoints": true
     }
   ]
 }

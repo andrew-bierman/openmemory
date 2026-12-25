@@ -14,6 +14,7 @@ import {
   authAccount,
   authSession,
   authUser,
+  deviceCode,
   oauthAccessToken,
   oauthClient,
   oauthConsent,
@@ -203,6 +204,7 @@ async function claimUnverifiedUsers(
   userIds: string[],
 ) {
   const claim = (userId: string) => [
+    orm.delete(deviceCode).where(eq(deviceCode.userId, userId)),
     orm.delete(oauthAccessToken).where(eq(oauthAccessToken.userId, userId)),
     orm.delete(oauthRefreshToken).where(eq(oauthRefreshToken.userId, userId)),
     orm.delete(oauthConsent).where(eq(oauthConsent.userId, userId)),

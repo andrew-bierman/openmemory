@@ -1,5 +1,5 @@
 {
-  "_source": "getAuthTables() from better-auth@1.7.31 with emailOTP, jwt, @better-auth/oauth-provider@1.7.31 and @better-auth/cimd@1.7.31. Regenerate when bumping Better Auth.",
+  "_source": "getAuthTables() from better-auth@1.7.31 with emailOTP, jwt, @better-auth/oauth-provider@1.7.31 (oauthProvider and oauthDeviceAuthorization) and @better-auth/cimd@1.7.31. Regenerate when bumping Better Auth.",
   "tables": {
     "user": {
       "name": {
@@ -667,6 +667,63 @@
       "expiresAt": {
         "type": "date",
         "required": true,
+        "hasDefault": false
+      }
+    },
+    "deviceCode": {
+      "deviceCode": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "userCode": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "userId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "expiresAt": {
+        "type": "date",
+        "required": true,
+        "hasDefault": false
+      },
+      "status": {
+        "type": "string",
+        "required": true,
+        "hasDefault": false
+      },
+      "lastPolledAt": {
+        "type": "date",
+        "required": false,
+        "hasDefault": false
+      },
+      "pollingInterval": {
+        "type": "number",
+        "required": false,
+        "hasDefault": false
+      },
+      "clientId": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "scope": {
+        "type": "string",
+        "required": false,
+        "hasDefault": false
+      },
+      "resources": {
+        "type": "string[]",
+        "required": false,
+        "hasDefault": false
+      },
+      "oauthClientId": {
+        "type": "string",
+        "required": false,
         "hasDefault": false
       }
     }
