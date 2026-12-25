@@ -71,7 +71,8 @@ export async function searchMemories(
     env,
     tenantId,
     data.q,
-    data.limit,
+    // Tags are applied after the vector query, so fetch as many as allowed.
+    data.tags.length > 0 ? 50 : data.limit,
   );
   const semanticIds = semanticMatches.map((match) => match.id);
   const semanticScores: Record<string, number> = {};

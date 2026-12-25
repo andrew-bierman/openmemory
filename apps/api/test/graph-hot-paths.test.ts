@@ -418,3 +418,220 @@ describe("ingestion retries", () => {
     expect(vectors.size).toBe(12);
   });
 });
+
+describe("edge and forget integrity", () => {
+  async function pair() {
+    const { graph, sql } = await createLocalMemoryGraph(MemoryGraph);
+    const a = await graph.createMemory({
+      content: "Dashboard service",
+      entityIds: ["dashboard", "postgres"],
+    });
+    const b = await graph.createMemory({
+      content: "Primary database",
+      entityIds: ["postgres"],
+    });
+    return { graph, sql, a, b };
+  }
+
+  test("background linking leaves an edge saved by someone else alone", async () => {
+    const { graph, a, b } = await pair();
+    const edge = { sourceId: a.id, targetId: b.id, weight: 0.95 };
+    for (const relationship of ["depends_on", "shares_entity"]) {
+      await graph.addEdge({
+        ...edge,
+        relationship,
+        validUntil: "2099-01-01T00:00:00.000Z",
+        metadata: { note: "mine" },
+      });
+    }
+
+    await graph.applyExtractedSignals(a.id, {
+      entityIds: [],
+      tags: [],
+      relationships: [
+        {
+          source: "Dashboard",
+          sourceEntityId: "dashboard",
+          relationship: "depends_on",
+          target: "Postgres",
+          targetEntityId: "postgres",
+        },
+      ],
+    });
+    await graph.linkRelatedMemories(a.id);
+
+    const edges = await graph.listEdges();
+    expect(edges).toHaveLength(2);
+    for (const saved of edges) {
+      expect(saved).toMatchObject({
+        weight: 0.95,
+        validUntil: "2099-01-01T00:00:00.000Z",
+        metadata: { note: "mine" },
+      });
+    }
+  });
+
+  test("background linking still refreshes its own edges", async () => {
+    const { graph, sql, a, b } = await pair();
+    await graph.linkRelatedMemories(a.id);
+    sql.exec("update edges set weight = ? where source_id = ?", 0.1, a.id);
+    await graph.linkRelatedMemories(a.id);
+    expect((await graph.getNeighbors(b.id))[0]?.weight).toBeCloseTo(0.5);
+  });
+
+  test("saving an edge again keeps its start and reports the stored dates", async () => {
+    const { graph, sql, a, b } = await pair();
+    const input = {
+      sourceId: a.id,
+      targetId: b.id,
+      relationship: "relates_to",
+      metadata: {},
+    };
+    await graph.addEdge(input);
+    const start = "2026-01-01T00:00:00.000Z";
+    sql.exec("update edges set valid_from = ?, created_at = ?", start, start);
+
+    const saved = await graph.addEdge({ ...input, weight: 0.9 });
+    expect(saved).toMatchObject({ validFrom: start, createdAt: start });
+    expect((await graph.listEdges())[0]).toMatchObject({
+      validFrom: start,
+      createdAt: start,
+      weight: 0.9,
+    });
+
+    sql.exec("update edges set valid_until = ?", "2026-02-01T00:00:00.000Z");
+    const restarted = await graph.addEdge(input);
+    expect(restarted.validFrom > "2026-02-01").toBe(true);
+  });
+
+  test("an edge to a forgotten memory is refused without charging a write", async () => {
+    const { graph, a, b } = await pair();
+    await graph.forgetMemory(b.id, {});
+    const before = (await graph.getUsageSnapshot()).dailyWrites;
+    const added = await graph.addEdgeBetweenMemories(
+      {
+        sourceId: a.id,
+        targetId: b.id,
+        relationship: "relates_to",
+        metadata: {},
+      },
+      { maxMemories: 100, dailyWrites: 100 },
+    );
+    expect(added).toEqual({ ok: true, edge: null });
+    expect((await graph.getUsageSnapshot()).dailyWrites).toBe(before);
+  });
+
+  test("forgetting twice keeps the original time and reason", async () => {
+    const { graph, a } = await pair();
+    const first = await graph.forgetMemory(a.id, { reason: "first" });
+    const second = await graph.forgetMemory(a.id, {});
+    expect(second).toMatchObject({
+      id: a.id,
+      status: "forgotten",
+      forgetReason: "first",
+      forgottenAt: first?.forgottenAt,
+    });
+  });
+
+  test("density counts linked active pairs, not edges to old versions", async () => {
+    const { graph, a, b } = await pair();
+    let head = b;
+    for (let index = 0; index < 5; index += 1) {
+      const next = await graph.updateMemory(head.id, {
+        content: `Primary database v${index}`,
+      });
+      if (!next) throw new Error("update failed");
+      head = next;
+    }
+    expect((await graph.getStats()).graphDensity).toBe(0);
+    for (const relationship of ["depends_on", "relates_to", "uses"]) {
+      await graph.addEdge({
+        sourceId: a.id,
+        targetId: head.id,
+        relationship,
+        metadata: {},
+      });
+    }
+    expect((await graph.getStats()).graphDensity).toBe(0.5);
+  });
+
+  test("old versions of one neighbour cannot crowd a live one out of recall", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    const old = Array.from({ length: 40 }, (_, index) =>
+      memory(`old-${index}`, { status: "superseded", isLatest: false }),
+    );
+    const edge = {
+      metadata: {},
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    await graph.restoreGraph(
+      graphExport(
+        [
+          memory("hub", { content: "Zanzibar rollout" }),
+          memory("live", { content: "Unrelated wording" }),
+          ...old,
+        ],
+        [
+          {
+            ...edge,
+            sourceId: "hub",
+            targetId: "live",
+            relationship: "relates_to",
+            weight: 0.5,
+          },
+          ...old.map((item) => ({
+            ...edge,
+            sourceId: item.id,
+            targetId: "hub",
+            relationship: "shares_entity" as const,
+            weight: 0.9,
+          })),
+        ],
+      ),
+    );
+    const found = await graph.search({ q: "Zanzibar rollout" });
+    expect(found.map((item) => item.id)).toEqual(["hub", "live"]);
+  });
+});
+
+describe("keyword search reach", () => {
+  test.each([
+    ["서울 사무실 비밀번호", "사무실"],
+    ["ガイド 更新", "ガイド"],
+    ["Nguyễn thích phở", "phở"],
+    ["синий чайник", "чайник"],
+    ["Café opens late", "cafe"],
+    ["Cafe opens late", "café"],
+    [`digest ${"ab12".repeat(32)}`, "ab12".repeat(32)],
+  ])("finds %s by %s", async (content, q) => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    const created = await graph.createMemory({ content });
+    const found = await graph.search({ q });
+    expect(found.map((item) => item.id)).toEqual([created.id]);
+  });
+
+  test("matches outside their validity window cannot hide the valid one", async () => {
+    const filler = Array.from({ length: 130 }, (_, index) =>
+      memory(`filler-${index}`, {
+        content: "Zanzibar",
+        validFrom: "2026-01-01T00:00:00.000Z",
+        validUntil: "2026-02-01T00:00:00.000Z",
+      }),
+    );
+    const { graph } = await seededGraph([
+      ...filler,
+      memory("valid", {
+        content: `Zanzibar ${"padding words ".repeat(40)}`,
+        validFrom: "2025-01-01T00:00:00.000Z",
+      }),
+    ]);
+    const live = await graph.search({ q: "zanzibar" });
+    expect(live.map((item) => item.id)).toEqual(["valid"]);
+    const past = await graph.search({
+      q: "zanzibar",
+      asOf: "2025-06-01T00:00:00.000Z",
+    });
+    expect(past.map((item) => item.id)).toEqual(["valid"]);
+  });
+});

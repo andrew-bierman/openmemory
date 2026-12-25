@@ -22,7 +22,8 @@ import {
 // bound to the filters that produced it and any edit is rejected with 400.
 
 const CURSOR_VERSION = 1;
-const MAX_CURSOR_LENGTH = 1024;
+// Fits an edge cursor holding two 200-character ids outside ASCII.
+const MAX_CURSOR_LENGTH = 4096;
 const MAX_ID_LENGTH = 200;
 const MAX_SORT_VALUE_LENGTH = 64;
 const MAX_TAG_LENGTH = 80;
@@ -187,6 +188,10 @@ export function parseMemoryPageQuery(
     return invalidQuery(
       `q must be at most ${MEMORY_SEARCH_MAX_CHARS} characters.`,
     );
+  }
+  // FTS5 reads the search phrase as a C string and fails on a NUL.
+  if (q?.includes("\0")) {
+    return invalidQuery("q must not contain NUL characters.");
   }
   const tag = query.tag?.trim() ? query.tag.trim() : undefined;
   if (tag !== undefined && tag.length > MAX_TAG_LENGTH) {

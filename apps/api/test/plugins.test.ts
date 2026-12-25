@@ -1126,6 +1126,28 @@ describe("on_recall adjustments", () => {
     ]);
   });
 
+  test("keeps a reranked order unless an adjustment changes it", () => {
+    // The reranker put b first without changing the scores.
+    const reranked = [
+      { id: "b", content: "B", score: 0.6 },
+      { id: "a", content: "A", score: 0.9 },
+      { id: "c", content: "C", score: 0.5 },
+    ];
+    const run = (scoreAdjustments: { memoryId: string; delta: number }[]) =>
+      applyRecallOutputs(reranked, [
+        {
+          pluginId: "p1",
+          ok: true,
+          output: {
+            scoreAdjustments,
+            annotations: [{ memoryId: "a", note: "seen" }],
+          },
+        },
+      ]).map((result) => result.id);
+    expect(run([])).toEqual(["b", "a", "c"]);
+    expect(run([{ memoryId: "c", delta: 0.2 }])).toEqual(["b", "c", "a"]);
+  });
+
   test("applies clamped combined deltas, annotations, and re-sorts", () => {
     const results = [
       { id: "a", content: "A", score: 0.9 },

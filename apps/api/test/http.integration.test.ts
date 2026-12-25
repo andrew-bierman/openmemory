@@ -220,6 +220,23 @@ test("worker API isolates tenants and supports memory recall plus graph edges", 
     error: "invalid_graph_edge",
   });
 
+  const selfLoop = await worker.fetch("/v1/graph/edges", {
+    method: "POST",
+    headers: {
+      ...tenantHeaders(tenantA),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      sourceId: memoryB.id,
+      targetId: memoryB.id,
+      relationship: "supports",
+    }),
+  });
+  expect(selfLoop.status).toBe(422);
+  expect(await selfLoop.json()).toMatchObject({
+    error: "invalid_graph_edge",
+  });
+
   const relationshipCatalog = await getJson<GraphRelationshipResponse[]>(
     await worker.fetch("/v1/graph/relationships", {
       headers: tenantHeaders(tenantA),
@@ -4833,12 +4850,16 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
   expect((await readUsage(sandboxed)).dailyWrites).toBe(ownerAfter.dailyWrites);
   // So are sandbox edges.
   const { id: chargedId } = await getJson<{ id: string }>(chargedWrite);
+  const sandboxMemories = await getJson<Array<{ id: string }>>(
+    await worker.fetch("/v1/memories", { headers: json(tenant, sandboxed) }),
+  );
+  const linkedId = sandboxMemories.find(({ id }) => id !== chargedId)?.id;
   const sandboxEdge = await worker.fetch("/v1/graph/edges", {
     method: "POST",
     headers: json(tenant, sandboxed),
     body: JSON.stringify({
       sourceId: chargedId,
-      targetId: chargedId,
+      targetId: linkedId,
       relationship: "relates_to",
     }),
   });

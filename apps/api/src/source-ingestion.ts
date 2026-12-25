@@ -48,7 +48,7 @@ export type SourceIngestionResult = {
   sourceId: string;
   chunkCount: number;
   memories: Awaited<ReturnType<MemoryGraph["createMemory"]>>[];
-  edges: Awaited<ReturnType<MemoryGraph["addEdge"]>>[];
+  edges: Awaited<ReturnType<MemoryGraph["linkRelatedMemories"]>>;
 };
 
 /**
@@ -473,10 +473,7 @@ export function chunkConversationMessages(
       if (chunks.length > normalizedMessages.length) {
         throw new Error("conversation_chunking_did_not_converge");
       }
-      currentMessages = carryOverConversationMessages(
-        currentMessages,
-        overlap,
-      );
+      currentMessages = carryOverConversationMessages(currentMessages, overlap);
       currentLength = renderConversationMessages(currentMessages).length;
     }
     currentMessages.push(message);

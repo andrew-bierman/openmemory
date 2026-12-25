@@ -113,9 +113,7 @@ async function expectMemoryLimitError(
 async function seededNearLimitGraph() {
   const local = await createLocalMemoryGraph(MemoryGraph);
   const seeded = [
-    ...Array.from({ length: 9 }, (_, index) =>
-      memory(`mem_active_${index}`),
-    ),
+    ...Array.from({ length: 9 }, (_, index) => memory(`mem_active_${index}`)),
     superseded("mem_superseded_1"),
     superseded("mem_superseded_2"),
     forgotten("mem_forgotten_1"),
@@ -220,5 +218,78 @@ describe("prepareGraphImport memory limit accounting", () => {
       totalMemories: 13,
       indexableMemories: 9,
     });
+  });
+});
+
+describe("merge import integrity", () => {
+  async function merge(
+    graph: InstanceType<typeof MemoryGraph>,
+    memories: Memory[],
+    maxMemoryChars?: number,
+  ) {
+    return graph.mergeGraph(
+      graphExport(memories),
+      "semantic_merge",
+      maxMemoryChars,
+    );
+  }
+
+  test("rejects a payload that repeats a memory id", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    const twice = [memory("a"), memory("a", { content: "Other" })];
+    const error = await prepareGraphImport(
+      importContext(graph, twice, "merge"),
+    ).catch((caught) => caught);
+    expect(error).toMatchObject({
+      status: 400,
+      message: "graph_export_contains_duplicate_memory_ids",
+    });
+    await expect(merge(graph, twice)).rejects.toThrow("duplicate_memory_ids");
+    expect(await graph.listMemories()).toEqual([]);
+  });
+
+  test("repeating a semantic merge adds the text once", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    await merge(graph, [memory("a", { content: "First" })]);
+    await merge(graph, [memory("a", { content: "Second" })]);
+    await merge(graph, [memory("a", { content: "Second" })]);
+    expect((await graph.getMemory("a"))?.content).toBe(
+      "First\n\nImported update:\nSecond",
+    );
+  });
+
+  test("a semantic merge never shortens stored text", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    const content = "x".repeat(200);
+    await merge(graph, [memory("a", { content })]);
+    await merge(graph, [memory("a", { content, tags: ["new"] })], 100);
+    await merge(graph, [memory("a", { content: "Other" })], 100);
+    expect(await graph.getMemory("a")).toMatchObject({
+      content,
+      tags: ["new"],
+    });
+  });
+
+  test("the same moment written differently is not a conflict", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    const item = memory("a", { validFrom: "2026-01-01T00:00:00Z" });
+    await merge(graph, [item]);
+    expect(await merge(graph, [item])).toMatchObject({
+      memoriesMerged: 0,
+      memoriesSkipped: 1,
+    });
+  });
+
+  test("overwriting a live memory with a forgotten one deletes its vector", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    await graph.restoreGraph(graphExport([memory("a"), memory("b")]));
+    const deleteByIds = vi.fn(async (ids: string[]) => ({ count: ids.length }));
+    await executeGraphImport({
+      ...importContext(graph, [forgotten("a"), memory("b")], "merge"),
+      env: { MEMORY_VECTORS: { deleteByIds } } as unknown as Env,
+      conflictPolicy: "overwrite",
+    });
+    expect(deleteByIds).toHaveBeenCalledTimes(1);
+    expect(deleteByIds.mock.calls[0]?.[0]).toHaveLength(1);
   });
 });
