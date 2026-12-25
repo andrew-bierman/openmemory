@@ -314,6 +314,10 @@ export const ForgetMemorySchema = z.object({
   reason: z.string().min(1).max(500).optional(),
 });
 
+export const BulkForgetMemoriesSchema = ForgetMemorySchema.extend({
+  ids: z.array(z.string().min(1).max(200)).min(1).max(1_000),
+});
+
 export const MemoryFeedbackSchema = z.object({
   helpful: z.boolean(),
   weight: z.number().min(0.05).max(1).optional(),
@@ -387,6 +391,7 @@ export type SearchInput = z.infer<typeof SearchSchema>;
 export type GraphEdgeInput = z.infer<typeof GraphEdgeSchema>;
 export type UpdateMemoryInput = z.infer<typeof UpdateMemorySchema>;
 export type ForgetMemoryInput = z.infer<typeof ForgetMemorySchema>;
+export type BulkForgetMemoriesInput = z.infer<typeof BulkForgetMemoriesSchema>;
 export type MemoryFeedbackInput = z.infer<typeof MemoryFeedbackSchema>;
 export type ContextInput = z.infer<typeof ContextSchema>;
 export type IngestSourceInput = z.infer<typeof IngestSourceSchema>;

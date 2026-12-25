@@ -81,6 +81,7 @@ their own validation and quota checks pass:
 | `POST /v1/dream/runs/:id/apply` that applies 10 or more proposals, or any `merge_duplicate` or `supersede_outdated` proposal | `dream_apply` |
 | `DELETE /v1/tenant` (purge) | `tenant_purge` |
 | `POST /v1/sandboxes/:id/promote` (apply) | `sandbox_promote` |
+| `POST /v1/memories/forget` (bulk forget) | `bulk_forget` |
 
 Account deletion (`DELETE /v1/account`) does not take a snapshot. It deletes
 every snapshot and sandbox the tenant owns.
@@ -92,7 +93,7 @@ The response reports what happened in two places:
   failed.
 - Body: `safetySnapshot` set to one of
   `{ status: "created" | "reused", snapshotId, createdAt }`,
-  `{ status: "skipped", reason: "empty_graph" | "sandbox" }`, or
+  `{ status: "skipped", reason: "empty_graph" | "sandbox" | "nothing_to_forget" }`, or
   `{ status: "failed", warning: "snapshot_storage_unavailable" | "snapshot_write_failed" | "snapshot_timeout" | "snapshot_not_restorable" }`.
   Only a purge reports `snapshot_not_restorable`.
 
@@ -117,6 +118,12 @@ a purge or restore because the backup store is down would leave a user unable
 to manage their own data. The warning lets clients tell the user that this
 change has no safety snapshot.
 
+**Bulk forget fails closed.** `POST /v1/memories/forget` is the exception. If
+its safety snapshot cannot be taken, it returns `503` with the warning code
+and forgets nothing. Blocking it does not lock anyone out of their data:
+`DELETE /v1/memories/:id` still forgets one memory at a time without a
+snapshot.
+
 **Dangling edges.** Older releases could store a snapshot with an edge to a
 missing memory. A restore leaves such an edge out; a merge restore keeps it if
 the live graph still holds the memory. Promote does the same for a sandbox edge
@@ -130,7 +137,7 @@ point to a missing memory are left out of the snapshot. If the graph fails the
 check, nothing is saved:
 
 - Replace and overwriting imports, restores, dream applies that need a
-  snapshot, and sandbox promotes return `409 safety_snapshot_unrestorable`,
+  snapshot, sandbox promotes, and bulk forgets return `409 safety_snapshot_unrestorable`,
   say why, and change nothing.
 - `DELETE /v1/tenant` still deletes your data and reports the
   `snapshot_not_restorable` warning. No copy of the graph is kept.
@@ -145,6 +152,7 @@ below is not checked.
 **Time budget.** A safety snapshot gets 10 seconds. If the export and R2 write
 take longer, the operation proceeds and reports
 `{ status: "failed", warning: "snapshot_timeout" }` with the warning header.
+A bulk forget returns `503` instead.
 
 **Debounce.** `dream_apply` and `sandbox_promote` reuse an automatic snapshot
 from the last 60 seconds (`status: "reused"`), but only when the graph has not
@@ -152,13 +160,47 @@ changed since. Each snapshot records a graph version: a fingerprint of the
 ingestion generation plus row counts and latest `updated_at` of memories,
 edges, and plugins. Any row-count or `updated_at` change in between changes it
 and forces a fresh snapshot; background extraction that only rewrites tags,
-entities, and metadata may not. `tenant_purge`, `import_replace`, and
-`snapshot_restore` are never debounced; they always take a fresh snapshot.
+entities, and metadata may not. `tenant_purge`, `import_replace`,
+`snapshot_restore`, and `bulk_forget` are never debounced; they always take a
+fresh snapshot.
 
 Tenant purge (`DELETE /v1/tenant`) still deletes R2 objects under
 `<tenant-id>/exports/`. Snapshots live under `snapshots/`, so the safety
 snapshot taken just before the purge survives and can be restored. Delete
 snapshots explicitly, or delete the account, to remove them.
+
+## Bulk forget
+
+`POST /v1/memories/forget` forgets up to 1,000 memories by id in one request.
+The body is `{ ids, reason? }`: 1 to 1,000 ids, each 1 to 200 characters.
+Duplicate ids are collapsed. It takes ids only. To forget by tag or type, page
+`GET /v1/memories` with the filter and pass the ids.
+
+- One `bulk_forget` safety snapshot is taken before anything is forgotten.
+  Every request that forgets at least one memory gets its own snapshot.
+- A request that would forget nothing, such as a retry or a list of unknown
+  ids, takes no snapshot and writes nothing. It returns `safetySnapshot` as
+  `{ status: "skipped", reason: "nothing_to_forget" }`, so retries do not push
+  the snapshot holding the undo out of retention.
+- The graph write is one transaction: all the listed memories are forgotten
+  or none are.
+- Unknown ids come back in `notFound` and do not fail the request. Memories
+  that were already forgotten come back in `alreadyForgotten` and are left
+  untouched.
+- The `200` response is
+  `{ forgotten, alreadyForgotten, notFound, vectorIndex, safetySnapshot }`
+  with the safety snapshot headers. Removing the vectors is best-effort, as
+  for `DELETE /v1/memories/:id`.
+- If the snapshot cannot be taken the request returns `503` and nothing is
+  forgotten (see "Bulk forget fails closed" above). If the graph is over the
+  restore limits it returns `409 safety_snapshot_unrestorable`. On a sandbox
+  the snapshot is skipped and the forget proceeds.
+- It needs the dashboard session. OAuth bearer tokens get
+  `403 session_required`.
+- It uses no daily writes, and the snapshot does not count against
+  `maxSnapshots`.
+- Typed client: `forgetMemories(input, requestOptions?)` returns a
+  `BulkForgetResult`.
 
 ## Sandboxes
 
@@ -278,7 +320,8 @@ not deleted after a promote.
 - **Promote**: a dialog previews new, changed, and forgotten counts with a
   conflict-policy select, then applies and shows the safety snapshot result.
 - **History** (`/history`): a timeline of manual and automatic snapshots with
-  reason badges, counts, size, and relative time; "Snapshot now" with an
+  reason badges (a `bulk_forget` snapshot reads "Before bulk forget"),
+  counts, size, and relative time; "Snapshot now" with an
   optional label; Restore (preview of memory/edge counts and plugin changes,
   confirmed by typing the tenant id); Delete. Plan caps show beside the form.
 - **Undo**: replace import, dream apply, promote, and restore show a toast
@@ -319,5 +362,13 @@ and `sandboxErrors: 0`.
   allows more active memories than that. A larger graph cannot be snapshotted,
   so the operations listed under "Unrestorable graphs stop the change" are
   refused for it, and sandbox creation returns `409 graph_too_large`.
-- There is no bulk-forget endpoint yet. When one is added, it should call
-  `takeSafetySnapshot` with its own trigger.
+- Bulk forget needs a snapshot, so a graph over the restore limits cannot use
+  it. Forgotten memories still count toward the 10,000, so forgetting does
+  not bring a graph back under the limit. Use `DELETE /v1/memories/:id`.
+- Each bulk forget adds one automatic snapshot, and only
+  `autoSnapshotRetention` of them are kept (Free 3, Pro 20). A sweep split
+  across more requests than that loses the snapshot from before its first
+  batch. Take a manual snapshot before a sweep that needs several requests.
+- Forgetting a memory revokes its workspace shares. Snapshots do not record
+  shares, so restoring a snapshot does not bring them back. Share the memory
+  again after a restore.

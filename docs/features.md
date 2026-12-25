@@ -4,6 +4,7 @@
 - SQLite-backed memory graph per tenant with nodes, edges, entities, metadata, tags, confidence, importance, currentness, validity windows, and supersession.
 - Canonical typed graph relationship taxonomy shared by the API, Durable Object graph store, Eden client, stats, tests, and web explorer.
 - Memory create, read, update, soft-forget, search, profile, context, graph neighbors, graph stats, source ingestion, conversation transcript ingestion, R2 export, graph restore, and Vectorize repair APIs.
+- Bulk forget of up to 1,000 memories by id (`POST /v1/memories/forget`), all-or-nothing, with a safety snapshot taken first ([details](snapshots-and-sandboxes.md#bulk-forget)).
 - Chunked source/document ingestion with source and chunk provenance.
 - Async source and conversation ingestion jobs backed by Cloudflare Queues, Workflows, and the tenant Durable Object job ledger.
 - Async entity and relationship extraction workers that enrich memory metadata and add relationship-specific graph edges.

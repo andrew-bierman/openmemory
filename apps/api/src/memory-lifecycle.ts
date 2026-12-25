@@ -47,6 +47,12 @@ export type CreateMemoryLifecycleGraph = Pick<MemoryGraph, "createMemory"> &
 export type ForgetMemoryLifecycleGraph = Pick<MemoryGraph, "forgetMemory"> &
   Partial<Pick<MemoryGraph, "getIngestionGeneration">>;
 
+export type BulkForgetMemoryLifecycleGraph = Pick<
+  MemoryGraph,
+  "forgetMemories"
+> &
+  Partial<Pick<MemoryGraph, "getIngestionGeneration">>;
+
 export async function createAndIndexMemory(options: {
   env: Env;
   tenantId: string;
@@ -235,6 +241,30 @@ export async function forgetAndDeindexMemory(options: {
     generation,
   );
   return memory;
+}
+
+export async function forgetAndDeindexMemories(options: {
+  env: Env;
+  tenantId: string;
+  graph: BulkForgetMemoryLifecycleGraph;
+  memoryIds: string[];
+  input: unknown;
+}) {
+  const generation =
+    typeof options.graph.getIngestionGeneration === "function"
+      ? await options.graph.getIngestionGeneration()
+      : 0;
+  const result = await options.graph.forgetMemories(
+    options.memoryIds,
+    ForgetMemorySchema.parse(options.input),
+  );
+  const vectorIndex = await deleteTenantVectors(
+    options.env,
+    options.tenantId,
+    result.forgotten,
+    generation,
+  );
+  return { ...result, vectorIndex };
 }
 
 export async function syncDreamVectorChanges(options: {

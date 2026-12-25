@@ -627,6 +627,7 @@ describe("the route table", () => {
     "PATCH /v1/memories/:id": "write",
     "DELETE /v1/memories/:id": "write",
     "POST /v1/memories/:id/feedback": "write",
+    "POST /v1/memories/forget": "session_only",
     "POST /v1/search": "read",
     "POST /v1/recall": "read",
     "POST /v1/context": "read",

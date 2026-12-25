@@ -37,6 +37,14 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **Bulk forget with a safety snapshot** ([docs](docs/snapshots-and-sandboxes.md#bulk-forget)):
+  `POST /v1/memories/forget` takes `{ ids, reason? }` with 1 to 1,000 ids and
+  forgets them in one transaction. It takes a `bulk_forget` safety snapshot
+  first, never debounced. Unlike the other snapshotting routes it fails
+  closed: if the snapshot cannot be taken it answers `503` and forgets
+  nothing. The response lists `forgotten`, `alreadyForgotten` and `notFound`
+  ids. Dashboard session only; no daily writes are used. `@openmemory/client`
+  adds `forgetMemories`.
 - **Operator quota and Vectorize drift inspection** ([docs](docs/api.md#operator-admin)):
   `GET /v1/operator/tenants/:workspaceId/usage` reports one tenant's usage
   against its effective plan's limits, which limits it is over (for example

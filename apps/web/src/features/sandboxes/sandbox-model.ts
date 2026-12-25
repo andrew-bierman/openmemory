@@ -5,6 +5,7 @@ import type {
 } from "@openmemory/client";
 
 const TRIGGER_LABELS: Record<string, string> = {
+  bulk_forget: "Before bulk forget",
   dream_apply: "Before dream apply",
   import_replace: "Before import",
   sandbox_promote: "Before promote",
