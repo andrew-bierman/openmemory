@@ -549,11 +549,14 @@ describe(`lenses over ${COUNT} memories agree with the documented rules`, () => 
               `${name}: ${query}`,
             ).toEqual([]);
             // Only the outermost loop may walk many memories. A second one, even
-            // through an index, would pair every memory with every other.
+            // through an index, would pair every memory with every other. The
+            // branches of one OR ("INDEX 2" and up) belong to the same loop.
             expect(
               plan.filter(
-                (line) =>
-                  / INDEX memories_/.test(line) && !/[( ]id=\?/.test(line),
+                (line, index) =>
+                  / INDEX memories_/.test(line) &&
+                  !/[( ]id=\?/.test(line) &&
+                  !/^INDEX ([2-9]|\d{2,})$/.test(plan[index - 1] ?? ""),
               ).length,
               `${name}: ${query}\n${plan.join("\n")}`,
             ).toBeLessThanOrEqual(1);

@@ -1078,7 +1078,12 @@ describe("review hardening", () => {
       createdAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
     };
-    const payload = { memories: [row], edges: [row] };
+    const payload = {
+      memories: [{ id: "a", ...row }],
+      edges: [
+        { sourceId: "a", relationship: "supports", targetId: "b", ...row },
+      ],
+    };
     expect(changedSinceFork(payload, null)).toBe(payload);
     expect(
       changedSinceFork(payload, "2026-06-01T00:00:00.000Z").memories,

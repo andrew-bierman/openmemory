@@ -150,7 +150,7 @@ describe("semantic recall", () => {
   });
 });
 
-test("a tag filter widens the vector query it is applied after", async () => {
+test("the vector query is as wide as allowed, because filters apply after it", async () => {
   const { env, graph, providers } = await createHarness();
   const query = vi.spyOn(providers.MEMORY_VECTORS, "query");
   await searchMemories(env, TENANT, graph, { q: SEMANTIC_QUERY, limit: 5 });
@@ -159,5 +159,5 @@ test("a tag filter widens the vector query it is applied after", async () => {
     limit: 5,
     tags: ["travel"],
   });
-  expect(query.mock.calls.map((call) => call[1]?.topK)).toEqual([15, 50]);
+  expect(query.mock.calls.map((call) => call[1]?.topK)).toEqual([50, 50]);
 });

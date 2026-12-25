@@ -184,7 +184,7 @@ export function assertWorkspaceRequestOrigin(
   const requireJson = options.requireJson ?? true;
   if (
     requireJson &&
-    ["POST", "PATCH"].includes(request.method) &&
+    ["POST", "PUT", "PATCH"].includes(request.method) &&
     request.headers
       .get("content-type")
       ?.split(";", 1)[0]
@@ -686,7 +686,12 @@ export async function deleteWorkspace(
   if (input.confirmWorkspaceId !== workspaceId)
     throw new WorkspaceAccessError(409, "workspace_confirmation_mismatch");
   const orm = drizzle(primary(env));
-  const [row] = await orm
+  const [stored] = await orm
+    .select({ plan: workspace.plan })
+    .from(workspace)
+    .where(eq(workspace.id, workspaceId))
+    .limit(1);
+  const remove = orm
     .delete(workspace)
     .where(
       and(
@@ -701,6 +706,41 @@ export async function deleteWorkspace(
       ),
     )
     .returning({ id: workspace.id });
+  // The owner's plan is stored on the workspace. Account reads create an empty
+  // replacement on the free plan, so a Pro owner gets theirs here, in the same
+  // transaction. It adds nothing when the delete matched no row.
+  const now = Math.floor(Date.now() / 1000);
+  const [[row]] =
+    stored?.plan === "pro"
+      ? await orm.batch([
+          remove,
+          orm.insert(workspace).select(
+            orm
+              .select({
+                id: sql<string>`${crypto.randomUUID()}`.as("id"),
+                ownerUserId: authUser.id,
+                name: sql<string>`coalesce(nullif(${authUser.name}, ''), ${authUser.email}) || '''s workspace'`.as(
+                  "name",
+                ),
+                plan: sql<string>`'pro'`.as("plan"),
+                createdAt: sql<Date>`${now}`.as("created_at"),
+                updatedAt: sql<Date>`${now}`.as("updated_at"),
+              })
+              .from(authUser)
+              .where(
+                and(
+                  eq(authUser.id, actorId),
+                  notExists(
+                    orm
+                      .select({ id: workspace.id })
+                      .from(workspace)
+                      .where(eq(workspace.ownerUserId, actorId)),
+                  ),
+                ),
+              ),
+          ),
+        ])
+      : [await remove];
   if (!row)
     throw new WorkspaceAccessError(409, "workspace_confirmation_mismatch");
   return { deleted: true, workspaceId };

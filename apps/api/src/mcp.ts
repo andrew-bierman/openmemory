@@ -16,7 +16,9 @@ import { z } from "zod";
 import {
   constantTimeEqual,
   getGraph,
+  insufficientScopeChallenge,
   isLocalDevelopmentRequest,
+  readBearerToken,
   resolveAuth,
   resolveTenant,
 } from "./auth";
@@ -41,6 +43,7 @@ import {
   planErrorPayload,
   planRateLimitHeaders,
   resolveTenantPlan,
+  runChargedRecall,
 } from "./plans";
 import { buildRecallContext } from "./recall";
 import {
@@ -49,6 +52,7 @@ import {
   toPublicSnapshot,
 } from "./snapshots";
 import { loggableErrorMessage } from "./service-errors";
+import { isRecord } from "./utils";
 import { listWorkspaces, WorkspaceAccessError } from "./workspace-access";
 import { listSharedMemories, readSharedMemory } from "./workspace-sharing";
 
@@ -92,6 +96,17 @@ export function createOpenMemoryMcpHandler() {
     const response = await handler(request, env, ctx);
     const headers = new Headers(response.headers);
     headers.set("cache-control", "private, no-store");
+    // The transport allows every origin. The Worker's own CORS step adds the
+    // headers back for the origins on its list.
+    for (const name of [
+      "allow-origin",
+      "allow-methods",
+      "allow-headers",
+      "expose-headers",
+      "max-age",
+    ]) {
+      headers.delete(`access-control-${name}`);
+    }
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
@@ -110,8 +125,8 @@ function createAuthenticatedMcpHandler(): (
     const localApiKey =
       Boolean(env.OPENMEMORY_API_TOKEN && authorization) &&
       (await constantTimeEqual(
-        authorization ?? "",
-        `Bearer ${env.OPENMEMORY_API_TOKEN}`,
+        readBearerToken(authorization) ?? "",
+        env.OPENMEMORY_API_TOKEN ?? "",
       ));
     if (
       !isLocalDevelopmentRequest(request) ||
@@ -174,7 +189,8 @@ async function handleMcpRequest(
     return json(tenant, 401);
   }
 
-  if (await exceedsBatchLimit(request)) {
+  const payload = await readJsonPayload(request);
+  if (Array.isArray(payload) && payload.length > MAX_BATCH_MESSAGES) {
     return json(
       {
         jsonrpc: "2.0",
@@ -200,6 +216,7 @@ async function handleMcpRequest(
     | "getIngestionGeneration"
     | "getLens"
     | "getProfile"
+    | "getUsageSnapshot"
     | "isMemoryInLens"
     | "linkRelatedMemories"
     | "listMemories"
@@ -432,10 +449,11 @@ async function handleMcpRequest(
     },
     READ_ONLY_TOOL,
     async ({ workspaceId, ...input }) =>
-      sharedResult(async (actorId) => {
-        await chargeRecall(rateLimitGraph);
-        return listSharedMemories(env, actorId, workspaceId, input);
-      }),
+      sharedResult((actorId) =>
+        runChargedRecall(rateLimitGraph, plan, limits, () =>
+          listSharedMemories(env, actorId, workspaceId, input),
+        ),
+      ),
   );
 
   async function snapshotResult(run: () => Promise<unknown>) {
@@ -795,7 +813,7 @@ async function handleMcpRequest(
   const response = await createMcpHandler(server, {
     route: "/mcp",
     enableJsonResponse: true,
-  })(request, env, ctx);
+  })(withDefaultArguments(request, payload), env, ctx);
   return response ?? json({ error: "mcp_no_response" }, 500);
 }
 
@@ -806,7 +824,8 @@ async function verifyMcpBearerToken(
   resourceBaseURL: string,
 ) {
   const authorization = request.headers.get("authorization") ?? "";
-  if (!authorization.startsWith("Bearer ")) {
+  const accessToken = readBearerToken(authorization);
+  if (accessToken === undefined) {
     return {
       response: mcpUnauthorized(
         resourceBaseURL,
@@ -814,7 +833,6 @@ async function verifyMcpBearerToken(
       ),
     };
   }
-  const accessToken = authorization.slice("Bearer ".length).trim();
   if (!accessToken) {
     return {
       response: mcpUnauthorized(resourceBaseURL, "invalid access token"),
@@ -860,6 +878,12 @@ async function verifyMcpBearerToken(
           required_scope: missingScope,
         },
         403,
+        {
+          "www-authenticate": insufficientScopeChallenge(resourceBaseURL, [
+            ...verified.scopes,
+            ...requiredScopes,
+          ]),
+        },
       ),
     };
   }
@@ -875,15 +899,44 @@ function mcpUnauthorized(resourceBaseURL: string, message: string) {
   });
 }
 
-async function exceedsBatchLimit(request: Request) {
-  if (request.method !== "POST") return false;
+async function readJsonPayload(request: Request): Promise<unknown> {
+  if (request.method !== "POST") return undefined;
   try {
-    const body: unknown = await request.clone().json();
-    return Array.isArray(body) && body.length > MAX_BATCH_MESSAGES;
+    return await request.clone().json();
   } catch {
     // The transport answers a malformed body.
-    return false;
+    return undefined;
   }
+}
+
+/**
+ * Clients may leave out `arguments` when a tool or prompt requires none, but
+ * the SDK server then rejects the call.
+ */
+function withDefaultArguments(request: Request, payload: unknown) {
+  let changed = false;
+  const fill = (message: unknown) => {
+    if (
+      !isRecord(message) ||
+      (message.method !== "tools/call" && message.method !== "prompts/get") ||
+      !isRecord(message.params) ||
+      message.params.arguments !== undefined
+    ) {
+      return message;
+    }
+    changed = true;
+    return { ...message, params: { ...message.params, arguments: {} } };
+  };
+  const filled = Array.isArray(payload) ? payload.map(fill) : fill(payload);
+  if (!changed) return request;
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+  return new Request(request.url, {
+    method: request.method,
+    headers,
+    body: JSON.stringify(filled),
+    signal: request.signal,
+  });
 }
 
 /** Text for errors the caller can act on; anything else may hold internals. */

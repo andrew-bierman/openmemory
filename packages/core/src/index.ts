@@ -6,6 +6,21 @@ import { z } from "zod";
 
 export const MemoryMetadataSchema = z.record(z.unknown()).default({});
 
+/**
+ * A memory is stored as one row of at most 2 MB, content included. Only new
+ * input is held to this: graphs already stored must still export and restore.
+ */
+export const MAX_METADATA_BYTES = 1_000_000;
+const MemoryMetadataInputSchema = z
+  .record(z.unknown())
+  .refine(
+    (metadata) =>
+      new TextEncoder().encode(JSON.stringify(metadata)).byteLength <=
+      MAX_METADATA_BYTES,
+    { message: `metadata must be at most ${MAX_METADATA_BYTES} bytes of JSON` },
+  )
+  .default({});
+
 export const MEMORY_TYPES = [
   "fact",
   "preference",
@@ -177,7 +192,7 @@ export const CreateMemorySchema = z.object({
   source: z.string().min(1).max(120).default("api"),
   conversationId: z.string().min(1).max(200).optional(),
   tags: z.array(z.string().min(1).max(80)).max(50).default([]),
-  metadata: MemoryMetadataSchema,
+  metadata: MemoryMetadataInputSchema,
   type: MemoryTypeSchema.default("fact"),
   confidence: z.number().min(0).max(1).default(0.8),
   importance: z.number().min(0).max(1).default(0.5),
@@ -312,7 +327,7 @@ export const UpdateMemorySchema = z.object({
   relationship: z.enum(["updates", "extends", "derives"]).default("updates"),
   source: z.string().min(1).max(120).default("api"),
   tags: z.array(z.string().min(1).max(80)).max(50).optional(),
-  metadata: MemoryMetadataSchema,
+  metadata: MemoryMetadataInputSchema,
   confidence: z.number().min(0).max(1).optional(),
   importance: z.number().min(0).max(1).optional(),
   validFrom: z.string().datetime().optional(),
@@ -400,7 +415,7 @@ const IngestSourceBaseSchema = z.object({
   conversationId: z.string().min(1).max(200).optional(),
   title: z.string().min(1).max(200).optional(),
   tags: z.array(z.string().min(1).max(80)).max(50).default([]),
-  metadata: MemoryMetadataSchema,
+  metadata: MemoryMetadataInputSchema,
   chunkSize: z.number().int().min(400).max(4_000).default(1_600),
   overlap: z.number().int().min(0).max(800).default(180),
 });
@@ -425,7 +440,7 @@ const IngestConversationBaseSchema = z.object({
   source: z.string().min(1).max(120).default("conversation"),
   title: z.string().min(1).max(200).optional(),
   tags: z.array(z.string().min(1).max(80)).max(50).default([]),
-  metadata: MemoryMetadataSchema,
+  metadata: MemoryMetadataInputSchema,
   messages: z.array(ConversationMessageSchema).min(1).max(1_000),
   chunkSize: z.number().int().min(400).max(4_000).default(1_600),
   overlap: z.number().int().min(0).max(800).default(180),
