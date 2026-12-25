@@ -17,6 +17,45 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- A graph over 32 MiB answers `409 graph_too_large` to an export or fork, and a
+  replace import, restore or promote onto it is refused. It used to be replaced
+  without a safety snapshot.
+- Deleting a team keeps its owner's operator-granted Pro plan.
+- Undoing a dream no longer brings back a memory that was updated since, and
+  applying one no longer restores text from a source forgotten since, or retires
+  the only valid copy of a fact.
+- Promoting a sandbox includes memories and edges imported into it and tags
+  added by a dream merge, and never reuses a safety snapshot taken before an
+  import changed the graph.
+- A `semantic_merge` keeps a memory without an end date open-ended.
+- A memory replaced from a later date stays in recall, profile and procedures
+  until then. Its vector is removed at once, so only keyword recall finds it.
+- Expired, scheduled and newer memories no longer crowd valid ones out of the
+  profile, procedures, linked results or vector matches, and live recall no
+  longer follows edges that have ended.
+- `PATCH /v1/memories/:id`, `/v1/sources` and `/v1/conversations` no longer
+  answer 500 for data they saved when the extraction queue is unavailable.
+- An ingestion job whose workflow cannot start ends as `failed` instead of
+  staying at `processing`.
+- Chunks never split an emoji, conversation overlap no longer repeats messages
+  longer than the overlap, blank input is refused, and a transcript's size limit
+  counts only its message text.
+- Memory metadata over 1 MB is refused as invalid input instead of answering 500.
+- `PUT` routes accept only JSON, and lens bodies with unknown fields are
+  refused. A form post used to clear a lens's rules.
+- Blank workspace and display names are refused.
+- The bearer scheme is accepted in any letter case.
+- A refused `shared_search` no longer uses a recall.
+- MCP tool and prompt calls may leave out `arguments`. A token without a needed
+  scope gets a `WWW-Authenticate` challenge naming it, and `/mcp` sends CORS
+  headers only to allowed origins.
+- IDs with a `/` work in every route and client method, so an OAuth client whose
+  ID is a URL can be revoked.
+- The client reports a readable error for error objects and for replies that are
+  not JSON.
+- `openmemory ingest` uploads a file named twice once, sign-in advice names a
+  self-hosted server's `--url`, and `openmemory logout` removes a damaged
+  credentials file. `scripts/memory-import.ts` accepts procedures.
 - Lens rules match accented tags in any letter case, so excluding `école` also
   leaves out `École`.
 - Historical recall through a lens no longer loses results to stronger links or

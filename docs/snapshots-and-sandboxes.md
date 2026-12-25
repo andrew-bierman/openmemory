@@ -149,6 +149,10 @@ The only way through is to purge first, which permanently discards the current
 graph, so export it before you do. A snapshot that exceeds the time budget
 below is not checked.
 
+A graph over 32 MiB cannot be read out in one piece, so it fails this check too.
+`POST /v1/exports` and `POST /v1/sandboxes` answer `409 graph_too_large` for it,
+which means there is no way to copy it yet.
+
 **Time budget.** A safety snapshot gets 10 seconds. If the export and R2 write
 take longer, the operation proceeds and reports
 `{ status: "failed", warning: "snapshot_timeout" }` with the warning header.
@@ -289,7 +293,8 @@ its Vectorize partition, and its R2 prefix.
 
 Each sandbox records `forkedAt`, the `exportedAt` of the parent graph it was
 seeded from. Promote exports the sandbox, keeps only memories and edges whose
-`createdAt` or `updatedAt` is after `forkedAt`, and passes that to the main
+`createdAt` or `updatedAt` is after `forkedAt`, or that were imported or
+rewritten in the sandbox since it was seeded, and passes that to the main
 graph's merge import:
 
 - Memories created in the sandbox are imported with their ids.
