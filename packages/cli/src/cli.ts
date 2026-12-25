@@ -1,0 +1,641 @@
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseArgs, type ParseArgsConfig } from "node:util";
+import packageJson from "../package.json" with { type: "json" };
+import {
+  createTokenProvider,
+  credentialsPath,
+  loginWithBrowser,
+  loginWithDevice,
+  logout,
+  readCredentials,
+} from "./auth/index";
+import {
+  BACKFILL_SOURCES,
+  type BackfillSource,
+  type CommandRunner,
+  collect,
+  planBackfill,
+} from "./backfill/index";
+import {
+  createApi,
+  defaultLedgerPath,
+  loadItems,
+  runIngest,
+  undoIngest,
+} from "./ingest/index";
+import { printable } from "./ingest/errors";
+import {
+  CliError,
+  DEFAULT_BASE_URL,
+  type IngestItem,
+  type IngestSummary,
+  MEMORY_TYPES,
+  type Runtime,
+} from "./types";
+
+const USAGE = `openmemory: sign in, ingest files and backfill history into OpenMemory
+
+Usage: openmemory <command> [options]
+
+  login                   Sign in with a code approved in any browser (works over SSH)
+    --browser             Use a browser on this machine instead
+    --port <n>            Callback port for --browser
+  logout                  Revoke and remove the saved sign-in
+  status                  Show the sign-in and check that the server accepts it
+
+  ingest <path...|->      Upload .jsonl memories, .md/.txt documents or directories
+    --tag <tag>           Add a tag to every item (repeatable)
+  backfill                Upload memories made from this machine's own history
+    --source <list>       ${BACKFILL_SOURCES.join(",")} (default: all)
+    --github <user>       GitHub user (default: the account gh is signed in to)
+    --since <YYYY-MM-DD>  Ignore older threads and pull requests
+    --limit <n>           Upload at most n items, most recent first
+    --out <file>          Write the items to a file for review and upload nothing
+    --from <file>         Upload a reviewed file written by --out
+    --yes                 Upload without asking (required without a terminal)
+  undo <path...>          Forget what ingesting these paths created
+    --backfill            Forget what backfill created instead
+  collect                 Write local history digests for review; uploads nothing
+    --out <dir>, --source <list>, --github <user>
+
+ingest, backfill and undo also take:
+    --dry-run             Report what would happen and change nothing
+    --ledger <file>       Progress file (makes reruns skip finished items)
+    --concurrency <n>     Parallel uploads, 1 to 16 (default 4; not for undo)
+
+Every command takes --url <origin>, --json and --help.
+
+Environment: OPENMEMORY_URL, OPENMEMORY_CONFIG_DIR, OPENMEMORY_ACCESS_TOKEN
+`;
+
+export type CliDeps = Partial<Runtime> & {
+  stdin?: () => Promise<string>;
+  /** Asks a yes/no question. Undefined when there is no terminal to ask on. */
+  confirm?: (question: string) => Promise<boolean>;
+  /** Overrides for reading local history. */
+  home?: string;
+  run?: CommandRunner;
+};
+
+const usageError = (message: string) =>
+  new CliError(`${message}\nRun "openmemory --help" for usage.`, 2);
+
+const GLOBAL_OPTIONS = {
+  url: { type: "string" },
+  json: { type: "boolean" },
+  help: { type: "boolean", short: "h" },
+} as const;
+
+function parse<T extends NonNullable<ParseArgsConfig["options"]>>(
+  args: string[],
+  options: T,
+) {
+  try {
+    return parseArgs({
+      args,
+      options: { ...options, ...GLOBAL_OPTIONS },
+      allowPositionals: true,
+      strict: true,
+    });
+  } catch (error) {
+    throw usageError((error as Error).message);
+  }
+}
+
+function noPaths(positionals: string[]) {
+  if (positionals.length)
+    throw usageError(`Unexpected argument: ${positionals[0]}`);
+}
+
+function integer(name: string, value: string | undefined, max: number) {
+  if (value === undefined) return undefined;
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || number < 1 || number > max)
+    throw usageError(`--${name} must be a whole number from 1 to ${max}`);
+  return number;
+}
+
+function parseSources(value: string | undefined) {
+  if (value === undefined) return undefined;
+  const names = value.split(",").map((name) => name.trim());
+  for (const name of names)
+    if (!(BACKFILL_SOURCES as readonly string[]).includes(name))
+      throw usageError(
+        `Unknown source "${name}". Use ${BACKFILL_SOURCES.join(", ")}.`,
+      );
+  return [...new Set(names)] as BackfillSource[];
+}
+
+function parseSince(value: string | undefined) {
+  if (value === undefined) return undefined;
+  const date = new Date(`${value}T00:00:00Z`);
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
+    Number.isNaN(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== value
+  )
+    throw usageError("--since must be a date like 2026-01-31");
+  return value;
+}
+
+export function parseBaseUrl(value: string) {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw usageError(`Not a valid server URL: ${value}`);
+  }
+  const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
+    throw usageError("The server URL must use https (http only on localhost)");
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/"
+  )
+    throw usageError(
+      "The server URL must be an origin, like https://example.com",
+    );
+  return url.origin;
+}
+
+/** Reads back a file written by `backfill --out`, which a person may have edited. */
+export function parsePlan(text: string): IngestItem[] {
+  return text.split("\n").flatMap((line, index) => {
+    if (!line.trim()) return [];
+    const fail = (reason: string): never => {
+      throw new CliError(`line ${index + 1}: ${reason}`);
+    };
+    let value: Record<string, unknown>;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      return fail("not valid JSON");
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+      return fail("must be a JSON object");
+    const { kind, content, title, type, tags, metadata, identity } = value;
+    if (kind !== "memory" && kind !== "source")
+      return fail('kind must be "memory" or "source"');
+    if (typeof content !== "string" || !content.trim())
+      return fail("content must be a non-empty string");
+    if (kind === "source" && (typeof title !== "string" || !title.trim()))
+      return fail("a source needs a title");
+    if (
+      type !== undefined &&
+      !(MEMORY_TYPES as readonly unknown[]).includes(type)
+    )
+      return fail(`unknown type ${printable(String(type), 80)}`);
+    if (
+      tags !== undefined &&
+      !(Array.isArray(tags) && tags.every((tag) => typeof tag === "string"))
+    )
+      return fail("tags must be an array of strings");
+    if (
+      metadata !== undefined &&
+      (typeof metadata !== "object" ||
+        metadata === null ||
+        Array.isArray(metadata))
+    )
+      return fail("metadata must be an object");
+    if (identity !== undefined && typeof identity !== "string")
+      return fail("identity must be a string");
+    return [value as IngestItem];
+  });
+}
+
+/** Different spellings of one path share a ledger, so run it once. */
+const uniquePaths = (paths: string[]) => [
+  ...new Map(
+    paths.map((path) => [path === "-" ? path : resolve(path), path]),
+  ).values(),
+];
+
+/**
+ * The account a token belongs to, read from the token without checking it: this
+ * only keeps ledgers apart, and the server decides what the token may do.
+ */
+function accountOf(runtime: Runtime): string | undefined {
+  const token =
+    runtime.env.OPENMEMORY_ACCESS_TOKEN ||
+    readCredentials(runtime)?.accessToken;
+  try {
+    const payload = Buffer.from(token?.split(".")[1] ?? "", "base64url");
+    const { sub } = JSON.parse(payload.toString("utf8"));
+    return typeof sub === "string" && sub ? sub : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function describe(summary: IngestSummary, dryRun: boolean) {
+  const { total, skipped, imported, failed, stopped } = summary;
+  if (dryRun)
+    return `Dry run: ${total} items, ${skipped} already uploaded, ${total - skipped} to upload.`;
+  return [
+    `${imported} uploaded, ${skipped} already uploaded, ${failed} failed, of ${total}.`,
+    ...(stopped ? [`Stopped early: ${stopped}`] : []),
+  ].join("\n");
+}
+
+/** Runs one command and returns the process exit code. */
+export async function runCli(
+  argv: string[],
+  deps: CliDeps = {},
+): Promise<number> {
+  const err = deps.err ?? ((line: string) => console.error(line));
+  try {
+    return await dispatch(argv, { ...deps, err });
+  } catch (error) {
+    if (!(error instanceof CliError)) {
+      err(`openmemory: ${error instanceof Error ? error.message : error}`);
+      return 1;
+    }
+    err(`openmemory: ${error.message}`);
+    return error.exitCode;
+  }
+}
+
+async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
+  const out = deps.out ?? ((line: string) => console.log(line));
+  const err = deps.err ?? ((line: string) => console.error(line));
+  const [command, ...args] = argv;
+  if (!command || ["help", "--help", "-h"].includes(command)) {
+    (command ? out : err)(USAGE);
+    return command ? 0 : 2;
+  }
+  if (command === "--version" || command === "version") {
+    out(packageJson.version);
+    return 0;
+  }
+
+  const env = deps.env ?? process.env;
+  const home = deps.home ?? homedir();
+  const runtimeAt = (baseUrl: string): Runtime => ({
+    baseUrl: parseBaseUrl(baseUrl),
+    configDir:
+      deps.configDir ??
+      (env.OPENMEMORY_CONFIG_DIR || join(home, ".config", "openmemory")),
+    fetch: deps.fetch ?? ((input, init) => fetch(input, init)),
+    env,
+    now: deps.now ?? Date.now,
+    sleep: deps.sleep ?? ((ms) => Bun.sleep(ms)),
+    out,
+    err,
+  });
+  const chosenUrl = (url: string | undefined) =>
+    url ?? deps.baseUrl ?? (env.OPENMEMORY_URL || undefined);
+  /** Without an explicit server, commands use the one that was signed in to. */
+  const runtimeFor = (url: string | undefined): Runtime => {
+    const chosen = chosenUrl(url);
+    const runtime = runtimeAt(chosen ?? DEFAULT_BASE_URL);
+    if (chosen !== undefined || env.OPENMEMORY_ACCESS_TOKEN) return runtime;
+    const saved = readCredentials(runtime);
+    return saved ? runtimeAt(saved.baseUrl) : runtime;
+  };
+  const print = (json: boolean | undefined, data: unknown, text: string) =>
+    out(json ? JSON.stringify(data) : text);
+  const apiFor = (runtime: Runtime) =>
+    createApi(runtime, createTokenProvider(runtime));
+  const backfillLedger = (runtime: Runtime) =>
+    defaultLedgerPath([join(runtime.configDir, "backfill")], runtime);
+
+  switch (command) {
+    case "login": {
+      const { values, positionals } = parse(args, {
+        browser: { type: "boolean" },
+        port: { type: "string" },
+      });
+      if (values.help) break;
+      noPaths(positionals);
+      if (values.port && !values.browser)
+        throw usageError("--port only applies to --browser");
+      const port = integer("port", values.port, 65_535);
+      const runtime = runtimeAt(chosenUrl(values.url) ?? DEFAULT_BASE_URL);
+      const credentials = values.browser
+        ? await loginWithBrowser(runtime, { port })
+        : await loginWithDevice(runtime);
+      const path = credentialsPath(runtime);
+      print(
+        values.json,
+        { baseUrl: credentials.baseUrl, credentialsPath: path },
+        `Signed in to ${credentials.baseUrl}. Credentials saved to ${path}.`,
+      );
+      if (runtime.env.OPENMEMORY_ACCESS_TOKEN)
+        err(
+          "OPENMEMORY_ACCESS_TOKEN is set and is used instead of this sign-in.",
+        );
+      return 0;
+    }
+
+    case "logout": {
+      const { values, positionals } = parse(args, {});
+      if (values.help) break;
+      noPaths(positionals);
+      const result = await logout(runtimeFor(values.url));
+      print(
+        values.json,
+        result,
+        !result.removed
+          ? "Not signed in."
+          : result.revoked
+            ? "Signed out."
+            : "Signed out here, but the server did not confirm revocation. Disconnect the CLI from the dashboard settings too.",
+      );
+      return 0;
+    }
+
+    case "status": {
+      const { values, positionals } = parse(args, {});
+      if (values.help) break;
+      noPaths(positionals);
+      const runtime = runtimeFor(values.url);
+      const fromEnv = Boolean(env.OPENMEMORY_ACCESS_TOKEN);
+      if (!fromEnv && !readCredentials(runtime))
+        throw new CliError(
+          `Not signed in to ${runtime.baseUrl}. Run: openmemory login`,
+        );
+      await apiFor(runtime).readiness();
+      const auth = fromEnv ? "OPENMEMORY_ACCESS_TOKEN" : "saved sign-in";
+      print(
+        values.json,
+        { ok: true, baseUrl: runtime.baseUrl, auth },
+        `Signed in to ${runtime.baseUrl} (${auth}).`,
+      );
+      return 0;
+    }
+
+    case "ingest": {
+      const { values, positionals } = parse(args, {
+        tag: { type: "string", multiple: true },
+        "dry-run": { type: "boolean" },
+        ledger: { type: "string" },
+        concurrency: { type: "string" },
+      });
+      if (values.help) break;
+      if (!positionals.length)
+        throw usageError("ingest needs a file, a directory or -");
+      const concurrency = integer("concurrency", values.concurrency, 16);
+      const runtime = runtimeFor(values.url);
+      const load = (paths: string[]) =>
+        loadItems(paths, {
+          tags: values.tag,
+          stdin: deps.stdin ?? (() => Bun.stdin.text()),
+        });
+      // One ledger per path, so adding a path to the command, or undoing just
+      // one, finds what each path already uploaded. Load all before sending any.
+      const batches: { ledgerPath: string; items: IngestItem[] }[] = [];
+      if (values.ledger !== undefined)
+        batches.push({
+          ledgerPath: values.ledger,
+          items: await load(positionals),
+        });
+      else
+        for (const path of uniquePaths(positionals))
+          batches.push({
+            ledgerPath: defaultLedgerPath([path], runtime),
+            items: await load([path]),
+          });
+      const dryRun = values["dry-run"] ?? false;
+      const api = apiFor(runtime);
+      const summary: IngestSummary = {
+        total: 0,
+        skipped: 0,
+        imported: 0,
+        failed: 0,
+      };
+      for (const { ledgerPath, items } of batches) {
+        const part = await runIngest(runtime, api, items, {
+          ledgerPath,
+          concurrency,
+          dryRun,
+          account: accountOf(runtime),
+        });
+        summary.total += part.total;
+        summary.skipped += part.skipped;
+        summary.imported += part.imported;
+        summary.failed += part.failed;
+        if (part.stopped !== undefined) {
+          summary.stopped = part.stopped;
+          break;
+        }
+      }
+      print(values.json, summary, describe(summary, dryRun));
+      return summary.failed || summary.stopped ? 1 : 0;
+    }
+
+    case "backfill": {
+      const { values, positionals } = parse(args, {
+        source: { type: "string" },
+        github: { type: "string" },
+        since: { type: "string" },
+        limit: { type: "string" },
+        out: { type: "string" },
+        from: { type: "string" },
+        yes: { type: "boolean", short: "y" },
+        "dry-run": { type: "boolean" },
+        ledger: { type: "string" },
+        concurrency: { type: "string" },
+      });
+      if (values.help) break;
+      noPaths(positionals);
+      if (
+        values.from !== undefined &&
+        [
+          values.source,
+          values.github,
+          values.since,
+          values.limit,
+          values.out,
+        ].some((value) => value !== undefined)
+      )
+        throw usageError(
+          "--from uploads a reviewed file as it is, so it can't be combined with --source, --github, --since, --limit or --out",
+        );
+      const concurrency = integer("concurrency", values.concurrency, 16);
+      const options = {
+        sources: parseSources(values.source),
+        githubUser: values.github,
+        since: parseSince(values.since),
+        limit: integer("limit", values.limit, 1_000_000),
+      };
+      const runtime = runtimeFor(values.url);
+
+      let items: IngestItem[];
+      if (values.from === undefined) {
+        const plan = await planBackfill({
+          ...options,
+          home,
+          run: deps.run,
+          now: runtime.now(),
+          log: err,
+        });
+        items = plan.items;
+        for (const reason of plan.skipped) err(`Skipped ${reason}`);
+        for (const [source, count] of Object.entries(plan.counts))
+          if (count) err(`${source}: ${count} items`);
+        if (plan.redacted)
+          err(
+            `${plan.redacted} entries left out or cut: they may hold secrets`,
+          );
+      } else {
+        try {
+          items = parsePlan(readFileSync(values.from, "utf8"));
+        } catch (error) {
+          throw new CliError(`${values.from}: ${(error as Error).message}`);
+        }
+      }
+
+      const dryRun = values["dry-run"] ?? false;
+      if (values.out !== undefined && !dryRun) {
+        const path = resolve(values.out);
+        writeFileSync(
+          path,
+          items.map((item) => `${JSON.stringify(item)}\n`).join(""),
+          { mode: 0o600 },
+        );
+        // `mode` only applies to a new file.
+        chmodSync(path, 0o600);
+        print(
+          values.json,
+          { items: items.length, path },
+          `Wrote ${items.length} items to ${path}. Nothing was uploaded. After review, run: openmemory backfill --from ${values.out}`,
+        );
+        return 0;
+      }
+      if (!items.length) {
+        print(
+          values.json,
+          { total: 0, skipped: 0, imported: 0, failed: 0 },
+          "Nothing to backfill.",
+        );
+        return 0;
+      }
+      if (!dryRun && !values.yes) {
+        const question = `Upload ${items.length} items from this machine to ${runtime.baseUrl}?`;
+        const confirm = "confirm" in deps ? deps.confirm : terminalConfirm();
+        if (!confirm)
+          throw new CliError(
+            `${question} Nothing was uploaded. Review with --out <file>, or pass --yes to upload without a terminal.`,
+            2,
+          );
+        if (!(await confirm(question))) {
+          err("Nothing was uploaded.");
+          return 1;
+        }
+      }
+      const summary = await runIngest(runtime, apiFor(runtime), items, {
+        ledgerPath: values.ledger ?? backfillLedger(runtime),
+        concurrency,
+        dryRun,
+        account: accountOf(runtime),
+      });
+      print(values.json, summary, describe(summary, dryRun));
+      return summary.failed || summary.stopped ? 1 : 0;
+    }
+
+    case "undo": {
+      const { values, positionals } = parse(args, {
+        backfill: { type: "boolean" },
+        "dry-run": { type: "boolean" },
+        ledger: { type: "string" },
+      });
+      if (values.help) break;
+      const targets = [
+        positionals.length > 0,
+        values.backfill,
+        values.ledger !== undefined,
+      ].filter(Boolean);
+      if (targets.length !== 1)
+        throw usageError(
+          "undo needs one of: the ingested paths, --backfill or --ledger",
+        );
+      const runtime = runtimeFor(values.url);
+      const dryRun = values["dry-run"] ?? false;
+      const ledgers =
+        values.ledger !== undefined
+          ? [values.ledger]
+          : values.backfill
+            ? [backfillLedger(runtime)]
+            : uniquePaths(positionals).map((path) =>
+                defaultLedgerPath([path], runtime),
+              );
+      const api = apiFor(runtime);
+      const result = {
+        total: 0,
+        forgotten: 0,
+        missing: 0,
+        failed: 0,
+        withoutId: 0,
+      };
+      for (const ledgerPath of ledgers) {
+        const part = await undoIngest(runtime, api, {
+          ledgerPath,
+          dryRun,
+          account: accountOf(runtime),
+        });
+        result.total += part.total;
+        result.forgotten += part.forgotten;
+        result.missing += part.missing;
+        result.failed += part.failed;
+        result.withoutId += part.withoutId;
+      }
+      const old = result.withoutId
+        ? ` ${result.withoutId} have no recorded id; forget those from the dashboard.`
+        : "";
+      print(
+        values.json,
+        result,
+        dryRun
+          ? `Dry run: ${result.total - result.withoutId} of ${result.total} uploaded items can be forgotten.${old}`
+          : `Forgot ${result.forgotten}, ${result.missing} already gone, ${result.failed} failed, of ${result.total}.${old}`,
+      );
+      return result.failed ? 1 : 0;
+    }
+
+    case "collect": {
+      const { values, positionals } = parse(args, {
+        out: { type: "string" },
+        source: { type: "string" },
+        github: { type: "string" },
+      });
+      if (values.help) break;
+      noPaths(positionals);
+      const directory = resolve(
+        values.out ?? join(home, ".cache", "openmemory-backfill", "digests"),
+      );
+      await collect({
+        out: directory,
+        sources: parseSources(values.source),
+        githubUser: values.github,
+        home,
+        run: deps.run,
+        log: err,
+      });
+      print(
+        values.json,
+        { path: directory },
+        `Digests written to ${directory}. Nothing was uploaded.`,
+      );
+      return 0;
+    }
+
+    default:
+      throw usageError(`Unknown command: ${command}`);
+  }
+  out(USAGE);
+  return 0;
+}
+
+function terminalConfirm() {
+  if (!process.stdin.isTTY) return undefined;
+  return async (question: string) => {
+    process.stderr.write(`${question} [y/N] `);
+    for await (const line of console) return /^y(es)?$/i.test(line.trim());
+    return false;
+  };
+}

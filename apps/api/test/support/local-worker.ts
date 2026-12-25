@@ -22,11 +22,19 @@ const testTmpRoot = existsSync("/Volumes/CrucialX10")
   ? externalTmpRoot
   : tmpdir();
 
-export async function startWorker(env: Record<string, string> = {}) {
+type WorkerOptions = {
+  /** Runs this Wrangler through bunx instead of the version apps/api pins. */
+  wranglerVersion?: string;
+};
+
+export async function startWorker(
+  env: Record<string, string> = {},
+  options: WorkerOptions = {},
+) {
   let lastError: unknown;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
-      return await startWorkerOnce(env);
+      return await startWorkerOnce(env, options);
     } catch (error) {
       lastError = error;
       if (!isWranglerAddressInUse(error) || attempt === 3) {
@@ -38,17 +46,24 @@ export async function startWorker(env: Record<string, string> = {}) {
   throw lastError;
 }
 
-async function startWorkerOnce(env: Record<string, string>) {
+async function startWorkerOnce(
+  env: Record<string, string>,
+  { wranglerVersion }: WorkerOptions,
+) {
+  const [command, ...prefix] = wranglerVersion
+    ? ["bunx", `wrangler@${wranglerVersion}`]
+    : [wranglerBin];
   const port = await getAvailablePort();
   const inspectorPort = await getAvailablePort();
   await mkdir(testTmpRoot, { recursive: true });
   const persistTo = await mkdtemp(join(testTmpRoot, "wrangler-state-"));
   const output: string[] = [];
-  await applyLocalMigrations(persistTo);
+  await applyLocalMigrations(persistTo, command, prefix);
 
   const proc = spawn(
-    wranglerBin,
+    command,
     [
+      ...prefix,
       "dev",
       "test/fixtures/session-worker.js",
       "--local",
@@ -70,6 +85,8 @@ async function startWorkerOnce(env: Record<string, string>) {
     ],
     {
       cwd: apiRoot,
+      // bunx does not pass signals on, so stop its whole process group.
+      detached: Boolean(wranglerVersion),
       env: {
         ...process.env,
         NO_COLOR: "1",
@@ -90,15 +107,26 @@ async function startWorkerOnce(env: Record<string, string>) {
 
   collectOutput(proc.stdout, output);
   collectOutput(proc.stderr, output);
+  const kill = (signal: NodeJS.Signals) => {
+    if (!wranglerVersion || proc.pid === undefined) {
+      proc.kill(signal);
+      return;
+    }
+    try {
+      process.kill(-proc.pid, signal);
+    } catch {
+      // The group has already exited.
+    }
+  };
 
   const baseUrl = `http://127.0.0.1:${port}`;
   try {
     await waitForHealth(baseUrl, proc, output);
   } catch (error) {
-    proc.kill("SIGTERM");
+    kill("SIGTERM");
     await Promise.race([waitForExit(proc), sleep(3_000)]);
     if (proc.exitCode === null) {
-      proc.kill("SIGKILL");
+      kill("SIGKILL");
       await waitForExit(proc);
     }
     await rm(persistTo, { force: true, recursive: true });
@@ -120,10 +148,10 @@ async function startWorkerOnce(env: Record<string, string>) {
       return response;
     },
     stop: async () => {
-      proc.kill("SIGTERM");
+      kill("SIGTERM");
       await Promise.race([waitForExit(proc), sleep(3_000)]);
       if (proc.exitCode === null) {
-        proc.kill("SIGKILL");
+        kill("SIGKILL");
         await waitForExit(proc);
       }
       await rm(persistTo, { force: true, recursive: true });
@@ -198,11 +226,16 @@ async function collectOutput(
   stream.on("data", (chunk) => output.push(String(chunk)));
 }
 
-async function applyLocalMigrations(persistTo: string) {
+async function applyLocalMigrations(
+  persistTo: string,
+  command: string,
+  prefix: string[],
+) {
   const output: string[] = [];
   const proc = spawn(
-    wranglerBin,
+    command,
     [
+      ...prefix,
       "d1",
       "migrations",
       "apply",

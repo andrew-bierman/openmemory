@@ -16,7 +16,7 @@
     },
     "apps/api": {
       "name": "@openmemory/api",
-      "version": "0.9.0",
+      "version": "0.10.0",
       "dependencies": {
         "@better-auth/cimd": "^1.7.31",
         "@better-auth/core": "^1.7.31",
@@ -80,6 +80,18 @@
         "vite": "^7.3.8",
         "vite-tsconfig-paths": "^5.1.4",
         "vitest": "^4.1.12",
+      },
+    },
+    "packages/cli": {
+      "name": "@openmemory/cli",
+      "version": "0.1.0",
+      "bin": {
+        "openmemory": "./src/main.ts",
+      },
+      "devDependencies": {
+        "@openmemory/typescript-config": "workspace:*",
+        "@types/bun": "^1.5.0",
+        "typescript": "^5.9.2",
       },
     },
     "packages/client": {
@@ -488,6 +500,8 @@
     "@oozcitak/util": ["@oozcitak/util@10.0.0", "", {}, "sha512-hAX0pT/73190NLqBPPWSdBVGtbY6VOhWYK3qqHqtXQ1gK7kS2yz4+ivsN07hpJ6I3aeMtKP6J6npsEKOAzuTLA=="],
 
     "@openmemory/api": ["@openmemory/api@workspace:apps/api"],
+
+    "@openmemory/cli": ["@openmemory/cli@workspace:packages/cli"],
 
     "@openmemory/client": ["@openmemory/client@workspace:packages/client"],
 
