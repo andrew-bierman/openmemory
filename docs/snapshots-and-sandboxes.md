@@ -342,6 +342,12 @@ and `sandboxErrors: 0`.
 
 ## Known limits
 
+- A sandbox starts with a copy of your [lenses](api.md#lenses) and their
+  assignments. Promote does not bring lens changes back, so a memory added
+  through a lens in a sandbox has to be assigned again on the main graph.
+  Snapshots and exports contain neither lenses nor the
+  [revision log](data-model.md#raw-memories-and-derived-views); a restore
+  leaves both as they are.
 - **Replace restore is not atomic with concurrent writes.** A replace restore
   runs safety snapshot → purge → re-import → re-index as separate steps. A
   write that lands between the safety snapshot and the purge is in neither

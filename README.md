@@ -52,6 +52,14 @@ Cursor (`~/.cursor/mcp.json`):
 
 The dashboard's Connect page also has presets for VS Code, Claude Desktop, ChatGPT, Antigravity, Windsurf and Gemini CLI. Scopes and discovery URLs: [docs/mcp.md](docs/mcp.md).
 
+Optionally, add the [`openmemory` skill](skills/openmemory/SKILL.md), a longer guide to when agents should recall and write back. The MCP server already sends the short version to every client.
+
+```sh
+npx skills add andrew-bierman/openmemory --skill openmemory
+```
+
+The repo also holds [`openmemory-backfill`](skills/openmemory-backfill/SKILL.md), a skill for importing your existing history. Leave out `--skill openmemory` to choose from both.
+
 ### Local
 
 Needs [Bun](https://bun.sh) 1.4.4. No Cloudflare login or API keys.
@@ -85,6 +93,7 @@ GitHub OAuth, email OTP and CI-gated migrations are covered in [docs/deployment.
 | <img src="docs/images/history.webp" alt="History page listing manual and safety snapshots with Restore buttons" /><br />**Snapshots and history.** Named snapshots in R2, plus automatic safety snapshots before replace imports, restores, large dream applies and promotes. Restore any of them.                                                       | <img src="docs/images/switcher.webp" alt="Graph switcher showing a sandbox with Promote and Delete actions" /><br />**Sandboxes.** Fork the graph, let an agent write freely (point it at `/mcp?sandbox=<id>`), then [promote](docs/snapshots-and-sandboxes.md) the changes or delete the fork.                                                       |
 
 - **Brain (2D and 3D).** Explore the graph as a canvas or WebGL view, colour by type, brain region or lifecycle, and drag the time-travel scrubber to see the graph `asOf` a past date. The landing-page image above is the 3D view.
+- **Lenses.** Define your own views by tag, type or hand-picked memories, and point an agent at one with `/mcp?lens=<id>` so it sees only that context. A lens can also hide what dreaming found redundant. Memories themselves never change ([docs](docs/api.md#lenses)).
 - **Dreaming.** Analyze the graph, review proposed merges, links, supersessions and distilled procedures, apply what you pick, and undo a run from the Dream Journal. A deterministic pass is available to everyone; Pro can add a Workers AI pass.
 - **Plugins.** Signed webhooks or Cloudflare Dynamic Workers that tag, link, re-rank and propose dream operations, with every response validated and clamped. See [Plugins](#plugins-and-sdk).
 - **MCP.** Ten tools (`remember`, `recall`, `profile`, `forget`, `snapshot_list`, `snapshot_create`, and four read-only `shared_*` tools), three resources and a `context` prompt.

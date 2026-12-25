@@ -22,6 +22,10 @@ import {
   SnapshotCreateSchema,
   SnapshotRestoreSchema,
   UpdateMemorySchema,
+  LensAssignmentSchema,
+  LensIdSchema,
+  LensInputSchema,
+  MAX_LENSES,
 } from "@openmemory/core";
 import { Elysia, t } from "elysia";
 import { CloudflareAdapter } from "elysia/adapter/cloudflare-worker";
@@ -277,6 +281,7 @@ const searchBody = t.Object({
   includeHistorical: t.Optional(t.Boolean()),
   includeForgotten: t.Optional(t.Boolean()),
   asOf: t.Optional(t.String()),
+  lens: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
 });
 
 const updateBody = t.Object({
@@ -378,6 +383,7 @@ const contextBody = t.Object({
   includeProfile: t.Optional(t.Boolean()),
   includeHistorical: t.Optional(t.Boolean()),
   asOf: t.Optional(t.String()),
+  lens: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
 });
 
 const sourceBody = t.Object({
@@ -705,6 +711,22 @@ async function resolveBaseTenant(
 function readHeader(headers: HeaderSource, name: string) {
   if (headers instanceof Headers) return headers.get(name) ?? undefined;
   return headers[name] ?? headers[name.toLowerCase()];
+}
+
+function lensNotFound() {
+  return new RouteError(
+    404,
+    "lens_not_found",
+    "No lens has this id. List lenses with GET /v1/lenses.",
+  );
+}
+
+/** Refuses an unknown lens instead of reading the whole graph. */
+async function requireLens(
+  graph: Pick<MemoryGraph, "getLens">,
+  lens: string | undefined,
+) {
+  if (lens !== undefined && !(await graph.getLens(lens))) throw lensNotFound();
 }
 
 /** Snapshot and sandbox management only runs against the parent tenant. */
@@ -1610,6 +1632,24 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       return memory;
     },
   )
+  .get(
+    "/v1/memories/:id/history",
+    async ({ headers, params, query, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const history = await graph.getMemoryHistory(
+        params.id,
+        parsePaginationParam(query.limit, 50, 1, 200),
+      );
+      if (!history) {
+        return status(404, { error: "not_found" as const });
+      }
+      return history;
+    },
+  )
   .patch(
     "/v1/memories/:id",
     async ({ body, headers, params, request, requestEnv, status }) => {
@@ -1744,6 +1784,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         tags: [],
         ...body,
       });
+      await requireLens(graph, parsedSearch.lens);
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
       // on_recall plugins run inside searchMemories and fail open.
@@ -1777,6 +1818,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         tags: [],
         ...body,
       });
+      await requireLens(graph, parsedSearch.lens);
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
       // on_recall plugins run inside searchMemories and fail open.
@@ -1806,6 +1848,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const parsedContext = ContextSchema.parse(body);
+      await requireLens(graph, parsedContext.lens);
       await enforceDailyQuota(graph, plan, limits, "recalls", 1);
 
       return buildRecallContext(
@@ -1821,14 +1864,94 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     },
     { body: contextBody },
   )
-  .get("/v1/profile", async ({ headers, request, requestEnv, status }) => {
+  .get(
+    "/v1/profile",
+    async ({ headers, query, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      await requireLens(graph, query.lens);
+      return graph.getProfile(undefined, query.lens);
+    },
+  )
+  .get("/v1/lenses", async ({ headers, request, requestEnv, status }) => {
     const { tenant, graph } = await withTenant(requestEnv, request, headers);
     if (!graph) {
       return status(errorStatus(tenantError(tenant)), tenant);
     }
 
-    return graph.getProfile();
+    return { lenses: await graph.listLenses() };
   })
+  .put(
+    "/v1/lenses/:lensId",
+    async ({ body, headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const lens = await graph.saveLens(
+        LensIdSchema.parse(params.lensId),
+        LensInputSchema.parse(body ?? {}),
+      );
+      if (!lens) {
+        throw new RouteError(
+          409,
+          "lens_limit_reached",
+          `An account can have at most ${MAX_LENSES} lenses.`,
+        );
+      }
+      return lens;
+    },
+  )
+  .delete(
+    "/v1/lenses/:lensId",
+    async ({ headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      if (!(await graph.deleteLens(params.lensId))) {
+        throw lensNotFound();
+      }
+      return { deleted: params.lensId };
+    },
+  )
+  .post(
+    "/v1/lenses/:lensId/memories",
+    async ({ body, headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const result = await graph.assignLens(
+        params.lensId,
+        LensAssignmentSchema.parse(body ?? {}),
+      );
+      if (!result) throw lensNotFound();
+      return result;
+    },
+  )
+  .get(
+    "/v1/lenses/:lensId/graph",
+    async ({ headers, params, query, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const view = await graph.getLensGraph(
+        params.lensId,
+        parsePaginationParam(query.limit, 200, 1, 500),
+      );
+      if (!view) throw lensNotFound();
+      return view;
+    },
+  )
   .get("/v1/readiness", async ({ headers, request, requestEnv, status }) => {
     const { tenant, graph, sessionTenant, bearerTenant } = await withTenant(
       requestEnv,

@@ -4717,7 +4717,7 @@ test("dream journal analyzes, applies, reverts graph proposals and enforces Pro 
   expect(reverted.restoredMemoryIds).toContain(dupA.id);
   expect(reverted.deletedMemoryIds).toEqual([createdProcId]);
 
-  // Verify restored duplicate is active again and distilled procedure is deleted
+  // Verify restored duplicate is active again and distilled procedure is hidden
   const dupAAfterRevert = await getJson<MemoryResponse>(
     await worker.fetch(`/v1/memories/${dupA.id}`, {
       headers: tenantHeaders(tenant),
@@ -4726,10 +4726,58 @@ test("dream journal analyzes, applies, reverts graph proposals and enforces Pro 
   expect(dupAAfterRevert.status).toBe("active");
   expect(dupAAfterRevert.isLatest).toBe(true);
 
-  const missingProc = await worker.fetch(`/v1/memories/${createdProcId}`, {
+  const undoneProc = await getJson<MemoryResponse>(
+    await worker.fetch(`/v1/memories/${createdProcId}`, {
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  expect(undoneProc.status).toBe("forgotten");
+
+  // The merge and its undo are both in the kept memory's history
+  const history = await getJson<{
+    raw: MemoryResponse;
+    revisions: { cause: string }[];
+  }>(
+    await worker.fetch(`/v1/memories/${dupB.id}/history`, {
+      headers: tenantHeaders(tenant),
+    }),
+  );
+  expect(history.raw.id).toBe(dupB.id);
+  expect(history.revisions.map((revision) => revision.cause)).toEqual(
+    expect.arrayContaining(["dream_apply", "dream_revert"]),
+  );
+  const missingHistory = await worker.fetch("/v1/memories/nope/history", {
     headers: tenantHeaders(tenant),
   });
-  expect(missingProc.status).toBe(404);
+  expect(missingHistory.status).toBe(404);
+
+  // A lens over HTTP: saved, assigned, read through, and refused when unknown
+  const putLens = await worker.fetch("/v1/lenses/picked", {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({ match: "assigned", consolidated: true }),
+  });
+  expect(putLens.status).toBe(200);
+  const assignLens = await worker.fetch("/v1/lenses/picked/memories", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ include: [ep1.id] }),
+  });
+  expect(assignLens.status).toBe(200);
+  const scoped = await getJson<MemoryResponse[]>(
+    await worker.fetch("/v1/search", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ q: ep1.content, lens: "picked" }),
+    }),
+  );
+  expect(scoped.map((memory) => memory.id)).toEqual([ep1.id]);
+  const unknownLens = await worker.fetch("/v1/search", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ q: ep1.content, lens: "nope" }),
+  });
+  expect(unknownLens.status).toBe(404);
 
   // Original episodes remain intact
   for (const ep of [ep1, ep2, ep3]) {

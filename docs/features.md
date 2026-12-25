@@ -17,6 +17,8 @@
 - Confirmed account and tenant deletion paths for graph purge, Vectorize cleanup, R2 export cleanup, and user-owned auth/workspace/OAuth control-plane rows.
 - Streamable HTTP MCP endpoint with 10 tools: `remember`, `recall`, `profile`, `forget`, `snapshot_list`, `snapshot_create`, and four read-only `shared_*` workspace tools (when `memory:shared:read` is granted), plus the `openmemory://profile`, `openmemory://recent` and `openmemory://procedures` resources and a `context` prompt.
 - Bi-temporal `asOf` recall, two-hop Personalized PageRank graph expansion, per-type decay, and `utilityQ` feedback (`POST /v1/memories/:id/feedback`).
+- Lenses: user-defined, read-only views that scope recall and MCP connections by tag, type or hand-picked memories, with optional consolidation ([details](api.md#lenses)).
+- Raw memory history: rewrites are logged first and readable at `GET /v1/memories/:id/history` ([details](data-model.md#raw-memories-and-derived-views)).
 - Dreaming: on-demand analyze, review, apply and undo of consolidation proposals, with an optional Pro Workers AI pass ([roadmap](roadmap.md) for scheduled runs).
 - Named and automatic snapshots, restorable from the History page, and isolated sandboxes that can be promoted back ([details](snapshots-and-sandboxes.md)).
 - Custom memory plugins (`on_remember`, `on_recall`, `on_dream`) as signed webhooks or Dynamic Workers ([details](plugins.md)).

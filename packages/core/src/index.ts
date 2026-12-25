@@ -186,6 +186,14 @@ export const CreateMemorySchema = z.object({
   entityIds: z.array(z.string().min(1).max(160)).max(50).default([]),
 });
 
+/** Names a lens. Chosen by the user; OpenMemory defines none of its own. */
+export const LensIdSchema = z
+  .string()
+  .regex(
+    /^[a-z0-9][a-z0-9_-]{0,63}$/,
+    "use 1 to 64 lowercase letters, digits, - or _",
+  );
+
 export const SearchSchema = z.object({
   q: z.string().min(1).max(4_000),
   limit: z.number().int().min(1).max(50).default(10),
@@ -194,6 +202,7 @@ export const SearchSchema = z.object({
   includeForgotten: z.boolean().default(false),
   asOf: z.string().datetime().optional(),
   now: z.string().datetime().optional(),
+  lens: LensIdSchema.optional(),
 });
 
 export const GraphEdgeSchema = z.object({
@@ -323,12 +332,56 @@ export const MemoryFeedbackSchema = z.object({
   weight: z.number().min(0.05).max(1).optional(),
 });
 
+const LensTagsSchema = z
+  .array(z.string().trim().min(1).max(80))
+  .max(50)
+  .default([]);
+
+/**
+ * A saved, read-only view over the memory graph. A memory is in the lens when
+ * it was assigned to it, or when it matches every rule below; one excluded by
+ * hand never is. Lenses filter reads and never change a memory.
+ */
+export const LensInputSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  description: z.string().trim().max(500).optional(),
+  /** `any`: rules select memories. `assigned`: only assigned memories count. */
+  match: z.enum(["any", "assigned"]).default("any"),
+  /** At least one of these tags. Empty means no tag is required. */
+  includeTags: LensTagsSchema,
+  /** None of these tags. */
+  excludeTags: LensTagsSchema,
+  /** One of these types. Empty means every type. */
+  types: z.array(MemoryTypeSchema).max(20).default([]),
+  /** Hide memories that dreaming found redundant. */
+  consolidated: z.boolean().default(false),
+});
+
+export const LensAssignmentSchema = z.object({
+  include: z.array(z.string().min(1).max(200)).max(1_000).default([]),
+  exclude: z.array(z.string().min(1).max(200)).max(1_000).default([]),
+  /** Drops the assignment, so the lens rules decide again. */
+  clear: z.array(z.string().min(1).max(200)).max(1_000).default([]),
+});
+
+export type LensInput = z.infer<typeof LensInputSchema>;
+export type Lens = LensInput & {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+};
+export const MAX_LENSES = 50;
+export const LENS_HEADER = "x-openmemory-lens";
+/** Query parameter equivalent of {@link LENS_HEADER} for MCP URLs. */
+export const LENS_QUERY_PARAM = "lens";
+
 export const ContextSchema = z.object({
   q: z.string().min(1).max(4_000),
   limit: z.number().int().min(1).max(30).default(8),
   includeProfile: z.boolean().default(true),
   includeHistorical: z.boolean().default(false),
   asOf: z.string().datetime().optional(),
+  lens: LensIdSchema.optional(),
 });
 
 const chunkOverlapWithinHalfChunkSize = (value: {

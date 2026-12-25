@@ -34,8 +34,8 @@ https://openmemory.biermancollective.com/.well-known/oauth-protected-resource/mc
 
 - `openid`, `profile`: standard OIDC user identity claims
 - `offline_access`: issues a refresh token; it grants no additional access. A client that registered without it keeps working, without a refresh token, until it registers again. Dashboard-created clients always include it, and are granted only the scopes they registered; an authorization requesting more is narrowed to the registration
-- `memory:read`: read personal memories (`recall`, `profile`, `openmemory://profile`, `openmemory://recent`, `context` prompt)
-- `memory:write`: write or soft-forget personal memories (`remember`, `forget`)
+- `memory:read`: read personal memories (`recall`, `profile`, `openmemory://profile`, `openmemory://recent`, `openmemory://procedures`, `context` prompt) and list snapshots (`snapshot_list`)
+- `memory:write`: write or soft-forget personal memories (`remember`, `forget`) and save snapshots (`snapshot_create`)
 - `memory:shared:read`: read-only access to explicitly shared memories in accepted workspaces (`shared_workspaces`, `shared_list`, `shared_read`, `shared_search`)
 
 The same token and scopes work on the REST API. `memory:read` reads the personal graph under `/v1`: memories, sources, profile, readiness, the snapshot list, graph edges and stats, dream runs, search, recall, context and import preview. `memory:write` (with `memory:read`) adds ordinary memory writes: creating, updating and soft-forgetting memories, feedback, edges, source and conversation ingestion, creating a snapshot or export, and dream analysis. Neither scope reaches sandboxes or plugins (reads included), a request carrying `x-openmemory-sandbox`, tenant purge, graph import, snapshot restore or delete, index repair, or dream apply and revert; those answer `403 session_required` and need a signed-in dashboard session. On `/mcp` the sandbox selector keeps working as before. `memory:shared:read` has no REST routes. See [Authenticating REST calls](api.md#authenticating-rest-calls).
@@ -81,10 +81,12 @@ The public OAuth endpoints answer any origin with `access-control-allow-origin: 
 
 ### Personal Memory Graph (`memory:read` / `memory:write`)
 
-- `remember`: stores a `fact`, `preference`, `decision`, `episode`, `insight`, or `profile` memory in the authenticated user's Durable Object graph.
-- `recall`: returns hybrid keyword, graph, and semantic context for a query.
+- `remember`: stores a `fact`, `preference`, `decision`, `episode`, `insight`, `profile`, or `procedure` memory in the authenticated user's Durable Object graph (`content`, optional `type`, `tags` and `metadata`; `type` defaults to `fact`). Every call adds a memory; it never edits an existing one.
+- `recall`: returns the profile plus hybrid keyword, graph, and semantic matches for a query (`query`, optional `limit` from 1 to 30, `includeHistorical` and `asOf`). `includeHistorical` adds superseded and expired memories; `asOf` takes a UTC timestamp and returns what was valid then. An optional `lens` limits it to one of your [lenses](#lenses). There are no tag or type filters.
 - `profile`: returns stable and current profile context.
-- `forget`: soft-forgets a memory by ID. An ID that matches no memory returns a tool error (`isError: true`).
+- `forget`: soft-forgets a memory by ID (`id`, optional `reason`). A forgotten memory is hidden from every recall, including historical ones. An ID that matches no memory returns a tool error (`isError: true`).
+
+There is no MCP update tool. To correct a memory, `remember` the new statement, then `forget` the old ID. To keep the old version readable through `asOf`, update it over REST instead (`PATCH /v1/memories/:id`), which supersedes it.
 
 ### Snapshots
 
@@ -117,6 +119,18 @@ Shared workspace tools expose only explicitly shared, read-only memory versions 
 ```sh
 npx add-mcp https://openmemory.biermancollective.com/mcp
 ```
+
+This connects the client. The server's `initialize` response carries short instructions on when to recall and when to write back, so clients that use server instructions need nothing else.
+
+### Agent skill (optional)
+
+The [`openmemory` skill](../skills/openmemory/SKILL.md) covers the same ground in more detail: choosing a type, correcting a memory, historical recall, scopes, sandboxes and snapshots. It does not connect the client, so run `add-mcp` too.
+
+```sh
+npx skills add andrew-bierman/openmemory --skill openmemory
+```
+
+The same repo holds [`openmemory-backfill`](../skills/openmemory-backfill/SKILL.md), which imports a person's existing history. Run the command without `--skill` to choose from both.
 
 ### Claude Code
 
@@ -202,6 +216,33 @@ The same OAuth token works. Clients that support custom headers can send
 the authenticated user, the request returns `404 sandbox_not_found`. Promote
 or delete the sandbox through the REST API. See
 [snapshots and sandboxes](snapshots-and-sandboxes.md).
+
+## Lenses
+
+A [lens](api.md#lenses) is a saved view you define, with an id you choose. Add
+the id to the MCP URL to keep a connection inside it, so that agents for one
+area of your life or work do not pull in context from another:
+
+```sh
+npx add-mcp "https://openmemory.biermancollective.com/mcp?lens=<lens-id>"
+```
+
+Clients that support custom headers can send `x-openmemory-lens: <lens-id>`
+instead. On a pinned connection:
+
+- `recall`, `profile`, the resources and the `context` prompt return only
+  memories in the lens.
+- `remember` puts the new memory in the lens, whatever its tags.
+- `forget` answers "Memory not found" for a memory outside it.
+- Asking for another lens is an error.
+
+An unknown lens answers `404 lens_not_found`. The `shared_*` and `snapshot_*`
+tools are not affected. Without a pinned lens, `recall`, `remember` and
+`profile` take an optional `lens`. Lenses are created and changed over REST from
+a signed-in session, so an agent cannot widen its own.
+
+The URL sets what a client sees, not what its token may do: the same token
+still works on `/mcp` without a lens and on the REST API.
 
 ## Local Development
 
