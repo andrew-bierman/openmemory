@@ -227,9 +227,9 @@ class WebGLErrorBoundary extends Component<
 }
 
 /** Above this many links, ambient effects are dropped to stay responsive. */
-export const DENSE_GRAPH_LINKS = 1500;
+const DENSE_GRAPH_LINKS = 1500;
 /** Node cards added to the page at a time; the canvas shows every node. */
-export const NODE_CARD_PAGE_SIZE = 100;
+const NODE_CARD_PAGE_SIZE = 100;
 
 export function BrainKnowledgeMap({
   graphRelationship,

@@ -40,7 +40,7 @@ for (const seeded of [3, 0]) {
     ).toEqual([]);
     const loadingHeight = (await metrics.boundingBox())?.height;
 
-    await api.release();
+    api.release();
     await expect(metrics).toContainText(`${seeded} total · 0 historical`);
     await expect(analytics).toContainText(`${seeded} captures (7d)`);
     await expect(metrics.locator(LOADING)).toHaveCount(0);
@@ -68,7 +68,7 @@ test("mobile table columns keep their width from skeleton to rows", async ({
     "Loading memories…",
   );
   const loadingWidth = (await header.boundingBox())?.width ?? 0;
-  await api.release();
+  api.release();
   await expect(page.getByTestId("memory-count")).toHaveText("2 memories");
   expect((await header.boundingBox())?.width).toBe(loadingWidth);
   expect(loadingWidth).toBeGreaterThan(150);
@@ -116,7 +116,7 @@ test("operations shows no zero counts or warnings while readiness loads", async 
     (await recordedText(page)).filter((text) => falseStatus.test(text)),
   ).toEqual([]);
 
-  await api.release();
+  api.release();
   // An empty tenant really has zero edges and vectors.
   await expect(readiness).toContainText("0 edges");
   await expect(readiness).toContainText("0 current · 0 stale");
@@ -159,12 +159,12 @@ test("settings shows placeholders until the session and quotas load", async ({
   await expectPlaceholders();
   await expect(card("Account")).not.toContainText(/Signed out|Not signed in/);
 
-  await session.release();
+  session.release();
   await expect(page.getByTestId("nav-user-detail")).toHaveText(email);
   await expect.poll(api.heldCount).toBeGreaterThan(0);
   await expectPlaceholders();
 
-  await api.release();
+  api.release();
   await expect(usage).toContainText("0 / 250");
   await expect(usage).toContainText("Free");
   await expect(grants).toContainText("No authorized clients.");
@@ -187,10 +187,9 @@ async function holdRequests(page: Page, url: string) {
   });
   return {
     heldCount: () => held,
-    release: async () => {
-      open();
-      await page.unroute(url);
-    },
+    // The route stays: once open it passes requests straight through, while
+    // unrouting here would race the requests being let go.
+    release: open,
   };
 }
 

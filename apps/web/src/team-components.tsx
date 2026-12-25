@@ -16,7 +16,13 @@ import {
   NativeSelect,
   Separator,
 } from "@openmemory/ui";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 
 type Api = ReturnType<typeof createOpenMemoryClient>;
 const emptyPage: SharedMemoryPage = { items: [], ranking: "page-local" };
@@ -209,6 +215,40 @@ export function TeamPanel({
   );
 }
 
+function EmptyShares({
+  failed,
+  loaded,
+}: Readonly<{ failed: boolean; loaded: boolean }>) {
+  if (failed && !loaded) {
+    return null;
+  }
+  return (
+    <p className="text-xs text-muted-foreground">
+      {loaded ? "No shared memories on this page." : "Loading shared memories…"}
+    </p>
+  );
+}
+
+/** Shares reload on focus and after each change; only a failure needs this. */
+function RetryShares({
+  disabled,
+  onRetry,
+  visible,
+}: Readonly<{ disabled: boolean; onRetry: () => void; visible: boolean }>) {
+  return visible ? (
+    <Button
+      className="w-fit"
+      disabled={disabled}
+      onClick={onRetry}
+      size="sm"
+      type="button"
+      variant="outline"
+    >
+      Retry loading shared memories
+    </Button>
+  ) : null;
+}
+
 function TeamDetails({
   api,
   team,
@@ -305,22 +345,23 @@ function TeamDetails({
       ++epoch.current;
     };
   }, [refresh]);
+  const onFocus = useEffectEvent(() => {
+    void refresh(activeQuery, activeCursor.current, {
+      background: true,
+    }).catch((error) => {
+      if (!mounted.current) return;
+      setInvitation(null);
+      setPage(emptyPage);
+      setMembers([]);
+      setLoaded(false);
+      setError(message(error));
+    });
+  });
   useEffect(() => {
-    const onFocus = () => {
-      void refresh(activeQuery, activeCursor.current, {
-        background: true,
-      }).catch((error) => {
-        if (!mounted.current) return;
-        setInvitation(null);
-        setPage(emptyPage);
-        setMembers([]);
-        setLoaded(false);
-        setError(message(error));
-      });
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [activeQuery, refresh]);
+    const listener = () => onFocus();
+    window.addEventListener("focus", listener);
+    return () => window.removeEventListener("focus", listener);
+  }, []);
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -343,18 +384,11 @@ function TeamDetails({
           {error}
         </p>
       ) : null}
-      {error && !loaded ? (
-        <Button
-          className="w-fit"
-          disabled={busy}
-          onClick={() => void run(() => refresh(activeQuery))}
-          size="sm"
-          type="button"
-          variant="outline"
-        >
-          Retry loading shared memories
-        </Button>
-      ) : null}
+      <RetryShares
+        disabled={busy}
+        onRetry={() => void run(() => refresh(activeQuery))}
+        visible={Boolean(error) && !loaded}
+      />
 
       <div className="grid min-w-0 gap-2">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
@@ -690,12 +724,8 @@ function TeamDetails({
             </div>
           </article>
         ))}
-        {page.items.length === 0 && (loaded || !error) ? (
-          <p className="text-xs text-muted-foreground">
-            {loaded
-              ? "No shared memories on this page."
-              : "Loading shared memories…"}
-          </p>
+        {page.items.length === 0 ? (
+          <EmptyShares failed={Boolean(error)} loaded={loaded} />
         ) : null}
       </section>
 
