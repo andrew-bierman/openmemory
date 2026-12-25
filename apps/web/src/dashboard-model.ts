@@ -507,6 +507,28 @@ export function getMemoryNeighborDetails(
   );
 }
 
+/**
+ * Sorts by a date field, parsing each date once instead of on every
+ * comparison. Unparseable dates count as the epoch; `compareTies` orders
+ * equal dates, which otherwise keep their input order.
+ */
+export function sortMemoriesByDate(
+  memories: readonly Memory[],
+  field: "createdAt" | "updatedAt",
+  order: "asc" | "desc",
+  compareTies: (left: Memory, right: Memory) => number = () => 0,
+): Memory[] {
+  const sign = order === "asc" ? 1 : -1;
+  return memories
+    .map((memory) => ({ memory, time: Date.parse(memory[field]) || 0 }))
+    .sort(
+      (left, right) =>
+        sign * (left.time - right.time) ||
+        compareTies(left.memory, right.memory),
+    )
+    .map((entry) => entry.memory);
+}
+
 const MAX_SYNTHETIC_LINKS_PER_NODE = 2;
 
 export function getKnowledgeMap(
@@ -517,8 +539,8 @@ export function getKnowledgeMap(
 ): KnowledgeGraph {
   const search = filters.search.trim().toLowerCase();
   const relationship = filters.relationship ?? "all";
-  const sortedMemories = memories
-    .filter((memory) => {
+  const sortedMemories = sortMemoriesByDate(
+    memories.filter((memory) => {
       if (memory.status === "forgotten") {
         return false;
       }
@@ -541,11 +563,10 @@ export function getKnowledgeMap(
         .join(" ")
         .toLowerCase()
         .includes(search);
-    })
-    .slice()
-    .sort(
-      (left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt),
-    );
+    }),
+    "updatedAt",
+    "desc",
+  );
   // The render cap keeps the newest nodes; callers show `matchingNodes` so
   // the cut is always visible to the user.
   const visibleMemories =
@@ -679,8 +700,17 @@ export function getKnowledgeMap(
   };
 }
 
+/** Enough leading text to fill a label without scanning a long memory. */
+const LABEL_SCAN_LENGTH = 200;
+
+function collapseWhitespace(text: string) {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 export function getMemoryLabel(memory: Pick<Memory, "content">) {
-  const clean = memory.content.replace(/\s+/g, " ").trim();
+  const head = collapseWhitespace(memory.content.slice(0, LABEL_SCAN_LENGTH));
+  // A short head may be mostly whitespace, with more text after it.
+  const clean = head.length > 18 ? head : collapseWhitespace(memory.content);
   if (clean.length <= 18) {
     return clean;
   }

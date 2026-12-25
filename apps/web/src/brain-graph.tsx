@@ -55,6 +55,7 @@ import {
   getRelationshipDistribution,
   getSelectedNodeRelationships,
   type KnowledgeNode,
+  sortMemoriesByDate,
 } from "./dashboard-model";
 import { useTheme } from "./lib/theme";
 
@@ -339,18 +340,9 @@ export function BrainKnowledgeMap({
       return true;
     });
 
-    const parseTimestamp = (value: string) => {
-      const parsed = Date.parse(value);
-      return Number.isFinite(parsed) ? parsed : 0;
-    };
-
-    return eligible
-      .slice()
-      .sort(
-        (left, right) =>
-          parseTimestamp(left.createdAt) - parseTimestamp(right.createdAt) ||
-          left.id.localeCompare(right.id),
-      );
+    return sortMemoriesByDate(eligible, "createdAt", "asc", (left, right) =>
+      left.id.localeCompare(right.id),
+    );
   }, [memories, memoryLabConfig.evolution.showSuperseded]);
 
   const effectiveTimelineStep =
@@ -548,13 +540,24 @@ export function BrainKnowledgeMap({
     [degreeById, nodeSizing, recencyRange.max, recencyRange.min],
   );
 
+  // Colors and sizes stay out of graphData: new data restarts the 2D layout.
+  const nodeStyleById = useMemo(
+    () =>
+      new Map(
+        graph.nodes.map((node) => [
+          node.id,
+          {
+            color: getBrainNodeColor(node.memory, colorBy),
+            radius: computeNodeRadius(node),
+          },
+        ]),
+      ),
+    [colorBy, computeNodeRadius, graph.nodes],
+  );
+
   const graph2DData = useMemo(
     () => ({
-      nodes: graph.nodes.map((node) => ({
-        ...node,
-        color: getBrainNodeColor(node.memory, colorBy),
-        radius: computeNodeRadius(node),
-      })),
+      nodes: graph.nodes.map((node) => ({ ...node })),
       links: graph.links.map((link) => ({
         source: link.source.id,
         target: link.target.id,
@@ -565,7 +568,7 @@ export function BrainKnowledgeMap({
           ) ?? 0.5,
       })),
     }),
-    [colorBy, computeNodeRadius, edgeWeightByKey, graph],
+    [edgeWeightByKey, graph],
   );
 
   const graph3DNodes = useMemo<Brain3DNode[]>(
@@ -604,13 +607,11 @@ export function BrainKnowledgeMap({
     [edgeWeightByKey, graph.links],
   );
 
-  const visibleRelationshipCount = new Set(
-    graph.links.map((link) => link.relationship),
-  ).size;
   const relationshipDistribution = useMemo(
     () => getRelationshipDistribution(graph.links),
     [graph.links],
   );
+  const visibleRelationshipCount = relationshipDistribution.length;
   const selectedNode = useMemo(
     () => graph.nodes.find((node) => node.id === selectedMemoryId) ?? null,
     [graph.nodes, selectedMemoryId],
@@ -866,13 +867,12 @@ export function BrainKnowledgeMap({
 
   const handle2DNodeCanvasObject = useCallback(
     (rawNode: object, ctx: CanvasRenderingContext2D, globalScale: number) => {
-      const graphNode = rawNode as KnowledgeNode & {
-        color: string;
-        radius: number;
-      };
+      const graphNode = rawNode as KnowledgeNode;
+      const style = nodeStyleById.get(graphNode.id);
+      const color = style?.color ?? "#2563eb";
       const isSelected = graphNode.id === selectedMemoryId;
       const label = truncateGraphLabel(graphNode.label);
-      const radius = isSelected ? 13 : (graphNode.radius ?? graphNode.size);
+      const radius = isSelected ? 13 : (style?.radius ?? graphNode.size);
       const x = graphNode.x ?? 0;
       const y = graphNode.y ?? 0;
       const isHighlighted =
@@ -892,14 +892,10 @@ export function BrainKnowledgeMap({
 
       ctx.beginPath();
       ctx.arc(x, y, radius, 0, 2 * Math.PI);
-      ctx.fillStyle = isSelected
-        ? graphNode.color
-        : isDark
-          ? "#18181b"
-          : "#ffffff";
+      ctx.fillStyle = isSelected ? color : isDark ? "#18181b" : "#ffffff";
       ctx.fill();
       ctx.lineWidth = isSelected ? 3 : 2.2;
-      ctx.strokeStyle = graphNode.color;
+      ctx.strokeStyle = color;
       ctx.stroke();
 
       if (
@@ -928,16 +924,19 @@ export function BrainKnowledgeMap({
       hoveredNodeId,
       isDark,
       labelRankById,
+      nodeStyleById,
       selectedMemoryId,
     ],
   );
 
   const handle2DNodeVal = useCallback(
     (rawNode: object) => {
-      const node = rawNode as KnowledgeNode & { radius?: number };
-      return node.id === selectedMemoryId ? 13 : (node.radius ?? node.size);
+      const node = rawNode as KnowledgeNode;
+      return node.id === selectedMemoryId
+        ? 13
+        : (nodeStyleById.get(node.id)?.radius ?? node.size);
     },
-    [selectedMemoryId],
+    [nodeStyleById, selectedMemoryId],
   );
 
   const handle2DNodeClick = useCallback(
@@ -1404,7 +1403,7 @@ export function BrainKnowledgeMap({
               linkDirectionalParticles={handle2DLinkParticles}
               nodeCanvasObject={handle2DNodeCanvasObject}
               nodeColor={(rawNode) =>
-                (rawNode as KnowledgeNode & { color?: string }).color ??
+                nodeStyleById.get((rawNode as KnowledgeNode).id)?.color ??
                 "#2563eb"
               }
               nodeId="id"
@@ -1724,7 +1723,7 @@ type ForceGraph2DComponent = ComponentType<{
   backgroundColor?: string;
   cooldownTicks?: number;
   graphData: {
-    nodes: Array<KnowledgeNode & { color: string; radius: number }>;
+    nodes: KnowledgeNode[];
     links: Array<{
       relationship: string;
       source: string;

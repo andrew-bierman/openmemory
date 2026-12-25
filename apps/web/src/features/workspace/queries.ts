@@ -23,6 +23,7 @@ import {
   LIVE_PAGED_QUERY,
   shouldRefreshPagesAfterStats,
 } from "./live-queries";
+import { mergeGraphEdges } from "./graph-edges";
 import { summarizeMemoryPages } from "./memory-pages";
 import {
   ACCOUNT_PREFIXES,
@@ -383,24 +384,10 @@ export function useMergedGraphEdges(
   memoryId: string | undefined,
 ) {
   const neighbors = useNeighborsQuery(memoryId).data ?? EMPTY_GRAPH_EDGES;
-  return useMemo(() => {
-    if (graphEdges.length === 0) {
-      return neighbors;
-    }
-    if (neighbors.length === 0) {
-      return graphEdges;
-    }
-    const merged: GraphEdge[] = [];
-    const seen = new Set<string>();
-    for (const edge of [...graphEdges, ...neighbors]) {
-      const key = `${edge.sourceId}:${edge.relationship}:${edge.targetId}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        merged.push(edge);
-      }
-    }
-    return merged;
-  }, [graphEdges, neighbors]);
+  return useMemo(
+    () => mergeGraphEdges(graphEdges, neighbors),
+    [graphEdges, neighbors],
+  );
 }
 
 /**

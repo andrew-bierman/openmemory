@@ -353,6 +353,22 @@ export function getLobeAnchor(
   };
 }
 
+/** Whether two maps hold the same entries, in any order. */
+export function haveSameEntries<Key, Value>(
+  left: ReadonlyMap<Key, Value>,
+  right: ReadonlyMap<Key, Value>,
+): boolean {
+  if (left.size !== right.size) {
+    return false;
+  }
+  for (const [key, value] of left) {
+    if (!right.has(key) || right.get(key) !== value) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Assigns every node a deterministic atlas target. Nodes are grouped by lobe
  * and ordered by id so targets do not depend on input order.
