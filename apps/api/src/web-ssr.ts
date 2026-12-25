@@ -13,7 +13,7 @@ type WebServer = {
 };
 
 const API_PATH =
-  /^\/(?:api|v1|mcp|consent|\.well-known)(?:\/|$)|^\/(?:health(?:\/ready)?|login)$/;
+  /^\/(?:api|v1|mcp|consent|device|\.well-known)(?:\/|$)|^\/(?:health(?:\/ready)?|login)$/;
 const STATIC_FILE_PATH =
   /^\/(?:assets\/|favicon|_headers$)|\.(?:avif|css|gif|ico|jpe?g|js|json|map|mjs|png|svg|txt|webmanifest|webp|woff2?|xml)$/i;
 
