@@ -44,7 +44,7 @@
     },
     "apps/web": {
       "name": "@openmemory/web",
-      "version": "0.6.0",
+      "version": "0.5.8",
       "dependencies": {
         "@openmemory/client": "workspace:*",
         "@openmemory/core": "workspace:*",
