@@ -1006,9 +1006,19 @@ describe("reversible dream journal apply -> revert round-trip", () => {
     );
     expect(reverted?.deletedMemoryIds).toEqual([createdProcedureId]);
 
-    // Distilled procedure & its edges are completely gone
-    expect(await graph.getMemory(createdProcedureId)).toBeUndefined();
+    // Undo hides the distilled procedure and its edges but keeps the record
+    expect(await graph.getMemory(createdProcedureId)).toMatchObject({
+      status: "forgotten",
+      forgetReason: "dream_reverted",
+      content: createdProcedure?.content,
+    });
     expect(await graph.getNeighbors(createdProcedureId)).toEqual([]);
+    const kept = (await graph.exportGraph()).edges.filter(
+      (edge) => edge.sourceId === createdProcedureId,
+    );
+    expect(kept.map((edge) => edge.targetId).sort()).toEqual(
+      [ep1.id, ep2.id, ep3.id].sort(),
+    );
 
     // Superseded memories are restored to active/isLatest=true with cleared supersededAt/validUntil
     const dupAfterRevert = await graph.getMemory(duplicate.id);

@@ -675,6 +675,7 @@ type SandboxParentGraph = Pick<
   | "getSandbox"
   | "deleteSandboxRecord"
   | "exportGraph"
+  | "exportLenses"
 >;
 
 function getTenantGraph(env: Env, tenantId: string) {
@@ -930,6 +931,8 @@ export async function createSandbox(input: {
   const child = getTenantGraph(env, childTenantId);
   try {
     await child.restoreGraph(graphExport);
+    // Without these a lens would show the fork's agents what it hides here.
+    await child.importLenses(await graph.exportLenses());
   } catch (error) {
     logSnapshotError("openmemory.sandbox_seed_error", error);
     await graph.deleteSandboxRecord(id);

@@ -608,6 +608,8 @@ export type SearchOptions = {
   includeHistorical?: boolean;
   includeForgotten?: boolean;
   asOf?: string;
+  /** Read through a lens; see `saveLens`. */
+  lens?: string;
 };
 
 export type IngestResult = {
@@ -735,6 +737,61 @@ export type DreamRun = {
   createdAt: string;
   appliedAt?: string;
   revertedAt?: string;
+};
+
+export type GraphRevision = {
+  id: number;
+  cause:
+    | "supersede"
+    | "edge_update"
+    | "import_overwrite"
+    | "import_semantic_merge"
+    | "import_edge"
+    | "dream_apply"
+    | "dream_revert";
+  /** The dream proposal or newer memory that caused the change. */
+  refId?: string;
+  archivedAt: string;
+} & ({ kind: "memory"; record: Memory } | { kind: "edge"; record: GraphEdge });
+
+export type MemoryHistory = {
+  /** The row recall reads now. */
+  current: Memory;
+  /** The record as first stored, without tags added by background extraction. */
+  raw: Memory;
+  revisions: GraphRevision[];
+  truncated: boolean;
+};
+
+export type LensInput = {
+  name?: string;
+  description?: string;
+  /** `any` (default): the rules select. `assigned`: only assigned memories. */
+  match?: "any" | "assigned";
+  includeTags?: string[];
+  excludeTags?: string[];
+  types?: Memory["type"][];
+  /** Hide memories that dreaming found redundant. */
+  consolidated?: boolean;
+};
+
+export type Lens = LensInput & {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type LensAssignmentInput = {
+  include?: string[];
+  exclude?: string[];
+  clear?: string[];
+};
+
+export type LensGraph = {
+  lens: Lens;
+  memories: Memory[];
+  edges: GraphEdge[];
+  truncated: boolean;
 };
 
 export type DreamAnalyzeInput = {
@@ -1614,6 +1671,53 @@ export function createOpenMemoryClient(
       unwrap<Memory>(
         client.v1.memories(idParam(id)).get(edenOptions(requestOptions)),
       ),
+    /**
+     * The current memory, the record as first stored, and the archived states
+     * of it and its edges, oldest first (default 50, max 200, newest kept).
+     */
+    getMemoryHistory: (
+      id: string,
+      input: { limit?: number } = {},
+      requestOptions?: RequestOptions,
+    ) =>
+      unwrap<MemoryHistory>(
+        client.v1
+          .memories(idParam(id))
+          .history.get(
+            edenOptions(
+              requestOptions,
+              input.limit === undefined ? {} : { limit: String(input.limit) },
+            ),
+          ),
+      ),
+    listLenses: (requestOptions?: RequestOptions) =>
+      unwrap<{ lenses: Lens[] }>(
+        client.v1.lenses.get(edenOptions(requestOptions)),
+      ),
+    /** Creates or replaces a lens: a saved view that never changes memories. */
+    saveLens: (id: string, input: LensInput) =>
+      unwrap<Lens>(client.v1.lenses(idParam(id)).put(input)),
+    deleteLens: (id: string) =>
+      unwrap<{ deleted: string }>(client.v1.lenses(idParam(id)).delete()),
+    assignLensMemories: (id: string, input: LensAssignmentInput) =>
+      unwrap<{ lensId: string; notFound: string[] }>(
+        client.v1.lenses(idParam(id)).memories.post(input),
+      ),
+    getLensGraph: (
+      id: string,
+      input: { limit?: number } = {},
+      requestOptions?: RequestOptions,
+    ) =>
+      unwrap<LensGraph>(
+        client.v1
+          .lenses(idParam(id))
+          .graph.get(
+            edenOptions(
+              requestOptions,
+              input.limit === undefined ? {} : { limit: String(input.limit) },
+            ),
+          ),
+      ),
     getNeighbors: (id: string, requestOptions?: RequestOptions) =>
       unwrap<GraphEdge[]>(
         client.v1.graph(idParam(id)).neighbors.get(edenOptions(requestOptions)),
@@ -1881,6 +1985,7 @@ export function createOpenMemoryClient(
         includeProfile?: boolean;
         includeHistorical?: boolean;
         asOf?: string;
+        lens?: string;
       } & RequestOptions,
     ) =>
       unwrap<ContextResult>(
@@ -1895,12 +2000,24 @@ export function createOpenMemoryClient(
             ...(contextOptions?.asOf !== undefined
               ? { asOf: contextOptions.asOf }
               : {}),
+            ...(contextOptions?.lens !== undefined
+              ? { lens: contextOptions.lens }
+              : {}),
           },
           edenOptions(contextOptions),
         ),
       ),
-    getProfile: (requestOptions?: RequestOptions) =>
-      unwrap<Profile>(client.v1.profile.get(edenOptions(requestOptions))),
+    getProfile: (requestOptions?: RequestOptions & { lens?: string }) =>
+      unwrap<Profile>(
+        client.v1.profile.get(
+          edenOptions(
+            requestOptions,
+            requestOptions?.lens === undefined
+              ? undefined
+              : { lens: requestOptions.lens },
+          ),
+        ),
+      ),
     listMemories,
     listMemoriesPage,
     iterateMemoryPages,
@@ -1924,6 +2041,9 @@ export function createOpenMemoryClient(
             ...(searchOptions?.asOf !== undefined
               ? { asOf: searchOptions.asOf }
               : {}),
+            ...(searchOptions?.lens !== undefined
+              ? { lens: searchOptions.lens }
+              : {}),
           },
           edenOptions(searchOptions),
         ),
@@ -1945,6 +2065,9 @@ export function createOpenMemoryClient(
               : {}),
             ...(searchOptions?.asOf !== undefined
               ? { asOf: searchOptions.asOf }
+              : {}),
+            ...(searchOptions?.lens !== undefined
+              ? { lens: searchOptions.lens }
               : {}),
           },
           edenOptions(searchOptions),
@@ -1971,6 +2094,9 @@ type EdenClient = {
     } & ((params: { id: string }) => {
       get(options?: EdenRequestOptions): EdenResult;
       delete(input?: { reason?: string }): EdenResult;
+      history: {
+        get(options?: EdenRequestOptions): EdenResult;
+      };
       feedback: {
         post(input: MemoryFeedbackInput): EdenResult;
       };
@@ -1992,6 +2118,7 @@ type EdenClient = {
           includeProfile?: boolean;
           includeHistorical?: boolean;
           asOf?: string;
+          lens?: string;
         },
         options?: EdenRequestOptions,
       ): EdenResult;
@@ -2069,6 +2196,7 @@ type EdenClient = {
           includeHistorical?: boolean;
           includeForgotten?: boolean;
           asOf?: string;
+          lens?: string;
         },
         options?: EdenRequestOptions,
       ): EdenResult;
@@ -2082,10 +2210,19 @@ type EdenClient = {
           includeHistorical?: boolean;
           includeForgotten?: boolean;
           asOf?: string;
+          lens?: string;
         },
         options?: EdenRequestOptions,
       ): EdenResult;
     };
+    lenses: {
+      get(options?: EdenRequestOptions): EdenResult;
+    } & ((params: { id: string }) => {
+      put(input: LensInput): EdenResult;
+      delete(): EdenResult;
+      memories: { post(input: LensAssignmentInput): EdenResult };
+      graph: { get(options?: EdenRequestOptions): EdenResult };
+    });
     graph: ((params: { id: string }) => {
       neighbors: {
         get(options?: EdenRequestOptions): EdenResult;

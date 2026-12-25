@@ -73,6 +73,8 @@ storage.
 | Edge | `sourceId`, `targetId`, `relationship`, `weight`, `metadata`, timestamps. | Relationship values come from the canonical taxonomy in `packages/core/src/index.ts`. |
 | Memory tag | `memory_id`, `tag`. | Used for filtering and dashboard stats. |
 | Memory entity | `memory_id`, `entity_id`. | Used for deterministic graph expansion and related-memory links. |
+| Graph revision | `graph_revisions`: `kind` (`memory`/`edge`), `memory_id`, `target_id`, `cause`, `ref_id`, `record_json`, `created_at`. | Append-only copies taken before a rewrite. |
+| Lens | `memory_lenses`: `id`, `rules_json`, timestamps; `lens_assignments`: `lens_id`, `memory_id`, `included`. | User-defined read views. Copied into sandboxes, not into exports. |
 | Ingestion job | `sourceId`, `status`, `input`, `metadata`, `result`, timestamps. | Async source ingestion state for Queue/Workflow processing. |
 | Profile summary | Derived from current profile/preference/fact memories. | Returned by `/v1/profile` and MCP `profile`. |
 | Graph snapshot | `graph_snapshots`: `id`, `label`, `reason` (`manual`/`auto`), `trigger`, `r2_key`, `memory_count`, `edge_count`, `bytes`, `created_at`. | Metadata for R2 snapshot objects. Survives tenant purge and graph restore; cleared on account deletion. |
@@ -87,6 +89,39 @@ erDiagram
   MEMORY ||--o| MEMORY : supersedes
   INGESTION_JOB ||--o{ MEMORY : creates
 ```
+
+## Raw Memories and Derived Views
+
+What a memory was when it was stored, and what recall shows now, are kept apart.
+
+**Raw record.** Updating a memory inserts a new row and leaves the old text in
+place. The few operations that rewrite a row or replace an edge first copy it to
+`graph_revisions`, an append-only log, in the same transaction:
+
+| Cause | When |
+| --- | --- |
+| `import_overwrite`, `import_semantic_merge` | A merge import rewrites a memory |
+| `import_edge` | An import replaces an edge, whatever its conflict policy |
+| `edge_update` | An edge is saved again with other values |
+| `dream_apply`, `dream_revert` | Dreaming, or its undo, rewrites the kept memory, or replaces or unlinks an edge |
+| `supersede` | A new version replaces an expiry the old one had |
+
+Background extraction adds tags and entities in place and lists them in
+`metadata.extraction.addedTags` and `addedEntityIds`. Undoing a distilled
+procedure soft-forgets it (`forgetReason: "dream_reverted"`) and keeps its
+`derived_from` edges. `GET /v1/memories/:id/history` returns the current row,
+the raw record and the revisions.
+
+Limits: lifecycle fields (`status`, `isLatest`, `updatedAt`), feedback counters
+and background refreshes of an automatic link are not logged. Tags found in the
+text while a memory is first saved are part of the raw record. Snapshots and
+exports do not contain the log. A restore or replace import keeps the log of
+this tenant; a tenant purge and account deletion erase it.
+
+**Lenses.** A lens is a saved, read-only view with an id and rules the user
+chooses. OpenMemory ships none. `memory_lenses` holds the rules and
+`lens_assignments` holds memories put in or out by hand. A lens is applied when
+reading and never changes a memory. See [Lenses](api.md#lenses).
 
 ## Relationship Taxonomy
 
@@ -228,7 +263,7 @@ after the same tenant confirmation and validation.
 `DELETE /v1/tenant` hard-deletes the resolved tenant's Durable Object graph data
 after the caller supplies a matching `confirmTenantId`. The operation removes
 memories, edges, memory tags, memory entities, and ingestion jobs from the
-tenant Durable Object. It also best-effort deletes matching Vectorize ids using
+tenant Durable Object, along with the revision log and lenses. It also best-effort deletes matching Vectorize ids using
 the `t_<tenant-hash>:<memory-id>` vector id convention, which keeps hosted
 tenant IDs under Cloudflare Vectorize's 64-byte vector-id limit, and best-effort
 deletes R2 export objects under `<tenant-id>/exports/`.
