@@ -9,6 +9,7 @@ import {
 import type { Env } from "./env";
 import {
   enqueueMemoryExtraction,
+  enqueueSavedMemoryExtraction,
   type MemoryExtractionMessage,
 } from "./extraction-worker";
 import type { MemoryGraph } from "./memory-graph";
@@ -98,6 +99,14 @@ async function chunkMemoryId(
   return `mem_${hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5")}`;
 }
 
+/**
+ * A retried job reuses the chunks it already wrote, so it can fail and enqueue
+ * them again. A direct request cannot: its client would store a second copy.
+ */
+function extractionEnqueuer({ retried }: { retried?: boolean }) {
+  return retried ? enqueueMemoryExtraction : enqueueSavedMemoryExtraction;
+}
+
 export async function ingestSourceDocument(options: {
   env: Env;
   graph: MemoryGraph;
@@ -106,6 +115,8 @@ export async function ingestSourceDocument(options: {
   generation?: number;
   sourceId: string;
   tenantId: string;
+  /** The caller retries a failure with the same source id, as a queued job does. */
+  retried?: boolean;
 }): Promise<SourceIngestionResult> {
   const generation =
     options.generation ?? (await options.graph.getIngestionGeneration());
@@ -114,6 +125,7 @@ export async function ingestSourceDocument(options: {
     chunkSize: input.chunkSize,
     overlap: input.overlap,
   });
+  const enqueueExtraction = extractionEnqueuer(options);
   const memories: SourceIngestionResult["memories"] = [];
   const edges: SourceIngestionResult["edges"] = [];
 
@@ -153,7 +165,7 @@ export async function ingestSourceDocument(options: {
       memory,
       generation,
     );
-    await enqueueMemoryExtraction(options.env, {
+    await enqueueExtraction(options.env, {
       generation,
       memoryId: memory.id,
       reason: options.extractionReason ?? "source",
@@ -215,6 +227,8 @@ export async function ingestConversationTranscript(options: {
   generation?: number;
   sourceId: string;
   tenantId: string;
+  /** The caller retries a failure with the same source id, as a queued job does. */
+  retried?: boolean;
 }): Promise<SourceIngestionResult> {
   const generation =
     options.generation ?? (await options.graph.getIngestionGeneration());
@@ -223,6 +237,7 @@ export async function ingestConversationTranscript(options: {
     chunkSize: input.chunkSize,
     overlap: input.overlap,
   });
+  const enqueueExtraction = extractionEnqueuer(options);
   const memories: SourceIngestionResult["memories"] = [];
   const edges: SourceIngestionResult["edges"] = [];
 
@@ -266,7 +281,7 @@ export async function ingestConversationTranscript(options: {
       memory,
       generation,
     );
-    await enqueueMemoryExtraction(options.env, {
+    await enqueueExtraction(options.env, {
       generation,
       memoryId: memory.id,
       reason: options.extractionReason ?? "source",
@@ -375,6 +390,7 @@ export async function processSourceIngestionMessage(
             sourceId: message.sourceId,
             tenantId: message.tenantId,
             generation: job.generation,
+            retried: true,
           })
         : await ingestSourceDocument({
             env,
@@ -383,6 +399,7 @@ export async function processSourceIngestionMessage(
             sourceId: message.sourceId,
             tenantId: message.tenantId,
             generation: job.generation,
+            retried: true,
           });
     await graph.completeIngestionJob(message.sourceId, result, job.generation);
     return result;
@@ -448,11 +465,13 @@ export function chunkConversationMessages(
   options: { chunkSize: number; overlap: number },
 ) {
   const { chunkSize, overlap } = resolveChunkOptions(options);
-  const normalizedMessages = messages.map((message, index) => ({
-    ...message,
-    content: message.content.replace(/\s+/g, " ").trim(),
-    index,
-  }));
+  const normalizedMessages = messages
+    .map((message, index) => ({
+      ...message,
+      content: message.content.replace(/\s+/g, " ").trim(),
+      index,
+    }))
+    .filter((message) => message.content.length > 0);
   const chunks: Array<{
     content: string;
     messageStartIndex: number;
@@ -497,6 +516,7 @@ export function chunkSourceContent(
 ) {
   const { chunkSize, overlap, minAdvance } = resolveChunkOptions(options);
   const normalized = content.replace(/\s+/g, " ").trim();
+  if (normalized.length === 0) return [];
   if (normalized.length <= chunkSize) {
     return [
       {
@@ -528,7 +548,11 @@ export function chunkSourceContent(
     const end =
       hardEnd === normalized.length
         ? hardEnd
-        : findChunkBoundary(normalized, start, hardEnd);
+        : wholeCharacterEnd(
+            normalized,
+            start,
+            findChunkBoundary(normalized, start, hardEnd),
+          );
     chunks.push({
       content: normalized.slice(start, end).trim(),
       index: chunks.length,
@@ -544,10 +568,26 @@ export function chunkSourceContent(
     // a fixed step would skip the text in between. This always advances: chunks
     // are at least 65% of `chunkSize` and overlap is at most 50%, with an
     // explicit minimum advance as a final guard.
-    start = Math.max(end - overlap, start + minAdvance);
+    start = wholeCharacterEnd(
+      normalized,
+      start,
+      Math.max(end - overlap, start + minAdvance),
+    );
   }
 
   return chunks.filter((chunk) => chunk.content.length > 0);
+}
+
+/**
+ * Moves a cut off the middle of a surrogate pair, such as an emoji: back by one,
+ * or forward when that would leave nothing after `start`.
+ */
+function wholeCharacterEnd(content: string, start: number, cut: number) {
+  const splitsPair =
+    /[\uDC00-\uDFFF]/.test(content.charAt(cut)) &&
+    /[\uD800-\uDBFF]/.test(content.charAt(cut - 1));
+  if (!splitsPair) return cut;
+  return cut - 1 > start ? cut - 1 : cut + 1;
 }
 
 function findChunkBoundary(content: string, start: number, hardEnd: number) {
@@ -601,7 +641,7 @@ function carryOverConversationMessages(
   let length = 0;
   for (const message of messages.slice().reverse()) {
     const rendered = renderConversationMessage(message);
-    if (carried.length > 0 && length + rendered.length > overlap) {
+    if (length + rendered.length > overlap) {
       break;
     }
     carried.unshift(message);

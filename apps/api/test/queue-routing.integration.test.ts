@@ -66,7 +66,9 @@ test("queue routing honors isolated names and rejects ambiguous or unknown deliv
         const env = {
           ...vars,
           MEMORY_GRAPHS: { idFromName: (name) => name, get: () => ({
-            startIngestionJob: async () => ({ generation: 0 }),
+            getIngestionGeneration: async () => 0,
+            getIngestionJob: async () => ({ status: "queued" }),
+            failIngestionJob: async () => true,
           }) },
           MEMORY_EXTRACTION_WORKFLOW: workflow("extraction"),
           SOURCE_INGESTION_WORKFLOW: workflow("source"),

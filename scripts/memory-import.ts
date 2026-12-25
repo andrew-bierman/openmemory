@@ -21,17 +21,10 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { MEMORY_TYPES } from "../packages/core/src/index";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-const MEMORY_TYPES = [
-  "fact",
-  "preference",
-  "decision",
-  "episode",
-  "insight",
-  "profile",
-] as const;
 const SCOPE = "openid profile offline_access memory:read memory:write";
 
 export type ImportRecord = {

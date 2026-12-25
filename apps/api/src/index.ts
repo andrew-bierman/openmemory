@@ -44,6 +44,7 @@ import {
   type BearerTenant,
   getGraph,
   type HeaderSource,
+  insufficientScopeChallenge,
   isLocalDevelopmentRequest,
   resolveAuth,
   resolveBearerTenant,
@@ -71,7 +72,7 @@ import {
   RouteError,
 } from "./graph-import";
 import {
-  enqueueMemoryExtraction,
+  enqueueSavedMemoryExtraction,
   MEMORY_EXTRACTION_QUEUE_NAME,
   type MemoryExtractionMessage,
   parseMemoryExtractionMessage,
@@ -152,6 +153,7 @@ import {
   deleteTenantSnapshotsAndSandboxes,
   listSandboxes,
   promoteSandbox,
+  readGraphExport,
   resolveSandboxTarget,
   restoreSnapshot,
   safetySnapshotHeaders,
@@ -159,6 +161,7 @@ import {
   takeSafetySnapshot,
   toPublicSnapshot,
 } from "./snapshots";
+import { resolveOAuthResource } from "./oauth-access-token";
 import { buildRecallContext, searchMemories } from "./recall";
 import {
   deleteTenantVectors,
@@ -428,12 +431,13 @@ const conversationBody = t.Object({
   overlap: t.Optional(t.Number({ minimum: 0, maximum: 800 })),
 });
 
+// Names are trimmed before they are stored, so a blank one would be empty.
 const workspaceBody = t.Object({
-  name: t.String({ minLength: 1, maxLength: 120 }),
+  name: t.String({ minLength: 1, maxLength: 120, pattern: "\\S" }),
 });
 
 const accountProfileBody = t.Object({
-  name: t.String({ minLength: 1, maxLength: 120 }),
+  name: t.String({ minLength: 1, maxLength: 120, pattern: "\\S" }),
 });
 
 const workspaceMemberBody = t.Object({
@@ -560,7 +564,12 @@ async function resolveTenantContext(
   if (base.bearerTenant) {
     // Before the sandbox lookup: a token the route refuses never reaches the
     // tenant's Durable Object.
-    assertBearerAccess(request, base.bearerTenant, rawSandbox !== undefined);
+    assertBearerAccess(
+      requestEnv,
+      request,
+      base.bearerTenant,
+      rawSandbox !== undefined,
+    );
   }
   if (rawSandbox === undefined || !base.graph || !("tenantId" in base.tenant)) {
     return base;
@@ -598,6 +607,7 @@ async function resolveTenantContext(
 
 /** What an OAuth access token may do on this route; see v1-bearer-access. */
 function assertBearerAccess(
+  requestEnv: Env,
   request: Request,
   bearerTenant: BearerTenant,
   namesSandbox: boolean,
@@ -617,10 +627,19 @@ function assertBearerAccess(
     (scope) => !bearerTenant.scopes.has(scope),
   );
   if (missingScope) {
-    throw new AuthGateError(errorStatus("invalid_scope"), {
-      error: "invalid_scope" as const,
-      required_scope: missingScope,
-    });
+    throw new AuthGateError(
+      errorStatus("invalid_scope"),
+      {
+        error: "invalid_scope" as const,
+        required_scope: missingScope,
+      },
+      {
+        "www-authenticate": insufficientScopeChallenge(
+          resolveOAuthResource(requestEnv, request).resourceBaseURL,
+          [...bearerTenant.scopes, ...requiredScopes],
+        ),
+      },
+    );
   }
 }
 
@@ -759,7 +778,7 @@ async function resolveImportPayload(
     }
     const { graphExport, summary } = await resolveGeminiImport({
       payload: body.export,
-      loadExisting: async () => (await graph.exportGraph()).memories,
+      loadExisting: async () => (await readGraphExport(graph)).memories,
       now: new Date().toISOString(),
     });
     return { graphExport, gemini: summary };
@@ -895,6 +914,21 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         },
         { status: unavailable ? error.status : 500 },
       );
+    }
+  })
+  .onTransform(({ params, request, route }) => {
+    // The router leaves an encoded "/" as it is, but ids can hold one.
+    if (!params) return;
+    const segments = new URL(request.url).pathname.split("/");
+    for (const [index, name] of route.split("/").entries()) {
+      const segment = segments[index];
+      if (!name.startsWith(":") || !segment?.includes("%")) continue;
+      try {
+        (params as Record<string, string>)[name.slice(1)] =
+          decodeURIComponent(segment);
+      } catch {
+        // Not valid encoding: no stored id matches what the router kept.
+      }
     }
   })
   .onTransform(async ({ headers, request }) => {
@@ -1404,8 +1438,8 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           message: "Conversation messages must contain non-whitespace text.",
         });
       }
-      const totalChars = chunks.reduce(
-        (sum, chunk) => sum + chunk.content.length,
+      const totalChars = input.messages.reduce(
+        (sum, message) => sum + message.content.length,
         0,
       );
       assertSourceContentLength(plan, limits, totalChars);
@@ -1466,8 +1500,8 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           message: "Conversation messages must contain non-whitespace text.",
         });
       }
-      const totalChars = chunks.reduce(
-        (sum, chunk) => sum + chunk.content.length,
+      const totalChars = input.messages.reduce(
+        (sum, message) => sum + message.content.length,
         0,
       );
       assertSourceContentLength(plan, limits, totalChars);
@@ -1710,7 +1744,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         generation,
       );
       await graph.linkRelatedMemories(memory.id, generation);
-      await enqueueMemoryExtraction(requestEnv, {
+      await enqueueSavedMemoryExtraction(requestEnv, {
         memoryId: memory.id,
         generation,
         reason: "update",
@@ -1901,7 +1935,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
 
       const lens = await graph.saveLens(
         LensIdSchema.parse(params.lensId),
-        LensInputSchema.parse(body ?? {}),
+        LensInputSchema.strict().parse(body ?? {}),
       );
       if (!lens) {
         throw new RouteError(
@@ -1937,7 +1971,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
 
       const result = await graph.assignLens(
         params.lensId,
-        LensAssignmentSchema.parse(body ?? {}),
+        LensAssignmentSchema.strict().parse(body ?? {}),
       );
       if (!result) throw lensNotFound();
       return result;
@@ -2039,7 +2073,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
     await enforceDailyQuota(graph, plan, limits, "exports", 1);
 
     const tenantId = "tenantId" in tenant ? tenant.tenantId : "unknown";
-    const graphExport = await graph.exportGraph();
+    const graphExport = await readGraphExport(graph);
     if (profile === "gemini") {
       const gemini = await buildGeminiExport(graphExport);
       const key = `${tenantExportPrefix(tenantId)}${graphExport.exportedAt.replace(/[:.]/g, "-")}-gemini.zip`;
@@ -2974,18 +3008,19 @@ async function startSourceIngestionWorkflow(
   message: IngestionQueueMessage,
 ) {
   const graph = getGraphForTenant(requestEnv, message.tenantId);
-  const job = await graph.startIngestionJob(
-    message.sourceId,
-    message.generation ?? 0,
-  );
-  if (!job) return;
+  const generation = message.generation ?? 0;
+  if ((await graph.getIngestionGeneration()) !== generation) return;
+  const job = await graph.getIngestionJob(message.sourceId);
+  if (!job || job.status === "completed") return;
+  // The workflow marks the job as processing itself. Doing it here would leave
+  // it so for good when no workflow starts, or when one has already failed.
   try {
     await requestEnv.SOURCE_INGESTION_WORKFLOW?.create({
       id: await workflowInstanceId(
         "ingest",
         message.tenantId,
         message.sourceId,
-        message.generation ?? 0,
+        generation,
       ),
       params: message,
       retention: {
@@ -2995,6 +3030,12 @@ async function startSourceIngestionWorkflow(
     });
   } catch (error) {
     if (!String(error).toLowerCase().includes("already")) {
+      // A later delivery that does start the workflow restarts the job.
+      await graph.failIngestionJob(
+        message.sourceId,
+        { message: "source_ingestion_workflow_unavailable" },
+        generation,
+      );
       throw error;
     }
   }

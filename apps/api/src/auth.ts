@@ -63,14 +63,30 @@ export async function constantTimeEqual(
   return diff === 0;
 }
 
+/** The token of a bearer header. The scheme may be written in any letter case. */
+export function readBearerToken(authorization: string | null | undefined) {
+  return authorization?.match(/^Bearer +(.*)$/i)?.[1]?.trim();
+}
+
+/** `WWW-Authenticate` for a token that is valid but lacks a scope. A new grant
+ * replaces the old one, so `scopes` must include those already held. */
+export function insufficientScopeChallenge(
+  resourceBaseURL: string,
+  scopes: Iterable<string>,
+) {
+  return `Bearer error="insufficient_scope", scope="${[...new Set(scopes)].join(" ")}", resource_metadata="${resourceBaseURL}/.well-known/oauth-protected-resource/mcp"`;
+}
+
 export async function resolveAuth(env: Env, headers: HeaderSource) {
   if (!env.OPENMEMORY_API_TOKEN) {
     return { ok: true as const };
   }
 
-  const provided = getHeader(headers, "authorization");
-  const expected = `Bearer ${env.OPENMEMORY_API_TOKEN}`;
-  if (provided && (await constantTimeEqual(provided, expected))) {
+  const provided = readBearerToken(getHeader(headers, "authorization"));
+  if (
+    provided &&
+    (await constantTimeEqual(provided, env.OPENMEMORY_API_TOKEN))
+  ) {
     return { ok: true as const };
   }
 
@@ -112,10 +128,8 @@ export async function resolveBearerTenant(
   request: Request,
   headers: HeaderSource,
 ): Promise<BearerTenantResult | undefined> {
-  const authorization = getHeader(headers, "authorization") ?? "";
-  if (!authorization.startsWith("Bearer ")) return undefined;
-  const accessToken = authorization.slice("Bearer ".length).trim();
-  if (!JWT_SHAPE.test(accessToken)) return undefined;
+  const accessToken = readBearerToken(getHeader(headers, "authorization"));
+  if (!accessToken || !JWT_SHAPE.test(accessToken)) return undefined;
   if (
     env.OPENMEMORY_API_TOKEN &&
     (await constantTimeEqual(accessToken, env.OPENMEMORY_API_TOKEN))

@@ -309,8 +309,13 @@ export function isVisibleAtTime(
     return true;
   }
 
+  // A superseded memory with an end date still ahead is current until its
+  // scheduled replacement starts; the date check below ends it.
+  const awaitsReplacement =
+    memory.status === "superseded" && memory.validUntil !== undefined;
   if (
     !options.includeHistorical &&
+    !awaitsReplacement &&
     (memory.status !== "active" || !memory.isLatest)
   ) {
     return false;

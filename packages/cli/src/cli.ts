@@ -29,6 +29,7 @@ import { printable } from "./ingest/errors";
 import {
   CliError,
   DEFAULT_BASE_URL,
+  loginCommand,
   type IngestItem,
   type IngestSummary,
   MEMORY_TYPES,
@@ -336,7 +337,16 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       const { values, positionals } = parse(args, {});
       if (values.help) break;
       noPaths(positionals);
-      const result = await logout(runtimeFor(values.url));
+      let runtime: Runtime;
+      try {
+        runtime = runtimeFor(values.url);
+      } catch (error) {
+        if (chosenUrl(values.url) !== undefined) throw error;
+        // A damaged file does not say which server it is for, and signing out
+        // has to remove it all the same.
+        runtime = runtimeAt(DEFAULT_BASE_URL);
+      }
+      const result = await logout(runtime);
       print(
         values.json,
         result,
@@ -357,7 +367,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       const fromEnv = Boolean(env.OPENMEMORY_ACCESS_TOKEN);
       if (!fromEnv && !readCredentials(runtime))
         throw new CliError(
-          `Not signed in to ${runtime.baseUrl}. Run: openmemory login`,
+          `Not signed in to ${runtime.baseUrl}. Run: ${loginCommand(runtime.baseUrl)}`,
         );
       await apiFor(runtime).readiness();
       const auth = fromEnv ? "OPENMEMORY_ACCESS_TOKEN" : "saved sign-in";
@@ -381,8 +391,10 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         throw usageError("ingest needs a file, a directory or -");
       const concurrency = integer("concurrency", values.concurrency, 16);
       const runtime = runtimeFor(values.url);
+      const seen = new Set<string>();
       const load = (paths: string[]) =>
         loadItems(paths, {
+          seen,
           tags: values.tag,
           stdin: deps.stdin ?? (() => Bun.stdin.text()),
         });
@@ -395,11 +407,15 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
           items: await load(positionals),
         });
       else
-        for (const path of uniquePaths(positionals))
+        for (const path of uniquePaths(positionals)) {
+          const items = await load([path]);
+          // Every file in it was already loaded through an earlier path.
+          if (!items.length) continue;
           batches.push({
             ledgerPath: defaultLedgerPath([path], runtime),
-            items: await load([path]),
+            items,
           });
+        }
       const dryRun = values["dry-run"] ?? false;
       const api = apiFor(runtime);
       const summary: IngestSummary = {

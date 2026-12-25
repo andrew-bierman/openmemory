@@ -1,5 +1,10 @@
 import { accessSync, constants } from "node:fs";
-import { CliError, type Runtime, type TokenProvider } from "../types";
+import {
+  CliError,
+  loginCommand,
+  type Runtime,
+  type TokenProvider,
+} from "../types";
 import {
   clean,
   postForm,
@@ -35,10 +40,10 @@ function belongsTo(credentials: Credentials, baseUrl: string) {
 function requireCredentials(runtime: Runtime, baseUrl: string) {
   const credentials = readCredentials(runtime);
   if (!credentials)
-    throw new CliError("You are not signed in. Run openmemory login.");
+    throw new CliError(`You are not signed in. Run ${loginCommand(baseUrl)}.`);
   if (!belongsTo(credentials, baseUrl))
     throw new CliError(
-      `You are signed in to ${clean(credentials.baseUrl)}, not ${baseUrl}. Run openmemory login for ${baseUrl}, or switch the OpenMemory URL back.`,
+      `You are signed in to ${clean(credentials.baseUrl)}, not ${baseUrl}. Run ${loginCommand(baseUrl)}, or switch the OpenMemory URL back.`,
     );
   return credentials;
 }
@@ -80,7 +85,9 @@ async function refreshCredentials(
       return credentials.accessToken;
     const { clientId, refreshToken } = credentials;
     if (!refreshToken)
-      throw new CliError("Your sign-in has expired. Run openmemory login.");
+      throw new CliError(
+        `Your sign-in has expired. Run ${loginCommand(baseUrl)}.`,
+      );
     requireWritable(runtime);
     const reply = await retryTransient(runtime, () =>
       postForm(runtime, urls.token, {
@@ -102,7 +109,7 @@ async function refreshCredentials(
     const latest = requireCredentials(runtime, baseUrl);
     if (latest.refreshToken === refreshToken)
       throw new CliError(
-        "Your sign-in is no longer valid. Run openmemory login.",
+        `Your sign-in is no longer valid. Run ${loginCommand(baseUrl)}.`,
       );
     credentials = latest;
   }

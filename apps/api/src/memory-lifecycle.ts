@@ -6,7 +6,7 @@ import {
   type PlanLimits,
 } from "@openmemory/core";
 import type { Env } from "./env";
-import { enqueueMemoryExtraction } from "./extraction-worker";
+import { enqueueSavedMemoryExtraction } from "./extraction-worker";
 import type { MemoryGraph } from "./memory-graph";
 import { enrichMemoryInput } from "./memory-signals";
 import {
@@ -160,28 +160,12 @@ export async function createAndIndexMemory(options: {
   const edges = [...relatedEdges, ...autoLinkedEdges];
   await applyPluginLinks(options.graph, memory.id, enriched.links);
 
-  try {
-    await enqueueMemoryExtraction(options.env, {
-      memoryId: memory.id,
-      generation,
-      reason: "create",
-      tenantId: options.tenantId,
-    });
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message === "ingestion_cancelled_by_purge"
-    ) {
-      throw error;
-    }
-    console.error(
-      JSON.stringify({
-        event: "openmemory.memory_extraction_enqueue_error",
-        memoryId: memory.id,
-        message: error instanceof Error ? error.message : String(error),
-      }),
-    );
-  }
+  await enqueueSavedMemoryExtraction(options.env, {
+    memoryId: memory.id,
+    generation,
+    reason: "create",
+    tenantId: options.tenantId,
+  });
 
   return { memory, edges, generation };
 }

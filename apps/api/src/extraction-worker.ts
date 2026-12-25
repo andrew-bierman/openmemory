@@ -39,6 +39,33 @@ export async function enqueueMemoryExtraction(
   return { queued: true };
 }
 
+/**
+ * For a caller whose memory is already saved. An error would make the client
+ * send it again and store it twice, so a failed enqueue is only logged.
+ */
+export async function enqueueSavedMemoryExtraction(
+  env: Env,
+  message: Parameters<typeof enqueueMemoryExtraction>[1],
+) {
+  try {
+    await enqueueMemoryExtraction(env, message);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message === "ingestion_cancelled_by_purge"
+    ) {
+      throw error;
+    }
+    console.error(
+      JSON.stringify({
+        event: "openmemory.memory_extraction_enqueue_error",
+        memoryId: message.memoryId,
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
+}
+
 export async function processMemoryExtractionMessage(
   env: Env,
   message: MemoryExtractionMessage,

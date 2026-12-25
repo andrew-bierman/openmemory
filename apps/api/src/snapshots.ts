@@ -33,7 +33,7 @@ import type {
   MemoryGraph,
 } from "./memory-graph";
 import { clampMemoryLists } from "./memory-signals";
-import { assertExportQuotaAvailable, PlanQuotaError } from "./plans";
+import { assertDailyQuotaAvailable, PlanQuotaError } from "./plans";
 import { invalidatePluginCache } from "./plugins";
 import {
   assertFiniteQuotaAmount,
@@ -192,11 +192,27 @@ async function withPlaceableEdges(
   ) {
     return selfContained;
   }
-  const live = await graph.exportGraph();
+  const live = await readGraphExport(graph);
   return withoutDanglingEdges(
     graphExport,
     live.memories.map(({ id }) => id),
   );
+}
+
+/** `exportGraph`, with a clear error for a graph over the Durable Object RPC cap. */
+export async function readGraphExport(graph: Pick<MemoryGraph, "exportGraph">) {
+  try {
+    return await graph.exportGraph();
+  } catch (error) {
+    if (!/limited to 32\s?MiB/i.test(String(error))) throw error;
+    throw new RouteError(
+      409,
+      "graph_too_large",
+      "This graph holds more than 32 MiB of data, which is the most that can be exported, snapshotted or forked. Nothing was changed.",
+      undefined,
+      error,
+    );
+  }
 }
 
 /**
@@ -232,10 +248,21 @@ async function writeSnapshotObject(
 ) {
   const bucket = env.MEMORY_EXPORTS;
   if (!bucket) return { status: "no_storage" as const };
-  const [graphExport, plugins] = await Promise.all([
-    graph.exportGraph(),
-    graph.exportPluginConfigs(),
-  ]);
+  let graphExport: Awaited<ReturnType<typeof readGraphExport>>;
+  let plugins: Awaited<ReturnType<typeof graph.exportPluginConfigs>>;
+  try {
+    [graphExport, plugins] = await Promise.all([
+      readGraphExport(graph),
+      graph.exportPluginConfigs(),
+    ]);
+  } catch (error) {
+    // Unlike a failed write, trying again cannot help, so callers must not go
+    // on to change data that no snapshot can bring back.
+    if (error instanceof RouteError) {
+      return { status: "unrestorable" as const, reason: error.message };
+    }
+    throw error;
+  }
   const snapshot = { ...withoutDanglingEdges(graphExport), plugins };
   if (
     !options.allowEmpty &&
@@ -307,7 +334,7 @@ export async function createManualSnapshot(input: {
   }
   // Refuse before the export, which is the expensive part. `beforeWrite` still
   // does the charging.
-  await assertExportQuotaAvailable(graph, plan, limits);
+  await assertDailyQuotaAvailable(graph, plan, limits, "exports");
   const written = await writeSnapshotObject(env, tenantId, graph, {
     allowEmpty: true,
     beforeStore: input.beforeWrite,
@@ -915,7 +942,7 @@ export async function createSandbox(input: {
     throw sandboxLimitError(plan, limits.maxSandboxes, existing.length);
   }
   await input.beforeSeed?.();
-  const graphExport = withoutDanglingEdges(await graph.exportGraph());
+  const graphExport = withoutDanglingEdges(await readGraphExport(graph));
   assertRestorableSize(graphExport);
 
   const id = createSandboxId();
@@ -1054,9 +1081,14 @@ export async function promoteSandbox(input: {
     input.sandboxId,
   );
   if (!target.ok) throw new RouteError(404, "not_found");
+  const { forkedAt, seededMemoryCount, seededEdgeCount } = target.sandbox;
   const rawExport = changedSinceFork(
-    await target.graph.exportGraph(),
-    target.sandbox.forkedAt,
+    await readGraphExport(target.graph),
+    forkedAt,
+    await target.graph.listChangesSinceSeed({
+      memories: seededMemoryCount,
+      edges: seededEdgeCount,
+    }),
   );
   const parsed = GraphExportPayloadSchema.safeParse(rawExport);
   if (!parsed.success) {
@@ -1105,26 +1137,46 @@ export async function promoteSandbox(input: {
  * was forked, so promote never replays the parent's own (possibly older)
  * copies back into it. Seeded rows keep their parent timestamps, which are
  * at or before `forkedAt`. Forgets and supersessions bump `updatedAt`, so
- * they are included and surface as conflicts. Background extraction updates
+ * they are included and surface as conflicts. `untimed` names the changes the
+ * timestamps do not show, such as imported rows. Background extraction updates
  * tags, entities, and metadata without bumping `updatedAt`, so enriching a
  * seeded memory does not by itself make it a sandbox change.
  */
 export function changedSinceFork<
   T extends {
-    memories: Array<{ createdAt: string; updatedAt: string }>;
-    edges: Array<{ createdAt: string; updatedAt: string }>;
+    memories: Array<{ id: string; createdAt: string; updatedAt: string }>;
+    edges: Array<EdgeKey & { createdAt: string; updatedAt: string }>;
   },
->(graphExport: T, forkedAt: string | null): T {
+>(
+  graphExport: T,
+  forkedAt: string | null,
+  untimed: { memoryIds: string[]; edges: EdgeKey[] } = {
+    memoryIds: [],
+    edges: [],
+  },
+): T {
   if (!forkedAt) return graphExport;
   const since = Date.parse(forkedAt);
   if (!Number.isFinite(since)) return graphExport;
   const changed = (row: { createdAt: string; updatedAt: string }) =>
     Date.parse(row.createdAt) > since || Date.parse(row.updatedAt) > since;
+  const memoryIds = new Set(untimed.memoryIds);
+  const edgeKeys = new Set(untimed.edges.map(edgeKey));
   return {
     ...graphExport,
-    memories: graphExport.memories.filter(changed),
-    edges: graphExport.edges.filter(changed),
+    memories: graphExport.memories.filter(
+      (memory) => memoryIds.has(memory.id) || changed(memory),
+    ),
+    edges: graphExport.edges.filter(
+      (edge) => edgeKeys.has(edgeKey(edge)) || changed(edge),
+    ),
   };
+}
+
+type EdgeKey = { sourceId: string; relationship: string; targetId: string };
+
+function edgeKey(edge: EdgeKey) {
+  return JSON.stringify([edge.sourceId, edge.relationship, edge.targetId]);
 }
 
 /** Rounds of re-listing so a sandbox created mid-deletion is still caught. */

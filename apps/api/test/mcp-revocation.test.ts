@@ -101,7 +101,10 @@ function fixture() {
     createdAt: issuedAt - 1,
     scopes: JSON.stringify(["memory:read", "memory:write"]),
   };
-  const getGraph = vi.fn(() => ({}));
+  const getGraph = vi.fn((): Record<string, unknown> => ({
+    consumeDailyQuota: async () => ({ allowed: true }),
+    getUsageSnapshot: async () => ({ dailyRecalls: 0 }),
+  }));
   const env = {
     BETTER_AUTH_URL: origin,
     OPENMEMORY_AUTH_ALLOWED_EMAILS: "member@example.test",
@@ -390,24 +393,33 @@ test("shared_search spends the daily recall quota and stops at the limit", async
   const f = fixture();
   f.state.scopes = JSON.stringify(["memory:read", "memory:shared:read"]);
   const consumeDailyQuota = vi.fn(async () => ({
-    allowed: false,
-    limit: 1,
-    used: 1,
-    resetAt: "2026-12-25T00:00:00.000Z",
+    allowed: true,
   }));
-  f.getGraph.mockReturnValue({ consumeDailyQuota });
+  const getUsageSnapshot = vi.fn(async () => ({
+    dailyRecalls: 0,
+    resetsAt: "2026-12-25T00:00:00.000Z",
+  }));
+  f.getGraph.mockReturnValue({ consumeDailyQuota, getUsageSnapshot });
   vi.mocked(listSharedMemories).mockClear();
   const bearer = await token({ scope: "memory:read memory:shared:read" });
 
+  await f.request(bearer, "shared_search");
+  expect(consumeDailyQuota).toHaveBeenCalledTimes(1);
+  expect(listSharedMemories).toHaveBeenCalledTimes(1);
+
+  getUsageSnapshot.mockResolvedValue({
+    dailyRecalls: 1_000_000,
+    resetsAt: "2026-12-25T00:00:00.000Z",
+  });
   const refused = await (await f.request(bearer, "shared_search")).json();
   expect(refused).toMatchObject({ isError: true });
   expect(JSON.stringify(refused)).not.toContain("unavailable");
   expect(consumeDailyQuota).toHaveBeenCalledTimes(1);
-  expect(listSharedMemories).not.toHaveBeenCalled();
+  expect(listSharedMemories).toHaveBeenCalledTimes(1);
 
   await f.request(bearer, "shared_list");
   expect(consumeDailyQuota).toHaveBeenCalledTimes(1);
-  expect(listSharedMemories).toHaveBeenCalledTimes(1);
+  expect(listSharedMemories).toHaveBeenCalledTimes(2);
 });
 
 test("local API key preserves personal access but grants no shared access", async () => {

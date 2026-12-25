@@ -6,13 +6,13 @@ import { resolveOpenMemorySession } from "./better-auth";
 import type { Env } from "./env";
 import { loggableErrorMessage } from "./service-errors";
 import {
-  enforceDailyQuota,
   enforceTenantRateLimit,
   getPlanLimits,
   PlanQuotaError,
   planErrorPayload,
   planRateLimitHeaders,
   resolveTenantPlan,
+  runChargedRecall,
 } from "./plans";
 import {
   acceptWorkspaceInvitation,
@@ -184,10 +184,12 @@ export async function handleWorkspaceRequest(
         .extend({ q: z.string().min(1).max(500) })
         .strict()
         .parse(await request.json());
-      if (actorGraph) {
-        await enforceDailyQuota(actorGraph, plan, limits, "recalls", 1);
-      }
-      return respond(await listSharedMemories(env, actor, workspaceId, body));
+      const search = () => listSharedMemories(env, actor, workspaceId, body);
+      return respond(
+        actorGraph
+          ? await runChargedRecall(actorGraph, plan, limits, search)
+          : await search(),
+      );
     }
     return respond({ error: "not_found" }, 404);
   } catch (error) {

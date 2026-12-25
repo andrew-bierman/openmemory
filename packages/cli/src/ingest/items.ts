@@ -210,11 +210,17 @@ function parseFile(name: string, text: string) {
  */
 export async function loadItems(
   paths: string[],
-  options: { tags?: string[]; stdin?: () => Promise<string> } = {},
+  options: {
+    tags?: string[];
+    stdin?: () => Promise<string>;
+    /** Files already loaded. Share it between calls to load each file once. */
+    seen?: Set<string>;
+  } = {},
 ): Promise<IngestItem[]> {
   const extraTags = options.tags ?? [];
   const items: IngestItem[] = [];
-  const seen = new Set<string>();
+  const seen = options.seen ?? new Set<string>();
+  let repeated = false;
 
   const add = (name: string, loaded: IngestItem[]) => {
     for (const item of loaded) {
@@ -228,7 +234,10 @@ export async function loadItems(
   };
   const addFile = (path: string, title: string) => {
     // The same file can be named directly and again through its directory.
-    if (seen.has(resolve(path))) return;
+    if (seen.has(resolve(path))) {
+      repeated = true;
+      return;
+    }
     seen.add(resolve(path));
     const text = readText(path);
     add(
@@ -256,7 +265,7 @@ export async function loadItems(
       throw new CliError(`Not a regular file: ${printable(path)}`);
     }
   }
-  if (!items.length) {
+  if (!items.length && !repeated) {
     throw new CliError(
       "Nothing to ingest: no .jsonl records or .md, .markdown or .txt documents found.",
     );

@@ -2,6 +2,12 @@
 
 export const DEFAULT_BASE_URL = "https://openmemory.biermancollective.com";
 
+/** What to type to sign in to this server: a bare login goes to the default one. */
+export const loginCommand = (baseUrl: string) =>
+  baseUrl === DEFAULT_BASE_URL
+    ? "openmemory login"
+    : `openmemory login --url ${baseUrl}`;
+
 /** What the CLI asks for. `offline_access` is what yields a refresh token. */
 export const CLI_SCOPE =
   "openid profile offline_access memory:read memory:write";

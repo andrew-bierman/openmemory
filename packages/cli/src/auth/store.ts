@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { CliError, type Runtime } from "../types";
+import { CliError, loginCommand, type Runtime } from "../types";
 
 export type Credentials = {
   baseUrl: string;
@@ -60,7 +60,9 @@ export function readCredentials(runtime: Runtime): Credentials | undefined {
   } catch {
     // Reported below, without the parser's message: it can quote the file.
   }
-  throw new CliError(`${path} is damaged. Run openmemory login to replace it.`);
+  throw new CliError(
+    `${path} is damaged. Run ${loginCommand(runtime.baseUrl)} to replace it.`,
+  );
 }
 
 /** Replaces the file in one step, so readers see the old or the new one whole. */

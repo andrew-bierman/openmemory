@@ -749,7 +749,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     this.sqlState.storage.sql.exec(
       `update ingestion_jobs
        set status = 'failed', error_json = ?, updated_at = ?
-       where source_id = ?`,
+       where source_id = ? and status != 'completed'`,
       JSON.stringify(error),
       now,
       sourceId,
@@ -1069,6 +1069,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           now,
           current.id,
         );
+        this.endOlderVersions(current, effectiveValidFrom, next.id);
       }
 
       this.upsertEdgeSync(
@@ -1087,6 +1088,39 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     });
 
     return next;
+  }
+
+  /**
+   * A version replaced from a later date stays current until then. When its
+   * replacement is itself replaced by one that starts sooner, it ends sooner.
+   */
+  private endOlderVersions(
+    replaced: MemoryRecord,
+    startsAt: string,
+    replacementId: string,
+  ) {
+    const seen = new Set([replaced.id]);
+    let olderId = replaced.supersedesId;
+    while (olderId && !seen.has(olderId)) {
+      seen.add(olderId);
+      const older = this.readMemoryRecord(olderId);
+      if (
+        !older ||
+        older.status !== "superseded" ||
+        !older.validUntil ||
+        older.validUntil <= startsAt
+      ) {
+        return;
+      }
+      this.archiveMemory(older.id, "supersede", replacementId);
+      this.sqlState.storage.sql.exec(
+        `update memories set valid_until = ?, updated_at = ? where id = ?`,
+        startsAt,
+        new Date().toISOString(),
+        older.id,
+      );
+      olderId = older.supersedesId;
+    }
   }
 
   async forgetMemory(id: string, input: unknown) {
@@ -1259,17 +1293,19 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const view = this.openLensView(lens);
     const safeLimit = Math.max(1, Math.min(limit, 100));
     const now = new Date().toISOString();
+    const visible = temporalVisibilitySql("memories", {
+      includeHistorical: false,
+      now,
+    });
     const rows = this.sqlState.storage.sql
       .exec<MemoryRow>(
         `select * from memories
          where type = 'procedure'
-           and status = 'active'
-           and is_latest = 1
-           and (valid_until is null or valid_until > ?)
+           ${visible.sql}
            ${view.sql}
          order by coalesce(utility_q, importance) desc, importance desc, updated_at desc
          limit ?`,
-        now,
+        ...visible.bindings,
         ...view.bindings,
         safeLimit,
       )
@@ -1826,18 +1862,25 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const effectiveAsOf =
       asOf !== undefined ? (normalizeIsoTimestamp(asOf) ?? asOf) : undefined;
     const now = effectiveAsOf ?? new Date().toISOString();
+    const visible = temporalVisibilitySql("memories", {
+      includeHistorical: false,
+      now,
+      asOf: effectiveAsOf,
+    });
     // Each section has its own row limit, so many important facts cannot push
     // every recent episode out of the profile.
     const readSection = (types: MemoryRecord["type"][]) =>
       this.sqlState.storage.sql
         .exec<MemoryRow>(
           `select * from memories
-           where ${effectiveAsOf ? "status != 'forgotten'" : "status = 'active' and is_latest = 1"}
+           where status != 'forgotten'
              and type in (${types.map(() => "?").join(",")})
+             ${visible.sql}
              ${view.sql}
            order by importance desc, updated_at desc
            limit ?`,
           ...types,
+          ...visible.bindings,
           ...view.bindings,
           effectiveAsOf ? 500 : 200,
         )
@@ -2297,6 +2340,40 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       stats: await this.getStats(),
       memories,
       edges,
+    };
+  }
+
+  /**
+   * What a sandbox changed without a newer timestamp to show it: imports keep
+   * the timestamps of the file, and a dream merge keeps those of the memory.
+   * Seeding fills an empty graph, so the seeded rows hold the first row ids and
+   * the revision log starts empty. A later purge or replace import leaves
+   * nothing of the seed.
+   */
+  async listChangesSinceSeed(seed: { memories: number; edges: number }) {
+    const reseeded = this.currentIngestionGeneration() > 1;
+    const sql = this.sqlState.storage.sql;
+    return {
+      memoryIds: sql
+        .exec<{ id: string }>(
+          `select id from memories where rowid > ?
+           union
+           select memory_id as id from graph_revisions where kind = 'memory'`,
+          reseeded ? 0 : seed.memories,
+        )
+        .toArray()
+        .map((row) => row.id),
+      edges: sql
+        .exec<Pick<EdgeRow, "source_id" | "relationship" | "target_id">>(
+          `select source_id, relationship, target_id from edges where rowid > ?`,
+          reseeded ? 0 : seed.edges,
+        )
+        .toArray()
+        .map((row) => ({
+          sourceId: row.source_id,
+          relationship: row.relationship,
+          targetId: row.target_id,
+        })),
     };
   }
 
@@ -4119,21 +4196,17 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         try {
           // Filter before the cutoff, or superseded versions, memories outside
           // their validity window and untagged matches can use up all 120 rows
-          // and hide the ones asked for. Mirrors isVisibleAtTime.
-          let visibleSql = "";
-          let visibleBindings: string[] = [];
-          if (options.liveOnly) {
-            visibleSql = `and m.status = 'active' and m.is_latest = 1
-              and (m.valid_from is null or m.valid_from <= ?)
-              and (m.valid_until is null or m.valid_until > ?)`;
-            visibleBindings = [options.now, options.now];
-          } else if (options.asOf !== undefined) {
-            visibleSql = `and coalesce(m.valid_from, m.created_at) <= ?
-              and coalesce(m.valid_until, m.superseded_at, '9999') > ?`;
-            visibleBindings = [options.asOf, options.asOf];
-          }
-          visibleSql += ` ${options.view.sqlFor("m")}`;
-          visibleBindings.push(...options.view.bindings);
+          // and hide the ones asked for.
+          const visible = temporalVisibilitySql("m", {
+            includeHistorical: !options.liveOnly,
+            now: options.now,
+            asOf: options.asOf,
+          });
+          const visibleSql = `${visible.sql} ${options.view.sqlFor("m")}`;
+          const visibleBindings = [
+            ...visible.bindings,
+            ...options.view.bindings,
+          ];
           const readTopMatches = (filterSql: string, bindings: string[]) =>
             this.sqlState.storage.sql
               .exec<MemoryRow & { bm25_score: number }>(
@@ -4261,6 +4334,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const hop1Frontier = new Map<string, number>();
     const isLiveQuery =
       !visibilityOptions.asOf && !visibilityOptions.includeHistorical;
+    // A live search follows only the links that hold now.
+    const edgesAt =
+      visibilityOptions.asOf ??
+      (isLiveQuery ? visibilityOptions.now : undefined);
+    const visible = temporalVisibilitySql("other", visibilityOptions);
 
     const collectEdgesForNode = (
       nodeId: string,
@@ -4270,24 +4348,28 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       const fetchLimit = Math.max(limit * 3, limit);
       const rows = this.sqlState.storage.sql
         .exec<EdgeRow>(
-          // Drop neighbours the lens leaves out before the limit, and for a
-          // live query old versions too, which keep their edges.
+          // Drop links and neighbours this query cannot see before the limit,
+          // or they use it up. Old versions keep their edges, for one.
           `select e.* from edges e
            cross join memories other on other.id =
              case when e.source_id = ? then e.target_id else e.source_id end
            where (e.source_id = ? or e.target_id = ?)
+             ${isLiveQuery ? "and e.relationship != 'updates'" : ""}
              ${
-               isLiveQuery
-                 ? `and e.relationship != 'updates'
-                    and other.status = 'active' and other.is_latest = 1`
-                 : ""
+               edgesAt === undefined
+                 ? ""
+                 : `and coalesce(e.valid_from, e.created_at) <= ?
+                    and (e.valid_until is null or e.valid_until > ?)`
              }
+             ${visible.sql}
              ${view.sqlFor("other")}
            order by e.weight desc, e.updated_at desc
            limit ?`,
           nodeId,
           nodeId,
           nodeId,
+          ...(edgesAt === undefined ? [] : [edgesAt, edgesAt]),
+          ...visible.bindings,
           ...view.bindings,
           fetchLimit,
         )
@@ -4307,7 +4389,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           validFrom: row.valid_from ?? undefined,
           validUntil: row.valid_until ?? undefined,
         };
-        if (!isEdgeVisibleAtTime(edge, visibilityOptions.asOf)) {
+        if (!isEdgeVisibleAtTime(edge, edgesAt)) {
           continue;
         }
         const otherId =
@@ -4811,7 +4893,15 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         `select count(*) as count, max(updated_at) as latest from memory_plugins`,
       )
       .toArray()[0];
+    // Imports keep the timestamps of the file, but log each row they replace.
+    const lastRevision =
+      sql
+        .exec<{ id: number | null }>(
+          `select max(id) as id from graph_revisions`,
+        )
+        .toArray()[0]?.id ?? 0;
     return JSON.stringify([
+      lastRevision,
       this.currentIngestionGeneration(),
       plugins?.count ?? 0,
       plugins?.latest ?? null,
@@ -5384,8 +5474,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       if (
         !keep ||
         !duplicate ||
-        keep.status !== "active" ||
-        !keep.isLatest ||
+        !isCurrentAt(keep, now) ||
         duplicate.status !== "active" ||
         !duplicate.isLatest
       ) {
@@ -5505,8 +5594,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       if (
         !newer ||
         !outdated ||
-        newer.status !== "active" ||
-        !newer.isLatest ||
+        !isCurrentAt(newer, now) ||
         outdated.status !== "active" ||
         !outdated.isLatest
       ) {
@@ -5560,11 +5648,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     // distill_procedure
     const { sourceIds, content, tags, importance, confidence, rationale } =
       proposal.payload;
-    const validSourceIds = sourceIds.filter((id) => {
+    // The text was written from every source, so it still holds what a source
+    // forgotten since then said.
+    const hasAllSources = sourceIds.every((id) => {
       const record = this.readMemoryRecord(id);
-      return Boolean(record && record.status !== "forgotten");
+      return record !== undefined && record.status !== "forgotten";
     });
-    if (validSourceIds.length === 0) {
+    if (sourceIds.length === 0 || !hasAllSources) {
       return undefined;
     }
 
@@ -5582,16 +5672,16 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           origin: "dream_distill",
           dreamRunId: runId,
           dreamProposalId: proposal.id,
-          sourceIds: validSourceIds,
+          sourceIds,
           rationale,
         },
       }),
     );
 
-    this.inheritLensScope(created.id, validSourceIds, now);
+    this.inheritLensScope(created.id, sourceIds, now);
 
     const createdEdges: DreamEdgeKey[] = [];
-    for (const sourceId of validSourceIds) {
+    for (const sourceId of sourceIds) {
       this.upsertEdgeSync({
         sourceId: created.id,
         targetId: sourceId,
@@ -5638,6 +5728,18 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       now,
       now,
       memory.id,
+    );
+  }
+
+  /**
+   * Whether an update replaced this memory. Dreams only retire a memory that
+   * has no newer version, so one found while undoing a dream came afterwards.
+   */
+  private hasReplacement(id: string) {
+    return (
+      this.sqlState.storage.sql
+        .exec(`select 1 from memories where supersedes_id = ? limit 1`, id)
+        .toArray().length > 0
     );
   }
 
@@ -5711,7 +5813,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
       const duplicate = this.readMemoryRecord(rollback.duplicateSnapshot.id);
       let restoredDuplicateId: string | undefined;
-      if (duplicate && duplicate.status !== "forgotten") {
+      if (
+        duplicate &&
+        duplicate.status !== "forgotten" &&
+        !this.hasReplacement(duplicate.id)
+      ) {
         this.sqlState.storage.sql.exec(
           `update memories
            set status = ?, is_latest = ?, valid_until = ?, superseded_at = ?, updated_at = ?
@@ -5744,7 +5850,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
       const outdated = this.readMemoryRecord(rollback.outdatedSnapshot.id);
       let restoredOutdatedId: string | undefined;
-      if (outdated && outdated.status !== "forgotten") {
+      if (
+        outdated &&
+        outdated.status !== "forgotten" &&
+        !this.hasReplacement(outdated.id)
+      ) {
         this.sqlState.storage.sql.exec(
           `update memories
            set status = ?, is_latest = ?, valid_until = ?, superseded_at = ?, updated_at = ?
@@ -6042,6 +6152,44 @@ type DreamEdgeKey = {
   relationship: string;
   targetId: string;
 };
+
+/** A live read at `now` would return this memory. */
+function isCurrentAt(memory: MemoryRecord, now: string) {
+  return (
+    memory.status === "active" &&
+    isVisibleAtTime(memory, {
+      includeHistorical: false,
+      includeForgotten: false,
+      now,
+    })
+  );
+}
+
+/**
+ * The SQL form of `isVisibleAtTime`, for reads with a row limit: rows filtered
+ * out only afterwards would use the limit up and hide the ones asked for. It
+ * leaves forgotten memories and historical reads to the caller.
+ */
+function temporalVisibilitySql(
+  alias: string,
+  options: { includeHistorical: boolean; now: string; asOf?: string },
+): { sql: string; bindings: string[] } {
+  if (options.asOf !== undefined) {
+    return {
+      sql: `and coalesce(${alias}.valid_from, ${alias}.created_at) <= ?
+        and coalesce(${alias}.valid_until, ${alias}.superseded_at, '9999') > ?`,
+      bindings: [options.asOf, options.asOf],
+    };
+  }
+  if (options.includeHistorical) return { sql: "", bindings: [] };
+  return {
+    sql: `and ((${alias}.status = 'active' and ${alias}.is_latest = 1)
+          or (${alias}.status = 'superseded' and ${alias}.valid_until is not null))
+        and (${alias}.valid_from is null or ${alias}.valid_from <= ?)
+        and (${alias}.valid_until is null or ${alias}.valid_until > ?)`,
+    bindings: [options.now, options.now],
+  };
+}
 
 export type GraphRevisionCause =
   | "supersede"
@@ -6488,12 +6636,10 @@ function mergeMemoryContent(
     : merged.slice(0, maxMemoryChars);
 }
 
+/** The start of both windows together. No date means no limit, so it wins. */
 function earliestDate(left?: string, right?: string) {
-  if (!left) {
-    return right;
-  }
-  if (!right) {
-    return left;
+  if (!left || !right) {
+    return undefined;
   }
   const leftMs = parseIsoMs(left);
   const rightMs = parseIsoMs(right);
@@ -6503,12 +6649,10 @@ function earliestDate(left?: string, right?: string) {
   return left <= right ? left : right;
 }
 
+/** The end of both windows together. No date means no limit, so it wins. */
 function latestDate(left?: string, right?: string) {
-  if (!left) {
-    return right;
-  }
-  if (!right) {
-    return left;
+  if (!left || !right) {
+    return undefined;
   }
   const leftMs = parseIsoMs(left);
   const rightMs = parseIsoMs(right);

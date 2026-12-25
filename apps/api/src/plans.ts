@@ -476,19 +476,37 @@ function dailyQuotaError(
 }
 
 /** Throws if the daily export quota is already spent. Charges nothing. */
-export async function assertExportQuotaAvailable(
+export async function assertDailyQuotaAvailable(
   graph: Pick<MemoryGraph, "getUsageSnapshot">,
   plan: OpenMemoryPlan,
   limits: PlanLimits,
+  metric: "recalls" | "exports",
 ) {
   const usage = await graph.getUsageSnapshot();
-  if (usage.dailyExports >= limits.dailyExports) {
-    throw dailyQuotaError(plan, "exports", {
-      limit: limits.dailyExports,
-      used: usage.dailyExports,
+  const [limit, used] =
+    metric === "recalls"
+      ? [limits.dailyRecalls, usage.dailyRecalls]
+      : [limits.dailyExports, usage.dailyExports];
+  if (used >= limit) {
+    throw dailyQuotaError(plan, metric, {
+      limit,
+      used,
       resetsAt: usage.resetsAt,
     });
   }
+}
+
+/** Charges one recall for `run`, but nothing when it is refused or fails. */
+export async function runChargedRecall<T>(
+  graph: Pick<MemoryGraph, "getUsageSnapshot" | "consumeDailyQuota">,
+  plan: OpenMemoryPlan,
+  limits: PlanLimits,
+  run: () => Promise<T>,
+) {
+  await assertDailyQuotaAvailable(graph, plan, limits, "recalls");
+  const result = await run();
+  await enforceDailyQuota(graph, plan, limits, "recalls", 1);
+  return result;
 }
 
 export async function enforceDailyQuota(
