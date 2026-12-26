@@ -1,6 +1,6 @@
 import type { Lens, LensHidden, Memory } from "@openmemory/client";
 import { Badge, Button, Input, Label } from "@openmemory/ui";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Columns2 } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { formatError } from "../../lib/format";
@@ -70,6 +70,7 @@ function ResultColumn({
 
 function useCompare(lens: Lens) {
   const { api } = useWorkspace();
+  const queryClient = useQueryClient();
   const limit = useMemoryLabConfig().config.retrieval.resultLimit;
   return useMutation({
     mutationFn: async (question: string) => {
@@ -80,6 +81,9 @@ function useCompare(lens: Lens) {
       ]);
       return { all: all.memories, inLens: inLens.memories, question };
     },
+    // Settings shows the recalls left today; even a failed pair may use one.
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: ["openmemory", "account"] }),
   });
 }
 
