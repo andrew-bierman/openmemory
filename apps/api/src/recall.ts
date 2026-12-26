@@ -272,16 +272,15 @@ function parseRerankIds(value: unknown) {
 }
 
 function parseJsonObject(text: string) {
-  const trimmed = text.trim();
-  const jsonText = trimmed.startsWith("{")
-    ? trimmed
-    : trimmed.slice(trimmed.indexOf("{"), trimmed.lastIndexOf("}") + 1);
-  if (!jsonText) {
+  // Models wrap the object in a code fence or prose, before or after it.
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start === -1 || end < start) {
     return undefined;
   }
 
   try {
-    return JSON.parse(jsonText) as { ids?: unknown };
+    return JSON.parse(text.slice(start, end + 1)) as { ids?: unknown };
   } catch {
     return undefined;
   }

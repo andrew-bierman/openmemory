@@ -97,6 +97,30 @@ describe("dashboard model", () => {
     expect(activity.at(-1)?.percent).toBe(33);
   });
 
+  test.each([
+    ["2026-03-10T23:30:00.000Z", "2026-03-04"],
+    ["2026-11-03T00:30:00.000Z", "2026-10-28"],
+  ])(
+    "covers seven distinct days across a clock change: %s",
+    (now, firstDay) => {
+      const previousZone = process.env.TZ;
+      process.env.TZ = "America/New_York";
+      try {
+        const start = Date.parse(firstDay);
+        expect(
+          getRecentActivity([], new Date(now)).map((point) => point.key),
+        ).toEqual(
+          Array.from({ length: 7 }, (_, index) =>
+            new Date(start + index * 86_400_000).toISOString().slice(0, 10),
+          ),
+        );
+      } finally {
+        if (previousZone === undefined) delete process.env.TZ;
+        else process.env.TZ = previousZone;
+      }
+    },
+  );
+
   test("skips memories with malformed createdAt instead of throwing", () => {
     const activity = getRecentActivity(
       [

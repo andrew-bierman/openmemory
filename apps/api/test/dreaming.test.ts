@@ -427,6 +427,63 @@ describe("zero-LLM semantic auto-linking", () => {
 });
 
 describe("deterministic dreaming pass", () => {
+  test.each([
+    [
+      "Billing service does use Redis for session tokens",
+      "Billing service does not use Redis for session tokens",
+    ],
+    [
+      "Force pushes to the release branch are allowed",
+      "Force pushes to the release branch are not allowed",
+    ],
+    [
+      "The public search endpoint is rate limited",
+      "The public search endpoint isn’t rate limited",
+    ],
+    [
+      "Deploy production database migrations with approval",
+      "Deploy production database migrations without approval",
+    ],
+  ])("does not merge a statement with its opposite: %s", (older, newer) => {
+    const proposals = runDeterministicDreamPass(
+      [
+        makeMemory("mem_older", older, {
+          createdAt: "2026-05-01T00:00:00.000Z",
+        }),
+        makeMemory("mem_newer", newer, {
+          createdAt: "2026-06-01T00:00:00.000Z",
+        }),
+      ],
+      [],
+      { runId: createDreamRunId() },
+    );
+    expect(
+      proposals.filter((proposal) => proposal.kind === "merge_duplicate"),
+    ).toEqual([]);
+  });
+
+  test("still merges duplicates that share a negation", () => {
+    const proposals = runDeterministicDreamPass(
+      [
+        makeMemory(
+          "mem_older",
+          "Billing service does not use Redis for session tokens",
+          { createdAt: "2026-05-01T00:00:00.000Z" },
+        ),
+        makeMemory(
+          "mem_newer",
+          "The billing service doesn't use Redis for session tokens",
+          { createdAt: "2026-06-01T00:00:00.000Z" },
+        ),
+      ],
+      [],
+      { runId: createDreamRunId() },
+    );
+    expect(proposals.map((proposal) => proposal.kind)).toEqual([
+      "merge_duplicate",
+    ]);
+  });
+
   test("proposes merge_duplicate, supersede_outdated, distill_procedure, and link_memories", () => {
     const runId = createDreamRunId();
     const memories: MemoryRecord[] = [
@@ -1582,6 +1639,111 @@ describe("reversible dream journal apply -> revert round-trip", () => {
     );
     expect(await graph.getDreamRun(appliedRunId)).toBeUndefined();
     expect(await graph.listDreamRuns(100)).toHaveLength(25);
+  });
+});
+
+describe("dreaming over memories with a validity window", () => {
+  const steps = [
+    "Captured the D1 bookmark before the schema migration.",
+    "Verified migration ordering locally before the remote apply.",
+    "Checked health of the auth tables after the migration.",
+  ];
+
+  test.each([
+    ["expired", { validUntil: "2020-01-01T00:00:00.000Z" }],
+    ["not yet valid", { validFrom: "2099-01-01T00:00:00.000Z" }],
+  ])("reads nothing that is %s", async (_label, window) => {
+    const { graph } = await createLocalMemoryGraph();
+    for (const content of steps) {
+      await graph.createMemory({
+        content,
+        type: "episode",
+        tags: ["d1-migrations", "runbook"],
+        entityIds: ["d1"],
+        ...window,
+      });
+    }
+
+    const run = await analyzeDreamGraph({
+      env: {} as Env,
+      graph,
+      plan: "free",
+    });
+    await graph.applyDreamRun(run.id);
+    // A procedure distilled from these would be live although they are not.
+    const live = await graph.search({ q: "migration" });
+    expect(live.map((memory) => memory.content)).toEqual([]);
+    expect(run.analyzedMemoryCount).toBe(0);
+  });
+
+  // Analysis skips such memories, but one can expire before the run is applied.
+  test("applying keeps the live copy when the one to keep has expired since", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const content = "Badge desk opens at seven every weekday morning.";
+    const live = await graph.createMemory({ content });
+    const expired = await graph.createMemory({
+      content,
+      validUntil: "2020-01-01T00:00:00.000Z",
+    });
+    const runId = createDreamRunId();
+    const createdAt = new Date().toISOString();
+    const proposal = {
+      runId,
+      status: "pending",
+      origin: "deterministic",
+      confidence: 0.9,
+      summary: "Test.",
+      createdAt,
+    };
+    await graph.saveDreamRun(
+      DreamRunSchema.parse({
+        id: runId,
+        status: "pending",
+        useAi: false,
+        aiUsed: false,
+        analyzedMemoryCount: 2,
+        proposals: [
+          {
+            ...proposal,
+            id: createDreamProposalId(),
+            kind: "merge_duplicate",
+            payload: {
+              keepId: expired.id,
+              duplicateId: live.id,
+              mergedTags: [],
+              mergedEntityIds: [],
+              rationale: "Test.",
+            },
+          },
+          {
+            ...proposal,
+            id: createDreamProposalId(),
+            kind: "supersede_outdated",
+            payload: {
+              newerId: expired.id,
+              outdatedId: live.id,
+              rationale: "Test.",
+            },
+          },
+        ],
+        summary: { total: 2, pending: 2, applied: 0, rejected: 0, reverted: 0 },
+        createdAt,
+      }),
+    );
+
+    const applied = await graph.applyDreamRun(runId);
+    expect(applied?.appliedProposalIds).toEqual([]);
+    expect((await graph.getMemory(live.id))?.status).toBe("active");
+  });
+
+  test("reads memories inside their window", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    await graph.createMemory({
+      content: steps[0],
+      validFrom: "2020-01-01T00:00:00.000Z",
+      validUntil: "2099-01-01T00:00:00.000Z",
+    });
+    expect((await graph.readDreamScope(10)).memories).toHaveLength(1);
   });
 });
 

@@ -4315,18 +4315,24 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   /**
-   * What one dream run may read: the newest active memories, in the lens if one
-   * is named, and the edges between them. It ignores `consolidated`, or a run
+   * What one dream run may read: the newest memories valid now, in the lens if
+   * one is named, and the edges between them. It ignores `consolidated`, or a run
    * would lose sight of what the one before it found. An unknown lens throws.
    */
   async readDreamScope(limit: number, lensId?: string) {
     const lens = lensId === undefined ? undefined : this.readLens(lensId);
     if (lensId !== undefined && !lens) throw new Error("lens_not_found");
     const scope = lens ? this.lensScopeView(lens) : NO_LENS;
+    const valid = temporalVisibilitySql("memories", {
+      includeHistorical: false,
+      now: new Date().toISOString(),
+    });
     const memories = this.sqlState.storage.sql
       .exec<MemoryRow>(
-        `select * from memories where ${memoryVisibilityWhere(false)} ${scope.sql}
+        `select * from memories
+         where ${memoryVisibilityWhere(false)} ${valid.sql} ${scope.sql}
          order by created_at desc, id desc limit ?`,
+        ...valid.bindings,
         ...scope.bindings,
         clampPagination(limit, 100, 1, 200),
       )
