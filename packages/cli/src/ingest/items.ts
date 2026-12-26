@@ -27,16 +27,23 @@ export const isJsonl = (path: string) => extension(path) === ".jsonl";
 const isObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
+/** The API trims each tag, needs 1 to 80 characters, then drops repeats. */
 function tagsProblem(tags: unknown): string | undefined {
   if (!Array.isArray(tags)) return "tags must be an array";
   if (tags.length > MAX_TAGS) return `more than ${MAX_TAGS} tags`;
   return tags.every(
     (tag) =>
-      typeof tag === "string" && tag.length > 0 && tag.length <= MAX_TAG_CHARS,
+      typeof tag === "string" &&
+      tag.trim().length > 0 &&
+      tag.trim().length <= MAX_TAG_CHARS,
   )
     ? undefined
     : `each tag must be a string of 1 to ${MAX_TAG_CHARS} characters`;
 }
+
+const normalizeTags = (tags: string[]) => [
+  ...new Set(tags.map((tag) => (typeof tag === "string" ? tag.trim() : tag))),
+];
 
 /**
  * One JSON object per line: {"content", "type"?, "tags"?, "metadata"?}. Any
@@ -71,13 +78,14 @@ export function parseRecords(text: string): MemoryItem[] {
     }
     const problem = tags ? tagsProblem(tags) : undefined;
     if (problem) fail(problem);
+    const normalized = tags ? normalizeTags(tags as string[]) : undefined;
     if (metadata && !isObject(metadata)) fail("metadata must be an object");
     const known = (metadata || undefined) as MemoryItem["metadata"];
     items.push({
       kind: "memory",
       content: trimmed,
       type: (type || undefined) as MemoryType | undefined,
-      tags: (tags || undefined) as string[] | undefined,
+      tags: (normalized || undefined) as string[] | undefined,
       metadata: Object.keys(extra).length ? { ...extra, ...known } : known,
     });
   }
@@ -225,7 +233,7 @@ export async function loadItems(
   const add = (name: string, loaded: IngestItem[]) => {
     for (const item of loaded) {
       if (extraTags.length) {
-        item.tags = [...new Set([...(item.tags ?? []), ...extraTags])];
+        item.tags = normalizeTags([...(item.tags ?? []), ...extraTags]);
         const problem = tagsProblem(item.tags);
         if (problem) throw new CliError(`${printable(name)}: ${problem}`);
       }

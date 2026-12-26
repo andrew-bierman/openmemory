@@ -144,6 +144,26 @@ describe("parseRecords and itemKey", () => {
     expect(run).toThrow(problem);
   });
 
+  // The API trims a tag, then needs 1 to 80 characters, and dedupes the result.
+  test.each([
+    ['{"content":"x","tags":["  "]}', "each tag"],
+    [
+      JSON.stringify({ content: "x", tags: [`${"a".repeat(81)} `] }),
+      "each tag",
+    ],
+  ])("rejects a tag the API would reject once trimmed: %#", (line, problem) => {
+    expect(() => parseRecords(line)).toThrow(problem);
+  });
+
+  test("normalizes tags the way the API does", () => {
+    const padded = ` ${"a".repeat(80)} `;
+    expect(
+      parseRecords(
+        JSON.stringify({ content: "x", tags: [" t", "t ", padded] }),
+      ),
+    ).toEqual([{ kind: "memory", content: "x", tags: ["t", "a".repeat(80)] }]);
+  });
+
   test("memory keys match the script; source keys are separate", () => {
     const content = "Andrew  uses\nRex";
     expect(itemKey(memory(content))).toBe(recordKey({ content }));
@@ -182,6 +202,16 @@ describe("loadItems", () => {
       { kind: "source", title: "sub/inner.md", content: "sub", tags: ["t"] },
       { kind: "source", title: "z.txt", content: "z", tags: ["t"] },
     ]);
+  });
+
+  test("merges --tag values after trimming and rejects a blank one", async () => {
+    const stdin = async () => '{"content":"x","tags":["t"]}';
+    expect(await loadItems(["-"], { stdin, tags: [" t ", "u"] })).toEqual([
+      { kind: "memory", content: "x", tags: ["t", "u"] },
+    ]);
+    expect(
+      (await failure(loadItems(["-"], { stdin, tags: ["   "] }))).message,
+    ).toContain("each tag");
   });
 
   test("reads stdin as JSONL and names the input in errors", async () => {
