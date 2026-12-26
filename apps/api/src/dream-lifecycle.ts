@@ -13,7 +13,34 @@ type DreamLifecycleGraph = Pick<
   | "getIngestionGeneration"
   | "getMemory"
   | "revertDreamRun"
->;
+> &
+  Partial<Pick<MemoryGraph, "getDreamRun">>;
+
+const dreamRunLocks = new Map<string, Promise<void>>();
+
+async function withDreamRunLock<T>(
+  tenantId: string,
+  runId: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const key = `${tenantId}:${runId}`;
+  const previous = dreamRunLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  dreamRunLocks.set(key, tail);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (dreamRunLocks.get(key) === tail) {
+      dreamRunLocks.delete(key);
+    }
+  }
+}
 
 type DreamRunContext = {
   env: Env;
@@ -33,54 +60,66 @@ export async function applyAndIndexDreamRun(
   },
 ) {
   const { env, tenantId, graph, plan, limits, run, proposalIds } = options;
-  const quota = computeDreamApplyQuota(run, proposalIds);
-  for (const proposal of quota.targetProposals) {
-    if (proposal.kind === "distill_procedure") {
-      assertMemoryContentLength(plan, limits, proposal.payload.content);
+  return withDreamRunLock(tenantId, run.id, async () => {
+    const currentRun =
+      typeof graph.getDreamRun === "function"
+        ? ((await graph.getDreamRun(run.id)) ?? run)
+        : run;
+    const quota = computeDreamApplyQuota(currentRun, proposalIds);
+    for (const proposal of quota.targetProposals) {
+      if (proposal.kind === "distill_procedure") {
+        assertMemoryContentLength(plan, limits, proposal.payload.content);
+      }
     }
-  }
-  if (quota.writeCost > 0) {
-    await enforceWriteQuota(graph, plan, limits, {
-      memoryDelta: quota.memoryDelta,
-      writeCost: quota.writeCost,
-    });
-  }
-  await options.beforeApply?.(quota.targetProposals);
-  const applied = await graph.applyDreamRun(run.id, proposalIds);
-  if (applied) {
-    await syncDreamVectorChanges({
-      env,
-      tenantId,
-      graph,
-      indexMemoryIds: applied.createdMemoryIds,
-      deindexMemoryIds: applied.supersededMemoryIds,
-    });
-  }
-  return applied;
+    if (quota.writeCost > 0) {
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: quota.memoryDelta,
+        writeCost: quota.writeCost,
+      });
+      await options.beforeApply?.(quota.targetProposals);
+    }
+    const applied = await graph.applyDreamRun(run.id, proposalIds);
+    if (applied) {
+      await syncDreamVectorChanges({
+        env,
+        tenantId,
+        graph,
+        indexMemoryIds: applied.createdMemoryIds,
+        deindexMemoryIds: applied.supersededMemoryIds,
+      });
+    }
+    return applied;
+  });
 }
 
 /** Charges for the undo of a run, reverts it and updates the vector index. */
 export async function revertAndIndexDreamRun(options: DreamRunContext) {
   const { env, tenantId, graph, plan, limits, run } = options;
-  const quota = computeDreamRevertQuota(
-    run,
-    await graph.countDreamRevertRemovals(run.id),
-  );
-  if (quota.writeCost > 0) {
-    await enforceWriteQuota(graph, plan, limits, {
-      memoryDelta: quota.memoryDelta,
-      writeCost: quota.writeCost,
-    });
-  }
-  const reverted = await graph.revertDreamRun(run.id);
-  if (reverted) {
-    await syncDreamVectorChanges({
-      env,
-      tenantId,
-      graph,
-      indexMemoryIds: reverted.restoredMemoryIds,
-      deindexMemoryIds: reverted.deletedMemoryIds,
-    });
-  }
-  return reverted;
+  return withDreamRunLock(tenantId, run.id, async () => {
+    const currentRun =
+      typeof graph.getDreamRun === "function"
+        ? ((await graph.getDreamRun(run.id)) ?? run)
+        : run;
+    const quota = computeDreamRevertQuota(
+      currentRun,
+      await graph.countDreamRevertRemovals(run.id),
+    );
+    if (quota.writeCost > 0) {
+      await enforceWriteQuota(graph, plan, limits, {
+        memoryDelta: quota.memoryDelta,
+        writeCost: quota.writeCost,
+      });
+    }
+    const reverted = await graph.revertDreamRun(run.id);
+    if (reverted) {
+      await syncDreamVectorChanges({
+        env,
+        tenantId,
+        graph,
+        indexMemoryIds: reverted.restoredMemoryIds,
+        deindexMemoryIds: reverted.deletedMemoryIds,
+      });
+    }
+    return reverted;
+  });
 }
