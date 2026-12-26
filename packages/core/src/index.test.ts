@@ -16,6 +16,7 @@ import {
   IngestConversationSchema,
   IngestSourceSchema,
   importBenchmarkFixture,
+  LensInputSchema,
   MEMORY_TYPES,
   MemoryFeedbackSchema,
   MemoryRecordSchema,
@@ -59,6 +60,78 @@ describe("core contracts", () => {
       includeHistorical: false,
       includeForgotten: false,
     });
+  });
+
+  test("rejects whitespace-only search queries on search and context", () => {
+    for (const q of ["   ", "\n\t ", "\u00A0\u2003"]) {
+      expect(() => SearchSchema.parse({ q })).toThrow();
+      expect(() => ContextSchema.parse({ q })).toThrow();
+    }
+    expect(
+      SearchSchema.parse({
+        q: "  typescript  ",
+        tags: ["  ops  ", "ops"],
+        includeHistorical: true,
+        includeForgotten: true,
+        limit: 50,
+      }),
+    ).toEqual({
+      q: "  typescript  ",
+      limit: 50,
+      tags: ["ops"],
+      includeHistorical: true,
+      includeForgotten: true,
+    });
+    expect(() =>
+      ContextSchema.parse({ q: "Atlas", includeHistorical: false }),
+    ).not.toThrow();
+  });
+
+  test("normalizes input tags while preserving case and unicode", () => {
+    expect(
+      CreateMemorySchema.parse({
+        content: "Tagged memory",
+        tags: ["  Work  ", "Work", "École", "😀", "work"],
+      }).tags,
+    ).toEqual(["Work", "École", "😀", "work"]);
+    expect(CreateMemorySchema.parse({ content: "Untagged" }).tags).toEqual(
+      [],
+    );
+    expect(
+      UpdateMemorySchema.parse({ content: "Updated", tags: [" a ", "a"] })
+        .tags,
+    ).toEqual(["a"]);
+    expect(UpdateMemorySchema.parse({ content: "Updated" }).tags).toBeUndefined();
+    expect(
+      LensInputSchema.parse({
+        includeTags: [" Red ", "Red"],
+        excludeTags: ["  blue  "],
+      }),
+    ).toMatchObject({ includeTags: ["Red"], excludeTags: ["blue"] });
+    for (const blank of [" ", "\n\t ", "\u00A0\u2003"]) {
+      expect(() =>
+        CreateMemorySchema.parse({ content: "Tagged", tags: [blank] }),
+      ).toThrow();
+      expect(() =>
+        UpdateMemorySchema.parse({ content: "Tagged", tags: [blank] }),
+      ).toThrow();
+      expect(() =>
+        SearchSchema.parse({ q: "Atlas", tags: [blank] }),
+      ).toThrow();
+    }
+    expect(() =>
+      CreateMemorySchema.parse({ content: "Tagged", tags: null }),
+    ).toThrow();
+    expect(() =>
+      SearchSchema.parse({ q: "Atlas", tags: undefined }),
+    ).not.toThrow();
+    expect(() =>
+      importBenchmarkFixture({
+        version: 1,
+        memories: [{ key: "m", content: "Memory" }],
+        cases: [{ query: "   ", targetKey: "m" }],
+      }),
+    ).toThrow();
   });
 
   test("validates conversation transcript ingestion contracts", () => {

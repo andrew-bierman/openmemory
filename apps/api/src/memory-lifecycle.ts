@@ -6,6 +6,7 @@ import {
   type PlanLimits,
 } from "@openmemory/core";
 import type { Env } from "./env";
+import { isVisibleAtTime } from "./frontier-ranking";
 import { enqueueSavedMemoryExtraction } from "./extraction-worker";
 import type { MemoryGraph } from "./memory-graph";
 import { enrichMemoryInput } from "./memory-signals";
@@ -24,6 +25,7 @@ import {
   autoLinkSemanticNeighbors,
   deleteTenantVectors,
   indexMemory,
+  type SemanticIndexResult,
 } from "./semantic-index";
 import { indexMemoryWithGeneration } from "./source-ingestion";
 
@@ -132,15 +134,19 @@ export async function createAndIndexMemory(options: {
     memory = await options.graph.createMemory(parsed, generation);
   }
 
-  const indexResult = hasGeneration
-    ? await indexMemoryWithGeneration(
-        options.env,
-        options.tenantId,
-        options.graph as Pick<MemoryGraph, "getIngestionGeneration">,
-        memory,
-        generation,
-      )
-    : await indexMemory(options.env, options.tenantId, memory, generation);
+  // Expired and scheduled memories cannot surface in live recall, so indexing
+  // them only uses up the limited semantic top-K slots.
+  const indexResult: SemanticIndexResult = isMemoryIndexableNow(memory)
+    ? hasGeneration
+      ? await indexMemoryWithGeneration(
+          options.env,
+          options.tenantId,
+          options.graph as Pick<MemoryGraph, "getIngestionGeneration">,
+          memory,
+          generation,
+        )
+      : await indexMemory(options.env, options.tenantId, memory, generation)
+    : { attempted: false, indexed: false, error: "memory_not_current" };
 
   const relatedEdges =
     typeof options.graph.linkRelatedMemories === "function"
@@ -281,7 +287,7 @@ export async function syncDreamVectorChanges(options: {
   let indexed = 0;
   for (const memoryId of uniqueIndex) {
     const memory = await options.graph.getMemory(memoryId);
-    if (!memory || memory.status !== "active" || !memory.isLatest) {
+    if (!memory || !isMemoryIndexableNow(memory)) {
       continue;
     }
     const result = await indexMemory(
@@ -299,4 +305,16 @@ export async function syncDreamVectorChanges(options: {
     indexed,
     deindexedAttempted: uniqueDeindex.length,
   };
+}
+
+/** Whether a live recall could return this memory right now. */
+function isMemoryIndexableNow(
+  memory: MemoryRecord,
+  now = new Date().toISOString(),
+) {
+  return isVisibleAtTime(memory, {
+    includeHistorical: false,
+    includeForgotten: false,
+    now,
+  });
 }

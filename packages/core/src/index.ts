@@ -194,11 +194,27 @@ const MemoryContentSchema = z
   .max(200_000)
   .regex(/\S/, "content must not be blank");
 
+/** Search text: not empty and not only whitespace, which matches nothing. */
+const SearchQuerySchema = z
+  .string()
+  .min(1)
+  .max(4_000)
+  .regex(/\S/, "query must not be blank");
+
+/** Input tags are trimmed and deduplicated, keeping the caller's case. */
+const MemoryTagSchema = z.string().trim().min(1).max(80);
+const MemoryTagListSchema = z.array(MemoryTagSchema).max(50);
+const uniqueTags = (tags: string[]) => [...new Set(tags)];
+const MemoryTagsSchema = MemoryTagListSchema.transform(uniqueTags).default([]);
+const OptionalMemoryTagsSchema = MemoryTagListSchema.transform(
+  uniqueTags,
+).optional();
+
 export const CreateMemorySchema = z.object({
   content: MemoryContentSchema,
   source: z.string().min(1).max(120).default("api"),
   conversationId: z.string().min(1).max(200).optional(),
-  tags: z.array(z.string().min(1).max(80)).max(50).default([]),
+  tags: MemoryTagsSchema,
   metadata: MemoryMetadataInputSchema,
   type: MemoryTypeSchema.default("fact"),
   confidence: z.number().min(0).max(1).default(0.8),
@@ -217,9 +233,9 @@ export const LensIdSchema = z
   );
 
 export const SearchSchema = z.object({
-  q: z.string().min(1).max(4_000),
+  q: SearchQuerySchema,
   limit: z.number().int().min(1).max(50).default(10),
-  tags: z.array(z.string().min(1).max(80)).max(50).default([]),
+  tags: MemoryTagsSchema,
   includeHistorical: z.boolean().default(false),
   includeForgotten: z.boolean().default(false),
   asOf: z.string().datetime().optional(),
@@ -290,8 +306,8 @@ export const GraphExportPayloadSchema = z.object({
 export const BenchmarkMemoryFixtureSchema = z.object({
   key: z.string().min(1).max(160),
   content: z.string().min(1).max(200_000),
-  query: z.string().min(1).max(4_000).optional(),
-  tags: z.array(z.string().min(1).max(80)).max(50).default([]),
+  query: SearchQuerySchema.optional(),
+  tags: MemoryTagsSchema,
   type: MemoryTypeSchema.default("fact"),
   confidence: z.number().min(0).max(1).default(0.8),
   importance: z.number().min(0).max(1).default(0.5),
@@ -304,7 +320,7 @@ export const BenchmarkDistractorFixtureSchema = z.union([
 ]);
 
 export const BenchmarkCaseFixtureSchema = z.object({
-  query: z.string().min(1).max(4_000),
+  query: SearchQuerySchema,
   targetKey: z.string().min(1).max(160),
 });
 
@@ -333,7 +349,7 @@ export const UpdateMemorySchema = z.object({
   content: MemoryContentSchema,
   relationship: z.enum(["updates", "extends", "derives"]).default("updates"),
   source: z.string().min(1).max(120).default("api"),
-  tags: z.array(z.string().min(1).max(80)).max(50).optional(),
+  tags: OptionalMemoryTagsSchema,
   metadata: MemoryMetadataInputSchema,
   confidence: z.number().min(0).max(1).optional(),
   importance: z.number().min(0).max(1).optional(),
@@ -354,10 +370,7 @@ export const MemoryFeedbackSchema = z.object({
   weight: z.number().min(0.05).max(1).optional(),
 });
 
-const LensTagsSchema = z
-  .array(z.string().trim().min(1).max(80))
-  .max(50)
-  .default([]);
+const LensTagsSchema = MemoryTagsSchema;
 
 /**
  * A saved, read-only view over the memory graph. A memory is in the lens when
@@ -405,7 +418,7 @@ export const LENS_HEADER = "x-openmemory-lens";
 export const LENS_QUERY_PARAM = "lens";
 
 export const ContextSchema = z.object({
-  q: z.string().min(1).max(4_000),
+  q: SearchQuerySchema,
   limit: z.number().int().min(1).max(30).default(8),
   includeProfile: z.boolean().default(true),
   includeHistorical: z.boolean().default(false),
@@ -428,7 +441,7 @@ const IngestSourceBaseSchema = z.object({
   source: z.string().min(1).max(120).default("document"),
   conversationId: z.string().min(1).max(200).optional(),
   title: z.string().min(1).max(200).optional(),
-  tags: z.array(z.string().min(1).max(80)).max(50).default([]),
+  tags: MemoryTagsSchema,
   metadata: MemoryMetadataInputSchema,
   chunkSize: z.number().int().min(400).max(4_000).default(1_600),
   overlap: z.number().int().min(0).max(800).default(180),
@@ -453,7 +466,7 @@ const IngestConversationBaseSchema = z.object({
   conversationId: z.string().min(1).max(200),
   source: z.string().min(1).max(120).default("conversation"),
   title: z.string().min(1).max(200).optional(),
-  tags: z.array(z.string().min(1).max(80)).max(50).default([]),
+  tags: MemoryTagsSchema,
   metadata: MemoryMetadataInputSchema,
   messages: z.array(ConversationMessageSchema).min(1).max(1_000),
   chunkSize: z.number().int().min(400).max(4_000).default(1_600),
@@ -744,7 +757,7 @@ export const DreamLinkMemoriesPayloadSchema = z.object({
 export const DreamMergeDuplicatePayloadSchema = z.object({
   keepId: z.string().min(1).max(200),
   duplicateId: z.string().min(1).max(200),
-  mergedTags: z.array(z.string().min(1).max(80)).max(50).default([]),
+  mergedTags: MemoryTagsSchema,
   mergedEntityIds: z.array(z.string().min(1).max(160)).max(50).default([]),
   similarity: z.number().min(0).max(1).optional(),
   rationale: z.string().min(1).max(500),
@@ -759,7 +772,7 @@ export const DreamSupersedeOutdatedPayloadSchema = z.object({
 export const DreamDistillProcedurePayloadSchema = z.object({
   sourceIds: z.array(z.string().min(1).max(200)).min(2).max(20),
   content: z.string().min(1).max(8_000),
-  tags: z.array(z.string().min(1).max(80)).max(50).default([]),
+  tags: MemoryTagsSchema,
   importance: z.number().min(0).max(1).default(0.82),
   confidence: z.number().min(0).max(1).default(0.85),
   rationale: z.string().min(1).max(500),
