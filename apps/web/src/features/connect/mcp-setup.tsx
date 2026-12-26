@@ -579,23 +579,27 @@ export function McpSetup({
         onRevoke={(clientId) => revokeConnection.mutate(clientId)}
         state={connectionsState}
       />
-      <div className="flex items-center gap-2">
-        <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
-          Endpoints
-        </h2>
-        <InfoTooltip
-          content="Discovery URLs for clients that ask for them explicitly."
-          label="About MCP endpoints"
-        />
-      </div>
-      <EndpointFields endpoints={endpoints} />
-      <CodeBlock
-        code={JSON.stringify(clientConfig, null, 2)}
-        copyLabel="Copy client config"
-        data-testid="mcp-client-config"
-        filename="client-config.json"
-        language="json"
-      />
+      {lensMissing ? null : (
+        <>
+          <div className="flex items-center gap-2">
+            <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+              Endpoints
+            </h2>
+            <InfoTooltip
+              content="Discovery URLs for clients that ask for them explicitly."
+              label="About MCP endpoints"
+            />
+          </div>
+          <EndpointFields endpoints={endpoints} />
+          <CodeBlock
+            code={JSON.stringify(clientConfig, null, 2)}
+            copyLabel="Copy client config"
+            data-testid="mcp-client-config"
+            filename="client-config.json"
+            language="json"
+          />
+        </>
+      )}
       <AdvancedOAuthClients
         canManageClients={canManageClients}
         count={clients.length}

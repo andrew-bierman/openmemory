@@ -21,6 +21,12 @@ const ADDRESSES = [
   getMcpEndpoints(BASE, null, "coding"),
   getMcpEndpoints(BASE, "3f9a1c2b7d4e", "coding"),
 ];
+/** An API address someone else could have put in a link or a config. */
+const HOSTILE = getMcpEndpoints(
+  'https://example.com/$(id)`id`"$HOME"\\!x',
+  null,
+  "coding",
+);
 const COMMANDS = MCP_CLIENT_IDS.flatMap((id) =>
   ADDRESSES.flatMap((endpoints) =>
     MCP_CLIENT_PRESETS[id]
@@ -32,6 +38,19 @@ const COMMANDS = MCP_CLIENT_IDS.flatMap((id) =>
 
 /** Stands in for npx, claude and codex: prints each argument on its own line. */
 const bin = mkdtempSync(join(tmpdir(), "openmemory-connect-"));
+
+/** Runs a copied command and returns the last argument the client got. */
+function runCopied(shell: string, args: readonly string[], code: string) {
+  // Needs the shell installed: a missing one fails here on purpose.
+  const output = execFileSync(shell, [...args, code], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+    },
+  });
+  return output.trimEnd().split("\n").at(-1);
+}
 
 beforeAll(() => {
   for (const name of ["npx", "claude", "codex"]) {
@@ -56,15 +75,16 @@ describe("copied commands in a real shell", () => {
   for (const { args, shell } of SHELLS) {
     test(`${shell} passes the exact address as one argument`, () => {
       for (const { code, url } of COMMANDS) {
-        // Needs the shell installed: a missing one fails here on purpose.
-        const output = execFileSync(shell, [...args, code], {
-          encoding: "utf8",
-          env: {
-            ...process.env,
-            PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
-          },
-        });
-        expect(output.trimEnd().split("\n").at(-1)).toBe(url);
+        expect(runCopied(shell, args, code)).toBe(url);
+      }
+    });
+
+    test(`${shell} runs nothing hidden in an address`, () => {
+      for (const id of ["add-mcp", "claude-code", "codex"] as const) {
+        const [snippet] = MCP_CLIENT_PRESETS[id].snippets(HOSTILE);
+        expect(runCopied(shell, args, snippet?.code ?? "")).toBe(
+          "https://example.com/%24(id)%60id%60%22%24HOME%22%5c%21x/mcp?lens=coding",
+        );
       }
     });
   }

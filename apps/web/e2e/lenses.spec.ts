@@ -793,4 +793,7 @@ test("Connect offers no address for a lens that is gone", async ({ page }) => {
   await openWorkspace(page, tenant, "/connect?lens=gone");
   await expect(page.getByTestId("missing-lens")).toBeVisible();
   await expect(page.getByTestId("mcp-client-snippet")).toHaveCount(0);
+  await expect(page.getByTestId("mcp-client-config")).toHaveCount(0);
+  await expect(page.locator("#mcpUrl")).toHaveCount(0);
+  await expect(page.locator("main")).not.toContainText("lens=gone");
 });

@@ -65,12 +65,13 @@ export function getMcpEndpoints(
   if (lensId) {
     params.set("lens", lensId);
   }
+  const query = params.toString();
   return {
     authServerMetadataUrl: baseUrl
       ? `${baseUrl}/.well-known/oauth-authorization-server/api/auth`
       : "/.well-known/oauth-authorization-server/api/auth",
     issuerUrl: baseUrl ? `${baseUrl}/api/auth` : "/api/auth",
-    mcpUrl: params.size > 0 ? `${mcpPath}?${params}` : mcpPath,
+    mcpUrl: query ? `${mcpPath}?${query}` : mcpPath,
     protectedResourceMetadataUrl: baseUrl
       ? `${baseUrl}/.well-known/oauth-protected-resource/mcp`
       : "/.well-known/oauth-protected-resource/mcp",
