@@ -412,6 +412,13 @@ describe("listing through a lens", () => {
     ).toBe(true);
   });
 
+  test("a cursor made before lenses still works without one", () => {
+    const query = { type: "fact", q: "kestrel" };
+    const parsed = parseMemoryPageQuery(query, SCOPE);
+    // The value that releases without `lens` put in their cursors.
+    expect(parsed.ok && parsed.value.fingerprint).toBe("3gwr6r");
+  });
+
   test("a consolidated lens drops a duplicate, but not from its history", async () => {
     const { graph } = await seededGraph(
       [memory(1, { type: "episode" }), memory(2, { type: "procedure" })],

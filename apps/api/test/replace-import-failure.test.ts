@@ -191,7 +191,7 @@ const failMemoryInserts = `
   begin select raise(abort, 'forced_insert_failure'); end;
 `;
 
-/** Snapshots a graph with one enabled plugin, then changes both. */
+/** Snapshots a graph with one enabled plugin and one lens, then changes all. */
 async function createRestoreHarness() {
   const h = await createHarness();
   const created = await h.graph.createPlugin(
@@ -204,10 +204,12 @@ async function createRestoreHarness() {
     5,
   );
   if (!created.ok) throw new Error(created.error);
+  await h.graph.saveLens("work", { includeTags: ["work"] });
   const snapshotResponse = await h.post("/v1/snapshots", {});
   expect(snapshotResponse.status).toBe(201);
   const snapshot = (await snapshotResponse.json()) as { id: string };
   await h.graph.updatePlugin(created.plugin.id, { enabled: false });
+  await h.graph.deleteLens("work");
   const later = await h.graph.createMemory({ content: "Later heron note" });
   const restore = () =>
     h.post(`/v1/snapshots/${snapshot.id}/restore`, {
@@ -216,6 +218,11 @@ async function createRestoreHarness() {
     });
   return { ...h, pluginId: created.plugin.id, laterId: later.id, restore };
 }
+
+const failLensInserts = `
+  create trigger fail_lenses before insert on memory_lenses
+  begin select raise(abort, 'forced_lens_failure'); end;
+`;
 
 const failPluginUpdates = `
   create trigger fail_plugins before update on memory_plugins
@@ -232,6 +239,26 @@ describe("POST /v1/snapshots/:snapshotId/restore", () => {
     expect(response.status).toBe(400);
     await expectSafetySnapshot(response, "graph_import_failed");
     expect((await h.graph.getMemory(h.laterId))?.status).toBe("active");
+  });
+
+  test("a failed lens restore says the graph changed and leaves plugins alone", async () => {
+    const h = await createRestoreHarness();
+    h.sql.exec(failLensInserts);
+
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await h.restore();
+    const log = logged.mock.calls.join(",");
+    logged.mockRestore();
+
+    expect(response.status).toBe(500);
+    const text = await response.clone().text();
+    expect(text).toContain("The memory graph was restored, but its lenses");
+    expect(text).not.toContain("forced_lens_failure");
+    expect(log).toContain("forced_lens_failure");
+    await expectSafetySnapshot(response, "lens_restore_failed");
+    expect(await h.graph.getMemory(h.laterId)).toBeUndefined();
+    expect(await h.graph.listLenses()).toEqual([]);
+    expect((await h.graph.getPlugin(h.pluginId))?.enabled).toBe(false);
   });
 
   test("a failed plugin restore says the graph changed and names the safety snapshot", async () => {
