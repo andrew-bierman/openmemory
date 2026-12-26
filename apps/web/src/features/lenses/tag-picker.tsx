@@ -3,21 +3,17 @@ import { Plus, X } from "lucide-react";
 import {
   type FocusEvent,
   type KeyboardEvent,
-  type MouseEvent,
+  useEffect,
+  useRef,
   useState,
 } from "react";
 import { parseTags } from "../../lib/format";
 import { hasTag } from "./lens-model";
+import { keepTagDraftFocus } from "./tag-draft";
 
 const MAX_SUGGESTIONS = 8;
 const MAX_TAGS = 50;
 const MAX_TAG_LENGTH = 80;
-
-/**
- * Safari does not focus a clicked button, so the field would lose focus to
- * nothing and take the half-typed tag as finished.
- */
-const keepFocus = (event: MouseEvent) => event.preventDefault();
 
 /** Tags typed or picked from the person's own, each removable. */
 export function TagPicker({
@@ -37,6 +33,12 @@ export function TagPicker({
 }>) {
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const form = rootRef.current?.closest("form");
+    form?.addEventListener("mousedown", keepTagDraftFocus);
+    return () => form?.removeEventListener("mousedown", keepTagDraftFocus);
+  }, []);
   const typed = draft.trim().toLowerCase();
   const offered = suggestions
     .filter(
@@ -87,7 +89,7 @@ export function TagPicker({
   };
 
   return (
-    <div className="grid min-w-0 gap-1.5" onBlur={onBlur}>
+    <div className="grid min-w-0 gap-1.5" onBlur={onBlur} ref={rootRef}>
       <Label htmlFor={id}>{label}</Label>
       {value.length > 0 ? (
         <ul
@@ -105,7 +107,7 @@ export function TagPicker({
                     onChange(value.filter((item) => item !== tag));
                     document.getElementById(id)?.focus();
                   }}
-                  onMouseDown={keepFocus}
+
                   type="button"
                 >
                   <X aria-hidden="true" className="size-3" />
@@ -119,6 +121,7 @@ export function TagPicker({
         aria-describedby={`${id}-hint`}
         aria-invalid={error !== null}
         autoComplete="off"
+        data-tag-draft
         className="h-10 sm:h-9"
         id={id}
         onChange={(event) => setDraft(event.target.value)}
@@ -148,7 +151,7 @@ export function TagPicker({
                 add([tag]);
                 document.getElementById(id)?.focus();
               }}
-              onMouseDown={keepFocus}
+
               type="button"
             >
               <Plus aria-hidden="true" className="size-3 shrink-0" />

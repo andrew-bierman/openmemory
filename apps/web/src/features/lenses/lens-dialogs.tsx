@@ -37,6 +37,7 @@ import {
   rankTags,
 } from "./lens-model";
 import { LENS_STARTERS, type LensStarter } from "./lens-starters";
+import { finishTagDraft } from "./tag-draft";
 import { TagPicker } from "./tag-picker";
 import { useSwitchLens } from "./use-switch-lens";
 
@@ -527,7 +528,7 @@ export function LensFormDialog({
                 Cancel
               </Button>
             </DialogClose>
-            <Button disabled={!canSave} type="submit">
+            <Button disabled={!canSave} onClick={finishTagDraft} type="submit">
               {save.isPending ? "Saving…" : lens ? "Save lens" : "Create lens"}
             </Button>
           </DialogFooter>
