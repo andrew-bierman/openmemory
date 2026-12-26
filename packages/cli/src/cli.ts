@@ -27,6 +27,7 @@ import {
   undoIngest,
 } from "./ingest/index";
 import { printable } from "./ingest/errors";
+import { runForget, runRecall, runRemember } from "./memory";
 import {
   CliError,
   DEFAULT_BASE_URL,
@@ -34,6 +35,7 @@ import {
   type IngestItem,
   type IngestSummary,
   MEMORY_TYPES,
+  type MemoryType,
   type Runtime,
 } from "./types";
 
@@ -47,6 +49,21 @@ Usage: openmemory <command> [options]
   logout                  Revoke and remove the saved sign-in
   status                  Show the sign-in and check that the server accepts it
 
+  remember <text|->       Store one memory ("-" reads it from stdin)
+    --type <type>         ${MEMORY_TYPES.join(", ")} (default: fact)
+    --tag <tag>           Add a tag (repeatable)
+    --confidence <0-1>    How sure the statement is
+    --importance <0-1>    How much it matters
+    --valid-from <date>   When it starts to hold (2026-01-31 or 2026-01-31T09:00:00Z)
+    --valid-until <date>  When it stops holding
+  recall <query...>       Find relevant memories; each shows the id forget takes
+    --limit <n>           At most n memories, 1 to 50 (default 10)
+    --tag <tag>           Only memories with this tag (repeatable)
+    --lens <id>           Stay inside this lens
+    --as-of <date>        Memories that were valid then
+    --include-historical  Also superseded and expired memories
+  forget <id>             Hide a memory from every later recall
+    --reason <text>       Why, up to 500 characters
   ingest <path...|->      Upload .jsonl memories, .md/.txt documents or directories
     --tag <tag>           Add a tag to every item (repeatable)
   backfill                Upload memories made from this machine's own history
@@ -126,6 +143,44 @@ function integer(name: string, value: string | undefined, max: number) {
   if (!/^\d+$/.test(value) || number < 1 || number > max)
     throw usageError(`--${name} must be a whole number from 1 to ${max}`);
   return number;
+}
+
+const DATE =
+  /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+
+/** The API wants UTC ISO-8601, so a date or an offset time is converted. */
+function parseDate(name: string, value: string | undefined) {
+  if (value === undefined) return undefined;
+  const date = new Date(
+    /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00Z` : value,
+  );
+  // A day that does not exist, like 2026-02-30, would roll into the next month.
+  const rolled =
+    /^\d{4}-\d{2}-\d{2}/.test(value) &&
+    !Number.isNaN(date.getTime()) &&
+    new Date(`${value.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) !==
+      value.slice(0, 10);
+  if (!DATE.test(value) || Number.isNaN(date.getTime()) || rolled)
+    throw usageError(
+      `--${name} must be a date like 2026-01-31 or 2026-01-31T09:00:00Z`,
+    );
+  return date.toISOString();
+}
+
+function parseUnit(name: string, value: string | undefined) {
+  if (value === undefined) return undefined;
+  const number = Number(value);
+  if (!value.trim() || !Number.isFinite(number) || number < 0 || number > 1)
+    throw usageError(`--${name} must be a number from 0 to 1`);
+  return number;
+}
+
+function parseTags(tags: string[] | undefined) {
+  if (!tags) return undefined;
+  for (const tag of tags)
+    if (!tag.trim() || tag.length > 80)
+      throw usageError("--tag must be 1 to 80 characters");
+  return tags;
 }
 
 function parseSources(value: string | undefined) {
@@ -386,6 +441,99 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         { ok: true, baseUrl: runtime.baseUrl, auth },
         `Signed in to ${runtime.baseUrl} (${auth}).`,
       );
+      return 0;
+    }
+
+    case "remember": {
+      const { values, positionals } = parse(args, {
+        type: { type: "string" },
+        tag: { type: "string", multiple: true },
+        confidence: { type: "string" },
+        importance: { type: "string" },
+        "valid-from": { type: "string" },
+        "valid-until": { type: "string" },
+      });
+      if (values.help) break;
+      if (!positionals.length)
+        throw usageError("remember needs the text to store, or - for stdin");
+      if (
+        values.type !== undefined &&
+        !(MEMORY_TYPES as readonly string[]).includes(values.type)
+      )
+        throw usageError(`--type must be one of ${MEMORY_TYPES.join(", ")}`);
+      const validFrom = parseDate("valid-from", values["valid-from"]);
+      const validUntil = parseDate("valid-until", values["valid-until"]);
+      if (validFrom && validUntil && validUntil < validFrom)
+        throw usageError("--valid-until must not be before --valid-from");
+      const content = (
+        positionals.length === 1 && positionals[0] === "-"
+          ? await (deps.stdin ?? (() => Bun.stdin.text()))()
+          : positionals.join(" ")
+      ).trim();
+      if (!content) throw usageError("The memory text is empty");
+      if (content.length > 200_000)
+        throw usageError("The memory text is over 200000 characters");
+      const { data, text } = await runRemember(apiFor(runtimeFor(values.url)), {
+        content,
+        type: values.type as MemoryType | undefined,
+        tags: parseTags(values.tag),
+        confidence: parseUnit("confidence", values.confidence),
+        importance: parseUnit("importance", values.importance),
+        validFrom,
+        validUntil,
+      });
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "recall": {
+      const { values, positionals } = parse(args, {
+        limit: { type: "string" },
+        tag: { type: "string", multiple: true },
+        lens: { type: "string" },
+        "as-of": { type: "string" },
+        "include-historical": { type: "boolean" },
+      });
+      if (values.help) break;
+      const query = positionals.join(" ").trim();
+      if (!query) throw usageError("recall needs a query");
+      if (query.length > 4_000)
+        throw usageError("The query is over 4000 characters");
+      if (
+        values.lens !== undefined &&
+        !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(values.lens)
+      )
+        throw usageError(
+          "--lens must be 1 to 64 lowercase letters, digits, - or _",
+        );
+      const { data, text } = await runRecall(apiFor(runtimeFor(values.url)), {
+        q: query,
+        limit: integer("limit", values.limit, 50),
+        tags: parseTags(values.tag),
+        includeHistorical: values["include-historical"],
+        asOf: parseDate("as-of", values["as-of"]),
+        lens: values.lens,
+      });
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "forget": {
+      const { values, positionals } = parse(args, {
+        reason: { type: "string" },
+      });
+      if (values.help) break;
+      if (positionals.length !== 1)
+        throw usageError("forget needs exactly one memory id");
+      const reason = values.reason?.trim();
+      if (values.reason !== undefined && (!reason || reason.length > 500))
+        throw usageError("--reason must be 1 to 500 characters");
+      const { data, text } = await runForget(
+        apiFor(runtimeFor(values.url)),
+        positionals[0],
+        reason,
+      );
+      print(values.json, data, text);
       return 0;
     }
 
