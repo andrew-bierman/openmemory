@@ -257,6 +257,32 @@ describe("MCP live grant enforcement", () => {
     },
   );
 
+  test("a malformed stored signing key does not lock out tokens from the valid ones", async () => {
+    const f = fixture();
+    const db = f.env.AUTH_DB as unknown as { prepare(sql: string): unknown };
+    const prepare = db.prepare.bind(db);
+    db.prepare = (sql) =>
+      sql.includes('from "jwks"')
+        ? {
+            bind() {
+              return this;
+            },
+            raw: async () => [
+              ["corrupt-key", "{not json"],
+              ["test-key", publicKey],
+            ],
+          }
+        : prepare(sql);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await f.request(await token());
+      expect(response.status).toBe(200);
+      expect(f.getGraph).toHaveBeenCalledWith("user-a");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   test("old token stays revoked after same-second reconsent", async () => {
     const f = fixture();
     f.state.createdAt = issuedAt;
