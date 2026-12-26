@@ -121,6 +121,12 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **Lenses in the dashboard** ([docs](docs/api.md#lenses)): make one from a
+  starter or from scratch with a live preview, read Memories, recall, profile
+  and Brain through it, put single memories in or keep them out, and leave it
+  with one click. A memory saved while a lens is active also goes into it unless
+  unticked. Brain compares one question with and without the lens and lists what
+  a consolidated lens hides.
 - **Reading a lens** ([docs](docs/api.md#lenses)): `GET /v1/memories?lens=<id>`
   pages through one, `POST /v1/lenses/preview` counts what its rules would show
   without saving them, and `GET /v1/lenses/:id/hidden` lists what a consolidated
@@ -245,6 +251,10 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   and a Dream Journal with one-click Undo.
 
 ### Changed
+
+- Dreaming in the dashboard starts with "Find overlaps", which leaves every
+  stored memory as it is. "Rewrite memories" is a separate choice, replaces
+  "Weave & Clean Graph" and is not offered inside a lens.
 
 - **Better Auth 1.7.31** (`better-auth`, `@better-auth/oauth-provider`,
   `@better-auth/drizzle-adapter`, `@better-auth/memory-adapter`). The access

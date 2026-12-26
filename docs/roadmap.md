@@ -67,6 +67,7 @@ Pro-tier intelligence, operator tooling, and real-world MCP ecosystem verificati
 ### 1. Pro Opt-In Dreaming Consolidation (`MemoryConsolidationWorkflow`)
 - Per-tenant Durable Object `alarm()` debounced behind a dirty-write threshold (`>= 25` unconsolidated writes), cooldown (`>= 6h`), and daily cap (`<= 4` runs/day) — **zero idle spend and strictly off the `free` tier**.
 - Combines **Letta `MemFS` reversible diffs** with **Hindsight `reflect` (`arXiv:2512.12818`)** grounded synthesis: emits cited `insight`/`profile` memories (`derives` edges) and implicit contradiction invalidations (`updates` edges) without hard-deleting source memories.
+- **Shipped:** on-demand dreaming in the dashboard, inside a lens or over everything, that leaves stored memories as they are ([api.md](api.md#dreaming)). Scheduled runs remain.
 - Surfaces a **Dream Journal** in the dashboard with provenance links, token spend, and **one-click Undo**.
 
 ### 2. Cloudflare Access Operator Admin Panel
