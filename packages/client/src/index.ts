@@ -999,6 +999,16 @@ export type SnapshotPluginRestorePlan = {
   pluginsNotRestored: Array<{ id: string; name: string }>;
 } | null;
 
+/**
+ * Lenses a replace restore adds back because they no longer exist. Lenses that
+ * do exist are left alone. Both lists are empty for a merge restore.
+ */
+export type SnapshotLensRestorePlan = {
+  lensesRestored: Array<{ id: string; name: string }>;
+  /** Left out because the account is at the lens limit. */
+  lensesNotRestored: Array<{ id: string; name: string }>;
+};
+
 export type GraphImportConflictPolicy = "skip" | "overwrite" | "semantic_merge";
 
 export type RestoreSnapshotInput = {
@@ -1009,19 +1019,21 @@ export type RestoreSnapshotInput = {
   conflictPolicy?: GraphImportConflictPolicy;
 };
 
-export type SnapshotRestorePreview = GraphImportPreviewResult & {
-  snapshot: Snapshot;
-  preview: true;
-  plugins: SnapshotPluginRestorePlan;
-  pluginsNotRestored: Array<{ id: string; name: string }>;
-};
+export type SnapshotRestorePreview = GraphImportPreviewResult &
+  SnapshotLensRestorePlan & {
+    snapshot: Snapshot;
+    preview: true;
+    plugins: SnapshotPluginRestorePlan;
+    pluginsNotRestored: Array<{ id: string; name: string }>;
+  };
 
-export type SnapshotRestoreResult = GraphImportResult & {
-  snapshot: Snapshot;
-  safetySnapshot?: SafetySnapshotOutcome;
-  plugins: SnapshotPluginRestorePlan;
-  pluginsNotRestored: Array<{ id: string; name: string }>;
-};
+export type SnapshotRestoreResult = GraphImportResult &
+  SnapshotLensRestorePlan & {
+    snapshot: Snapshot;
+    safetySnapshot?: SafetySnapshotOutcome;
+    plugins: SnapshotPluginRestorePlan;
+    pluginsNotRestored: Array<{ id: string; name: string }>;
+  };
 
 export type Sandbox = {
   id: string;

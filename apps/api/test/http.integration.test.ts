@@ -4874,6 +4874,30 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
     tags: ["travel"],
   });
 
+  // A lens with a hand-picked memory, to survive the purge below.
+  const picked = await createMemory(worker, tenant, {
+    content: "Paddle sizing chart for the kayak.",
+    tags: ["gear"],
+  });
+  const lensCalls = [
+    ["PUT", "/v1/lenses/trip", { name: "Trip", includeTags: ["travel"] }],
+    ["POST", "/v1/lenses/trip/memories", { include: [picked.id] }],
+  ] as const;
+  for (const [method, path, body] of lensCalls) {
+    const response = await worker.fetch(path, {
+      method,
+      headers: json(tenant),
+      body: JSON.stringify(body),
+    });
+    expect(response.status).toBe(200);
+  }
+  const listTrip = () =>
+    worker.fetch("/v1/memories?lens=trip", { headers: tenantHeaders(tenant) });
+  const tripBefore = await getJson<{ items: MemoryResponse[] }>(
+    await listTrip(),
+  );
+  expect(tripBefore.items).toHaveLength(2);
+
   // Named snapshot CRUD.
   const snapshot = await getJson<{
     id: string;
@@ -4886,7 +4910,7 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
       body: JSON.stringify({ label: "before experiment" }),
     }),
   );
-  expect(snapshot).toMatchObject({ reason: "manual", memoryCount: 1 });
+  expect(snapshot).toMatchObject({ reason: "manual", memoryCount: 2 });
   const listed = await getJson<{
     snapshots: Array<{ id: string; label: string }>;
     limits: { maxSnapshots: number };
@@ -5129,9 +5153,11 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
   );
   expect(restorePreview).toMatchObject({
     preview: true,
-    incoming: { memories: 1 },
+    incoming: { memories: 2 },
     existing: { memories: 0 },
+    lensesRestored: [{ id: "trip", name: "Trip" }],
   });
+  expect((await listTrip()).status).toBe(404);
   const restored = await worker.fetch(`/v1/snapshots/${snapshot.id}/restore`, {
     method: "POST",
     headers: json(tenant),
@@ -5140,8 +5166,17 @@ test("snapshots and sandboxes let a tenant experiment without breaking the main 
   expect(restored.status).toBe(201);
   expect(await restored.json()).toMatchObject({
     mode: "replace",
-    memoriesImported: 1,
+    memoriesImported: 2,
     pluginsNotRestored: [],
+    lensesRestored: [{ id: "trip", name: "Trip" }],
+    lensesNotRestored: [],
+  });
+  expect(await getJson(await listTrip())).toMatchObject({
+    items: tripBefore.items.map(({ id, content, tags }) => ({
+      id,
+      content,
+      tags,
+    })),
   });
   const afterRestore = await search(worker, tenant, { q: "kayak Tahoe" });
   expect(afterRestore.map((hit) => hit.content).join(" ")).toContain("kayak");

@@ -3895,7 +3895,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     );
   }
 
-  /** Lenses and assignments, for seeding a sandbox fork. */
+  /** Lenses and assignments, for snapshots and for seeding a sandbox fork. */
   async exportLenses() {
     return {
       lenses: this.sqlState.storage.sql
@@ -3930,6 +3930,37 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         );
       }
     });
+  }
+
+  /**
+   * Adds back the lenses of a snapshot that no longer exist, with their
+   * assignments. One that still exists stays as it is.
+   */
+  async restoreLenses(
+    data: Awaited<ReturnType<MemoryGraph["exportLenses"]>>,
+    options: { dryRun?: boolean } = {},
+  ) {
+    const current = new Set((await this.listLenses()).map((lens) => lens.id));
+    const missing = data.lenses.filter((row) => !current.has(row.id));
+    const room = Math.max(0, MAX_LENSES - current.size);
+    const added = missing.slice(0, room);
+    if (!options.dryRun && added.length > 0) {
+      const addedIds = new Set(added.map((row) => row.id));
+      await this.importLenses({
+        lenses: added,
+        assignments: data.assignments.filter((row) =>
+          addedIds.has(row.lens_id),
+        ),
+      });
+    }
+    const describe = (row: LensRow) => ({
+      id: row.id,
+      name: rowToLens(row).name ?? row.id,
+    });
+    return {
+      lensesRestored: added.map(describe),
+      lensesNotRestored: missing.slice(room).map(describe),
+    };
   }
 
   /** Whether a memory can be read through a lens. */
@@ -5147,6 +5178,16 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         `select count(*) as count, max(updated_at) as latest from memory_plugins`,
       )
       .toArray()[0];
+    const lenses = sql
+      .exec<{ count: number; latest: string | null }>(
+        `select count(*) as count, max(updated_at) as latest from memory_lenses`,
+      )
+      .toArray()[0];
+    const assignments = sql
+      .exec<{ count: number; latest: string | null }>(
+        `select count(*) as count, max(created_at) as latest from lens_assignments`,
+      )
+      .toArray()[0];
     // Imports keep the timestamps of the file, but log each row they replace.
     const lastRevision =
       sql
@@ -5159,6 +5200,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       this.currentIngestionGeneration(),
       plugins?.count ?? 0,
       plugins?.latest ?? null,
+      lenses?.count ?? 0,
+      lenses?.latest ?? null,
+      assignments?.count ?? 0,
+      assignments?.latest ?? null,
       memories?.count ?? 0,
       memories?.latest ?? null,
       edges?.count ?? 0,

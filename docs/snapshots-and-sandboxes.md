@@ -17,7 +17,8 @@ data:
 
 A snapshot is the same JSON document that `POST /v1/exports` produces
 (`version`, `exportedAt`, `stats`, `memories`, `edges`) plus a `plugins` array
-holding the tenant's plugin registrations. It is written to the
+holding the tenant's plugin registrations and a `lenses` object holding its
+lenses and their assignments. It is written to the
 `MEMORY_EXPORTS` R2 bucket at `<tenant-id>/snapshots/<snapshot-id>.json`. The
 tenant's `MemoryGraph` Durable Object keeps the metadata in a
 `graph_snapshots` table, so snapshots need no D1 migrations.
@@ -55,6 +56,19 @@ A **merge** restore never touches plugins (`plugins: null`). Neither do plain
 graph export (`POST /v1/exports`), import (`POST /v1/imports`, either mode),
 or sandbox promote: those move memory data only. Snapshots taken before this
 change have no `plugins` section, and restoring them leaves plugins alone.
+
+### Snapshots include lenses
+
+A **replace** restore adds back each [lens](api.md#lenses) of the snapshot that
+no longer exists, with the memories put in or out of it by hand. A tenant purge
+deletes lenses, so this is how to get them back. A lens that still exists keeps
+its current rules and assignments, and one made after the snapshot stays.
+
+The restore response, and the preview, carry `lensesRestored` and
+`lensesNotRestored`, both lists of `{ id, name }`. The second names lenses left
+out because the account would pass 50. A **merge** restore touches no lens.
+Snapshots taken before this change have no `lenses` section and restore as they
+did. Plain exports and imports still carry no lenses.
 
 ### Plan limits
 
@@ -104,6 +118,9 @@ response carries the same header and `safetySnapshot` field:
   atomic, so a failed write leaves the previous graph in place. A merge can
   also report this after its write committed, if reading the merged memories
   back fails.
+- `500 lens_restore_failed`: a replace restore wrote the graph, then could not
+  add back the lenses, and left plugins alone. Restoring again repeats all
+  three.
 - `500 plugin_restore_failed`: a replace restore wrote the graph, then could
   not restore plugin settings. The graph is already the snapshot's, and some
   plugins may be restored and others not. Check and fix plugin settings
@@ -162,7 +179,7 @@ A bulk forget returns `503` instead.
 from the last 60 seconds (`status: "reused"`), but only when the graph has not
 changed since. Each snapshot records a graph version: a fingerprint of the
 ingestion generation plus row counts and latest `updated_at` of memories,
-edges, and plugins. Any row-count or `updated_at` change in between changes it
+edges, plugins, and lenses. Any row-count or `updated_at` change in between changes it
 and forces a fresh snapshot; background extraction that only rewrites tags,
 entities, and metadata may not. `tenant_purge`, `import_replace`,
 `snapshot_restore`, and `bulk_forget` are never debounced; they always take a
@@ -350,9 +367,11 @@ and `sandboxErrors: 0`.
 - A sandbox starts with a copy of your [lenses](api.md#lenses) and their
   assignments. Promote does not bring lens changes back, so a memory added
   through a lens in a sandbox has to be assigned again on the main graph.
-  Snapshots and exports contain neither lenses nor the
-  [revision log](data-model.md#raw-memories-and-derived-views); a restore
-  leaves both as they are.
+  Exports contain no lenses.
+- Neither snapshots nor exports contain dream runs or the
+  [revision log](data-model.md#raw-memories-and-derived-views). A replace
+  restore clears dream runs, so a consolidated lens shows what they had marked,
+  and leaves the revision log as it is.
 - **Replace restore is not atomic with concurrent writes.** A replace restore
   runs safety snapshot → purge → re-import → re-index as separate steps. A
   write that lands between the safety snapshot and the purge is in neither

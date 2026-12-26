@@ -74,7 +74,7 @@ storage.
 | Memory tag | `memory_id`, `tag`. | Used for filtering and dashboard stats. |
 | Memory entity | `memory_id`, `entity_id`. | Used for deterministic graph expansion and related-memory links. |
 | Graph revision | `graph_revisions`: `kind` (`memory`/`edge`), `memory_id`, `target_id`, `cause`, `ref_id`, `record_json`, `created_at`. | Append-only copies taken before a rewrite. |
-| Lens | `memory_lenses`: `id`, `rules_json`, timestamps; `lens_assignments`: `lens_id`, `memory_id`, `included`, `derived`. | User-defined read views. Copied into sandboxes, not into exports. |
+| Lens | `memory_lenses`: `id`, `rules_json`, timestamps; `lens_assignments`: `lens_id`, `memory_id`, `included`, `derived`. | User-defined read views. Copied into sandboxes and snapshots, not into exports. |
 | Ingestion job | `sourceId`, `status`, `input`, `metadata`, `result`, timestamps. | Async source ingestion state for Queue/Workflow processing. |
 | Profile summary | Derived from current profile/preference/fact memories. | Returned by `/v1/profile` and MCP `profile`. |
 | Graph snapshot | `graph_snapshots`: `id`, `label`, `reason` (`manual`/`auto`), `trigger`, `r2_key`, `memory_count`, `edge_count`, `bytes`, `created_at`. | Metadata for R2 snapshot objects. Survives tenant purge and graph restore; cleared on account deletion. |
