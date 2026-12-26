@@ -24,7 +24,7 @@ type Choice = (typeof CHOICES)[number];
 /** Puts one memory in a lens or keeps it out. The memory does not change. */
 export function LensAssignment({ memoryId }: Readonly<{ memoryId: string }>) {
   const { api } = useWorkspace();
-  const { invalidateMemoryGraph } = useWorkspaceInvalidation();
+  const { invalidateLens } = useWorkspaceInvalidation();
   const lenses = useLensesQuery().data ?? EMPTY_LENSES;
   const active = useActiveLens().lens;
   const [chosenId, setChosenId] = useState<string | null>(null);
@@ -43,7 +43,7 @@ export function LensAssignment({ memoryId }: Readonly<{ memoryId: string }>) {
     onError: (error) => toast.error(formatError(error)),
     onSuccess: (_result, { choice, lens }) => {
       toast.success(`This memory ${choice.outcome} “${lensLabel(lens)}”`);
-      void invalidateMemoryGraph();
+      void invalidateLens(lens.id);
     },
   });
   if (!lens) {

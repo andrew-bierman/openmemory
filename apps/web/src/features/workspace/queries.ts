@@ -30,6 +30,7 @@ import {
   EMPTY_GRAPH_EDGES,
   HISTORY_PREFIXES,
   isKeyInScope,
+  LENS_PREFIXES,
   MEMORY_GRAPH_PREFIXES,
   OAUTH_PREFIXES,
   type QueryScope,
@@ -468,6 +469,22 @@ function prefixInvalidator(
 /** Domain-scoped invalidators so mutations only refetch what they changed. */
 export function useWorkspaceInvalidation() {
   const queryClient = useQueryClient();
+  const { queryScope } = useWorkspace();
+  // A lens changes no memory, so only reads through that lens are out of date.
+  // Recall is metered: the one on screen must not run again for another lens.
+  const invalidateLens = useCallback(
+    async (lensId: string) => {
+      const [scope] = queryScope;
+      await Promise.all([
+        prefixInvalidator(queryClient, LENS_PREFIXES),
+        queryClient.invalidateQueries({
+          predicate: ({ queryKey }) =>
+            isKeyInScope(queryKey, [{ ...scope, lens: lensId }]),
+        }),
+      ]);
+    },
+    [queryClient, queryScope],
+  );
   const invalidateMemoryGraph = useCallback(
     () => prefixInvalidator(queryClient, MEMORY_GRAPH_PREFIXES),
     [queryClient],
@@ -493,6 +510,7 @@ export function useWorkspaceInvalidation() {
       invalidateAccount,
       invalidateHistory,
       invalidateIndexHealth,
+      invalidateLens,
       invalidateMemoryGraph,
       invalidateOAuth,
     }),
@@ -500,6 +518,7 @@ export function useWorkspaceInvalidation() {
       invalidateAccount,
       invalidateHistory,
       invalidateIndexHealth,
+      invalidateLens,
       invalidateMemoryGraph,
       invalidateOAuth,
     ],

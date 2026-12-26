@@ -165,6 +165,12 @@ export const MEMORY_GRAPH_PREFIXES = [
   "promote-preview",
   "restore-preview",
 ] as const;
+/** The lenses themselves, and what is worked out from all of them. */
+export const LENS_PREFIXES = [
+  "lenses",
+  "lens-preview",
+  "restore-preview",
+] as const;
 /** Snapshot history and the sandbox registry. */
 export const HISTORY_PREFIXES = [
   "snapshots",
