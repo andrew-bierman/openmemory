@@ -475,3 +475,53 @@ test("a memory saved in a lens joins it unless unticked, and a failure can be re
   }
   expect(writes).toEqual([]);
 });
+
+for (const width of [390, 768, 1440]) {
+  test(`a long lens name and unusual tags fit at ${width} pixels`, async ({
+    page,
+  }) => {
+    const tenant = `lens-width-e2e-${crypto.randomUUID()}`;
+    const name = "Überlange".repeat(14).slice(0, 120);
+    const tags = ["école", "🚀 launch", "x".repeat(80)];
+    await createMemory(tenant, "Launch notes for the école.", tags);
+    await saveLens(tenant, "long", { includeTags: tags, name });
+    await page.setViewportSize({ height: 900, width });
+    await openWorkspace(page, tenant, "/?lens=long");
+    const fits = async () => {
+      const overflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(0);
+    };
+    await expect(banner(page)).toContainText("Überlange");
+    await expect(
+      banner(page).getByRole("button", { name: "Exit" }),
+    ).toBeInViewport();
+    await fits();
+    await page.getByTestId("lens-menu").click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await fits();
+    await page.getByRole("menuitem", { name: "Edit lens…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Edit lens" });
+    await expect(preview(page)).toContainText("Holds 1 memory");
+    // Names whatever sticks out, not just that something does.
+    expect(
+      await dialog.evaluate((node) => {
+        const edge = node.getBoundingClientRect().left + node.clientWidth;
+        return node.scrollWidth <= node.clientWidth
+          ? []
+          : [...node.querySelectorAll("*")]
+              .filter((item) => item.getBoundingClientRect().right > edge)
+              .map((item) => `${item.tagName} ${item.id} ${item.className}`);
+      }),
+    ).toEqual([]);
+    await page.keyboard.press("Escape");
+    await page.goto("/brain?lens=long", { waitUntil: "networkidle" });
+    await expect(
+      page.getByRole("region", { exact: true, name: "Compare" }),
+    ).toBeVisible();
+    await fits();
+  });
+}

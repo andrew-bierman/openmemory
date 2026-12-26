@@ -81,7 +81,7 @@ export function TagPicker({
       {value.length > 0 ? (
         <ul
           aria-label={`${label}: chosen tags`}
-          className="m-0 flex list-none flex-wrap gap-1.5 p-0"
+          className="m-0 flex min-w-0 list-none flex-wrap gap-1.5 p-0"
         >
           {value.map((tag) => (
             <li className="min-w-0 max-w-full" key={tag}>
