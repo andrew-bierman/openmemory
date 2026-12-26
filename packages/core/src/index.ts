@@ -187,8 +187,15 @@ export function getGraphRelationshipDefinition(
   return GraphRelationshipDefinitions[relationship];
 }
 
+/** Text to store: not empty and not only whitespace, which recalls as nothing. */
+const MemoryContentSchema = z
+  .string()
+  .min(1)
+  .max(200_000)
+  .regex(/\S/, "content must not be blank");
+
 export const CreateMemorySchema = z.object({
-  content: z.string().min(1).max(200_000),
+  content: MemoryContentSchema,
   source: z.string().min(1).max(120).default("api"),
   conversationId: z.string().min(1).max(200).optional(),
   tags: z.array(z.string().min(1).max(80)).max(50).default([]),
@@ -323,7 +330,7 @@ export const BenchmarkFixtureSchema = z.object({
 });
 
 export const UpdateMemorySchema = z.object({
-  content: z.string().min(1).max(200_000),
+  content: MemoryContentSchema,
   relationship: z.enum(["updates", "extends", "derives"]).default("updates"),
   source: z.string().min(1).max(120).default("api"),
   tags: z.array(z.string().min(1).max(80)).max(50).optional(),
