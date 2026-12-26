@@ -18,6 +18,7 @@ vi.mock("cloudflare:workers", () => ({
 const { MemoryGraph } = await import("../src/memory-graph");
 const { createAndIndexMemory } = await import("../src/memory-lifecycle");
 const { searchMemories } = await import("../src/recall");
+const { syncDreamVectorChanges } = await import("../src/memory-lifecycle");
 
 const TENANT = "tenant-a";
 const FOREIGN_TENANT = "tenant-b";
@@ -148,7 +149,75 @@ describe("semantic recall", () => {
     );
     expect(query).toHaveBeenCalledTimes(2);
   });
+
+  test("does not index expired or not-yet-valid memories", async () => {
+    const h = await createHarness();
+    const validUntil = new Date().toISOString();
+    const expired = await createAndIndexMemory({
+      env: h.env,
+      tenantId: TENANT,
+      graph: h.graph,
+      input: { content: CONTENT, validUntil },
+      plan: "pro",
+      limits: PLAN_LIMITS.pro,
+    });
+    const scheduled = await createAndIndexMemory({
+      env: h.env,
+      tenantId: TENANT,
+      graph: h.graph,
+      input: {
+        content: CONTENT,
+        validFrom: new Date(Date.now() + 60_000).toISOString(),
+      },
+      plan: "pro",
+      limits: PLAN_LIMITS.pro,
+    });
+    expect(expired.memory.id).toMatch(/^mem_/);
+    expect(scheduled.memory.id).toMatch(/^mem_/);
+    expect(h.providers.vectors.size).toBe(0);
+    expect(await h.search(SEMANTIC_QUERY)).toEqual([]);
+  });
+
+  test("many expired memories do not hide a live semantic match", async () => {
+    const h = await createHarness();
+    const validUntil = new Date(Date.now() - 60_000).toISOString();
+    for (let i = 0; i < 60; i += 1) {
+      await createAndIndexMemory({
+        env: h.env,
+        tenantId: TENANT,
+        graph: h.graph,
+        input: { content: `Espresso note ${i}`, validUntil },
+        plan: "pro",
+        limits: PLAN_LIMITS.pro,
+      });
+    }
+    const live = await h.remember(CONTENT);
+    expect(h.providers.vectors.size).toBe(1);
+    expect((await h.search(SEMANTIC_QUERY)).map((memory) => memory.id)).toEqual(
+      [live.id],
+    );
+  });
+
+  test("dream vector sync skips expired memories and indexes current ones", async () => {
+    const h = await createHarness();
+    const expired = await h.graph.createMemory({
+      content: CONTENT,
+      validUntil: "2020-01-01T00:00:00.000Z",
+    });
+    const live = await h.graph.createMemory({ content: CONTENT });
+    const result = await syncDreamVectorChanges({
+      env: h.env,
+      tenantId: TENANT,
+      graph: h.graph,
+      indexMemoryIds: [expired.id, live.id],
+      deindexMemoryIds: [],
+    });
+    expect(result.indexed).toBe(1);
+    expect(h.providers.vectors.size).toBe(1);
+    expect(await h.search(SEMANTIC_QUERY)).toMatchObject([{ id: live.id }]);
+  });
 });
+
 
 test("the vector query is as wide as allowed, because filters apply after it", async () => {
   const { env, graph, providers } = await createHarness();
