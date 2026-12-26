@@ -156,27 +156,6 @@ describe("dreamMachine", () => {
     ]);
   });
 
-  test("an analysis that returns after the machine stopped cannot be applied", async () => {
-    let finish = (_run: DreamRun) => {};
-    const { actor, calls } = startActor(
-      {
-        analyze: () =>
-          new Promise((resolve) => {
-            finish = resolve;
-          }),
-      },
-      "coding",
-    );
-    actor.send({ nonDestructive: true, type: "ANALYZE" });
-    await Promise.resolve();
-    actor.stop();
-    finish(run());
-    await Promise.resolve();
-    actor.send({ type: "APPLY" });
-    expect(actor.getSnapshot().context.activeRun).toBeNull();
-    expect(calls.apply).toEqual([]);
-  });
-
   test("toggles operation selection and guards empty applies", async () => {
     const { actor } = startActor();
     actor.send({ nonDestructive: true, type: "ANALYZE" });

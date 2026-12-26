@@ -158,6 +158,20 @@ test("dreaming in a consolidated lens hides a duplicate, changes no memory, and 
   await expect(inLens.getByText("Only in the lens")).toHaveCount(0);
   expect(recalls.filter((method) => method === "POST")).toHaveLength(2);
 
+  // The answer the API gives once the day's recalls are used up.
+  await page.route(`${API_URL}/v1/context`, (route) =>
+    route.fulfill({
+      headers: { "access-control-allow-origin": "*" },
+      json: { error: "daily_recall_limit_exceeded", message: "Limit reached." },
+      status: 429,
+    }),
+  );
+  await compare(page).getByRole("button", { name: "Compare" }).click();
+  await expect(compare(page).getByRole("alert")).toHaveText(
+    "You have used all of today’s recalls. They reset at midnight UTC.",
+  );
+  await page.unroute(`${API_URL}/v1/context`);
+
   await dreaming(page)
     .getByRole("button", { name: "Undo", exact: true })
     .first()

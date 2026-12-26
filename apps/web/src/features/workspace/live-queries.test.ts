@@ -35,6 +35,9 @@ describe("focus refetching", () => {
     expect(shouldRefreshPagesAfterStats(query({}, "graph-edges"), 200)).toBe(
       true,
     );
+    expect(shouldRefreshPagesAfterStats(query({}, "lens-graph"), 200)).toBe(
+      true,
+    );
     // Recall is metered and must never be reloaded behind the user's back.
     expect(shouldRefreshPagesAfterStats(query({}, "context"), 200)).toBe(false);
     expect(
