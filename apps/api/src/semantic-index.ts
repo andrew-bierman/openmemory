@@ -108,6 +108,7 @@ export async function indexMemory(
       latestCanonical.content !== canonical.content ||
       (await graph.getIngestionGeneration()) !== generation
     ) {
+      await deleteTenantVectors(env, tenantId, [canonical.id], generation);
       return {
         attempted: true,
         indexed: false,
