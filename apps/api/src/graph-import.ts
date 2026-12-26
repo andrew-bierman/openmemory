@@ -215,7 +215,7 @@ export async function executeGraphImport(
                 memory.isLatest,
             );
       for (const memory of activeMemories) {
-        await indexMemory(env, tenantId, memory);
+        await indexMemory(env, tenantId, memory, generation);
       }
 
       return {
@@ -248,7 +248,12 @@ export async function executeGraphImport(
       (memory) => memory.status === "active" && memory.isLatest,
     );
     for (const memory of activeMemories) {
-      await indexMemory(env, tenantId, memory);
+      await indexMemory(
+        env,
+        tenantId,
+        memory,
+        restored.purged.purgedGeneration,
+      );
     }
 
     return {

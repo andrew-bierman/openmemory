@@ -918,6 +918,75 @@ describe("atomicity", () => {
     expect(failures).toBeGreaterThanOrEqual(2);
     expect(revisions()).toBeGreaterThan(before);
   });
+
+  test.each<[string, (graph: Graph) => Promise<() => Promise<unknown>>]>([
+    [
+      "create memory",
+      async (graph) => () =>
+        graph.createMemory({
+          content: "new memory",
+          tags: ["alpha"],
+          entityIds: ["ent-1"],
+        }),
+    ],
+    [
+      "charged create",
+      async (graph) => () =>
+        graph.createMemoryWithQuota(
+          {
+            content: "charged memory",
+            tags: ["alpha"],
+            entityIds: ["ent-1"],
+          },
+          undefined,
+          { maxMemories: 10, dailyWrites: 10 },
+        ),
+    ],
+    [
+      "charged update",
+      async (graph) => () =>
+        graph.updateMemoryWithQuota(
+          "a",
+          { content: "v2", tags: ["two"] },
+          undefined,
+          { maxMemories: 10, dailyWrites: 10 },
+        ),
+    ],
+    [
+      "charged reinforce",
+      async (graph) => () =>
+        graph.reinforceMemoryWithQuota(
+          "a",
+          { helpful: true, weight: 1 },
+          { maxMemories: 10, dailyWrites: 10 },
+        ),
+    ],
+    [
+      "signal extraction",
+      async (graph) => {
+        const generation = await graph.getIngestionGeneration();
+        return () =>
+          graph.applyExtractedSignals(
+            "a",
+            {
+              tags: ["extracted-tag"],
+              entityIds: ["two"],
+              relationships: [],
+            },
+            generation,
+          );
+      },
+    ],
+  ])(
+    "a failure at any write of a %s rolls back all tables and quota",
+    async (_, prepare) => {
+      const local = await setup();
+      await local.graph.restoreGraph(seedRows());
+      const operation = await prepare(local.graph);
+      const failures = await failEveryWrite(local, operation);
+      expect(failures).toBeGreaterThanOrEqual(2);
+    },
+  );
 });
 
 describe("purge", () => {
@@ -1044,5 +1113,14 @@ describe("purge", () => {
     );
     await graph.purgeTenantData();
     expect(tablesWithMarker(sql)).toEqual([]);
+  });
+
+  test("forgetMemory refuses a retired tenant", async () => {
+    const local = await setup();
+    const created = await local.graph.createMemory({ content: "to forget" });
+    await local.graph.purgeTenantData(true);
+    await expect(
+      local.graph.forgetMemory(created.id, { reason: "retired" }),
+    ).rejects.toThrow("tenant_deleted");
   });
 });

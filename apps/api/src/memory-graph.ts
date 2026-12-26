@@ -821,27 +821,29 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         ]),
       },
     };
-    this.sqlState.storage.sql.exec(
-      `update memories
-       set tags_json = ?, metadata_json = ?, entity_ids_json = ?
-       where id = ?`,
-      JSON.stringify(tags),
-      JSON.stringify(metadata),
-      JSON.stringify(entityIds),
-      id,
-    );
-    this.upsertTags(id, tags);
-    this.upsertEntities(id, entityIds);
-    this.syncFts5Memory(id, memory.content, tags);
-
-    const edges = [
-      ...(await this.linkRelatedMemories(id, generation)),
-      ...(await this.linkExtractedRelationships(
+    const edges = this.runGraphWriteSync(() => {
+      this.sqlState.storage.sql.exec(
+        `update memories
+         set tags_json = ?, metadata_json = ?, entity_ids_json = ?
+         where id = ?`,
+        JSON.stringify(tags),
+        JSON.stringify(metadata),
+        JSON.stringify(entityIds),
         id,
-        input.relationships,
-        generation,
-      )),
-    ];
+      );
+      this.upsertTags(id, tags);
+      this.upsertEntities(id, entityIds);
+      this.syncFts5Memory(id, memory.content, tags);
+
+      return [
+        ...this.linkRelatedMemoriesSync(id, generation),
+        ...this.linkExtractedRelationshipsSync(
+          id,
+          input.relationships,
+          generation,
+        ),
+      ];
+    });
 
     return {
       applied: true,
@@ -885,7 +887,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     this.assertIngestionGeneration(generation);
     const data = CreateMemorySchema.parse(input);
     const existing = id ? this.readMemoryRecord(id) : undefined;
-    return existing ?? this.insertParsedMemory(data, id);
+    if (existing) {
+      return existing;
+    }
+    return this.runGraphWriteSync(() => this.insertParsedMemory(data, id));
   }
 
   async createMemoryWithQuota(
@@ -898,17 +903,19 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   > {
     this.assertIngestionGeneration(generation);
     const data = CreateMemorySchema.parse(input);
-    const check = await this.consumeWriteQuota({
-      maxMemories: quota.maxMemories,
-      dailyWrites: quota.dailyWrites,
-      memoryDelta: 1,
-      writeCost: 1,
-      now: quota.now,
+    return this.runGraphWriteSync(() => {
+      const check = this.consumeWriteQuotaSync({
+        maxMemories: quota.maxMemories,
+        dailyWrites: quota.dailyWrites,
+        memoryDelta: 1,
+        writeCost: 1,
+        now: quota.now,
+      });
+      if (!check.allowed) {
+        return { ok: false as const, quota: check };
+      }
+      return { ok: true as const, memory: this.insertParsedMemory(data) };
     });
-    if (!check.allowed) {
-      return { ok: false, quota: check };
-    }
-    return { ok: true, memory: this.insertParsedMemory(data) };
   }
 
   private insertParsedMemory(
@@ -952,7 +959,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
 
     const data = UpdateMemorySchema.parse(input);
-    return this.applyParsedMemoryUpdate(current, data, generation);
+    return this.runGraphWriteSync(() =>
+      this.applyParsedMemoryUpdateSync(current, data, generation),
+    );
   }
 
   async updateMemoryWithQuota(
@@ -974,23 +983,25 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       current.status === "active" &&
       current.isLatest &&
       data.relationship === "updates";
-    const check = await this.consumeWriteQuota({
-      maxMemories: quota.maxMemories,
-      dailyWrites: quota.dailyWrites,
-      memoryDelta: replacesActiveLatest ? 0 : 1,
-      writeCost: 1,
-      now: quota.now,
+    return this.runGraphWriteSync(() => {
+      const check = this.consumeWriteQuotaSync({
+        maxMemories: quota.maxMemories,
+        dailyWrites: quota.dailyWrites,
+        memoryDelta: replacesActiveLatest ? 0 : 1,
+        writeCost: 1,
+        now: quota.now,
+      });
+      if (!check.allowed) {
+        return { ok: false as const, quota: check };
+      }
+      return {
+        ok: true as const,
+        memory: this.applyParsedMemoryUpdateSync(current, data, generation),
+      };
     });
-    if (!check.allowed) {
-      return { ok: false, quota: check };
-    }
-    return {
-      ok: true,
-      memory: this.applyParsedMemoryUpdate(current, data, generation),
-    };
   }
 
-  private applyParsedMemoryUpdate(
+  private applyParsedMemoryUpdateSync(
     current: MemoryRecord,
     data: ReturnType<typeof UpdateMemorySchema.parse>,
     generation?: number,
@@ -1030,65 +1041,63 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       updatedAt: now,
     };
 
-    this.runTransactionSync(() => {
-      this.insertMemory(next);
-      this.upsertTags(next.id, next.tags);
-      this.upsertEntities(next.id, next.entityIds);
-      // A new version stays in, or out of, the lenses the old one was put in.
+    this.insertMemory(next);
+    this.upsertTags(next.id, next.tags);
+    this.upsertEntities(next.id, next.entityIds);
+    // A new version stays in, or out of, the lenses the old one was put in.
+    this.sqlState.storage.sql.exec(
+      `insert into lens_assignments (lens_id, memory_id, included, derived, created_at)
+       select lens_id, ?, included, derived, ? from lens_assignments where memory_id = ?`,
+      next.id,
+      now,
+      current.id,
+    );
+
+    if (isSupersedingUpdate) {
+      this.invalidateMemoryShares(current.id);
+      const effectiveValidFrom = nextValidFrom ?? now;
+      const currentValidUntilMs = parseIsoMs(current.validUntil);
+      const effectiveValidFromMs = parseIsoMs(effectiveValidFrom);
+      const supersededValidUntil =
+        current.validUntil &&
+        currentValidUntilMs !== undefined &&
+        effectiveValidFromMs !== undefined &&
+        currentValidUntilMs < effectiveValidFromMs
+          ? (normalizeIsoTimestamp(current.validUntil) ?? current.validUntil)
+          : effectiveValidFrom;
+      // Ending the old version replaces an expiry the caller had set, or
+      // when an already superseded version ended.
+      if (
+        current.status === "superseded" ||
+        (current.validUntil && current.validUntil !== supersededValidUntil)
+      ) {
+        this.archiveMemory(current.id, "supersede", next.id);
+      }
       this.sqlState.storage.sql.exec(
-        `insert into lens_assignments (lens_id, memory_id, included, derived, created_at)
-         select lens_id, ?, included, derived, ? from lens_assignments where memory_id = ?`,
-        next.id,
+        `update memories
+         set status = 'superseded', is_latest = 0, valid_until = ?, superseded_at = ?, updated_at = ?
+         where id = ?`,
+        supersededValidUntil,
+        now,
         now,
         current.id,
       );
+      this.endOlderVersions(current, effectiveValidFrom, next.id);
+    }
 
-      if (isSupersedingUpdate) {
-        this.invalidateMemoryShares(current.id);
-        const effectiveValidFrom = nextValidFrom ?? now;
-        const currentValidUntilMs = parseIsoMs(current.validUntil);
-        const effectiveValidFromMs = parseIsoMs(effectiveValidFrom);
-        const supersededValidUntil =
-          current.validUntil &&
-          currentValidUntilMs !== undefined &&
-          effectiveValidFromMs !== undefined &&
-          currentValidUntilMs < effectiveValidFromMs
-            ? (normalizeIsoTimestamp(current.validUntil) ?? current.validUntil)
-            : effectiveValidFrom;
-        // Ending the old version replaces an expiry the caller had set, or
-        // when an already superseded version ended.
-        if (
-          current.status === "superseded" ||
-          (current.validUntil && current.validUntil !== supersededValidUntil)
-        ) {
-          this.archiveMemory(current.id, "supersede", next.id);
-        }
-        this.sqlState.storage.sql.exec(
-          `update memories
-           set status = 'superseded', is_latest = 0, valid_until = ?, superseded_at = ?, updated_at = ?
-           where id = ?`,
-          supersededValidUntil,
-          now,
-          now,
-          current.id,
-        );
-        this.endOlderVersions(current, effectiveValidFrom, next.id);
-      }
-
-      this.upsertEdgeSync(
-        {
-          sourceId: next.id,
-          targetId: current.id,
-          relationship: data.relationship,
-          weight: isSupersedingUpdate ? 1 : 0.8,
-          validFrom: nextValidFrom,
-          metadata: {
-            createdBy: "updateMemory",
-          },
+    this.upsertEdgeSync(
+      {
+        sourceId: next.id,
+        targetId: current.id,
+        relationship: data.relationship,
+        weight: isSupersedingUpdate ? 1 : 0.8,
+        validFrom: nextValidFrom,
+        metadata: {
+          createdBy: "updateMemory",
         },
-        generation,
-      );
-    });
+      },
+      generation,
+    );
 
     return next;
   }
@@ -1127,8 +1136,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   async forgetMemory(id: string, input: unknown) {
+    this.assertTenantActive();
     const data = ForgetMemorySchema.parse(input);
-    this.invalidateMemoryShares(id);
     const memory = this.getMemoryById(id);
     if (!memory) {
       return undefined;
@@ -1139,7 +1148,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       return memory;
     }
 
-    this.markMemoryForgottenSync(id, data.reason, new Date().toISOString());
+    this.runGraphWriteSync(() => {
+      this.invalidateMemoryShares(id);
+      this.markMemoryForgottenSync(id, data.reason, new Date().toISOString());
+    });
 
     return this.getMemoryById(id);
   }
@@ -1245,21 +1257,23 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       return { ok: true, memory: undefined };
     }
 
-    const check = await this.consumeWriteQuota({
-      maxMemories: quota.maxMemories,
-      dailyWrites: quota.dailyWrites,
-      memoryDelta: 0,
-      writeCost: 1,
-      now: quota.now,
-    });
-    if (!check.allowed) {
-      return { ok: false, quota: check };
-    }
+    return this.runTransactionSync(() => {
+      const check = this.consumeWriteQuotaSync({
+        maxMemories: quota.maxMemories,
+        dailyWrites: quota.dailyWrites,
+        memoryDelta: 0,
+        writeCost: 1,
+        now: quota.now,
+      });
+      if (!check.allowed) {
+        return { ok: false as const, quota: check };
+      }
 
-    return {
-      ok: true,
-      memory: this.applyMemoryReinforcement(current, data),
-    };
+      return {
+        ok: true as const,
+        memory: this.applyMemoryReinforcement(current, data),
+      };
+    });
   }
 
   private applyMemoryReinforcement(
@@ -2748,6 +2762,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   async linkRelatedMemories(id: string, generation?: number) {
+    return this.linkRelatedMemoriesSync(id, generation);
+  }
+
+  private linkRelatedMemoriesSync(id: string, generation?: number) {
     this.assertIngestionGeneration(generation);
     const memory = this.getMemoryById(id);
     if (!memory || memory.entityIds.length === 0) {
@@ -2801,7 +2819,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return edges;
   }
 
-  private async linkExtractedRelationships(
+  private linkExtractedRelationshipsSync(
     id: string,
     relationships: ExtractedRelationship[],
     generation?: number,

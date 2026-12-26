@@ -101,6 +101,21 @@ export async function indexMemory(
         error: "embedding_unavailable",
       } satisfies SemanticIndexResult;
     }
+    const latestCanonical = await graph.getMemory(memory.id);
+    if (
+      latestCanonical?.status !== "active" ||
+      !latestCanonical.isLatest ||
+      latestCanonical.content !== canonical.content ||
+      (await graph.getIngestionGeneration()) !== generation
+    ) {
+      await deleteTenantVectors(env, tenantId, [canonical.id], generation);
+      return {
+        attempted: true,
+        indexed: false,
+        vectorId,
+        error: "stale_memory_generation",
+      } satisfies SemanticIndexResult;
+    }
     await env.MEMORY_VECTORS.upsert([
       {
         id: vectorId,
@@ -116,7 +131,13 @@ export async function indexMemory(
         },
       },
     ]);
-    if ((await graph.getIngestionGeneration()) !== generation) {
+    const postUpsert = await graph.getMemory(memory.id);
+    if (
+      postUpsert?.status !== "active" ||
+      !postUpsert.isLatest ||
+      postUpsert.content !== canonical.content ||
+      (await graph.getIngestionGeneration()) !== generation
+    ) {
       await deleteTenantVectors(env, tenantId, [canonical.id], generation);
       return {
         attempted: true,

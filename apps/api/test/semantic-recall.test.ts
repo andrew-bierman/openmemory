@@ -16,9 +16,11 @@ vi.mock("cloudflare:workers", () => ({
 }));
 
 const { MemoryGraph } = await import("../src/memory-graph");
-const { createAndIndexMemory } = await import("../src/memory-lifecycle");
+const { createAndIndexMemory, syncDreamVectorChanges } = await import(
+  "../src/memory-lifecycle"
+);
 const { searchMemories } = await import("../src/recall");
-const { syncDreamVectorChanges } = await import("../src/memory-lifecycle");
+const { indexMemory } = await import("../src/semantic-index");
 
 const TENANT = "tenant-a";
 const FOREIGN_TENANT = "tenant-b";
@@ -229,4 +231,30 @@ test("the vector query is as wide as allowed, because filters apply after it", a
     tags: ["travel"],
   });
   expect(query.mock.calls.map((call) => call[1]?.topK)).toEqual([50, 50]);
+});
+
+test("indexMemory does not upsert a zombie vector if the memory is forgotten while embedding is in flight", async () => {
+  const { env, graph, providers } = await createHarness();
+  const memory = await graph.createMemory({ content: CONTENT });
+  const upsertSpy = vi.spyOn(providers.MEMORY_VECTORS, "upsert");
+  const originalRun = providers.AI.run.bind(providers.AI);
+  let forgetDuringEmbed = true;
+  vi.spyOn(providers.AI, "run").mockImplementation(async (model, input) => {
+    if (forgetDuringEmbed) {
+      forgetDuringEmbed = false;
+      await graph.forgetMemory(memory.id, { reason: "user_deleted" });
+    }
+    return originalRun(model, input);
+  });
+
+  const result = await indexMemory(env, TENANT, memory);
+  expect(result.indexed).toBe(false);
+  expect(result.error).toBe("stale_memory_generation");
+  expect(upsertSpy).not.toHaveBeenCalled();
+
+  const matches = await searchMemories(env, TENANT, graph, {
+    q: SEMANTIC_QUERY,
+    includeForgotten: true,
+  });
+  expect(matches).toEqual([]);
 });

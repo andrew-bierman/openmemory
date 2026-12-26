@@ -20,7 +20,10 @@ import {
   runWorkersAiDreamPass,
   summarizeDreamProposals,
 } from "../src/dreaming";
-import { revertAndIndexDreamRun } from "../src/dream-lifecycle";
+import {
+  applyAndIndexDreamRun,
+  revertAndIndexDreamRun,
+} from "../src/dream-lifecycle";
 import { createAndIndexMemory } from "../src/memory-lifecycle";
 import { enforceWriteQuota, PlanQuotaError } from "../src/plans";
 import {
@@ -1876,5 +1879,101 @@ describe("undoing dream runs", () => {
     const after = await graph.getMemory(keepId);
     expect(after?.tags).toEqual(before?.tags);
     expect(after?.metadata).toEqual(before?.metadata);
+  });
+
+  test("concurrent applyAndIndexDreamRun and revertAndIndexDreamRun charge write quota only once", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const [keepId, duplicateId] = await seed(graph, ["dup-a", "dup-b"]);
+    const runId = createDreamRunId();
+    const createdAt = "2026-04-01T00:00:00.000Z";
+    const run = DreamRunSchema.parse({
+      id: runId,
+      status: "pending",
+      useAi: false,
+      aiUsed: false,
+      analyzedMemoryCount: 2,
+      proposals: [
+        {
+          id: createDreamProposalId(),
+          runId,
+          kind: "merge_duplicate",
+          status: "pending",
+          origin: "deterministic",
+          confidence: 0.9,
+          summary: "Merge duplicate",
+          payload: {
+            keepId,
+            duplicateId,
+            mergedTags: ["dup-a", "dup-b"],
+            mergedEntityIds: [],
+            rationale: "merge duplicate",
+          },
+          createdAt,
+        },
+      ],
+      summary: { total: 1, pending: 1, applied: 0, rejected: 0, reverted: 0 },
+      createdAt,
+    });
+    await graph.saveDreamRun(run);
+
+    const beforeUsage = await graph.getUsageSnapshot();
+    const beforeApplyCalls = vi.fn(async () => {});
+    const [firstApply, secondApply] = await Promise.all([
+      applyAndIndexDreamRun({
+        env: {} as Env,
+        tenantId: "tenant-concurrent",
+        graph,
+        plan: "free",
+        limits: PLAN_LIMITS.free,
+        run,
+        beforeApply: beforeApplyCalls,
+      }),
+      applyAndIndexDreamRun({
+        env: {} as Env,
+        tenantId: "tenant-concurrent",
+        graph,
+        plan: "free",
+        limits: PLAN_LIMITS.free,
+        run,
+        beforeApply: beforeApplyCalls,
+      }),
+    ]);
+
+    const afterApplyUsage = await graph.getUsageSnapshot();
+    expect(afterApplyUsage.dailyWrites - beforeUsage.dailyWrites).toBe(1);
+    expect(beforeApplyCalls).toHaveBeenCalledTimes(1);
+    expect(
+      (firstApply?.appliedProposalIds.length ?? 0) +
+        (secondApply?.appliedProposalIds.length ?? 0),
+    ).toBe(1);
+
+    const appliedRun = firstApply?.appliedProposalIds.length
+      ? firstApply.run
+      : secondApply!.run;
+    const [firstRevert, secondRevert] = await Promise.all([
+      revertAndIndexDreamRun({
+        env: {} as Env,
+        tenantId: "tenant-concurrent",
+        graph,
+        plan: "free",
+        limits: PLAN_LIMITS.free,
+        run: appliedRun,
+      }),
+      revertAndIndexDreamRun({
+        env: {} as Env,
+        tenantId: "tenant-concurrent",
+        graph,
+        plan: "free",
+        limits: PLAN_LIMITS.free,
+        run: appliedRun,
+      }),
+    ]);
+
+    const afterRevertUsage = await graph.getUsageSnapshot();
+    expect(afterRevertUsage.dailyWrites - afterApplyUsage.dailyWrites).toBe(1);
+    expect(
+      (firstRevert?.revertedProposalIds.length ?? 0) +
+        (secondRevert?.revertedProposalIds.length ?? 0),
+    ).toBe(1);
   });
 });
