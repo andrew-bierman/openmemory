@@ -535,10 +535,42 @@ async function handleMcpRequest(
         .record(z.unknown())
         .optional()
         .describe("Extra structured data to keep. Recall does not show it."),
+      confidence: CreateMemorySchema.shape.confidence
+        .removeDefault()
+        .optional()
+        .describe(
+          "How sure you are that the statement is true, from 0 to 1. Default 0.8.",
+        ),
+      importance: CreateMemorySchema.shape.importance
+        .removeDefault()
+        .optional()
+        .describe(
+          "How much a future session needs this, from 0 (trivia) to 1 (critical). Default 0.5.",
+        ),
+      validFrom: CreateMemorySchema.shape.validFrom.describe(
+        "UTC ISO-8601 time ending in Z, such as 2026-01-31T00:00:00Z, from which the memory holds. Omit when it holds from now.",
+      ),
+      validUntil: CreateMemorySchema.shape.validUntil.describe(
+        "UTC ISO-8601 time ending in Z, such as 2026-12-31T00:00:00Z, after which the memory no longer holds. Omit when it has no end.",
+      ),
+      conversationId: CreateMemorySchema.shape.conversationId.describe(
+        "Id of the conversation this memory came from, up to 200 characters. Omit if unknown.",
+      ),
       lens: lensParam,
     },
     ADDITIVE_TOOL,
-    async ({ content, tags = [], type = "fact", metadata = {}, lens }) =>
+    async ({
+      content,
+      tags = [],
+      type = "fact",
+      metadata = {},
+      confidence,
+      importance,
+      validFrom,
+      validUntil,
+      conversationId,
+      lens,
+    }) =>
       toolResult(async () => {
         const scope = await resolveLens(lens);
         const { memory } = await createAndIndexMemory({
@@ -551,6 +583,11 @@ async function handleMcpRequest(
             tags,
             metadata,
             type,
+            ...(confidence !== undefined && { confidence }),
+            ...(importance !== undefined && { importance }),
+            ...(validFrom !== undefined && { validFrom }),
+            ...(validUntil !== undefined && { validUntil }),
+            ...(conversationId !== undefined && { conversationId }),
           },
           plan,
           limits,

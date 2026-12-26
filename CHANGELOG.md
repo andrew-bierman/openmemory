@@ -15,6 +15,11 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   that sign-in. Memories and workspaces are unchanged. Accounts are matched
   by email address regardless of capitals (A to Z).
 
+### Added
+
+- MCP `remember` accepts `confidence`, `importance`, `validFrom`, `validUntil`
+  and `conversationId`, with the same bounds as the REST API.
+
 ### Fixed
 
 - MCP `remember` no longer reports an error for a memory it saved when adding it
