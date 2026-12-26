@@ -21,11 +21,20 @@ import {
 } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ChevronDown, GitBranch, ShieldCheck, Zap } from "lucide-react";
+import {
+  ChevronDown,
+  GitBranch,
+  Glasses,
+  ShieldCheck,
+  Zap,
+} from "lucide-react";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { parseRedirectUris } from "../../lib/format";
 import { cleanBaseUrl } from "../../lib/urls";
 import { useIsClient } from "../../lib/use-is-client";
+import { MissingLensNotice } from "../lenses/lens-controls";
+import { lensLabel } from "../lenses/lens-model";
+import { useActiveLens } from "../lenses/lens-queries";
 import { CONTEXT_PRE_CLASS } from "../memories/recall-model";
 import type { LoadState } from "../workspace/load-state";
 import { PendingBlock, PendingValue } from "../workspace/pending-value";
@@ -107,6 +116,24 @@ function EndpointFields({ endpoints }: Readonly<{ endpoints: McpEndpoints }>) {
           <Input id={id} readOnly value={value} />
         </div>
       ))}
+    </div>
+  );
+}
+
+/** What an address with a lens does, and what it does not protect. */
+function LensAddressNote({ name }: Readonly<{ name: string }>) {
+  return (
+    <div
+      className="flex min-w-0 items-start gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground"
+      data-testid="mcp-lens-note"
+      role="note"
+    >
+      <Glasses aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+      <p className="m-0 min-w-0 wrap-anywhere">
+        An agent added with this address reads through “{name}”, and new
+        memories go into it. A lens is not a permission: the same sign-in can
+        still read all your memories.
+      </p>
     </div>
   );
 }
@@ -473,7 +500,8 @@ function AdvancedOAuthClients({
 export function McpSetup({
   client,
 }: Readonly<{ client: McpClientId | undefined }>) {
-  const { apiUrl, sandboxId, sessionUser } = useWorkspace();
+  const { apiUrl, lensId, sandboxId, sessionUser } = useWorkspace();
+  const { lens, missing: lensMissing } = useActiveLens();
   const loadState = useSessionLoadState();
   const isSessionResolving = useIsSessionResolving();
   const clientsQuery = useOAuthClientsQuery();
@@ -487,7 +515,7 @@ export function McpSetup({
   const [sharedReadAccess, setSharedReadAccess] = useState(false);
   const canManageClients = Boolean(sessionUser);
   const selected = client ?? DEFAULT_MCP_CLIENT_ID;
-  const endpoints = getMcpEndpoints(cleanBaseUrl(apiUrl), sandboxId);
+  const endpoints = getMcpEndpoints(cleanBaseUrl(apiUrl), sandboxId, lensId);
   const scopes = [
     ...BASE_SCOPES,
     ...(sharedReadAccess ? ["memory:shared:read"] : []),
@@ -529,8 +557,17 @@ export function McpSetup({
           </Tooltip>
         ) : null}
       </div>
-      <ClientTabs selected={selected} />
-      <ClientPresetPanel client={selected} endpoints={endpoints} />
+      {lensMissing ? (
+        <MissingLensNotice />
+      ) : (
+        <>
+          <ClientTabs selected={selected} />
+          <ClientPresetPanel client={selected} endpoints={endpoints} />
+          {lensId === null ? null : (
+            <LensAddressNote name={lens ? lensLabel(lens) : lensId} />
+          )}
+        </>
+      )}
       <SectionHeading
         count={connections.length}
         state={connectionsState}
@@ -542,23 +579,27 @@ export function McpSetup({
         onRevoke={(clientId) => revokeConnection.mutate(clientId)}
         state={connectionsState}
       />
-      <div className="flex items-center gap-2">
-        <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
-          Endpoints
-        </h2>
-        <InfoTooltip
-          content="Discovery URLs for clients that ask for them explicitly."
-          label="About MCP endpoints"
-        />
-      </div>
-      <EndpointFields endpoints={endpoints} />
-      <CodeBlock
-        code={JSON.stringify(clientConfig, null, 2)}
-        copyLabel="Copy client config"
-        data-testid="mcp-client-config"
-        filename="client-config.json"
-        language="json"
-      />
+      {lensMissing ? null : (
+        <>
+          <div className="flex items-center gap-2">
+            <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+              Endpoints
+            </h2>
+            <InfoTooltip
+              content="Discovery URLs for clients that ask for them explicitly."
+              label="About MCP endpoints"
+            />
+          </div>
+          <EndpointFields endpoints={endpoints} />
+          <CodeBlock
+            code={JSON.stringify(clientConfig, null, 2)}
+            copyLabel="Copy client config"
+            data-testid="mcp-client-config"
+            filename="client-config.json"
+            language="json"
+          />
+        </>
+      )}
       <AdvancedOAuthClients
         canManageClients={canManageClients}
         count={clients.length}

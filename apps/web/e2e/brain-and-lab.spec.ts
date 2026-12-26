@@ -1,3 +1,4 @@
+import { createMemory, openWorkspace, saveLens } from "./lens-support";
 import { expect, test } from "@playwright/test";
 import { trackPageErrors } from "./page-errors";
 
@@ -297,3 +298,144 @@ async function seedBrainMemories(tenant: string) {
     }),
   });
 }
+
+test("the Lab separates what is used from what is only saved, and the trace shows the request", async ({
+  page,
+}) => {
+  const tenant = `lab-honest-e2e-${crypto.randomUUID()}`;
+  await createMemory(tenant, "Falcon deploys with Wrangler.", ["code"]);
+  await createMemory(tenant, "Falcon needs one approval.", ["code"]);
+  await saveLens(tenant, "coding", { includeTags: ["code"], name: "Coding" });
+  const asked: Array<Record<string, unknown>> = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      request.url() === `${API_URL}/v1/context`
+    ) {
+      asked.push(request.postDataJSON());
+    }
+  });
+  await openWorkspace(page, tenant, "/lab?lens=coding");
+  const lab = page.getByRole("region", { name: "Memory Lab" });
+  await expect(lab).not.toContainText("Live");
+  await expect(lab.getByText("Used by dashboard recall")).toBeVisible();
+  await expect(lab.getByText("Used by Remember and Brain")).toBeVisible();
+  const unused = page.getByTestId("lab-unused");
+  const weight = page.locator("#labSemanticWeight");
+  await expect(weight).toBeHidden();
+  await expect(page.locator("#labHopDepth")).toBeHidden();
+
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  const trace = page.getByTestId("recall-trace");
+  type Answer = {
+    memories: Array<{ content: string; reason: string; score: number }>;
+    rerank?: { applied: boolean };
+  };
+  let answer: Answer | undefined;
+  page.on("response", async (response) => {
+    if (response.url() === `${API_URL}/v1/context` && response.ok()) {
+      answer = await response.json().catch(() => undefined);
+    }
+  });
+  const recall = async () => {
+    await nav.getByRole("link", { name: "Memories", exact: true }).click();
+    const before = asked.length;
+    await page.getByLabel("Recall query").fill("falcon");
+    await page.getByRole("button", { name: "Recall", exact: true }).click();
+    const context = page.locator("pre.context").first();
+    await expect(context).toContainText("Falcon");
+    await page.getByRole("button", { name: /Retrieval trace/ }).click();
+    return asked.slice(before);
+  };
+  // A cached answer must not go stale on a slow machine and be asked again.
+  await page.clock.setFixedTime(new Date());
+  const [first] = await recall();
+  expect(first).toMatchObject({ lens: "coding", limit: 8 });
+  expect(first?.includeHistorical).toBe(true);
+  await expect(trace).toContainText("LensCoding");
+  await expect(trace).toContainText("Result limit8");
+  await expect(trace).toContainText("Historyincluded");
+  await expect(trace.getByRole("listitem")).toHaveCount(2);
+  // Each memory shows the reason and score this answer gave it.
+  const labels: Record<string, string> = {
+    graph: "Linked",
+    keyword: "Keywords",
+    semantic: "Meaning",
+  };
+  await expect.poll(() => answer?.memories.length).toBe(2);
+  for (const memory of answer?.memories ?? []) {
+    const row = trace.getByRole("listitem").filter({ hasText: memory.content });
+    await expect(row).toContainText(`Found by${labels[memory.reason]}`);
+    await expect(row).toContainText(`Score${memory.score.toFixed(2)}`);
+  }
+  if (answer?.rerank) {
+    await expect(trace).toContainText(
+      `AI rerank${answer.rerank.applied ? "applied" : "not applied"}`,
+    );
+  } else {
+    await expect(trace).not.toContainText("AI rerank");
+  }
+  await expect(trace.getByText(/BM25|hop|FadeMem|%/)).toHaveCount(0);
+
+  // A weight is only saved, so changing one asks nothing again.
+  await nav.getByRole("link", { name: "Lab", exact: true }).click();
+  await unused.getByRole("button", { name: "Saved, not used yet" }).click();
+  await expect(unused).toContainText("Changing one has no effect.");
+  await weight.fill("0.9");
+  await expect(weight).toHaveValue("0.9");
+  expect(await recall()).toEqual([]);
+
+  // With nothing cached, the saved weight still leaves the question as it was.
+  await nav.getByRole("link", { name: "Lab", exact: true }).click();
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(weight).toHaveValue("0.9");
+  expect(await recall()).toEqual([first]);
+
+  await nav.getByRole("link", { name: "Lab", exact: true }).click();
+  await page.locator("#labResultLimit").fill("5");
+  const [second] = await recall();
+  expect(second).toEqual({ ...first, limit: 5 });
+  await expect(trace).toContainText("Result limit5");
+
+  await nav.getByRole("link", { name: "Lab", exact: true }).click();
+  await page
+    .getByRole("switch", { name: "Show superseded and historical nodes" })
+    .click();
+  const [third] = await recall();
+  expect(third).toEqual({ ...second, includeHistorical: false });
+  await expect(trace).toContainText("Historyleft out");
+});
+
+test("typed tags and JSON edits in the Lab are kept, applied and dropped as shown", async ({
+  page,
+}) => {
+  await openWorkspace(page, `lab-edits-e2e-${crypto.randomUUID()}`, "/lab");
+  await page.getByRole("button", { name: "Saved, not used yet" }).click();
+  const tags = page.locator("#labDefaultTags");
+  await tags.fill("");
+  await tags.pressSequentially("alpha, beta");
+  await expect(tags).toHaveValue("alpha, beta");
+
+  await page
+    .getByRole("button", { name: "Import / export JSON config" })
+    .click();
+  const json = page.locator("#memoryLabJson");
+  const limit = page.locator("#labResultLimit");
+  const before = await json.inputValue();
+  expect(JSON.parse(before).capture.defaultTags).toEqual(["alpha", "beta"]);
+
+  // An applied edit reaches the setting.
+  const edited = JSON.parse(before);
+  edited.retrieval.resultLimit = 12;
+  await json.fill(JSON.stringify(edited));
+  await page.getByRole("button", { name: "Apply JSON config" }).click();
+  await expect(limit).toHaveValue("12");
+
+  // An edit left behind by a changed setting stays gone when it changes back.
+  await json.fill("{ half an edit");
+  await limit.fill("13");
+  await expect(json).not.toHaveValue(/half an edit/);
+  await limit.fill("12");
+  await expect(limit).toHaveValue("12");
+  await expect(json).not.toHaveValue(/half an edit/);
+});

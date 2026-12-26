@@ -28,6 +28,10 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # `verify` tests the copied connect commands in bash and zsh.
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zsh
+
       - name: Check
         run: bun run verify
 

@@ -32,9 +32,35 @@ describe("MCP connect presets", () => {
     expect(getMcpEndpoints(PROD_BASE, null).mcpUrl).toBe(`${PROD_BASE}/mcp`);
   });
 
+  test("every client gets the sandbox and the lens, alone or together", () => {
+    const sandbox = "3f9a1c2b7d4e";
+    for (const [sandboxId, lensId] of [
+      [null, null],
+      [sandbox, null],
+      [null, "coding"],
+      [sandbox, "coding"],
+    ]) {
+      const endpoints = getMcpEndpoints(PROD_BASE, sandboxId, lensId);
+      for (const id of MCP_CLIENT_IDS) {
+        const { deeplink, snippets } = MCP_CLIENT_PRESETS[id];
+        const texts = snippets(endpoints).map((snippet) => snippet.code);
+        const href = deeplink?.(endpoints).href;
+        if (href) {
+          texts.push(atob(new URL(href).searchParams.get("config") ?? ""));
+        }
+        for (const text of texts) {
+          const url = new URL(/https:[^"\s]+/.exec(text)?.[0] ?? "");
+          expect(url.pathname).toBe("/mcp");
+          expect(url.searchParams.get("sandbox")).toBe(sandboxId ?? null);
+          expect(url.searchParams.get("lens")).toBe(lensId ?? null);
+        }
+      }
+    }
+  });
+
   test("defaults to the universal add-mcp installer", () => {
     expect(DEFAULT_MCP_CLIENT_ID).toBe("add-mcp");
-    expect(codeFor("add-mcp")).toBe(`npx add-mcp ${PROD_BASE}/mcp`);
+    expect(codeFor("add-mcp")).toBe(`npx add-mcp "${PROD_BASE}/mcp"`);
   });
 
   test("validates client ids", () => {
@@ -60,10 +86,10 @@ describe("MCP connect presets", () => {
 
   test("renders CLI commands for Claude Code and Codex", () => {
     expect(codeFor("claude-code")).toBe(
-      `claude mcp add --transport http openmemory ${prod.mcpUrl}`,
+      `claude mcp add --transport http openmemory "${prod.mcpUrl}"`,
     );
     expect(codeFor("codex")).toContain(
-      `codex mcp add openmemory --url ${prod.mcpUrl}`,
+      `codex mcp add openmemory --url "${prod.mcpUrl}"`,
     );
   });
 

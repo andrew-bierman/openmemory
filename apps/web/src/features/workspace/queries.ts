@@ -381,14 +381,17 @@ export function useContextQuery(recallQuery: string | undefined) {
       limit,
       includeHistorical,
     ),
-    queryFn: ({ signal }) =>
-      api.getContext(recallQuery ?? "", {
+    queryFn: async ({ signal }) => {
+      const result = await api.getContext(recallQuery ?? "", {
         includeHistorical,
         includeProfile: true,
         lens: lensId ?? undefined,
         limit,
         signal,
-      }),
+      });
+      // Kept with the answer, so the trace never shows a setting changed since.
+      return { ...result, asked: { includeHistorical, lensId, limit } };
+    },
   });
 }
 

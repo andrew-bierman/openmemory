@@ -1,4 +1,8 @@
-import { type Memory, OpenMemoryApiError } from "@openmemory/client";
+import {
+  type Memory,
+  OpenMemoryApiError,
+  type SearchResult,
+} from "@openmemory/client";
 import type { MemoryLabConfig } from "@openmemory/core";
 
 export const CONTEXT_PRE_CLASS =
@@ -11,13 +15,12 @@ export const RECALL_SUGGESTIONS = [
 ] as const;
 
 const SOURCE_LABEL_MAX = 48;
-export const DECAY_LABELS: Record<
-  MemoryLabConfig["evolution"]["decayModel"],
-  string
-> = {
-  act_r: "ACT-R",
-  fademem: "FadeMem",
-  none: "None",
+
+/** Why the API recalled a memory, in the reader's words. */
+export const REASON_LABELS: Record<SearchResult["reason"], string> = {
+  graph: "Linked",
+  keyword: "Keywords",
+  semantic: "Meaning",
 };
 
 export function sourceLabel(memory: Memory): string {
@@ -37,13 +40,3 @@ export function isRecallLimitError(error: unknown): boolean {
 
 export const RECALL_LIMIT_MESSAGE =
   "You have used all of today’s recalls. They reset at midnight UTC.";
-
-export function averageUtility(memories: readonly Memory[]): number | null {
-  const values = memories
-    .map((memory) => memory.utilityQ)
-    .filter((value): value is number => typeof value === "number");
-  if (values.length === 0) {
-    return null;
-  }
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
-}

@@ -47,7 +47,7 @@ High-leverage foundational reliability, UI, and zero-LLM memory architecture wor
   - **Live Spreading Activation** animating query seeds and 2-hop PPR paths
   - **Node Size / Glow / Halo** encoding ACT-R activation, FadeMem freshness, and MemRL Q-utility
   - **3 Brain Regions** spatial layout (Semantic, Episodic, Procedural)
-- Build the **Config-Driven Memory Lab** so operators and users can adjust retrieval weights, decay constants, PPR damping, and toggle experimental features with live rank breakdowns and benchmark comparisons.
+- Build the **Config-Driven Memory Lab** so operators and users can adjust retrieval weights, decay constants, PPR damping, and toggle experimental features with live rank breakdowns and benchmark comparisons. **Shipped:** result limit, history and Brain settings, and a trace of what each recall sent and got back. **Remaining:** recall does not read the weights, hop depth, rerank, decay or consolidation settings yet; the Lab lists them as "Saved, not used yet".
 
 ### 5. 5-Slice Benchmarks & Zero-LLM Frontier Memory Upgrades
 All items run at **0 hot-path LLM tokens** inside the tenant DO + existing Vectorize index (full design in [`docs/research/frontier-memory-architectures.md`](research/frontier-memory-architectures.md)):

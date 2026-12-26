@@ -121,6 +121,12 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **Connect an agent to a lens**: with a lens active, every address, command and
+  config under Connect carries it, together with the sandbox if one is open. A
+  note says that new memories go into the lens and that a lens is not a
+  permission.
+- `@openmemory/client`: `ContextResult` declares each memory's `reason` and
+  `score`, and `rerank`, which the API already returned.
 - **Lenses in the dashboard** ([docs](docs/api.md#lenses)): make one from a
   starter or from scratch with a live preview, read Memories, recall, profile
   and Brain through it, put single memories in or keep them out, and leave it
@@ -252,6 +258,15 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Changed
 
+- Memory Lab says what each setting does. Settings that recall does not use yet
+  (weights, hop depth, AI rerank, decay, consolidation, enabled types and default
+  tags) moved to a closed group, "Saved, not used yet". Saved configs and the
+  JSON format are unchanged.
+- The retrieval trace shows the lens, result limit and history switch that were
+  sent, and the reason and score the API returned for each memory. It used to
+  show Lab weights that recall never read.
+- Copied `add-mcp`, Claude Code and Codex commands quote the address, so zsh
+  accepts one with a sandbox or lens.
 - Dreaming in the dashboard starts with "Find overlaps", which leaves every
   stored memory as it is. "Rewrite memories" is a separate choice, replaces
   "Weave & Clean Graph" and is not offered inside a lens.
