@@ -161,7 +161,10 @@ test("dreaming in a consolidated lens hides a duplicate, changes no memory, and 
   // The answer the API gives once the day's recalls are used up.
   await page.route(`${API_URL}/v1/context`, (route) =>
     route.fulfill({
-      headers: { "access-control-allow-origin": "*" },
+      headers: {
+        "access-control-allow-credentials": "true",
+        "access-control-allow-origin": new URL(page.url()).origin,
+      },
       json: { error: "daily_recall_limit_exceeded", message: "Limit reached." },
       status: 429,
     }),
