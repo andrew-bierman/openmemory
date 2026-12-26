@@ -24,6 +24,14 @@ export const MAX_DREAM_AI_MEMORIES = 24;
 export const DEFAULT_DREAM_AI_TIMEOUT_MS = 12_000;
 export const DUPLICATE_JACCARD_THRESHOLD = 0.72;
 export const STALE_SUPERSEDE_GAP_MS = 30 * 86_400_000;
+/** The longest tag a memory may have. */
+const MAX_TAG_LENGTH = 80;
+/**
+ * Entity ids run to 160 characters and memory ids to 200, but a proposal has
+ * 500 for its summary and 500 for its rationale. Both leave room for `...`.
+ */
+const MAX_SIGNAL_LABEL = 80;
+const MAX_LINK_SUMMARY = 497;
 
 export type DreamGraphEdge = {
   sourceId: string;
@@ -313,6 +321,8 @@ export function computeDreamApplyQuota(
 
 export function computeDreamRevertQuota(
   run: Pick<DreamRun, "proposals"> & Partial<Pick<DreamRun, "nonDestructive">>,
+  /** Active procedures of the run that its undo removes again. */
+  removedCount = 0,
 ): {
   appliedCount: number;
   restoreCount: number;
@@ -336,7 +346,7 @@ export function computeDreamRevertQuota(
   return {
     appliedCount: appliedProposals.length,
     restoreCount,
-    memoryDelta: restoreCount,
+    memoryDelta: Math.max(0, restoreCount - removedCount),
     writeCost: 1,
   };
 }
@@ -661,7 +671,10 @@ export function runDeterministicDreamPass(
           3,
         ),
       );
-      const topSignals = sharedSignals.slice(0, 4).join(", ");
+      const topSignals = sharedSignals
+        .slice(0, 4)
+        .map((signal) => truncate(signal, MAX_SIGNAL_LABEL))
+        .join(", ");
 
       linkCandidates.push({
         sourceId: source.id,
@@ -670,7 +683,10 @@ export function runDeterministicDreamPass(
         weight,
         confidence,
         sharedSignals,
-        summary: `Link ${source.id} -[${validatedRelationship}]-> ${target.id} via shared signals (${topSignals}).`,
+        summary: truncate(
+          `Link ${source.id} -[${validatedRelationship}]-> ${target.id} via shared signals (${topSignals}).`,
+          MAX_LINK_SUMMARY,
+        ),
         rationale: `Unlinked memories share ${sharedSignals.length} significant domain signals: ${topSignals}.`,
       });
     }
@@ -1538,7 +1554,8 @@ function detectDistillableEpisodeClusters(
       );
     const content = `Procedure (${bucket.label}): Recurring workflow distilled from ${selected.length} episodes.\n${stepLines.join("\n")}`;
     const tags = mergeUnique([
-      bucket.label,
+      // An entity id may be longer than a tag, and half of one names nothing.
+      ...(bucket.label.length <= MAX_TAG_LENGTH ? [bucket.label] : []),
       ...selected.flatMap((episode) => episode.tags),
     ]).slice(0, 12);
 
@@ -1646,6 +1663,7 @@ function undirectedPairKey(a: string, b: string): string {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
 }
 
+/** Cuts `value` to `maxLength` characters, plus an ellipsis. */
 function truncate(value: string, maxLength: number): string {
   return value.length > maxLength ? `${value.slice(0, maxLength)}...` : value;
 }

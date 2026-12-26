@@ -218,6 +218,7 @@ async function handleMcpRequest(
     | "checkRateLimit"
     | "consumeDailyQuota"
     | "consumeWriteQuota"
+    | "countDreamRevertRemovals"
     | "createMemory"
     | "createMemoryWithQuota"
     | "forgetMemory"

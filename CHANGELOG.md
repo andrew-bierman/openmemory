@@ -24,6 +24,11 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 - Undoing a dream no longer brings back a memory that was updated since, and
   applying one no longer restores text from a source forgotten since, or retires
   the only valid copy of a fact.
+- Undoing an older dream no longer drops tags that a newer merge added to the
+  same memory, and an undo at the memory limit counts the procedure it removes.
+- Dreaming no longer fails on a graph whose memories share entity ids longer
+  than 80 characters.
+- A conversation sent with 50 tags is stored. It used to be refused.
 - Promoting a sandbox includes memories and edges imported into it and tags
   added by a dream merge, and never reuses a safety snapshot taken before an
   import changed the graph.
