@@ -143,6 +143,11 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- `openmemory remember`, `recall` and `forget` in the CLI, matching the MCP
+  tools: store a memory (with `--type`, `--tag`, `--confidence`,
+  `--importance`, `--valid-from`, `--valid-until`), search with `--limit`,
+  `--tag`, `--lens`, `--as-of` and `--include-historical`, and forget an id
+  with `--reason`. All take `--json`.
 - **Connect an agent to a lens**: with a lens active, every address, command and
   config under Connect carries it, together with the sandbox if one is open. A
   note says that new memories go into the lens and that a lens is not a

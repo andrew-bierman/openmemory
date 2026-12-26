@@ -1,6 +1,7 @@
 import {
   CliError,
   type MemoryItem,
+  type MemoryType,
   type Runtime,
   type SourceItem,
   type TokenProvider,
@@ -34,7 +35,11 @@ export type Api = {
   /** Returns the ids of the memories it created. */
   createMemory(item: MemoryItem): Promise<string[]>;
   createSource(item: SourceItem): Promise<string[]>;
-  forget(id: string, reason: string): Promise<"forgotten" | "missing">;
+  forget(id: string, reason?: string): Promise<"forgotten" | "missing">;
+  /** POST /v1/memories. Returns the stored memory. */
+  remember(input: RememberInput): Promise<StoredMemory>;
+  /** POST /v1/recall. Returns the ranked results. */
+  recall(input: RecallInput): Promise<RecalledMemory[]>;
   readiness(): Promise<unknown>;
   /** Proposes changes inside `lens`, or over everything. Applies nothing. */
   analyzeDream(input: DreamAnalyzeInput): Promise<DreamRun>;
@@ -42,6 +47,37 @@ export type Api = {
   getDream(runId: string): Promise<DreamRun>;
   applyDream(runId: string, proposalIds?: string[]): Promise<DreamApplied>;
   revertDream(runId: string): Promise<DreamReverted>;
+};
+
+/** The body of POST /v1/memories, as the CLI sends it. */
+export type RememberInput = {
+  content: string;
+  type?: MemoryType;
+  tags?: string[];
+  confidence?: number;
+  importance?: number;
+  validFrom?: string;
+  validUntil?: string;
+};
+
+/** The body of POST /v1/recall. */
+export type RecallInput = {
+  q: string;
+  limit?: number;
+  tags?: string[];
+  includeHistorical?: boolean;
+  asOf?: string;
+  lens?: string;
+};
+
+/** The parts of a stored memory the CLI reads. */
+export type StoredMemory = { id: string; content: string; type?: string };
+export type RecalledMemory = StoredMemory & {
+  tags?: string[];
+  score?: number;
+  reason?: string;
+  validFrom?: string;
+  validUntil?: string;
 };
 
 export type DreamAnalyzeInput = {
@@ -395,6 +431,28 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
         { title, content, tags, metadata, source: "cli" },
         true,
       ),
+    async remember(input) {
+      const reply = await request("POST", "/v1/memories", {
+        ...input,
+        source: "cli",
+      });
+      const id = reply.data.id;
+      if (typeof id !== "string" || !MEMORY_ID.test(id)) {
+        throw new UncertainError(
+          `the reply had no memory id (HTTP ${reply.status})`,
+        );
+      }
+      return reply.data as StoredMemory;
+    },
+    async recall(input) {
+      const reply = await request("POST", "/v1/recall", input);
+      if (!Array.isArray(reply.body)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/recall (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.body.map((record) => asObject(record) as RecalledMemory);
+    },
     async forget(id, reason) {
       // "." and ".." survive encoding and would address another route.
       if (!MEMORY_ID.test(id)) {
@@ -403,7 +461,9 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
       const reply = await request(
         "DELETE",
         `/v1/memories/${encodeURIComponent(id)}`,
-        { reason: reason.slice(0, 500) || "undo import" },
+        reason === undefined
+          ? undefined
+          : { reason: reason.slice(0, 500) || "undo import" },
       );
       return reply.status === 404 ? "missing" : "forgotten";
     },

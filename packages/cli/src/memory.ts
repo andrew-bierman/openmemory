@@ -1,0 +1,62 @@
+import { printable } from "./ingest/errors";
+import type {
+  Api,
+  RecalledMemory,
+  RecallInput,
+  RememberInput,
+} from "./ingest/index";
+import { CliError } from "./types";
+
+type Output = { data: unknown; text: string };
+
+/** Runs `openmemory remember`: stores one memory and names its id. */
+export async function runRemember(
+  api: Api,
+  input: RememberInput,
+): Promise<Output> {
+  const memory = await api.remember(input);
+  return {
+    data: memory,
+    text: `Stored ${printable(memory.id, 200)}: ${printable(input.content, 120)}`,
+  };
+}
+
+const detail = (memory: RecalledMemory) =>
+  [
+    memory.type && printable(memory.type, 40),
+    typeof memory.score === "number" && `score ${memory.score.toFixed(2)}`,
+    memory.tags?.length &&
+      `tags ${memory.tags.map((tag) => printable(tag, 80)).join(",")}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+/** Runs `openmemory recall`: one line per memory, with the id `forget` takes. */
+export async function runRecall(api: Api, input: RecallInput): Promise<Output> {
+  const results = await api.recall(input);
+  return {
+    data: results,
+    text: results.length
+      ? results
+          .map(
+            (memory) =>
+              `[${printable(String(memory.id), 200)}] ${printable(String(memory.content ?? ""), 2_000)}${detail(memory) ? `\n  (${detail(memory)})` : ""}`,
+          )
+          .join("\n")
+      : "No matching memories found.",
+  };
+}
+
+/** Runs `openmemory forget`: hides one memory from every later recall. */
+export async function runForget(
+  api: Api,
+  id: string,
+  reason: string | undefined,
+): Promise<Output> {
+  if ((await api.forget(id, reason)) === "missing")
+    throw new CliError(`No memory ${printable(id, 200)}.`);
+  return {
+    data: { id, forgotten: true, ...(reason ? { reason } : {}) },
+    text: `Forgot ${printable(id, 200)}.`,
+  };
+}
