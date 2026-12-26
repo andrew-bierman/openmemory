@@ -95,6 +95,74 @@ describe("MCP tools over the real transport", () => {
     );
   });
 
+  test("remember passes confidence, importance, validity and conversationId through", async () => {
+    const h = await harness();
+    const stored = await h.call("remember", {
+      content: "Kestrel owns billing",
+      confidence: 0.3,
+      importance: 0.9,
+      validFrom: "2026-01-01T00:00:00Z",
+      validUntil: "2099-01-01T00:00:00Z",
+      conversationId: "conv-1",
+    });
+    expect(stored.isError).toBeFalsy();
+    const [memory] = (await h.graph.listMemories()) as Array<
+      Record<string, unknown>
+    >;
+    expect(memory).toMatchObject({
+      confidence: 0.3,
+      importance: 0.9,
+      validFrom: "2026-01-01T00:00:00.000Z",
+      validUntil: "2099-01-01T00:00:00.000Z",
+      conversationId: "conv-1",
+    });
+  });
+
+  test("remember keeps the API defaults when the new fields are omitted", async () => {
+    const h = await harness();
+    await h.call("remember", { content: "Kestrel owns billing" });
+    const [memory] = (await h.graph.listMemories()) as Array<
+      Record<string, unknown>
+    >;
+    expect(memory).toMatchObject({ confidence: 0.8, importance: 0.5 });
+  });
+
+  test("remember refuses out-of-range or malformed new fields and writes nothing", async () => {
+    const h = await harness();
+    const bad = [
+      { confidence: 1.1 },
+      { confidence: -0.1 },
+      { importance: 2 },
+      { importance: -1 },
+      { validFrom: "yesterday" },
+      { validUntil: "2026-13-45" },
+      { conversationId: "" },
+      { conversationId: "c".repeat(201) },
+    ];
+    for (const extra of bad) {
+      const result = await h.call("remember", { content: "c", ...extra });
+      expect(result.isError, JSON.stringify(extra)).toBe(true);
+    }
+    expect(await h.graph.listMemories()).toEqual([]);
+  });
+
+  test("remember advertises the new fields with the REST bounds", async () => {
+    const { rpc } = await harness();
+    const tools = (await rpc("tools/list")).result?.tools ?? [];
+    const remember = tools.find((tool) => tool.name === "remember") as
+      | { inputSchema: { properties: Record<string, Record<string, unknown>> } }
+      | undefined;
+    const props = remember?.inputSchema.properties ?? {};
+    expect(props.confidence).toMatchObject({ minimum: 0, maximum: 1 });
+    expect(props.importance).toMatchObject({ minimum: 0, maximum: 1 });
+    expect(props.validFrom).toMatchObject({ format: "date-time" });
+    expect(props.validUntil).toMatchObject({ format: "date-time" });
+    expect(props.conversationId).toMatchObject({
+      minLength: 1,
+      maxLength: 200,
+    });
+  });
+
   test("every tool declares what it does to the memory graph", async () => {
     const { rpc } = await harness();
     const tools = (await rpc("tools/list")).result?.tools ?? [];
