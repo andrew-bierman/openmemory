@@ -7,7 +7,7 @@ import { useWorkspace } from "../workspace/workspace-context";
 export const EMPTY_LENSES: Lens[] = [];
 
 /** The most memories the API draws for one lens. */
-export const LENS_GRAPH_LIMIT = 500;
+const LENS_GRAPH_LIMIT = 500;
 
 /** The saved lenses of the active graph. */
 export function useLensesQuery() {
@@ -21,8 +21,8 @@ export function useLensesQuery() {
 }
 
 /**
- * The lens named in the URL. `missing` is true once the list loaded without it
- * (deleted, or a stale link).
+ * The lens named in the URL, `null` until the list has loaded. `missing` is
+ * true once the list loaded without it (deleted, or a stale link).
  */
 export function useActiveLens() {
   const { lensId } = useWorkspace();
@@ -33,6 +33,7 @@ export function useActiveLens() {
   return {
     lens,
     lensId,
+    isPending: lensId !== null && query.isPending,
     missing: lensId !== null && query.isSuccess && !lens,
   };
 }

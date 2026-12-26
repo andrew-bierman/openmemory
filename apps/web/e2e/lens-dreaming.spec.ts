@@ -120,6 +120,18 @@ test("dreaming in a consolidated lens hides a duplicate, changes no memory, and 
   await expect(hidden).toContainText(DUPLICATE);
   expect(await records(tenant, ids)).toEqual(before);
 
+  // Recall on the Memories page leaves it out too, though history is on.
+  const memoriesPage = await page.context().newPage();
+  await openWorkspace(
+    memoriesPage,
+    tenant,
+    "/?lens=tidy&recallQuery=falcon%20service%20deploys",
+  );
+  const recalled = memoriesPage.locator("pre.context").first();
+  await expect(recalled).toContainText(KEPT);
+  await expect(recalled).not.toContainText(DUPLICATE);
+  await memoriesPage.close();
+
   // The same question, with and without the lens.
   const recalls: string[] = [];
   page.on("request", (request) => {

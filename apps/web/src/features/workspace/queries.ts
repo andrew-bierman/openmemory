@@ -11,7 +11,6 @@ import type {
 } from "@openmemory/client";
 import { MEMORY_TYPES } from "@openmemory/core";
 import {
-  keepPreviousData,
   useInfiniteQuery,
   useQueries,
   useQuery,
@@ -37,6 +36,7 @@ import {
   type ReadScope,
   workspaceKeys,
 } from "./query-keys";
+import { useActiveLens } from "../lenses/lens-queries";
 import { useWorkspace } from "./workspace-context";
 
 // Every `queryFn` forwards TanStack Query's `signal`, so leaving a route or
@@ -365,9 +365,15 @@ export function useContextQuery(recallQuery: string | undefined) {
   const { api, canQueryTenant, lensId, readScope } = useWorkspace();
   const { config } = useMemoryLabConfig();
   const limit = config.retrieval.resultLimit;
-  const includeHistorical = config.evolution.showSuperseded;
+  const { isPending: isLensPending, lens, missing } = useActiveLens();
+  // History brings back what a consolidated lens hides, so leave it out there.
+  const includeHistorical =
+    config.evolution.showSuperseded &&
+    (lensId === null || (lens !== null && !lens.consolidated));
   return useQuery({
-    enabled: canQueryTenant && Boolean(recallQuery),
+    // Recall is metered: wait for the lens rather than ask twice.
+    enabled:
+      canQueryTenant && Boolean(recallQuery) && !isLensPending && !missing,
     queryKey: workspaceKeys.context(
       readScope,
       recallQuery,
