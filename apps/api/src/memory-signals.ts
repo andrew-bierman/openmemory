@@ -136,7 +136,19 @@ export function clampMemoryLists<
 }
 
 export function mergeUnique(values: string[]) {
-  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+  // Tags are matched case-insensitively by lenses and plugins, so keep one
+  // spelling of each value instead of storing case-only duplicates.
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const value of values) {
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(trimmed);
+  }
+  return unique;
 }
 
 export function entityId(value: string) {

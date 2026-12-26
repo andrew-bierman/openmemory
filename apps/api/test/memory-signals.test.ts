@@ -99,3 +99,27 @@ describe("memory signal extraction", () => {
     });
   });
 });
+
+describe("tag normalization", () => {
+  test("dedupes case variants while preserving the first spelling", () => {
+    expect(mergeUnique([" Graph ", "graph", "GRAPH", "rag", "RAG"])).toEqual([
+      "Graph",
+      "rag",
+    ]);
+  });
+
+  test("caller and extracted tags differing only by case become one tag", () => {
+    const enriched = enrichMemoryInput({
+      content: "Graph indexing uses #graph and RAG.",
+      tags: ["Graph", "RAG"],
+    });
+    expect(enriched.tags).toEqual(
+      expect.arrayContaining(["Graph", "RAG"]),
+    );
+    expect(enriched.tags).not.toContain("graph");
+    expect(enriched.tags).not.toContain("rag");
+    expect(new Set(enriched.tags?.map((tag) => tag.toLowerCase())).size).toBe(
+      enriched.tags?.length,
+    );
+  });
+});
