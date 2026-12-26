@@ -57,6 +57,21 @@ type LensRules = Pick<
   "consolidated" | "excludeTags" | "includeTags" | "match" | "types"
 >;
 
+/**
+ * Closing would not stop the request, and its answer would then act on whatever
+ * dialog or lens came next.
+ */
+function keepOpenWhile(
+  isPending: boolean,
+  onOpenChange: (open: boolean) => void,
+) {
+  return (open: boolean) => {
+    if (!isPending) {
+      onOpenChange(open);
+    }
+  };
+}
+
 /** The rules as they were a moment ago, so typing does not ask on every key. */
 function useSettled(rules: string) {
   const [settled, setSettled] = useState(rules);
@@ -154,7 +169,7 @@ function useSaveLens(lens: Lens | undefined, onSaved: () => void) {
   const { api, queryScope } = useWorkspace();
   const queryClient = useQueryClient();
   const switchLens = useSwitchLens();
-  const { invalidateMemoryGraph } = useWorkspaceInvalidation();
+  const { invalidateLens } = useWorkspaceInvalidation();
   const queryKey = workspaceKeys.lenses(queryScope);
   return useMutation({
     mutationFn: async (draft: LensDraft) => {
@@ -177,6 +192,8 @@ function useSaveLens(lens: Lens | undefined, onSaved: () => void) {
           ? lenses.map((item) => (item.id === saved.id ? saved : item))
           : [...lenses, saved],
       );
+      // Before the switch, so a new lens is read once and not twice.
+      void invalidateLens(saved.id);
       onSaved();
       if (!lens) {
         await switchLens(saved.id);
@@ -186,7 +203,6 @@ function useSaveLens(lens: Lens | undefined, onSaved: () => void) {
           ? `Saved ${lensLabel(saved)}`
           : `Reading through ${lensLabel(saved)}`,
       );
-      void invalidateMemoryGraph();
     },
   });
 }
@@ -387,6 +403,10 @@ export function LensFormDialog({
   const canSave = id !== "" && (!everything || acceptsAll) && !save.isPending;
 
   const change = (patch: Partial<LensDraft>) => {
+    // A reset would let go of the running save and allow a second one.
+    if (save.isPending) {
+      return;
+    }
     setDraft((previous) => ({ ...previous, ...patch }));
     setAcceptsAll(false);
     save.reset();
@@ -400,7 +420,10 @@ export function LensFormDialog({
   };
 
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog
+      onOpenChange={keepOpenWhile(save.isPending, onOpenChange)}
+      open={open}
+    >
       <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <form className="grid min-w-0 gap-4" noValidate onSubmit={submit}>
           <DialogHeader>
@@ -409,80 +432,90 @@ export function LensFormDialog({
               A lens shows part of your memories. It never changes them.
             </DialogDescription>
           </DialogHeader>
-          {lens ? null : (
-            <StarterPicker
-              onPick={(next) => {
-                setStarter(next);
-                change({ description: next.description, name: next.name });
-              }}
-              picked={starter}
-            />
-          )}
-          <NameField
-            id={id}
-            isNew={!lens}
-            name={draft.name}
-            onChange={(name) => change({ name })}
-          />
-          <div className="grid min-w-0 gap-1.5">
-            <Label htmlFor="lens-description">Description (optional)</Label>
-            <Input
-              autoComplete="off"
-              className="h-10 sm:h-9"
-              id="lens-description"
-              maxLength={DESCRIPTION_MAX}
-              onChange={(event) => change({ description: event.target.value })}
-              value={draft.description}
-            />
-          </div>
-          <CheckRow
-            checked={draft.match === "assigned"}
-            id="lens-assigned"
-            onChange={(checked) =>
-              change({ match: checked ? "assigned" : "any" })
-            }
+          <fieldset
+            className="m-0 grid min-w-0 gap-4 border-0 p-0"
+            disabled={save.isPending}
           >
-            Only memories I put in by hand
-          </CheckRow>
-          {draft.match === "any" ? (
-            <RuleFields
-              draft={draft}
-              hints={starter?.hints ?? NO_HINTS}
-              onChange={change}
+            {lens ? null : (
+              <StarterPicker
+                onPick={(next) => {
+                  setStarter(next);
+                  change({ description: next.description, name: next.name });
+                }}
+                picked={starter}
+              />
+            )}
+            <NameField
+              id={id}
+              isNew={!lens}
+              name={draft.name}
+              onChange={(name) => change({ name })}
             />
-          ) : null}
-          <div className="flex items-start justify-between gap-3">
-            <div className="grid min-w-0 gap-1">
-              <Label htmlFor="lens-consolidated">
-                Hide what dreaming found redundant
-              </Label>
-              <p
-                className="m-0 text-xs text-muted-foreground"
-                id="lens-consolidated-hint"
-              >
-                Hidden memories stay stored. Turn this off to see them again.
-              </p>
+            <div className="grid min-w-0 gap-1.5">
+              <Label htmlFor="lens-description">Description (optional)</Label>
+              <Input
+                autoComplete="off"
+                className="h-10 sm:h-9"
+                id="lens-description"
+                maxLength={DESCRIPTION_MAX}
+                onChange={(event) =>
+                  change({ description: event.target.value })
+                }
+                value={draft.description}
+              />
             </div>
-            <Switch
-              aria-describedby="lens-consolidated-hint"
-              checked={draft.consolidated}
-              id="lens-consolidated"
-              onCheckedChange={(consolidated) => change({ consolidated })}
+            <CheckRow
+              checked={draft.match === "assigned"}
+              id="lens-assigned"
+              onChange={(checked) =>
+                change({ match: checked ? "assigned" : "any" })
+              }
+            >
+              Only memories I put in by hand
+            </CheckRow>
+            {draft.match === "any" ? (
+              <RuleFields
+                draft={draft}
+                hints={starter?.hints ?? NO_HINTS}
+                onChange={change}
+              />
+            ) : null}
+            <div className="flex items-start justify-between gap-3">
+              <div className="grid min-w-0 gap-1">
+                <Label htmlFor="lens-consolidated">
+                  Hide what dreaming found redundant
+                </Label>
+                <p
+                  className="m-0 text-xs text-muted-foreground"
+                  id="lens-consolidated-hint"
+                >
+                  Hidden memories stay stored. Turn this off to see them again.
+                </p>
+              </div>
+              <Switch
+                aria-describedby="lens-consolidated-hint"
+                checked={draft.consolidated}
+                id="lens-consolidated"
+                onCheckedChange={(consolidated) => change({ consolidated })}
+              />
+            </div>
+            <LensPreviewPanel
+              lensId={lens?.id}
+              rules={{
+                consolidated: draft.consolidated,
+                excludeTags: draft.excludeTags,
+                includeTags: draft.includeTags,
+                match: draft.match,
+                types: draft.types,
+              }}
             />
-          </div>
-          <LensPreviewPanel
-            lensId={lens?.id}
-            rules={{
-              consolidated: draft.consolidated,
-              excludeTags: draft.excludeTags,
-              includeTags: draft.includeTags,
-              match: draft.match,
-              types: draft.types,
-            }}
-          />
-          {everything ? (
-            <EverythingNotice accepted={acceptsAll} onAccept={setAcceptsAll} />
-          ) : null}
+            {everything ? (
+              <EverythingNotice
+                accepted={acceptsAll}
+                onAccept={setAcceptsAll}
+              />
+            ) : null}
+          </fieldset>
           {save.error ? (
             <p className="m-0 text-sm text-destructive" role="alert">
               {formatError(save.error)}
@@ -490,7 +523,7 @@ export function LensFormDialog({
           ) : null}
           <DialogFooter>
             <DialogClose asChild>
-              <Button type="button" variant="outline">
+              <Button disabled={save.isPending} type="button" variant="outline">
                 Cancel
               </Button>
             </DialogClose>
@@ -515,7 +548,7 @@ export function DeleteLensDialog({
   const { api, lensId, queryScope } = useWorkspace();
   const queryClient = useQueryClient();
   const switchLens = useSwitchLens();
-  const { invalidateMemoryGraph } = useWorkspaceInvalidation();
+  const { invalidateLens } = useWorkspaceInvalidation();
   const remove = useMutation({
     mutationFn: () => api.deleteLens(lens.id),
     onSuccess: async () => {
@@ -529,11 +562,14 @@ export function DeleteLensDialog({
         (lenses) => lenses?.filter((item) => item.id !== lens.id),
       );
       toast.success(`Deleted ${lensLabel(lens)}. Your memories are unchanged.`);
-      void invalidateMemoryGraph();
+      void invalidateLens(lens.id);
     },
   });
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog
+      onOpenChange={keepOpenWhile(remove.isPending, onOpenChange)}
+      open={open}
+    >
       <DialogContent
         className="sm:max-w-md"
         onCloseAutoFocus={onCloseAutoFocus}
@@ -552,7 +588,7 @@ export function DeleteLensDialog({
         ) : null}
         <DialogFooter>
           <DialogClose asChild>
-            <Button type="button" variant="outline">
+            <Button disabled={remove.isPending} type="button" variant="outline">
               Cancel
             </Button>
           </DialogClose>
