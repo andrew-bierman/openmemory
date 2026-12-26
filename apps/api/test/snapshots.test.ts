@@ -1331,6 +1331,9 @@ describe("snapshot plugin history", () => {
 });
 
 describe("snapshot lenses", () => {
+  type LensRows = Awaited<ReturnType<Graph["exportLenses"]>>;
+  type StoredSnapshot = { lenses?: LensRows | string };
+
   async function lensHarness() {
     const h = await createHarness();
     const graph = await h.getGraph("user-a");
@@ -1365,7 +1368,7 @@ describe("snapshot lenses", () => {
         ...options,
       });
     /** Changes the stored file of a snapshot, as an old or damaged one. */
-    const rewrite = (id: string, change: (raw: any) => void) => {
+    const rewrite = (id: string, change: (raw: StoredSnapshot) => void) => {
       const key = `user-a/snapshots/${id}.json`;
       const raw = JSON.parse(h.r2.objects.get(key) ?? "");
       change(raw);
@@ -1493,7 +1496,7 @@ describe("snapshot lenses", () => {
     const { graph, take, restore, rewrite } = await lensHarness();
     const snapshot = await take();
     rewrite(snapshot.id, (raw) => {
-      expect(raw.lenses.lenses).toHaveLength(1);
+      expect((raw.lenses as LensRows).lenses).toHaveLength(1);
       delete raw.lenses;
     });
     await graph.purgeTenantData();
@@ -1505,14 +1508,35 @@ describe("snapshot lenses", () => {
     expect(await graph.listLenses()).toEqual([]);
   });
 
-  test.each<[string, (lenses: any) => unknown]>([
+  test.each<[string, (lenses: LensRows) => unknown]>([
     ["not an object", () => "lenses"],
-    ["rules that are not JSON", (l) => (l.lenses[0].rules_json = "{")],
-    ["rules no lens can have", (l) => (l.lenses[0].rules_json = '{"match":1}')],
-    ["an id no lens can have", (l) => (l.lenses[0].id = "Not An Id")],
+    [
+      "rules that are not JSON",
+      ({ lenses, ...rest }) => ({
+        ...rest,
+        lenses: lenses.map((row) => ({ ...row, rules_json: "{" })),
+      }),
+    ],
+    [
+      "rules no lens can have",
+      ({ lenses, ...rest }) => ({
+        ...rest,
+        lenses: lenses.map((row) => ({ ...row, rules_json: '{"match":1}' })),
+      }),
+    ],
+    [
+      "an id no lens can have",
+      ({ lenses, ...rest }) => ({
+        ...rest,
+        lenses: lenses.map((row) => ({ ...row, id: "Not An Id" })),
+      }),
+    ],
     [
       "an assignment without a memory",
-      (l) => delete l.assignments[0].memory_id,
+      ({ assignments, ...rest }) => ({
+        ...rest,
+        assignments: assignments.map((row) => ({ ...row, memory_id: "" })),
+      }),
     ],
   ])(
     "a damaged lens section is refused before any write: %s",
@@ -1520,8 +1544,7 @@ describe("snapshot lenses", () => {
       const { graph, take, restore, rewrite } = await lensHarness();
       const snapshot = await take();
       rewrite(snapshot.id, (raw) => {
-        const replacement = damage(raw.lenses);
-        if (replacement === "lenses") raw.lenses = replacement;
+        raw.lenses = damage(raw.lenses as LensRows) as LensRows;
       });
       await graph.deleteLens("coding");
       await graph.createMemory({ content: "Written after the snapshot" });
@@ -1529,6 +1552,7 @@ describe("snapshot lenses", () => {
       for (const preview of [true, false]) {
         await expect(restore(snapshot.id, { preview })).rejects.toMatchObject({
           code: "invalid_graph_export",
+          message: "The stored snapshot has an invalid lens section.",
         });
       }
       expect(await activeContents(graph)).toContain(
