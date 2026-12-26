@@ -713,6 +713,7 @@ export const DREAM_RUN_STATUSES = [
   "pending",
   "applied",
   "partial",
+  "rejected",
   "reverted",
 ] as const;
 
