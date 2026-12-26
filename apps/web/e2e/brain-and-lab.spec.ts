@@ -1,3 +1,4 @@
+import { createMemory, openWorkspace, saveLens } from "./lens-support";
 import { expect, test } from "@playwright/test";
 import { trackPageErrors } from "./page-errors";
 
@@ -297,3 +298,66 @@ async function seedBrainMemories(tenant: string) {
     }),
   });
 }
+
+test("the Lab separates what is used from what is only saved, and the trace shows the request", async ({
+  page,
+}) => {
+  const tenant = `lab-honest-e2e-${crypto.randomUUID()}`;
+  await createMemory(tenant, "Falcon deploys with Wrangler.", ["code"]);
+  await createMemory(tenant, "Falcon needs one approval.", ["code"]);
+  await saveLens(tenant, "coding", { includeTags: ["code"], name: "Coding" });
+  const asked: Array<Record<string, unknown>> = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      request.url() === `${API_URL}/v1/context`
+    ) {
+      asked.push(request.postDataJSON());
+    }
+  });
+  await openWorkspace(page, tenant, "/lab?lens=coding");
+  const lab = page.getByRole("region", { name: "Memory Lab" });
+  await expect(lab).not.toContainText("Live");
+  await expect(lab.getByText("Used by dashboard recall")).toBeVisible();
+  await expect(lab.getByText("Used by Remember and Brain")).toBeVisible();
+  const unused = page.getByTestId("lab-unused");
+  const weight = page.locator("#labSemanticWeight");
+  await expect(weight).toBeHidden();
+  await expect(page.locator("#labHopDepth")).toBeHidden();
+
+  const nav = page.getByRole("navigation", { name: "Main navigation" });
+  const trace = page.getByTestId("recall-trace");
+  const recall = async () => {
+    await nav.getByRole("link", { name: "Memories", exact: true }).click();
+    const before = asked.length;
+    await page.getByLabel("Recall query").fill("falcon");
+    await page.getByRole("button", { name: "Recall", exact: true }).click();
+    const context = page.locator("pre.context").first();
+    await expect(context).toContainText("Falcon");
+    await page.getByRole("button", { name: /Retrieval trace/ }).click();
+    return asked.slice(before);
+  };
+  const [first] = await recall();
+  expect(first).toMatchObject({ lens: "coding", limit: 8 });
+  expect(first?.includeHistorical).toBe(true);
+  await expect(trace).toContainText("LensCoding");
+  await expect(trace).toContainText("Result limit8");
+  await expect(trace).toContainText("Historyincluded");
+  await expect(trace.getByRole("listitem")).toHaveCount(2);
+  await expect(trace.getByText("Score")).toHaveCount(2);
+  await expect(trace.getByText(/BM25|hop|FadeMem|%/)).toHaveCount(0);
+
+  // A weight is only saved. The same question is not even asked again.
+  await nav.getByRole("link", { name: "Lab", exact: true }).click();
+  await unused.getByRole("button", { name: "Saved, not used yet" }).click();
+  await expect(unused).toContainText("Changing one has no effect.");
+  await weight.fill("0.9");
+  await expect(weight).toHaveValue("0.9");
+  expect(await recall()).toEqual([]);
+
+  await nav.getByRole("link", { name: "Lab", exact: true }).click();
+  await page.locator("#labResultLimit").fill("5");
+  const [second] = await recall();
+  expect(second).toEqual({ ...first, limit: 5 });
+  await expect(trace).toContainText("Result limit5");
+});
