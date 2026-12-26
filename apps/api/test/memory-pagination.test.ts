@@ -582,6 +582,32 @@ describe("memory search", () => {
     ]);
     expect(await search(graph, "Éco")).toEqual(["mem_00010"]);
   });
+
+  test("matches list and search tag filters exactly while lens rules ignore letter case", async () => {
+    const { graph } = await seededGraph([
+      memory(1, { content: "Shared phrase upper", tags: ["Work"] }),
+      memory(2, { content: "Shared phrase lower", tags: ["work"] }),
+      memory(3, { content: "Shared phrase both", tags: ["Work", "work"] }),
+    ]);
+    const listTags = async (tag: string) =>
+      (await collect(graph, { tag })).ids.sort();
+    const searchTags = async (tags: string[]) =>
+      (await graph.search({ q: "Shared phrase", tags }))
+        .map((item) => item.id)
+        .sort();
+
+    expect(await listTags("Work")).toEqual(["mem_00001", "mem_00003"]);
+    expect(await listTags("work")).toEqual(["mem_00002", "mem_00003"]);
+    expect(await searchTags(["Work"])).toEqual(["mem_00001", "mem_00003"]);
+    expect(await searchTags(["work"])).toEqual(["mem_00002", "mem_00003"]);
+
+    await graph.saveLens("work", { includeTags: ["work"] });
+    expect((await collect(graph, { lens: "work" })).ids.sort()).toEqual([
+      "mem_00001",
+      "mem_00002",
+      "mem_00003",
+    ]);
+  });
 });
 
 function restart(graph: Graph) {
