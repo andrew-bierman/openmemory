@@ -347,6 +347,8 @@ test("the Lab separates what is used from what is only saved, and the trace show
     await page.getByRole("button", { name: /Retrieval trace/ }).click();
     return asked.slice(before);
   };
+  // A cached answer must not go stale on a slow machine and be asked again.
+  await page.clock.setFixedTime(new Date());
   const [first] = await recall();
   expect(first).toMatchObject({ lens: "coding", limit: 8 });
   expect(first?.includeHistorical).toBe(true);
@@ -375,15 +377,19 @@ test("the Lab separates what is used from what is only saved, and the trace show
   }
   await expect(trace.getByText(/BM25|hop|FadeMem|%/)).toHaveCount(0);
 
-  // A weight is only saved: if the question is asked again, it is the same one.
+  // A weight is only saved, so changing one asks nothing again.
   await nav.getByRole("link", { name: "Lab", exact: true }).click();
   await unused.getByRole("button", { name: "Saved, not used yet" }).click();
   await expect(unused).toContainText("Changing one has no effect.");
   await weight.fill("0.9");
   await expect(weight).toHaveValue("0.9");
-  for (const again of await recall()) {
-    expect(again).toEqual(first);
-  }
+  expect(await recall()).toEqual([]);
+
+  // With nothing cached, the saved weight still leaves the question as it was.
+  await nav.getByRole("link", { name: "Lab", exact: true }).click();
+  await page.reload({ waitUntil: "networkidle" });
+  await expect(weight).toHaveValue("0.9");
+  expect(await recall()).toEqual([first]);
 
   await nav.getByRole("link", { name: "Lab", exact: true }).click();
   await page.locator("#labResultLimit").fill("5");
