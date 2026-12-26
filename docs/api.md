@@ -30,7 +30,7 @@
 - `POST /v1/conversations/async`
 - `GET /v1/sources/:sourceId`
 - `GET /v1/profile` (optional `lens`)
-- `GET /v1/lenses`, `PUT /v1/lenses/:id`, `DELETE /v1/lenses/:id`, `POST /v1/lenses/:id/memories`, `GET /v1/lenses/:id/graph` (see [Lenses](#lenses))
+- `GET /v1/lenses`, `POST /v1/lenses/preview`, `PUT /v1/lenses/:id`, `DELETE /v1/lenses/:id`, `POST /v1/lenses/:id/memories`, `GET /v1/lenses/:id/graph`, `GET /v1/lenses/:id/hidden` (see [Lenses](#lenses))
 - `GET /v1/readiness`
 
 ### Graph, Export, Import, & Maintenance
@@ -73,8 +73,14 @@ everything, so give one that should be narrow `includeTags` or
 `clear` hands the decision back to the rules. Unknown ids come back in `notFound`.
 A new version of a memory keeps the assignments of the old one.
 
+`POST /v1/lenses/preview` takes the same fields and answers
+`{ "total": 42, "sample": [Memory] }`: how many active memories the lens would
+show, and up to ten of them, last updated first. It saves nothing. Add the `id`
+of a saved lens to count the memories assigned to it.
+
 **Reading through a lens.** Send `lens` in the body of `POST /v1/search`,
 `/v1/recall` or `/v1/context`, or as a query parameter on `GET /v1/profile`.
+[`GET /v1/memories?lens=<id>`](#listing-memories) pages through a lens, and
 `GET /v1/lenses/:id/graph` returns the active memories in a lens (`limit`
 default 200, max 500) and the edges between them (at most 5000); `truncated` is
 `true` when either limit leaves something out. Vector matches and graph hops are
@@ -93,6 +99,11 @@ validity dates and in the same lens. Runs made inside another lens do not count.
 Historical and `asOf` reads show them. No memory is changed, so undoing a dream
 run or turning the flag off brings them back.
 
+`GET /v1/lenses/:id/hidden` lists what a consolidated lens leaves out as
+`{ "items": [{ "memory", "standIn", "reason" }], "truncated" }`. `standIn` is
+the memory the lens shows instead, and `reason` is `duplicate`, `outdated` or
+`distilled`. It returns at most 200, and `truncated` says when there are more.
+
 **Dreaming respects lenses.** It can [stay inside one](#dreaming). A run over
 everything refuses to merge two memories when a lens shows only one of them, and
 a procedure it distills is in the lenses that show all of its sources and kept
@@ -101,8 +112,8 @@ assignments. A procedure you put in or out by hand stays there.
 
 **A lens is not a permission.** The same token can still read without one. To
 keep an MCP client inside a lens, [pin its connection](mcp.md#lenses). Lenses
-do not apply to `GET /v1/memories`, the other graph routes, exports or shared
-workspaces.
+do not apply to `GET /v1/memories/:id`, the other graph routes, exports or
+shared workspaces.
 
 ### Dreaming
 
@@ -156,6 +167,7 @@ while you page do not shift or repeat later pages.
 | `sort` | `updated`, `created`, `signals` (tag count + entity count), `type` | `updated` |
 | `order` | `asc`, `desc` | `desc` |
 | `tag` | Exact tag | none |
+| `lens` | Only memories this [lens](#lenses) shows. An unknown id answers `404 lens_not_found`. A consolidated lens hides redundant memories from `active` only; the other statuses list them | none |
 | `format` | `page` forces the page shape with no other params | none |
 
 Response:
@@ -191,7 +203,7 @@ Response:
 - `x-openmemory-sandbox` is honored like on every other memory route.
 
 **Backward compatibility.** A request that sends none of `cursor`, `q`,
-`type`, `status`, `sort`, `order`, `tag` or `format=page` gets the legacy
+`type`, `status`, `sort`, `order`, `tag`, `lens` or `format=page` gets the legacy
 response: a bare `Memory[]` ordered by `created_at desc`, with `limit`
 (default 200, max 1000), `offset`, `includeHistorical` and the
 `x-total-count`/`x-has-more` headers. In page mode,
@@ -385,9 +397,9 @@ curl "$OPENMEMORY_API_URL/v1/memories" \
 
 | Access | Scopes | Routes |
 | --- | --- | --- |
-| Read | `memory:read` | `GET /v1/memories`, `GET /v1/memories/:id`, `GET /v1/memories/:id/history`, `GET /v1/lenses`, `GET /v1/lenses/:id/graph`, `GET /v1/sources/:sourceId`, `GET /v1/profile`, `GET /v1/readiness`, `GET /v1/snapshots`, `GET /v1/graph/edges`, `GET /v1/graph/stats`, `GET /v1/graph/relationships`, `GET /v1/graph/:id/neighbors`, `GET /v1/dream/runs`, `GET /v1/dream/runs/:id`, `POST /v1/search`, `POST /v1/recall`, `POST /v1/context`, `POST /v1/imports/preview` |
+| Read | `memory:read` | `GET /v1/memories`, `GET /v1/memories/:id`, `GET /v1/memories/:id/history`, `GET /v1/lenses`, `GET /v1/lenses/:id/graph`, `GET /v1/lenses/:id/hidden`, `GET /v1/sources/:sourceId`, `GET /v1/profile`, `GET /v1/readiness`, `GET /v1/snapshots`, `GET /v1/graph/edges`, `GET /v1/graph/stats`, `GET /v1/graph/relationships`, `GET /v1/graph/:id/neighbors`, `GET /v1/dream/runs`, `GET /v1/dream/runs/:id`, `POST /v1/search`, `POST /v1/recall`, `POST /v1/context`, `POST /v1/imports/preview` |
 | Write | `memory:read` and `memory:write` | `POST /v1/memories`, `POST /v1/ingest`, `POST /v1/sources`, `POST /v1/sources/async`, `POST /v1/conversations`, `POST /v1/conversations/async`, `PATCH /v1/memories/:id`, `DELETE /v1/memories/:id`, `POST /v1/memories/:id/feedback`, `POST /v1/graph/edges`, `POST /v1/snapshots`, `POST /v1/exports`, `POST /v1/dream/analyze`, and for non-destructive runs `POST /v1/dream/runs/:id/apply` and `POST /v1/dream/runs/:id/revert` |
-| Session only | none: a token answers `403 { "error": "session_required" }` | every method on `/v1/plugins*` and `/v1/sandboxes*`, including `GET`; `DELETE /v1/tenant`; `POST /v1/memories/forget`; `POST /v1/imports`; `POST /v1/snapshots/:snapshotId/restore`; `DELETE /v1/snapshots/:snapshotId`; `POST /v1/index/repair`; applying or reverting a dream run that is not non-destructive; `PUT` and `DELETE /v1/lenses/:id`; `POST /v1/lenses/:id/memories`; any request that sends `x-openmemory-sandbox` |
+| Session only | none: a token answers `403 { "error": "session_required" }` | every method on `/v1/plugins*` and `/v1/sandboxes*`, including `GET`; `DELETE /v1/tenant`; `POST /v1/memories/forget`; `POST /v1/imports`; `POST /v1/snapshots/:snapshotId/restore`; `DELETE /v1/snapshots/:snapshotId`; `POST /v1/index/repair`; applying or reverting a dream run that is not non-destructive; `PUT` and `DELETE /v1/lenses/:id`; `POST /v1/lenses/:id/memories`; `POST /v1/lenses/preview`; any request that sends `x-openmemory-sandbox` |
 
 What a token cannot do, whatever its scopes:
 

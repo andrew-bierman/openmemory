@@ -21,6 +21,7 @@ describe("REST access for OAuth bearer tokens", () => {
     ["GET", "/v1/graph/mem_1/neighbors"],
     ["GET", "/v1/dream/runs"],
     ["GET", "/v1/dream/runs/run_1"],
+    ["GET", "/v1/lenses/a/hidden"],
     ["POST", "/v1/search"],
     ["POST", "/v1/recall"],
     ["POST", "/v1/context"],
@@ -78,6 +79,7 @@ describe("REST access for OAuth bearer tokens", () => {
     ["PUT", "/v1/lenses/a"],
     ["DELETE", "/v1/lenses/a"],
     ["POST", "/v1/lenses/a/memories"],
+    ["POST", "/v1/lenses/preview"],
     // Not on any list: a route added later starts closed.
     ["POST", "/v1/whatever"],
     ["PUT", "/v1/memories/mem_1"],

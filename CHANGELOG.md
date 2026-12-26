@@ -65,6 +65,8 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 - A lens created or changed after a distillation leaves out procedures made
   from memories it does not show.
 - `GET /v1/lenses/:id/graph` sets `truncated` when it leaves out edges.
+- An import or snapshot restore no longer shows a procedure in a lens that leaves
+  out one of the memories it was distilled from.
 - Dreaming logs the expiry it replaces, extraction keeps stored tags exactly as
   they were saved, and a failed edge write leaves no stray revision.
 - Purging an account also erases its words from the keyword search index.
@@ -119,6 +121,13 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **Reading a lens** ([docs](docs/api.md#lenses)): `GET /v1/memories?lens=<id>`
+  pages through one, `POST /v1/lenses/preview` counts what its rules would show
+  without saving them, and `GET /v1/lenses/:id/hidden` lists what a consolidated
+  lens leaves out, why, and what stands in for it.
+- Snapshots store lenses, and a replace restore adds back those that no longer
+  exist ([docs](docs/snapshots-and-sandboxes.md#snapshots-include-lenses)).
+  They used to be lost with a purge.
 - **Dreaming inside a lens** ([docs](docs/api.md#dreaming)): `lens` on
   `POST /v1/dream/analyze` keeps a run, its links and its distilled procedures
   inside one lens. `nonDestructive: true`, always on with a lens, only adds

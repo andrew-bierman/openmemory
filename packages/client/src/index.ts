@@ -791,6 +791,28 @@ export type LensAssignmentInput = {
   clear?: string[];
 };
 
+export type LensPreviewInput = LensInput & {
+  /** The saved lens these rules edit, so that its assignments count. */
+  id?: string;
+};
+
+export type LensPreview = {
+  /** Active memories the lens would show. */
+  total: number;
+  /** Up to ten of them, last updated first. */
+  sample: Memory[];
+};
+
+export type LensHidden = {
+  items: Array<{
+    memory: Memory;
+    /** The memory the lens shows instead. */
+    standIn: Memory;
+    reason: "duplicate" | "outdated" | "distilled";
+  }>;
+  truncated: boolean;
+};
+
 export type LensGraph = {
   lens: Lens;
   memories: Memory[];
@@ -977,6 +999,16 @@ export type SnapshotPluginRestorePlan = {
   pluginsNotRestored: Array<{ id: string; name: string }>;
 } | null;
 
+/**
+ * Lenses a replace restore adds back because they no longer exist. Lenses that
+ * do exist are left alone. Both lists are empty for a merge restore.
+ */
+export type SnapshotLensRestorePlan = {
+  lensesRestored: Array<{ id: string; name: string }>;
+  /** Left out because the account is at the lens limit. */
+  lensesNotRestored: Array<{ id: string; name: string }>;
+};
+
 export type GraphImportConflictPolicy = "skip" | "overwrite" | "semantic_merge";
 
 export type RestoreSnapshotInput = {
@@ -987,19 +1019,21 @@ export type RestoreSnapshotInput = {
   conflictPolicy?: GraphImportConflictPolicy;
 };
 
-export type SnapshotRestorePreview = GraphImportPreviewResult & {
-  snapshot: Snapshot;
-  preview: true;
-  plugins: SnapshotPluginRestorePlan;
-  pluginsNotRestored: Array<{ id: string; name: string }>;
-};
+export type SnapshotRestorePreview = GraphImportPreviewResult &
+  SnapshotLensRestorePlan & {
+    snapshot: Snapshot;
+    preview: true;
+    plugins: SnapshotPluginRestorePlan;
+    pluginsNotRestored: Array<{ id: string; name: string }>;
+  };
 
-export type SnapshotRestoreResult = GraphImportResult & {
-  snapshot: Snapshot;
-  safetySnapshot?: SafetySnapshotOutcome;
-  plugins: SnapshotPluginRestorePlan;
-  pluginsNotRestored: Array<{ id: string; name: string }>;
-};
+export type SnapshotRestoreResult = GraphImportResult &
+  SnapshotLensRestorePlan & {
+    snapshot: Snapshot;
+    safetySnapshot?: SafetySnapshotOutcome;
+    plugins: SnapshotPluginRestorePlan;
+    pluginsNotRestored: Array<{ id: string; name: string }>;
+  };
 
 export type Sandbox = {
   id: string;
@@ -1099,6 +1133,8 @@ export type MemoryPageQuery = {
   order?: "asc" | "desc";
   /** Exact tag match. */
   tag?: string;
+  /** List only what this lens shows; see `saveLens`. */
+  lens?: string;
 };
 
 export type MemoryPage = {
@@ -1349,6 +1385,8 @@ export function createOpenMemoryClient(
       const value = input[key];
       if (value !== undefined && value !== "") query[key] = value;
     }
+    // Sent even when blank: leaving it out would list every memory.
+    if (input.lens !== undefined) query.lens = input.lens;
     if (input.limit !== undefined) query.limit = String(input.limit);
     const data = await unwrap<MemoryPage | Memory[]>(
       client.v1.memories.get(edenOptions(requestOptions, query)),
@@ -1714,6 +1752,16 @@ export function createOpenMemoryClient(
     assignLensMemories: (id: string, input: LensAssignmentInput) =>
       unwrap<{ lensId: string; notFound: string[] }>(
         client.v1.lenses(idParam(id)).memories.post(input),
+      ),
+    /** What a lens with these rules would show. Saves nothing. */
+    previewLens: (input: LensPreviewInput, requestOptions?: RequestOptions) =>
+      unwrap<LensPreview>(
+        client.v1.lenses.preview.post(input, edenOptions(requestOptions)),
+      ),
+    /** What a consolidated lens leaves out, and what stands in for it. */
+    getLensHidden: (id: string, requestOptions?: RequestOptions) =>
+      unwrap<LensHidden>(
+        client.v1.lenses(idParam(id)).hidden.get(edenOptions(requestOptions)),
       ),
     getLensGraph: (
       id: string,
@@ -2250,10 +2298,14 @@ type EdenClient = {
     };
     lenses: {
       get(options?: EdenRequestOptions): EdenResult;
+      preview: {
+        post(input: LensPreviewInput, options?: EdenRequestOptions): EdenResult;
+      };
     } & ((params: { id: string }) => {
       put(input: LensInput): EdenResult;
       delete(): EdenResult;
       memories: { post(input: LensAssignmentInput): EdenResult };
+      hidden: { get(options?: EdenRequestOptions): EdenResult };
       graph: { get(options?: EdenRequestOptions): EdenResult };
     });
     graph: ((params: { id: string }) => {

@@ -37,6 +37,7 @@ const MEMORY_PAGE_PARAMS = [
   "sort",
   "order",
   "tag",
+  "lens",
 ] as const;
 
 export type RawQuery = Record<string, string | undefined>;
@@ -48,6 +49,8 @@ export type MemoryPageFilters = {
   sort: MemoryListSort;
   order: MemoryListOrder;
   tag?: string;
+  /** List only what this lens shows. Kept as sent, so a blank id is unknown. */
+  lens?: string;
 };
 
 export type MemoryPageAfter = { key: string | number; id: string };
@@ -205,6 +208,7 @@ export function parseMemoryPageQuery(
     sort: sort.value,
     order: order.value,
     tag,
+    lens: query.lens,
   };
   const fingerprint = memoryFilterFingerprint(scope, filters);
   const request: MemoryPageRequest = {
@@ -284,6 +288,7 @@ export function memoryFilterFingerprint(
       filters.type ?? null,
       filters.tag ?? null,
       filters.q ?? null,
+      ...(filters.lens === undefined ? [] : [filters.lens]),
     ]),
   );
 }

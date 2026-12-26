@@ -5,6 +5,8 @@ import {
   GraphExportPayloadSchema,
   isValidSandboxId,
   isValidSnapshotId,
+  LensIdSchema,
+  LensInputSchema,
   type PluginSnapshotEntry,
   PluginSnapshotEntrySchema,
   type OpenMemoryPlan,
@@ -12,6 +14,7 @@ import {
   sandboxTenantId,
   GraphEdgeSchema,
 } from "@openmemory/core";
+import { z } from "zod";
 import type { Env } from "./env";
 import {
   deleteTenantExports,
@@ -111,6 +114,7 @@ type SnapshotGraph = Pick<
   | "findRecentAutoSnapshot"
   | "getGraphVersion"
   | "exportPluginConfigs"
+  | "exportLenses"
   | "getUsageSnapshot"
 >;
 
@@ -124,13 +128,44 @@ export function toPublicSnapshot(record: GraphSnapshotRecord): PublicSnapshot {
   return rest;
 }
 
+/** The stored rows of `MemoryGraph.exportLenses`. */
+const LensSnapshotSchema = z.object({
+  lenses: z.array(
+    z.object({
+      id: LensIdSchema,
+      rules_json: z.string().refine((value) => {
+        try {
+          return LensInputSchema.safeParse(JSON.parse(value)).success;
+        } catch {
+          return false;
+        }
+      }, "not the rules of a lens"),
+      created_at: z.string(),
+      updated_at: z.string(),
+    }),
+  ),
+  assignments: z.array(
+    z.object({
+      lens_id: LensIdSchema,
+      memory_id: z.string().min(1),
+      included: z.number(),
+      derived: z.number(),
+      created_at: z.string(),
+    }),
+  ),
+});
+type LensSnapshot = z.infer<typeof LensSnapshotSchema>;
+
+type SnapshotContents = {
+  graphExport: GraphExportPayload;
+  /** Plugin registrations, or `null` for snapshots taken without them. */
+  plugins: PluginSnapshotEntry[] | null;
+  /** Lenses, or `null` for snapshots taken without them. */
+  lenses: LensSnapshot | null;
+};
+
 type ParsedSnapshot =
-  | {
-      ok: true;
-      graphExport: GraphExportPayload;
-      plugins: PluginSnapshotEntry[] | null;
-    }
-  | { ok: false; message: string };
+  ({ ok: true } & SnapshotContents) | { ok: false; message: string };
 
 /** The shape a stored snapshot must have for a restore to accept it. */
 function parseSnapshot(raw: unknown): ParsedSnapshot {
@@ -142,18 +177,30 @@ function parseSnapshot(raw: unknown): ParsedSnapshot {
         "The stored snapshot is not a restorable OpenMemory graph export.",
     };
   }
-  const rawPlugins = isRecord(raw) ? raw.plugins : undefined;
-  if (rawPlugins === undefined) {
-    return { ok: true, graphExport: parsed.data, plugins: null };
-  }
-  const plugins = PluginSnapshotEntrySchema.array().safeParse(rawPlugins);
+  // Older snapshots have neither section.
+  const { plugins: rawPlugins, lenses: rawLenses } = isRecord(raw) ? raw : {};
+  const plugins = PluginSnapshotEntrySchema.array()
+    .optional()
+    .safeParse(rawPlugins);
   if (!plugins.success) {
     return {
       ok: false,
       message: "The stored snapshot has an invalid plugin section.",
     };
   }
-  return { ok: true, graphExport: parsed.data, plugins: plugins.data };
+  const lenses = LensSnapshotSchema.optional().safeParse(rawLenses);
+  if (!lenses.success) {
+    return {
+      ok: false,
+      message: "The stored snapshot has an invalid lens section.",
+    };
+  }
+  return {
+    ok: true,
+    graphExport: parsed.data,
+    plugins: plugins.data ?? null,
+    lenses: lenses.data ?? null,
+  };
 }
 
 /**
@@ -201,8 +248,12 @@ async function withPlaceableEdges(
 
 /** `exportGraph`, with a clear error for a graph over the Durable Object RPC cap. */
 export async function readGraphExport(graph: Pick<MemoryGraph, "exportGraph">) {
+  return withinRpcCap(() => graph.exportGraph());
+}
+
+async function withinRpcCap<T>(read: () => Promise<T>): Promise<T> {
   try {
-    return await graph.exportGraph();
+    return await read();
   } catch (error) {
     if (!/limited to 32\s?MiB/i.test(String(error))) throw error;
     throw new RouteError(
@@ -239,7 +290,10 @@ function unrestorableReason(snapshot: {
 async function writeSnapshotObject(
   env: Env,
   tenantId: string,
-  graph: Pick<MemoryGraph, "exportGraph" | "exportPluginConfigs">,
+  graph: Pick<
+    MemoryGraph,
+    "exportGraph" | "exportPluginConfigs" | "exportLenses"
+  >,
   options: {
     allowEmpty: boolean;
     /** Runs once the graph has passed the check, before anything is stored. */
@@ -250,10 +304,12 @@ async function writeSnapshotObject(
   if (!bucket) return { status: "no_storage" as const };
   let graphExport: Awaited<ReturnType<typeof readGraphExport>>;
   let plugins: Awaited<ReturnType<typeof graph.exportPluginConfigs>>;
+  let lenses: Awaited<ReturnType<typeof graph.exportLenses>>;
   try {
-    [graphExport, plugins] = await Promise.all([
+    [graphExport, plugins, lenses] = await Promise.all([
       readGraphExport(graph),
       graph.exportPluginConfigs(),
+      withinRpcCap(() => graph.exportLenses()),
     ]);
   } catch (error) {
     // Unlike a failed write, trying again cannot help, so callers must not go
@@ -263,12 +319,13 @@ async function writeSnapshotObject(
     }
     throw error;
   }
-  const snapshot = { ...withoutDanglingEdges(graphExport), plugins };
+  const snapshot = { ...withoutDanglingEdges(graphExport), plugins, lenses };
   if (
     !options.allowEmpty &&
     snapshot.memories.length === 0 &&
     snapshot.edges.length === 0 &&
-    plugins.length === 0
+    plugins.length === 0 &&
+    lenses.lenses.length === 0
   ) {
     return { status: "empty" as const };
   }
@@ -276,8 +333,8 @@ async function writeSnapshotObject(
   if (reason) return { status: "unrestorable" as const, reason };
   const id = createSnapshotId();
   const key = snapshotObjectKey(tenantId, id);
-  // Snapshots carry plugin config (never secrets) so a restore is true history;
-  // plain exports do not.
+  // Snapshots carry lenses and plugin config (never secrets) so a restore is
+  // true history; plain exports do not.
   await options.beforeStore?.();
   const body = JSON.stringify(snapshot);
   await bucket.put(key, body, {
@@ -543,11 +600,7 @@ export async function getSnapshotRecord(
 export async function loadSnapshotExport(
   env: Env,
   record: GraphSnapshotRecord,
-): Promise<{
-  graphExport: GraphExportPayload;
-  /** Plugin registrations, or `null` for snapshots taken without them. */
-  plugins: PluginSnapshotEntry[] | null;
-}> {
+): Promise<SnapshotContents> {
   if (!env.MEMORY_EXPORTS) {
     throw new RouteError(503, "snapshot_storage_unavailable");
   }
@@ -575,7 +628,7 @@ export async function loadSnapshotExport(
   if (!parsed.ok) {
     throw new RouteError(400, "invalid_graph_export", parsed.message);
   }
-  return { graphExport: parsed.graphExport, plugins: parsed.plugins };
+  return parsed;
 }
 
 export async function deleteSnapshot(
@@ -599,7 +652,7 @@ export async function restoreSnapshot(input: {
   env: Env;
   tenantId: string;
   graph: SnapshotGraph &
-    Pick<MemoryGraph, "restorePluginConfigs"> &
+    Pick<MemoryGraph, "restorePluginConfigs" | "restoreLenses"> &
     Parameters<typeof prepareGraphImport>[0]["graph"];
   plan: OpenMemoryPlan;
   limits: PlanLimits;
@@ -611,12 +664,17 @@ export async function restoreSnapshot(input: {
   const record = await getSnapshotRecord(input.graph, input.snapshotId);
   const loaded = await loadSnapshotExport(input.env, record);
   const { plugins } = loaded;
+  // Only a replace restore is time travel; merges never touch lenses or plugins.
+  const lenses = input.mode === "replace" ? loaded.lenses : null;
+  const restoreLenses = (dryRun: boolean) =>
+    lenses
+      ? input.graph.restoreLenses(lenses, { dryRun })
+      : { lensesRestored: [], lensesNotRestored: [] };
   const graphExport = await withPlaceableEdges(
     input.graph,
     loaded.graphExport,
     input.mode,
   );
-  // Only a replace restore is time travel; merges never touch plugins.
   const restoresPlugins = input.mode === "replace" && plugins !== null;
   const context = {
     env: input.env,
@@ -644,6 +702,7 @@ export async function restoreSnapshot(input: {
         ...preview,
         plugins: pluginPlan,
         pluginsNotRestored: pluginPlan?.pluginsNotRestored ?? [],
+        ...(await restoreLenses(true)),
       },
     };
   }
@@ -659,16 +718,27 @@ export async function restoreSnapshot(input: {
         })
       : undefined;
   const result = await executeGraphImport(context, safetySnapshot);
+  const snapshotAdvice =
+    safetySnapshot?.status === "created" || safetySnapshot?.status === "reused"
+      ? "Keep this safety snapshot ID: retrying the restore takes another automatic snapshot and can prune it."
+      : "No safety snapshot of the replaced graph was taken.";
+  let lensPlan;
+  try {
+    lensPlan = await restoreLenses(false);
+  } catch (error) {
+    throw new RouteError(
+      500,
+      "lens_restore_failed",
+      `The memory graph was restored, but its lenses and plugin settings were not. ${snapshotAdvice}`,
+      safetySnapshot,
+      error,
+    );
+  }
   let pluginPlan = null;
   if (restoresPlugins) {
     try {
       pluginPlan = await input.graph.restorePluginConfigs(plugins, record.id);
     } catch (error) {
-      const snapshotAdvice =
-        safetySnapshot?.status === "created" ||
-        safetySnapshot?.status === "reused"
-          ? "Keep this safety snapshot ID: retrying the restore takes another automatic snapshot and can prune it."
-          : "No safety snapshot of the replaced graph was taken.";
       throw new RouteError(
         500,
         "plugin_restore_failed",
@@ -689,6 +759,7 @@ export async function restoreSnapshot(input: {
       snapshot: toPublicSnapshot(record),
       plugins: pluginPlan,
       pluginsNotRestored: pluginPlan?.pluginsNotRestored ?? [],
+      ...lensPlan,
       ...(safetySnapshot ? { safetySnapshot } : {}),
     },
   };

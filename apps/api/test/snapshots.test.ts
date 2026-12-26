@@ -1,6 +1,7 @@
 import {
   type GraphExportPayload,
   GraphExportPayloadSchema,
+  MAX_LENSES,
   PLAN_LIMITS,
   type PlanLimits,
   sandboxTenantId,
@@ -1327,6 +1328,240 @@ describe("snapshot plugin history", () => {
     await executeGraphImport(context);
     expect((await graph.getPlugin(added.id))?.enabled).toBe(true);
   });
+});
+
+describe("snapshot lenses", () => {
+  type LensRows = Awaited<ReturnType<Graph["exportLenses"]>>;
+  type StoredSnapshot = { lenses?: LensRows | string };
+
+  async function lensHarness() {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    const [first, second, third] = await seed(graph, ["one", "two", "three"]);
+    await graph.saveLens("coding", { name: "Coding", includeTags: ["code"] });
+    await graph.assignLens("coding", {
+      include: [first.id, second.id],
+      exclude: [third.id],
+    });
+    const take = () =>
+      createManualSnapshot({
+        env: h.env,
+        tenantId: "user-a",
+        graph,
+        plan: "pro",
+        limits: PRO,
+      });
+    const restore = (
+      snapshotId: string,
+      options: { preview?: boolean; mode?: "replace" | "merge" } = {},
+    ) =>
+      restoreSnapshot({
+        env: h.env,
+        tenantId: "user-a",
+        graph,
+        plan: "pro",
+        limits: PRO,
+        snapshotId,
+        preview: false,
+        mode: "replace",
+        conflictPolicy: "skip",
+        ...options,
+      });
+    /** Changes the stored file of a snapshot, as an old or damaged one. */
+    const rewrite = (id: string, change: (raw: StoredSnapshot) => void) => {
+      const key = `user-a/snapshots/${id}.json`;
+      const raw = JSON.parse(h.r2.objects.get(key) ?? "");
+      change(raw);
+      h.r2.objects.set(key, JSON.stringify(raw));
+    };
+    return { h, graph, take, restore, rewrite, picked: [first.id, second.id] };
+  }
+  const shown = async (graph: Graph, lens: string) =>
+    (await graph.listMemories(50, false, 0, lens)).map((m) => m.id).sort();
+  const CODING = [{ id: "coding", name: "Coding" }];
+
+  test("a restore after a purge brings back a lens and its hand-picked memories", async () => {
+    const { graph, take, restore, picked } = await lensHarness();
+    const before = await graph.exportLenses();
+    const snapshot = await take();
+    await graph.purgeTenantData();
+    expect(await graph.listLenses()).toEqual([]);
+
+    const preview = await restore(snapshot.id, { preview: true });
+    expect(preview.body).toMatchObject({
+      lensesRestored: CODING,
+      lensesNotRestored: [],
+    });
+    expect(await graph.listLenses()).toEqual([]);
+
+    const applied = await restore(snapshot.id);
+    expect(applied.body).toMatchObject({
+      lensesRestored: CODING,
+      lensesNotRestored: [],
+    });
+    expect(await graph.exportLenses()).toEqual(before);
+    expect(await shown(graph, "coding")).toEqual([...picked].sort());
+  });
+
+  test("a graph that holds only lenses still gets a safety snapshot", async () => {
+    const h = await createHarness();
+    const graph = await h.getGraph("user-a");
+    await graph.saveLens("coding", {});
+    expect(
+      await takeSafetySnapshot({
+        env: h.env,
+        tenantId: "user-a",
+        graph,
+        limits: PRO,
+        trigger: "tenant_purge",
+      }),
+    ).toMatchObject({ status: "created" });
+  });
+
+  test("a recent automatic snapshot is not reused once a lens changed", async () => {
+    const { h, graph, picked } = await lensHarness();
+    const take = () =>
+      takeSafetySnapshot({
+        env: h.env,
+        tenantId: "user-a",
+        graph,
+        limits: PRO,
+        trigger: "dream_apply",
+      });
+    expect(await take()).toMatchObject({ status: "created" });
+    expect(await take()).toMatchObject({ status: "reused" });
+    await graph.saveLens("home", {});
+    expect(await take()).toMatchObject({ status: "created" });
+    await graph.assignLens("home", { exclude: picked });
+    expect(await take()).toMatchObject({ status: "created" });
+  });
+
+  test("a lens that still exists keeps its own rules and assignments", async () => {
+    const { graph, take, restore, picked } = await lensHarness();
+    await graph.saveLens("removed", {});
+    const snapshot = await take();
+    await graph.saveLens("coding", { name: "Mine", match: "assigned" });
+    await graph.assignLens("coding", { clear: picked });
+    await graph.deleteLens("removed");
+    await graph.saveLens("newer", {});
+
+    const applied = await restore(snapshot.id);
+    expect(applied.body).toMatchObject({
+      lensesRestored: [{ id: "removed", name: "removed" }],
+    });
+    expect(await graph.getLens("coding")).toMatchObject({ name: "Mine" });
+    expect(await shown(graph, "coding")).toEqual([]);
+    expect((await graph.listLenses()).map((lens) => lens.id)).toEqual([
+      "coding",
+      "newer",
+      "removed",
+    ]);
+  });
+
+  test("a merge restore touches no lens", async () => {
+    const { graph, take, restore } = await lensHarness();
+    const snapshot = await take();
+    await graph.deleteLens("coding");
+    for (const preview of [true, false]) {
+      const result = await restore(snapshot.id, { preview, mode: "merge" });
+      expect(result.body).toMatchObject({
+        lensesRestored: [],
+        lensesNotRestored: [],
+      });
+    }
+    expect(await graph.listLenses()).toEqual([]);
+  });
+
+  test("lenses past the limit are left out and named", async () => {
+    const { graph, take, restore } = await lensHarness();
+    await graph.saveLens("second", {});
+    const snapshot = await take();
+    await graph.deleteLens("coding");
+    await graph.deleteLens("second");
+    for (let index = 0; index < MAX_LENSES - 1; index += 1) {
+      await graph.saveLens(`new-${index}`, {});
+    }
+    const expected = {
+      lensesRestored: CODING,
+      lensesNotRestored: [{ id: "second", name: "second" }],
+    };
+    expect((await restore(snapshot.id, { preview: true })).body).toMatchObject(
+      expected,
+    );
+    expect((await restore(snapshot.id)).body).toMatchObject(expected);
+    expect(await graph.listLenses()).toHaveLength(MAX_LENSES);
+  });
+
+  test("a snapshot from before lenses were stored restores as it did", async () => {
+    const { graph, take, restore, rewrite } = await lensHarness();
+    const snapshot = await take();
+    rewrite(snapshot.id, (raw) => {
+      expect((raw.lenses as LensRows).lenses).toHaveLength(1);
+      delete raw.lenses;
+    });
+    await graph.purgeTenantData();
+    expect((await restore(snapshot.id)).body).toMatchObject({
+      memoriesImported: 3,
+      lensesRestored: [],
+      lensesNotRestored: [],
+    });
+    expect(await graph.listLenses()).toEqual([]);
+  });
+
+  test.each<[string, (lenses: LensRows) => unknown]>([
+    ["not an object", () => "lenses"],
+    [
+      "rules that are not JSON",
+      ({ lenses, ...rest }) => ({
+        ...rest,
+        lenses: lenses.map((row) => ({ ...row, rules_json: "{" })),
+      }),
+    ],
+    [
+      "rules no lens can have",
+      ({ lenses, ...rest }) => ({
+        ...rest,
+        lenses: lenses.map((row) => ({ ...row, rules_json: '{"match":1}' })),
+      }),
+    ],
+    [
+      "an id no lens can have",
+      ({ lenses, ...rest }) => ({
+        ...rest,
+        lenses: lenses.map((row) => ({ ...row, id: "Not An Id" })),
+      }),
+    ],
+    [
+      "an assignment without a memory",
+      ({ assignments, ...rest }) => ({
+        ...rest,
+        assignments: assignments.map((row) => ({ ...row, memory_id: "" })),
+      }),
+    ],
+  ])(
+    "a damaged lens section is refused before any write: %s",
+    async (_, damage) => {
+      const { graph, take, restore, rewrite } = await lensHarness();
+      const snapshot = await take();
+      rewrite(snapshot.id, (raw) => {
+        raw.lenses = damage(raw.lenses as LensRows) as LensRows;
+      });
+      await graph.deleteLens("coding");
+      await graph.createMemory({ content: "Written after the snapshot" });
+      const snapshots = (await graph.listSnapshots()).length;
+      for (const preview of [true, false]) {
+        await expect(restore(snapshot.id, { preview })).rejects.toMatchObject({
+          code: "invalid_graph_export",
+          message: "The stored snapshot has an invalid lens section.",
+        });
+      }
+      expect(await activeContents(graph)).toContain(
+        "Written after the snapshot",
+      );
+      expect(await graph.listLenses()).toEqual([]);
+      expect(await graph.listSnapshots()).toHaveLength(snapshots);
+    },
+  );
 });
 
 describe("dangling edges", () => {

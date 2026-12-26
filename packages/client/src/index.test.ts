@@ -159,6 +159,14 @@ describe("OpenMemory client", () => {
       tag: "alpha",
     });
 
+    // A blank lens id is still sent, so the server refuses it instead of
+    // listing every memory.
+    for (const lens of ["work", ""]) {
+      await api.listMemoriesPage({ lens });
+      const { searchParams } = new URL(requestedUrls.at(-1) ?? "");
+      expect(searchParams.get("lens")).toBe(lens);
+    }
+
     const pageSizes: number[] = [];
     for await (const memoryPage of api.iterateMemoryPages({ limit: 2 })) {
       pageSizes.push(memoryPage.items.length);
@@ -622,6 +630,8 @@ describe("OpenMemory client", () => {
     const reverted = await api.revertDreamRun("dream_1");
     expect(reverted.run.status).toBe("reverted");
 
+    await api.previewLens({ id: "work", includeTags: ["code"] });
+    await api.getLensHidden("work");
     await api.analyzeDream({ lens: "work", nonDestructive: true });
     await api.listDreamRuns(undefined, { lens: "work" });
     expect((await api.getDreamRun("dream_1")).id).toBe("dream_1");
@@ -645,6 +655,16 @@ describe("OpenMemory client", () => {
       {
         url: "https://api.openmemory.test/v1/dream/runs/dream_1/revert",
         method: "POST",
+        body: undefined,
+      },
+      {
+        url: "https://api.openmemory.test/v1/lenses/preview",
+        method: "POST",
+        body: { id: "work", includeTags: ["code"] },
+      },
+      {
+        url: "https://api.openmemory.test/v1/lenses/work/hidden",
+        method: "GET",
         body: undefined,
       },
       {
