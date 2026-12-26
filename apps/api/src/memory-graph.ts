@@ -1368,6 +1368,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       // index-backed even if an alarm is delayed.
       this.backfillSearchIndex(SEARCH_BACKFILL_REQUEST_ROWS);
     }
+    // Every status but `active` asks for memories that are no longer current,
+    // so consolidation does not apply, as in historical recall.
+    const view = this.openLensView(request.lens, request.status !== "active");
     const sortExpression = MEMORY_PAGE_SORT_SQL[request.sort];
     const direction = request.order === "asc" ? "asc" : "desc";
     const comparator = direction === "asc" ? ">" : "<";
@@ -1390,23 +1393,26 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       bindings.push(...search.bindings);
     }
 
-    const filterSql = where.join(" and ");
-    const filterBindings = [...bindings];
+    const filterSql = `${where.join(" and ")} ${view.sqlFor("m")}`;
+    const filterBindings = [...bindings, ...view.bindings];
 
-    if (request.after) {
-      // Row-value comparison lets SQLite seek the (…, sortKey, id) index.
-      where.push(`(${sortExpression}, m.id) ${comparator} (?, ?)`);
-      bindings.push(request.after.key, request.after.id);
-    }
+    // Row-value comparison lets SQLite seek the (…, sortKey, id) index.
+    const after = request.after
+      ? {
+          sql: `and (${sortExpression}, m.id) ${comparator} (?, ?)`,
+          bindings: [request.after.key, request.after.id],
+        }
+      : { sql: "", bindings: [] };
 
     const rows = this.sqlState.storage.sql
       .exec<MemoryRow & { page_sort_key: string | number }>(
         `select m.*, ${sortExpression} as page_sort_key
          from memories m
-         where ${where.join(" and ")}
+         where ${filterSql} ${after.sql}
          order by ${sortExpression} ${direction}, m.id ${direction}
          limit ?`,
-        ...bindings,
+        ...filterBindings,
+        ...after.bindings,
         request.limit + 1,
       )
       .toArray();

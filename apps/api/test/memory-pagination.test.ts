@@ -131,6 +131,7 @@ describe("memory page query parsing", () => {
       "sort",
       "order",
       "tag",
+      "lens",
     ]) {
       expect(wantsMemoryPage({ [key]: "x" })).toBe(true);
     }
@@ -325,6 +326,115 @@ describe("memory keyset pagination", () => {
 
     // The limit may change between pages.
     expect(parseMemoryPageQuery({ limit: "50", cursor }, SCOPE).ok).toBe(true);
+  });
+});
+
+describe("listing through a lens", () => {
+  // 120 of 200 memories are in the lens, spread over every sort key.
+  const inLens = (index: number) => index % 5 < 3;
+  const dataset = Array.from({ length: 200 }, (_, index) =>
+    memory(index, {
+      content: index % 2 === 0 ? `Falcon ${index}` : `Heron ${index}`,
+      tags: [
+        ...(inLens(index) ? ["Work"] : ["home"]),
+        ...(index % 4 === 0 ? ["alpha"] : []),
+      ],
+    }),
+  );
+  const inside = dataset.filter((_, index) => inLens(index));
+
+  test.each(
+    (["updated", "created", "type", "signals"] as const).flatMap((sort) =>
+      (["asc", "desc"] as const).map((order) => [sort, order] as const),
+    ),
+  )(
+    "sort=%s order=%s pages the lens without repeat or gap",
+    async (sort, order) => {
+      const { graph } = await seededGraph(dataset);
+      await graph.saveLens("work", { includeTags: ["work"] });
+      const result = await collect(graph, {
+        lens: "work",
+        sort,
+        order,
+        limit: "25",
+      });
+      expect(inside).toHaveLength(120);
+      expect(result.ids).toEqual(expectedOrder(inside, sort, order));
+      expect(result.totalEstimate).toBe(120);
+      expect(result.pages).toEqual([25, 25, 25, 25, 20]);
+    },
+  );
+
+  test("combines with search, type and tag", async () => {
+    const { graph } = await seededGraph(dataset);
+    await graph.saveLens("work", { includeTags: ["work"] });
+    for (const [query, matches] of [
+      [{ q: "falcon" }, (m: Memory) => m.content.startsWith("Falcon")],
+      [{ type: "fact" }, (m: Memory) => m.type === "fact"],
+      [{ tag: "alpha" }, (m: Memory) => m.tags.includes("alpha")],
+      [
+        { q: "falcon", type: "decision", tag: "home" },
+        // Nothing tagged `home` is in the lens.
+        () => false,
+      ],
+    ] as const) {
+      const expected = inside.filter(matches);
+      const result = await collect(graph, {
+        ...query,
+        lens: "work",
+        limit: "7",
+      });
+      expect(result.ids).toEqual(expectedOrder(expected, "updated", "desc"));
+      expect(result.totalEstimate).toBe(expected.length);
+    }
+  });
+
+  test("a cursor only continues the lens it came from", async () => {
+    const { graph } = await seededGraph(dataset);
+    await graph.saveLens("work", { includeTags: ["work"] });
+    const first = await graph.listMemoriesPage(
+      request({ lens: "work", limit: "10" }),
+    );
+    const all = await graph.listMemoriesPage(request({ limit: "10" }));
+    const inLensCursor = first.nextCursor ?? "";
+    for (const query of [
+      { lens: "other", cursor: inLensCursor },
+      { cursor: inLensCursor },
+      { lens: "work", cursor: all.nextCursor ?? "" },
+    ]) {
+      const parsed = parseMemoryPageQuery(query, SCOPE);
+      expect(parsed.ok ? "accepted" : parsed.error.error).toBe(
+        "invalid_cursor",
+      );
+    }
+    expect(
+      parseMemoryPageQuery({ lens: "work", cursor: inLensCursor }, SCOPE).ok,
+    ).toBe(true);
+  });
+
+  test("a consolidated lens drops a duplicate, but not from its history", async () => {
+    const { graph } = await seededGraph(
+      [memory(1, { type: "episode" }), memory(2, { type: "procedure" })],
+      [
+        {
+          sourceId: "mem_00002",
+          targetId: "mem_00001",
+          relationship: "derived_from",
+          weight: 0.8,
+          metadata: { origin: "dream_distill" },
+          createdAt: iso(0),
+          updatedAt: iso(0),
+        },
+      ],
+    );
+    await graph.saveLens("lean", { consolidated: true });
+    const ids = async (query: RawQuery) =>
+      (await collect(graph, { lens: "lean", ...query })).ids.sort();
+    expect(await ids({})).toEqual(["mem_00002"]);
+    expect(await ids({ status: "historical" })).toEqual([
+      "mem_00001",
+      "mem_00002",
+    ]);
   });
 });
 

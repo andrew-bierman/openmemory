@@ -114,6 +114,11 @@ test("a graph past 1,000 memories pages, counts and scopes without gaps", async 
       .map((memory) => memory.id),
   );
   expect(workIds.size).toBeGreaterThan(500);
+  const workPages = await api.pageAll<MemoryRecord>(
+    "/v1/memories?lens=work&limit=97",
+  );
+  expect(workPages.total).toBe(workIds.size);
+  expect(sortedIds(workPages.items)).toEqual([...workIds].sort());
 
   for (const [query, shown] of [
     ["", 200],

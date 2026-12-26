@@ -9,6 +9,7 @@ import {
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import { summarizeDreamProposals } from "../src/dreaming";
 import type { Env } from "../src/env";
+import { parseMemoryPageQuery, type RawQuery } from "../src/memory-pagination";
 import { createLocalMemoryGraph } from "./support/local-memory-graph";
 
 vi.mock("cloudflare:workers", () => ({
@@ -322,11 +323,36 @@ function dump({ sql }: Local) {
     .map(({ name }) => [name, sql.exec(`select * from "${name}"`).toArray()]);
 }
 
+function pageRequest(query: RawQuery) {
+  const parsed = parseMemoryPageQuery(query, "tenant");
+  if (!parsed.ok) throw new Error(parsed.error.message);
+  return parsed.value;
+}
+
+/** Every id a listing shows, page by page, and the total its first page gave. */
+async function pageThrough({ graph }: Pick<Local, "graph">, query: RawQuery) {
+  const ids: string[] = [];
+  let total: number | undefined;
+  let cursor: string | undefined;
+  do {
+    const page = await graph.listMemoriesPage(
+      pageRequest({ ...query, limit: "200", ...(cursor ? { cursor } : {}) }),
+    );
+    total ??= page.totalEstimate;
+    ids.push(...idsOf(page.items));
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+  return { ids, total };
+}
+
 /** One of each lens read. */
 function lensReads({ graph }: Local, lens: string) {
   const q = "Falcon note";
   return {
     list: () => graph.listMemories(50, false, 0, lens),
+    page: () => graph.listMemoriesPage(pageRequest({ lens })),
+    pastPage: () =>
+      graph.listMemoriesPage(pageRequest({ lens, status: "historical" })),
     graph: () => graph.getLensGraph(lens, 100),
     profile: () => graph.getProfile(undefined, lens),
     procedures: () => graph.listProcedures(25, lens),
@@ -383,6 +409,15 @@ describe(`lenses over ${COUNT} memories agree with the documented rules`, () => 
       ...(await graph.listMemories(1_000, false, 1_000, lens)),
     ];
     expect(idsOf(listed)).toEqual(expected);
+
+    const paged = await pageThrough(big, { lens, sort: "created" });
+    expect(paged).toEqual({ ids: expected, total: expected.length });
+    const past = oracle(world, rules).scope.filter(
+      (item) => item.status !== "forgotten",
+    );
+    expect(
+      await pageThrough(big, { lens, sort: "created", status: "historical" }),
+    ).toEqual({ ids: idsOf(newestFirst(past)), total: past.length });
 
     for (const [limit, size] of [
       [undefined, 200],

@@ -75,6 +75,7 @@ A new version of a memory keeps the assignments of the old one.
 
 **Reading through a lens.** Send `lens` in the body of `POST /v1/search`,
 `/v1/recall` or `/v1/context`, or as a query parameter on `GET /v1/profile`.
+[`GET /v1/memories?lens=<id>`](#listing-memories) pages through a lens, and
 `GET /v1/lenses/:id/graph` returns the active memories in a lens (`limit`
 default 200, max 500) and the edges between them (at most 5000); `truncated` is
 `true` when either limit leaves something out. Vector matches and graph hops are
@@ -101,8 +102,8 @@ assignments. A procedure you put in or out by hand stays there.
 
 **A lens is not a permission.** The same token can still read without one. To
 keep an MCP client inside a lens, [pin its connection](mcp.md#lenses). Lenses
-do not apply to `GET /v1/memories`, the other graph routes, exports or shared
-workspaces.
+do not apply to `GET /v1/memories/:id`, the other graph routes, exports or
+shared workspaces.
 
 ### Dreaming
 
@@ -156,6 +157,7 @@ while you page do not shift or repeat later pages.
 | `sort` | `updated`, `created`, `signals` (tag count + entity count), `type` | `updated` |
 | `order` | `asc`, `desc` | `desc` |
 | `tag` | Exact tag | none |
+| `lens` | Only memories this [lens](#lenses) shows. An unknown id answers `404 lens_not_found`. A consolidated lens hides redundant memories from `active` only; the other statuses list them | none |
 | `format` | `page` forces the page shape with no other params | none |
 
 Response:
@@ -191,7 +193,7 @@ Response:
 - `x-openmemory-sandbox` is honored like on every other memory route.
 
 **Backward compatibility.** A request that sends none of `cursor`, `q`,
-`type`, `status`, `sort`, `order`, `tag` or `format=page` gets the legacy
+`type`, `status`, `sort`, `order`, `tag`, `lens` or `format=page` gets the legacy
 response: a bare `Memory[]` ordered by `created_at desc`, with `limit`
 (default 200, max 1000), `offset`, `includeHistorical` and the
 `x-total-count`/`x-has-more` headers. In page mode,

@@ -159,6 +159,14 @@ describe("OpenMemory client", () => {
       tag: "alpha",
     });
 
+    // A blank lens id is still sent, so the server refuses it instead of
+    // listing every memory.
+    for (const lens of ["work", ""]) {
+      await api.listMemoriesPage({ lens });
+      const { searchParams } = new URL(requestedUrls.at(-1) ?? "");
+      expect(searchParams.get("lens")).toBe(lens);
+    }
+
     const pageSizes: number[] = [];
     for await (const memoryPage of api.iterateMemoryPages({ limit: 2 })) {
       pageSizes.push(memoryPage.items.length);

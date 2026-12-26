@@ -1099,6 +1099,8 @@ export type MemoryPageQuery = {
   order?: "asc" | "desc";
   /** Exact tag match. */
   tag?: string;
+  /** List only what this lens shows; see `saveLens`. */
+  lens?: string;
 };
 
 export type MemoryPage = {
@@ -1349,6 +1351,8 @@ export function createOpenMemoryClient(
       const value = input[key];
       if (value !== undefined && value !== "") query[key] = value;
     }
+    // Sent even when blank: leaving it out would list every memory.
+    if (input.lens !== undefined) query.lens = input.lens;
     if (input.limit !== undefined) query.limit = String(input.limit);
     const data = await unwrap<MemoryPage | Memory[]>(
       client.v1.memories.get(edenOptions(requestOptions, query)),

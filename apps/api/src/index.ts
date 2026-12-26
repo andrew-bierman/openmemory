@@ -1587,6 +1587,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         if (!parsed.ok) {
           return status(400, parsed.error);
         }
+        await requireLens(graph, parsed.value.lens);
         return graph.listMemoriesPage(parsed.value);
       }
 
