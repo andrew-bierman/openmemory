@@ -127,7 +127,6 @@ export function MemoryLabPanel({
   );
 }
 
-/** Each card names only the settings that something uses. */
 function PresetGrid({
   active,
   onSelect,
