@@ -895,6 +895,51 @@ test("a lens made after a distillation judges the procedure by its sources", asy
   expect(idsOf(await graph.listProcedures(10, "red"))).toContain(edited?.id);
 });
 
+test.each(["restoreGraph", "mergeGraph"] as const)(
+  "%s judges the procedures it brings in for the lenses that exist",
+  async (write) => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    await graph.saveLens("red", { includeTags: ["red"] });
+    const procedure = (id: string, sourceIds: string[]) =>
+      memory(id, {
+        type: "procedure",
+        tags: ["red"],
+        metadata: { origin: "dream_distill", sourceIds },
+      });
+    await graph[write]({
+      version: 1,
+      exportedAt: at(0),
+      memories: [
+        memory("red", { type: "episode", tags: ["red"] }),
+        memory("blue", { type: "episode", tags: ["blue"] }),
+        procedure("pure", ["red"]),
+        procedure("mixed", ["red", "blue"]),
+      ],
+      edges: [],
+    });
+    expect(idsOf(await graph.listProcedures(10, "red"))).toEqual(["pure"]);
+    expect(
+      sorted(idsOf(await graph.listMemories(10, false, 0, "red"))),
+    ).toEqual(["pure", "red"]);
+  },
+);
+
+test("a lens says when it hides more than it lists", async () => {
+  const copies = Array.from({ length: 201 }, (_, index) => `copy${index}`);
+  const hiddenOf = async (ids: string[]) => {
+    const local = await restored(["keep", ...ids].map((id) => memory(id)));
+    await openRun(
+      local,
+      ids.map((id) => merge("keep", id)),
+    );
+    await local.graph.saveLens("lean", { consolidated: true });
+    const hidden = await local.graph.getLensHidden("lean");
+    return [hidden?.items.length, hidden?.truncated];
+  };
+  expect(await hiddenOf(copies.slice(1))).toEqual([200, false]);
+  expect(await hiddenOf(copies)).toEqual([200, true]);
+});
+
 test("a lens graph says when it leaves out edges", async () => {
   // Every ordered pair of 72 memories is 5,112 edges, past the limit of 5,000.
   const names = Array.from({ length: 72 }, (_, index) => `m${index}`);

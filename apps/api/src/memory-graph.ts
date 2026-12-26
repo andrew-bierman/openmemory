@@ -2488,6 +2488,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       for (const edge of graphExport.edges) {
         this.insertEdge(edge);
       }
+      this.assignProceduresToLenses();
       return result;
     });
 
@@ -2702,6 +2703,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         }
         this.insertEdge(edge);
       }
+      this.assignProceduresToLenses();
     });
 
     return {
@@ -4380,6 +4382,17 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       now,
       ...judged.bindings,
     );
+  }
+
+  /**
+   * After an import. The lenses did not see the procedures it brought in, and
+   * one distilled from memories outside a lens must not show their text there.
+   */
+  private assignProceduresToLenses() {
+    const now = new Date().toISOString();
+    for (const { lens } of this.readLensScopes()) {
+      this.assignDistilledProcedures(lens, now);
+    }
   }
 
   /** What `assignDistilledProcedures` would save, read only. */

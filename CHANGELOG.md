@@ -65,6 +65,8 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 - A lens created or changed after a distillation leaves out procedures made
   from memories it does not show.
 - `GET /v1/lenses/:id/graph` sets `truncated` when it leaves out edges.
+- An import or snapshot restore no longer shows a procedure in a lens that leaves
+  out one of the memories it was distilled from.
 - Dreaming logs the expiry it replaces, extraction keeps stored tags exactly as
   they were saved, and a failed edge write leaves no stray revision.
 - Purging an account also erases its words from the keyword search index.
