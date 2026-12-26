@@ -1,0 +1,321 @@
+import { expect, type Page, test } from "@playwright/test";
+import {
+  API_URL,
+  apiJson,
+  createMemory,
+  expectRows,
+  openWorkspace,
+  saveLens,
+  settledMemories,
+  type StoredMemory,
+  trackErrors,
+  trackMemoryWrites,
+} from "./lens-support";
+
+const KEPT =
+  "The falcon service deploys to production with Wrangler every Friday afternoon after the smoke tests pass.";
+const DUPLICATE =
+  "The falcon service deploys to production with Wrangler every Friday afternoon after smoke tests pass.";
+const OTHER = "Quarterly budget reviews happen in the blue meeting room.";
+
+type DreamRun = {
+  id: string;
+  lens?: string;
+  nonDestructive?: boolean;
+  proposals: Array<{ kind: string; status: string }>;
+};
+
+async function seedOverlap(tenant: string) {
+  const memories = [
+    await createMemory(tenant, DUPLICATE, ["code"]),
+    await createMemory(tenant, KEPT, ["code"]),
+    await createMemory(tenant, OTHER, ["code"]),
+  ];
+  return memories.map((memory) => memory.id);
+}
+
+/** What must never change while someone tries a lens. */
+async function records(tenant: string, ids: readonly string[]) {
+  return Promise.all(
+    ids.map(async (id) => {
+      const memory = await apiJson<StoredMemory>(
+        tenant,
+        `/v1/memories/${encodeURIComponent(id)}`,
+      );
+      return {
+        content: memory.content,
+        createdAt: memory.createdAt,
+        id: memory.id,
+        isLatest: memory.isLatest,
+        status: memory.status,
+        tags: memory.tags,
+        updatedAt: memory.updatedAt,
+      };
+    }),
+  );
+}
+
+const dreaming = (page: Page) =>
+  page.getByRole("region", { exact: true, name: "Dreaming / Graph-Weaver" });
+const compare = (page: Page) =>
+  page.getByRole("region", { exact: true, name: "Compare" });
+
+/** Bodies of the analyses the page asks for. */
+function trackAnalyses(page: Page) {
+  const bodies: unknown[] = [];
+  page.on("request", (request) => {
+    if (
+      request.method() === "POST" &&
+      request.url() === `${API_URL}/v1/dream/analyze`
+    ) {
+      bodies.push(request.postDataJSON());
+    }
+  });
+  return bodies;
+}
+
+test("dreaming in a consolidated lens hides a duplicate, changes no memory, and undoes", async ({
+  page,
+}) => {
+  const tenant = `lens-dream-e2e-${crypto.randomUUID()}`;
+  const errors = trackErrors(page);
+  const writes = trackMemoryWrites(page);
+  const analyses = trackAnalyses(page);
+  const ids = await seedOverlap(tenant);
+  await saveLens(tenant, "tidy", {
+    consolidated: true,
+    includeTags: ["code"],
+    name: "Tidy",
+  });
+  await settledMemories(tenant);
+  const before = await records(tenant, ids);
+  await openWorkspace(page, tenant, "/brain?lens=tidy");
+  await expect(compare(page)).toContainText("Nothing is hidden.");
+  await expect(
+    dreaming(page).getByRole("button", { name: "Rewrite memories" }),
+  ).toHaveCount(0);
+
+  await dreaming(page).getByRole("button", { name: "Find overlaps" }).click();
+  const proposals = dreaming(page).getByRole("region", {
+    name: "Proposed graph operations",
+  });
+  await expect(proposals).toContainText("hide in this lens");
+  await expect(proposals).toContainText("already hides these suggestions");
+  await expect(proposals).not.toContainText("merge");
+  await proposals.getByRole("button", { name: /^Apply selected/ }).click();
+  await expect(
+    dreaming(page).getByText(/^Applied \d+ operations/),
+  ).toBeVisible();
+  expect(analyses).toEqual([
+    { lens: "tidy", nonDestructive: true, useAi: false },
+  ]);
+
+  // The list names the hidden memory and what the lens shows instead.
+  const hidden = compare(page)
+    .getByRole("region", { name: "Hidden in this lens" })
+    .getByRole("listitem");
+  await expect(hidden).toHaveCount(1);
+  await expect(hidden).toContainText("Duplicate");
+  await expect(hidden).toContainText(KEPT);
+  await expect(hidden).toContainText(DUPLICATE);
+  expect(await records(tenant, ids)).toEqual(before);
+
+  // Recall on the Memories page leaves it out too, though history is on.
+  const memoriesPage = await page.context().newPage();
+  await openWorkspace(
+    memoriesPage,
+    tenant,
+    "/?lens=tidy&recallQuery=falcon%20service%20deploys",
+  );
+  const recalled = memoriesPage.locator("pre.context").first();
+  await expect(recalled).toContainText(KEPT);
+  await expect(recalled).not.toContainText(DUPLICATE);
+  await memoriesPage.close();
+
+  // The same question, with and without the lens.
+  const recalls: string[] = [];
+  page.on("request", (request) => {
+    if (request.url() === `${API_URL}/v1/context`) {
+      recalls.push(request.method());
+    }
+  });
+  await expect(compare(page)).toContainText("Uses two of today’s recalls.");
+  await compare(page)
+    .getByLabel("Ask all memories and this lens the same question")
+    .fill("falcon service deploys");
+  await compare(page).getByRole("button", { name: "Compare" }).click();
+  const everything = compare(page).getByRole("region", {
+    name: "All memories",
+  });
+  const inLens = compare(page).getByRole("region", {
+    exact: true,
+    name: "Tidy",
+  });
+  await expect(everything).toContainText(KEPT);
+  await expect(everything).toContainText(DUPLICATE);
+  await expect(everything.getByText("Only in all memories")).toHaveCount(1);
+  await expect(inLens.getByText(/falcon service/)).toHaveCount(1);
+  await expect(inLens.getByText("Only in the lens")).toHaveCount(0);
+  expect(recalls.filter((method) => method === "POST")).toHaveLength(2);
+
+  // The answer the API gives once the day's recalls are used up.
+  await page.route(`${API_URL}/v1/context`, (route) =>
+    route.fulfill({
+      headers: {
+        "access-control-allow-credentials": "true",
+        "access-control-allow-origin": new URL(page.url()).origin,
+      },
+      json: { error: "daily_recall_limit_exceeded", message: "Limit reached." },
+      status: 429,
+    }),
+  );
+  await compare(page).getByRole("button", { name: "Compare" }).click();
+  await expect(compare(page).getByRole("alert")).toHaveText(
+    "You have used all of today’s recalls. They reset at midnight UTC.",
+  );
+  await page.unroute(`${API_URL}/v1/context`);
+
+  await dreaming(page)
+    .getByRole("button", { name: "Undo", exact: true })
+    .first()
+    .click();
+  await expect(compare(page)).toContainText("Nothing is hidden.");
+  expect(await records(tenant, ids)).toEqual(before);
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("link", { name: "Memories", exact: true })
+    .click();
+  await expectRows(page, [KEPT, DUPLICATE, OTHER]);
+  expect(writes).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("without a lens the first choice leaves memories alone, and rewriting keeps its Undo", async ({
+  page,
+}) => {
+  const tenant = `lens-rewrite-e2e-${crypto.randomUUID()}`;
+  const errors = trackErrors(page);
+  const analyses = trackAnalyses(page);
+  const ids = await seedOverlap(tenant);
+  await settledMemories(tenant);
+  const before = await records(tenant, ids);
+  await openWorkspace(page, tenant, "/brain");
+  await expect(page.getByRole("button", { name: /clean/i })).toHaveCount(0);
+
+  await dreaming(page).getByRole("button", { name: "Find overlaps" }).click();
+  const proposals = dreaming(page).getByRole("region", {
+    name: "Proposed graph operations",
+  });
+  await expect(proposals).toContainText("mark as duplicate");
+  await expect(proposals).toContainText("no visible effect here");
+  await proposals.getByRole("button", { name: "Make such a lens" }).click();
+  const form = page.getByRole("dialog", { name: "New lens" });
+  await expect(
+    form.getByRole("switch", { name: "Hide what dreaming found redundant" }),
+  ).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(form).toHaveCount(0);
+  await proposals.getByRole("button", { name: "Close" }).click();
+
+  await dreaming(page)
+    .getByRole("button", { name: "Rewrite memories" })
+    .click();
+  await expect(proposals).toContainText("Applying rewrites stored memories");
+  await expect(proposals.getByText("merge", { exact: true })).toBeVisible();
+  expect(analyses).toEqual([
+    { nonDestructive: true, useAi: false },
+    { nonDestructive: false, useAi: false },
+  ]);
+  const applied = page.waitForResponse((response) =>
+    /\/v1\/dream\/runs\/[^/]+\/apply$/.test(response.url()),
+  );
+  await proposals.getByRole("button", { name: /^Apply selected/ }).click();
+  const result = (await (await applied).json()) as {
+    safetySnapshot?: { snapshotId?: string; status: string };
+    supersededMemoryIds: string[];
+  };
+  expect(result.supersededMemoryIds).toHaveLength(1);
+  expect(result.safetySnapshot).toMatchObject({
+    snapshotId: expect.any(String),
+    status: "created",
+  });
+  const [superseded = ""] = result.supersededMemoryIds;
+  const rewritten = await records(tenant, [superseded]);
+  expect(rewritten[0]?.status).toBe("superseded");
+
+  await dreaming(page)
+    .getByRole("button", { name: "Undo", exact: true })
+    .first()
+    .click();
+  await expect(dreaming(page).getByRole("status")).toContainText("Reverted");
+  const restored = await records(tenant, ids);
+  expect(
+    restored.map(({ content, id, isLatest, status, tags }) => ({
+      content,
+      id,
+      isLatest,
+      status,
+      tags,
+    })),
+  ).toEqual(
+    before.map(({ content, id, isLatest, status, tags }) => ({
+      content,
+      id,
+      isLatest,
+      status,
+      tags,
+    })),
+  );
+  expect(errors).toEqual([]);
+});
+
+test("an analysis that returns after a lens switch cannot be applied", async ({
+  page,
+}) => {
+  const tenant = `lens-switch-e2e-${crypto.randomUUID()}`;
+  const errors = trackErrors(page);
+  await seedOverlap(tenant);
+  await saveLens(tenant, "one", { includeTags: ["code"], name: "One" });
+  await saveLens(tenant, "two", { includeTags: ["code"], name: "Two" });
+  await openWorkspace(page, tenant, "/brain?lens=one");
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  // The real response, only later.
+  await page.route(`${API_URL}/v1/dream/analyze`, async (route) => {
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  await dreaming(page).getByRole("button", { name: "Find overlaps" }).click();
+  await expect(dreaming(page)).toContainText("Looking for overlaps");
+  await page.getByTestId("lens-menu").click();
+  await page.getByRole("menuitemradio", { name: "Two" }).click();
+  await expect(page.getByTestId("lens-banner")).toContainText("Two");
+  const returned = page.waitForResponse(`${API_URL}/v1/dream/analyze`);
+  release();
+  await returned;
+
+  // Its run is in the journal of its own lens only.
+  await expect(dreaming(page)).toContainText("No dream runs in this lens yet.");
+  await expect(
+    dreaming(page).getByRole("button", { name: /^Apply selected/ }),
+  ).toHaveCount(0);
+  await dreaming(page)
+    .getByRole("switch", { name: "Show runs outside this lens" })
+    .click();
+  const journal = dreaming(page).getByRole("region", { name: "Dream Journal" });
+  await expect(journal.getByRole("listitem")).toHaveCount(1);
+  await expect(journal).toContainText("in lens One");
+  await expect(
+    dreaming(page).getByRole("button", { name: /^Apply selected/ }),
+  ).toHaveCount(0);
+  const runs = await apiJson<DreamRun[]>(tenant, "/v1/dream/runs");
+  expect(runs).toHaveLength(1);
+  expect(runs[0]?.lens).toBe("one");
+  expect(
+    runs[0]?.proposals.every((proposal) => proposal.status === "pending"),
+  ).toBe(true);
+  expect(errors).toEqual([]);
+});

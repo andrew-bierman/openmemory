@@ -6,11 +6,17 @@ import {
   isKeyInScope,
   MEMORY_GRAPH_PREFIXES,
   type QueryScope,
+  type ReadScope,
   workspaceKeys,
 } from "./query-keys";
 
-const main: QueryScope = [{ dashboardScope: "user-1", sandbox: null }];
-const sandbox: QueryScope = [{ dashboardScope: "user-1", sandbox: "sbx_1" }];
+const main: ReadScope = [
+  { dashboardScope: "user-1", lens: null, sandbox: null },
+];
+const sandbox: ReadScope = [
+  { dashboardScope: "user-1", lens: null, sandbox: "sbx_1" },
+];
+const inLens = (lens: string): ReadScope => [{ ...main[0], lens }];
 
 describe("memory page query keys", () => {
   test("compose the sandbox scope and the server filters", () => {
@@ -23,7 +29,7 @@ describe("memory page query keys", () => {
       "memories",
       "pages",
       query,
-      { dashboardScope: "user-1", sandbox: null },
+      { dashboardScope: "user-1", lens: null, sandbox: null },
     ]);
     expect(workspaceKeys.memoryPages(sandbox, query)).not.toEqual(
       workspaceKeys.memoryPages(main, query),
@@ -122,6 +128,40 @@ describe("summarizeMemoryPages", () => {
       memories: [],
       total: 0,
     });
+  });
+});
+
+describe("reads through a lens", () => {
+  const lensAwareKeys = (scope: ReadScope) => [
+    workspaceKeys.memoryPages(scope, toMemoryPageQuery({})),
+    workspaceKeys.context(scope, "falcon", 8, false),
+    workspaceKeys.profile(scope),
+    workspaceKeys.lensGraph(scope),
+  ];
+
+  test("two lenses, or a lens and all memories, never share a key", () => {
+    const keys = [inLens("coding"), inLens("home"), main].flatMap((scope) =>
+      lensAwareKeys(scope).map((key) => JSON.stringify(key)),
+    );
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  test("rows of one lens never stand in for another's", () => {
+    for (const key of lensAwareKeys(inLens("coding"))) {
+      expect(isKeyInScope(key, inLens("coding"))).toBe(true);
+      expect(isKeyInScope(key, inLens("home"))).toBe(false);
+      expect(isKeyInScope(key, main)).toBe(false);
+    }
+  });
+
+  test("a graph change reaches every lens of that graph, and only it", () => {
+    const graph: QueryScope = [{ dashboardScope: "user-1", sandbox: null }];
+    const other: QueryScope = [{ dashboardScope: "user-1", sandbox: "sbx_1" }];
+    for (const key of lensAwareKeys(inLens("coding"))) {
+      expect(isKeyInScope(key, graph)).toBe(true);
+      expect(isKeyInScope(key, other)).toBe(false);
+      expect(MEMORY_GRAPH_PREFIXES as readonly string[]).toContain(key[1]);
+    }
   });
 });
 

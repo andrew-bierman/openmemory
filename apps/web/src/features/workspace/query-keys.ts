@@ -20,10 +20,23 @@ export type QueryScope = readonly [
 ];
 
 /**
- * True when a query key ends with `scope`. Placeholder data may only carry
- * over within one identity + sandbox, never across a sign-in or a switch.
+ * {@link QueryScope} plus the active lens (`null` for all memories). Reads that
+ * go through a lens end with it, so two lenses never share a cache entry.
  */
-export function isKeyInScope(key: readonly unknown[], scope: QueryScope) {
+export type ReadScope = readonly [
+  QueryScope[0] & { readonly lens: string | null },
+];
+
+/**
+ * True when a query key ends with `scope`. Placeholder data may only carry
+ * over within one identity + sandbox, never across a sign-in or a switch, and
+ * for a read scope never from another lens. A scope without a lens matches the
+ * reads of every lens in that graph.
+ */
+export function isKeyInScope(
+  key: readonly unknown[],
+  scope: QueryScope | ReadScope,
+) {
   const last = key.at(-1);
   if (typeof last !== "object" || last === null) {
     return false;
@@ -33,7 +46,8 @@ export function isKeyInScope(key: readonly unknown[], scope: QueryScope) {
     "dashboardScope" in last &&
     "sandbox" in last &&
     last.dashboardScope === current.dashboardScope &&
-    last.sandbox === current.sandbox
+    last.sandbox === current.sandbox &&
+    (!("lens" in current) || ("lens" in last && last.lens === current.lens))
   );
 }
 
@@ -52,7 +66,7 @@ export const sessionQueryKey = (apiBaseUrl: string) =>
 export const workspaceKeys = {
   account: (scope: QueryScope) => ["openmemory", "account", ...scope] as const,
   context: (
-    scope: QueryScope,
+    scope: ReadScope,
     recallQuery: string | undefined,
     limit: number,
     includeHistorical: boolean,
@@ -65,8 +79,9 @@ export const workspaceKeys = {
       includeHistorical,
       ...scope,
     ] as const,
-  dreamRuns: (scope: QueryScope) =>
-    ["openmemory", "dream-runs", ...scope] as const,
+  /** The newest `limit` runs, all of them or those made inside `lens`. */
+  dreamRuns: (scope: QueryScope, lens: string | null, limit: number) =>
+    ["openmemory", "dream-runs", lens, limit, ...scope] as const,
   /** Cursor pages of every visible edge (`useInfiniteQuery`). */
   graphEdgePages: (scope: QueryScope) =>
     ["openmemory", "graph-edges", "pages", ...scope] as const,
@@ -74,11 +89,20 @@ export const workspaceKeys = {
     ["openmemory", "graph-relationships", ...scope] as const,
   graphStats: (scope: QueryScope) =>
     ["openmemory", "graph-stats", ...scope] as const,
+  /** The saved lenses themselves; the same whichever lens is active. */
+  lenses: (scope: QueryScope) => ["openmemory", "lenses", ...scope] as const,
+  /** What unsaved `rules` (JSON) would show, with the hand picks of `lensId`. */
+  lensPreview: (scope: QueryScope, lensId: string | undefined, rules: string) =>
+    ["openmemory", "lens-preview", lensId, rules, ...scope] as const,
+  lensHidden: (scope: ReadScope) =>
+    ["openmemory", "lens-hidden", ...scope] as const,
+  lensGraph: (scope: ReadScope) =>
+    ["openmemory", "lens-graph", ...scope] as const,
   /**
    * Cursor pages for one server query (filters + sort, no cursor). Sits under
    * the `memories` prefix so memory mutations invalidate every list.
    */
-  memoryPages: (scope: QueryScope, query: Omit<MemoryPageQuery, "cursor">) =>
+  memoryPages: (scope: ReadScope, query: Omit<MemoryPageQuery, "cursor">) =>
     ["openmemory", "memories", "pages", query, ...scope] as const,
   /** `totalEstimate` per memory type, from `limit=1` pages. */
   memoryTypeCounts: (scope: QueryScope, status: MemoryListStatus) =>
@@ -97,7 +121,7 @@ export const workspaceKeys = {
     ["openmemory", "oauth-clients", ...scope] as const,
   oauthConnections: (scope: QueryScope) =>
     ["openmemory", "oauth-connections", ...scope] as const,
-  profile: (scope: QueryScope) => ["openmemory", "profile", ...scope] as const,
+  profile: (scope: ReadScope) => ["openmemory", "profile", ...scope] as const,
   readiness: (scope: QueryScope) =>
     ["openmemory", "readiness", ...scope] as const,
   // Snapshot and sandbox management always targets Main: pass `mainScope`.
@@ -133,8 +157,18 @@ export const MEMORY_GRAPH_PREFIXES = [
   "neighbors",
   "readiness",
   "context",
+  "lenses",
+  "lens-graph",
+  "lens-hidden",
+  "lens-preview",
   "dream-runs",
   "promote-preview",
+  "restore-preview",
+] as const;
+/** The lenses themselves, and what is worked out from all of them. */
+export const LENS_PREFIXES = [
+  "lenses",
+  "lens-preview",
   "restore-preview",
 ] as const;
 /** Snapshot history and the sandbox registry. */

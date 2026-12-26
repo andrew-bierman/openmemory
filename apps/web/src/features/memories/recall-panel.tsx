@@ -19,6 +19,7 @@ import { type FormEvent, useState } from "react";
 import { toast } from "sonner";
 import { formatError } from "../../lib/format";
 import { useMemoryLabConfig } from "../../memory-lab-store";
+import { useActiveLens } from "../lenses/lens-queries";
 import { useContextQuery, useProfileQuery } from "../workspace/queries";
 import type { LoadState } from "../workspace/load-state";
 import { useTenantLoadState } from "../workspace/use-load-state";
@@ -27,6 +28,8 @@ import {
   averageUtility,
   CONTEXT_PRE_CLASS,
   DECAY_LABELS,
+  isRecallLimitError,
+  RECALL_LIMIT_MESSAGE,
   RECALL_SUGGESTIONS,
   sourceLabel,
 } from "./recall-model";
@@ -259,6 +262,7 @@ const CONTEXT_MESSAGES: Record<LoadState, string> = {
   loading: "Assembling graph context...",
   ready: "Run recall to assemble graph context.",
 };
+const LENS_GONE_MESSAGE = "This lens no longer exists.";
 const PROFILE_MESSAGES: Record<LoadState, string> = {
   disabled: "No profile yet.",
   error: "Profile unavailable.",
@@ -280,6 +284,12 @@ export function ContextAndProfile({
   const loadState = useTenantLoadState();
   // Without a recall query there is nothing to wait for.
   const contextState = recallQuery ? loadState(contextQuery) : "disabled";
+  const lensMissing = useActiveLens().missing;
+  const contextMessage = lensMissing
+    ? LENS_GONE_MESSAGE
+    : isRecallLimitError(contextQuery.error)
+      ? RECALL_LIMIT_MESSAGE
+      : CONTEXT_MESSAGES[contextState];
   const recalled = contextQuery.data?.memories ?? [];
   return (
     <>
@@ -288,7 +298,7 @@ export function ContextAndProfile({
           Context
         </h2>
         <pre className={CONTEXT_PRE_CLASS}>
-          {contextQuery.data?.context || CONTEXT_MESSAGES[contextState]}
+          {contextQuery.data?.context || contextMessage}
         </pre>
         {recalled.length > 0 ? (
           <>
@@ -308,7 +318,9 @@ export function ContextAndProfile({
         </h2>
         <pre className={CONTEXT_PRE_CLASS}>
           {profileQuery.data?.summary ||
-            PROFILE_MESSAGES[loadState(profileQuery)]}
+            (lensMissing
+              ? LENS_GONE_MESSAGE
+              : PROFILE_MESSAGES[loadState(profileQuery)])}
         </pre>
       </Card>
     </>

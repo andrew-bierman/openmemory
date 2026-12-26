@@ -30,6 +30,7 @@ function SignedInTeamPanel() {
   const { apiBaseUrl, mainApi, sandboxId, sessionUser } = useWorkspace();
   const { memories, query } = useMemoryPages(SHAREABLE_MEMORIES_QUERY, {
     enabled: !sandboxId,
+    ignoreLens: true,
   });
   const { fetchNextPage, hasNextPage } = query;
   const loadMore = useCallback(() => {

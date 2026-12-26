@@ -44,7 +44,9 @@ export function shouldRefreshPagesAfterStats(
   const [root, domain] = query.queryKey;
   return (
     root === "openmemory" &&
-    (domain === "memories" || domain === "graph-edges") &&
+    (domain === "memories" ||
+      domain === "graph-edges" ||
+      domain === "lens-graph") &&
     query.state.data !== undefined &&
     query.state.fetchStatus === "idle" &&
     query.state.dataUpdatedAt < statsUpdatedAt

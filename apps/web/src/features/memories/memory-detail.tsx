@@ -1,6 +1,8 @@
 import type { GraphEdge, Memory } from "@openmemory/client";
 import { Badge, Button } from "@openmemory/ui";
 import { getMemoryNeighborDetails } from "../../dashboard-model";
+import { LensAssignment } from "../lenses/lens-assignment";
+import { AllMemoriesNote } from "../lenses/lens-controls";
 import type { LoadState } from "../workspace/load-state";
 import { PendingBlock } from "../workspace/pending-value";
 
@@ -141,10 +143,16 @@ export function MemoryDetail({
             </Button>
           </div>
         )}
+        {memory.status !== "forgotten" && (
+          <LensAssignment key={memory.id} memoryId={memory.id} />
+        )}
       </article>
-      <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
-        Neighbors
-      </h2>
+      <div className="flex flex-wrap items-baseline gap-2">
+        <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
+          Neighbors
+        </h2>
+        <AllMemoriesNote />
+      </div>
       <NeighborList
         memories={memories}
         memory={memory}

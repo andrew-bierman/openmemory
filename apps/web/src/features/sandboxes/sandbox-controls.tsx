@@ -272,7 +272,7 @@ export function SandboxBanner() {
   }
   return (
     <div
-      className="flex min-w-0 items-center gap-2 border-b border-border bg-muted/50 px-3 py-1 text-xs text-muted-foreground sm:px-6"
+      className="flex min-w-0 flex-1 basis-72 items-center gap-2 border-b border-border bg-muted/50 px-3 py-1 text-xs text-muted-foreground sm:px-6"
       data-testid="sandbox-banner"
       role="status"
     >

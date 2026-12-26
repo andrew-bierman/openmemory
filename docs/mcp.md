@@ -245,7 +245,7 @@ instead. On a pinned connection:
 
 An unknown lens answers `404 lens_not_found`. The `shared_*` and `snapshot_*`
 tools are not affected. Without a pinned lens, `recall`, `remember`,
-`profile`, `dream` and `dream_list` take an optional `lens`. Lenses are created and changed over REST from
+`profile`, `dream` and `dream_list` take an optional `lens`. Lenses are created and changed in the dashboard or over REST from
 a signed-in session, so an agent cannot widen its own.
 
 The URL sets what a client sees, not what its token may do: the same token

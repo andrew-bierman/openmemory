@@ -21,12 +21,15 @@ import {
   SelectValue,
   Textarea,
 } from "@openmemory/ui";
+import type { CreateMemoryInput, Lens } from "@openmemory/client";
 import { useForm } from "@tanstack/react-form";
 import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { formatError, parseTags } from "../../lib/format";
 import { firstFieldError } from "../../lib/form-errors";
 import { useMemoryLabConfig } from "../../memory-lab-store";
+import { lensLabel } from "../lenses/lens-model";
+import { useActiveLens } from "../lenses/lens-queries";
 import { ErrorBanner } from "./error-banner";
 import { useWorkspaceInvalidation } from "./queries";
 import { useWorkspace, useWorkspaceFeedback } from "./workspace-context";
@@ -72,16 +75,45 @@ function useCreateMemory(onSaved: () => void) {
   const { api } = useWorkspace();
   const { setError } = useWorkspaceFeedback();
   const { invalidateMemoryGraph } = useWorkspaceInvalidation();
+  // The memory is stored by now, so a failure here must not read as a lost one.
+  const putInLens = async (memoryId: string, lens: Lens) => {
+    try {
+      const { notFound } = await api.assignLensMemories(lens.id, {
+        include: [memoryId],
+      });
+      if (notFound.includes(memoryId)) {
+        throw new Error("The memory was removed in the meantime.");
+      }
+      toast.success(`Memory saved in “${lensLabel(lens)}”`);
+    } catch (caught) {
+      toast.error(`Memory saved, but it is not in “${lensLabel(lens)}”`, {
+        action: {
+          label: "Try again",
+          onClick: () => void putInLens(memoryId, lens),
+        },
+        description: formatError(caught),
+        duration: Number.POSITIVE_INFINITY,
+      });
+    }
+    void invalidateMemoryGraph();
+  };
   return useMutation({
-    mutationFn: api.createMemory,
+    mutationFn: ({ input }: { input: CreateMemoryInput; lens: Lens | null }) =>
+      api.createMemory(input),
     onError: (caught) => {
       const message = formatError(caught);
       setError(message);
       toast.error(message);
     },
     onMutate: () => setError(null),
-    onSuccess: () => {
+    onSuccess: (memory, { lens }) => {
       onSaved();
+      if (lens) {
+        // Not awaited: the form resets once this returns, and by then the
+        // next memory may be half typed. It reports its own outcome.
+        void putInLens(memory.id, lens);
+        return;
+      }
       toast.success("Memory saved");
       void invalidateMemoryGraph();
     },
@@ -94,10 +126,12 @@ export function RememberDialog({
 }: Readonly<{ onOpenChange: (open: boolean) => void; open: boolean }>) {
   const { config } = useMemoryLabConfig();
   const { error } = useWorkspaceFeedback();
+  const { lens } = useActiveLens();
   const createMemory = useCreateMemory(() => onOpenChange(false));
   const defaultType: MemoryType = config.capture.defaultType;
   const form = useForm({
     defaultValues: {
+      addToLens: true,
       content: "",
       tags: "",
       type: defaultType,
@@ -108,9 +142,12 @@ export function RememberDialog({
       }
       try {
         await createMemory.mutateAsync({
-          content: value.content,
-          tags: parseTags(value.tags),
-          type: value.type,
+          input: {
+            content: value.content,
+            tags: parseTags(value.tags),
+            type: value.type,
+          },
+          lens: value.addToLens ? lens : null,
         });
         formApi.reset();
       } catch {
@@ -206,6 +243,29 @@ export function RememberDialog({
               )}
             </form.Field>
           </div>
+          {lens ? (
+            <form.Field name="addToLens">
+              {(field) => (
+                <div className="flex min-w-0 items-start gap-2 text-sm">
+                  <input
+                    checked={field.state.value}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-input accent-primary"
+                    id="remember-lens"
+                    onChange={(event) =>
+                      field.handleChange(event.target.checked)
+                    }
+                    type="checkbox"
+                  />
+                  <label
+                    className="min-w-0 wrap-anywhere"
+                    htmlFor="remember-lens"
+                  >
+                    Also put it in “{lensLabel(lens)}”
+                  </label>
+                </div>
+              )}
+            </form.Field>
+          ) : null}
           <DialogFooter>
             <DialogClose asChild>
               <Button type="button" variant="outline">

@@ -72,6 +72,32 @@ function PluginPlan({
   );
 }
 
+function LensPlan({ preview }: Readonly<{ preview: SnapshotRestorePreview }>) {
+  const { lensesNotRestored, lensesRestored } = preview;
+  const names = (lenses: ReadonlyArray<{ name: string }>) =>
+    lenses.map((lens) => lens.name).join(", ");
+  if (lensesRestored.length === 0 && lensesNotRestored.length === 0) {
+    return null;
+  }
+  return (
+    <div className="grid min-w-0 gap-1 text-xs wrap-anywhere text-muted-foreground">
+      {lensesRestored.length > 0 ? (
+        <p className="m-0" data-testid="lenses-restored">
+          Lenses brought back: {names(lensesRestored)}
+        </p>
+      ) : null}
+      {lensesNotRestored.length > 0 ? (
+        <p
+          className="m-0 text-amber-700 dark:text-amber-300"
+          data-testid="lenses-not-restored"
+        >
+          Lenses not restored (limit reached): {names(lensesNotRestored)}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function RestorePreviewBody({
   preview,
 }: Readonly<{ preview: SnapshotRestorePreview }>) {
@@ -86,6 +112,7 @@ function RestorePreviewBody({
         ]}
       />
       <PluginPlan preview={preview} />
+      <LensPlan preview={preview} />
     </div>
   );
 }

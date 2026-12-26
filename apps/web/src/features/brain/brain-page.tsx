@@ -9,10 +9,12 @@ import {
 } from "@openmemory/ui";
 import { BarChart3, ChevronDown } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useMemo } from "react";
+import { lazy, Suspense, useCallback, useMemo } from "react";
 import { KnowledgeMap } from "../../dashboard-components";
 import { getDashboardMetrics } from "../../dashboard-model";
 import { useMemoryLabConfig } from "../../memory-lab-store";
+import { AllMemoriesNote, MissingLensNotice } from "../lenses/lens-controls";
+import { useActiveLens } from "../lenses/lens-queries";
 import { useForgetMemory } from "../memories/memory-actions";
 import { MemoryDetail } from "../memories/memory-detail";
 import {
@@ -113,6 +115,12 @@ function SelectedMemoryPanel({
   );
 }
 
+const ComparePanel = lazy(() =>
+  import("../lenses/compare-panel").then((module) => ({
+    default: module.ComparePanel,
+  })),
+);
+
 function KnowledgeMapSkeleton() {
   return (
     <div
@@ -127,54 +135,7 @@ function KnowledgeMapSkeleton() {
   );
 }
 
-/**
- * Brain: the 2D/3D knowledge map above the fold, Dreaming / Graph-Weaver,
- * then graph stats, export /
- * index repair, graph import/restore, and the selected memory's neighbors.
- */
-export function BrainPage({
-  memoryId,
-  search,
-}: Readonly<{ memoryId: string | undefined; search: BrainSearch }>) {
-  const memoryLab = useMemoryLabConfig();
-  const nodeCap = resolveGraphNodeCap(search.graphLimit);
-  const graphData = useBrainGraphData(nodeCap);
-  const relationships =
-    useGraphRelationshipsQuery().data ?? EMPTY_RELATIONSHIPS;
-  const { queryScope } = useWorkspace();
-  const isAwaiting = useAwaitingData();
-  const graphStatsQuery = useGraphStatsQuery();
-  const graphStats = graphStatsQuery.data ?? null;
-  const statsLoading = isAwaiting(graphStatsQuery);
-  const oauthConnections =
-    useOAuthConnectionsQuery().data ?? EMPTY_OAUTH_CONNECTIONS;
-  // The status bar counts every page as it lands; the canvas redraws less.
-  const committed = useCommittedGraph(
-    graphData.memories,
-    graphData.edges,
-    graphData.isStreaming,
-    queryScope,
-  );
-  const edges = useMergedGraphEdges(committed.edges, memoryId);
-  const selectedMemory = useMemoryQuery(memoryId).data ?? null;
-  // A selected memory outside the loaded pages still gets a node.
-  const memories = useMemo(
-    () =>
-      selectedMemory &&
-      !committed.memories.some((memory) => memory.id === selectedMemory.id)
-        ? [...committed.memories, selectedMemory]
-        : committed.memories,
-    [committed.memories, selectedMemory],
-  );
-  const metrics = useMemo(
-    () => getDashboardMetrics(graphStats, oauthConnections),
-    [graphStats, oauthConnections],
-  );
-  const { selectMemory, updateFilters } = useBrainNavigation(memoryId);
-  const inspect = useCallback(
-    async (id: string) => selectMemory(id),
-    [selectMemory],
-  );
+function useGraphFilterHandlers(updateFilters: (patch: BrainSearch) => void) {
   const onSearchChange = useCallback(
     (value: string) =>
       updateFilters({ graphSearch: value.trim() ? value : undefined }),
@@ -199,6 +160,108 @@ export function BrainPage({
       }),
     [updateFilters],
   );
+  return { onCapChange, onRelationshipChange, onSearchChange, onTypeChange };
+}
+
+/** The nodes and edges on the canvas, which redraws less than pages land. */
+function useDrawnGraph(
+  graphData: ReturnType<typeof useBrainGraphData>,
+  memoryId: string | undefined,
+) {
+  const { lensId, readScope } = useWorkspace();
+  // The status bar counts every page as it lands; the canvas redraws less.
+  const committed = useCommittedGraph(
+    graphData.memories,
+    graphData.edges,
+    graphData.isStreaming,
+    readScope,
+  );
+  // Neighbors come from the whole graph, so a lens draws only its own edges.
+  const mergedEdges = useMergedGraphEdges(committed.edges, memoryId);
+  const edges = lensId === null ? mergedEdges : committed.edges;
+  const selectedMemory = useMemoryQuery(memoryId).data ?? null;
+  // A selected memory outside the loaded pages still gets a node, but one
+  // outside the lens does not.
+  const memories = useMemo(
+    () =>
+      lensId === null &&
+      selectedMemory &&
+      !committed.memories.some((memory) => memory.id === selectedMemory.id)
+        ? [...committed.memories, selectedMemory]
+        : committed.memories,
+    [committed.memories, lensId, selectedMemory],
+  );
+  return { edges, memories, selectedMemory };
+}
+
+function GraphStatsSection() {
+  const isAwaiting = useAwaitingData();
+  const graphStatsQuery = useGraphStatsQuery();
+  const graphStats = graphStatsQuery.data ?? null;
+  const statsLoading = isAwaiting(graphStatsQuery);
+  const oauthConnections =
+    useOAuthConnectionsQuery().data ?? EMPTY_OAUTH_CONNECTIONS;
+  const metrics = useMemo(
+    () => getDashboardMetrics(graphStats, oauthConnections),
+    [graphStats, oauthConnections],
+  );
+  return (
+    <Collapsible className="min-w-0 rounded-lg border border-border">
+      <CollapsibleTrigger asChild>
+        <Button
+          className="group h-11 w-full justify-between px-4"
+          type="button"
+          variant="ghost"
+        >
+          <span className="inline-flex items-center gap-2">
+            <BarChart3 aria-hidden="true" className="size-4" />
+            Graph stats
+            <AllMemoriesNote />
+          </span>
+          <ChevronDown
+            aria-hidden="true"
+            className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
+          />
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent className="grid min-w-0 gap-4 border-t border-border p-4">
+        <GraphStatsPanel isLoading={statsLoading} stats={graphStats} />
+        {graphStats ? <GraphOperationsPanel metrics={metrics} /> : null}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+/**
+ * Brain: the 2D/3D knowledge map above the fold, Dreaming / Graph-Weaver,
+ * then graph stats, export /
+ * index repair, graph import/restore, and the selected memory's neighbors.
+ */
+export function BrainPage({
+  memoryId,
+  search,
+}: Readonly<{ memoryId: string | undefined; search: BrainSearch }>) {
+  const memoryLab = useMemoryLabConfig();
+  const nodeCap = resolveGraphNodeCap(search.graphLimit);
+  const graphData = useBrainGraphData(nodeCap);
+  const relationships =
+    useGraphRelationshipsQuery().data ?? EMPTY_RELATIONSHIPS;
+  const { readScope } = useWorkspace();
+  const { lens, missing: lensMissing } = useActiveLens();
+  const { edges, memories, selectedMemory } = useDrawnGraph(
+    graphData,
+    memoryId,
+  );
+  const { selectMemory, updateFilters } = useBrainNavigation(memoryId);
+  const inspect = useCallback(
+    async (id: string) => selectMemory(id),
+    [selectMemory],
+  );
+  const filters = useGraphFilterHandlers(updateFilters);
+
+  if (lensMissing) {
+    return <MissingLensNotice />;
+  }
 
   return (
     <Card className="panel flex min-w-0 flex-col gap-4 overflow-hidden p-4 sm:p-5">
@@ -206,7 +269,7 @@ export function BrainPage({
       <GraphLoadStatus
         cap={search.graphLimit ?? DEFAULT_GRAPH_NODE_CAP}
         data={graphData}
-        onCapChange={onCapChange}
+        onCapChange={filters.onCapChange}
       />
       {graphData.isAwaitingMemories ? (
         <KnowledgeMapSkeleton />
@@ -223,9 +286,9 @@ export function BrainPage({
           memories={memories}
           memoryLabConfig={memoryLab.config}
           neighbors={edges}
-          onGraphRelationshipChange={onRelationshipChange}
-          onGraphSearchChange={onSearchChange}
-          onGraphTypeChange={onTypeChange}
+          onGraphRelationshipChange={filters.onRelationshipChange}
+          onGraphSearchChange={filters.onSearchChange}
+          onGraphTypeChange={filters.onTypeChange}
           onInspect={inspect}
           onUpdateMemoryLabConfig={memoryLab.updateConfig}
           relationshipCatalog={relationships}
@@ -233,28 +296,12 @@ export function BrainPage({
         />
       )}
       <DreamJournalPanel />
-      <Collapsible className="min-w-0 rounded-lg border border-border">
-        <CollapsibleTrigger asChild>
-          <Button
-            className="group h-11 w-full justify-between px-4"
-            type="button"
-            variant="ghost"
-          >
-            <span className="inline-flex items-center gap-2">
-              <BarChart3 aria-hidden="true" className="size-4" />
-              Graph stats
-            </span>
-            <ChevronDown
-              aria-hidden="true"
-              className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-180"
-            />
-          </Button>
-        </CollapsibleTrigger>
-        <CollapsibleContent className="grid min-w-0 gap-4 border-t border-border p-4">
-          <GraphStatsPanel isLoading={statsLoading} stats={graphStats} />
-          {graphStats ? <GraphOperationsPanel metrics={metrics} /> : null}
-        </CollapsibleContent>
-      </Collapsible>
+      {lens ? (
+        <Suspense fallback={null}>
+          <ComparePanel key={JSON.stringify(readScope)} lens={lens} />
+        </Suspense>
+      ) : null}
+      <GraphStatsSection />
       <GraphMaintenanceActions />
       <GraphImportSection />
       <SelectedMemoryPanel

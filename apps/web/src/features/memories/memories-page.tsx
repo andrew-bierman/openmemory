@@ -27,6 +27,8 @@ import {
   useTenantLoadState,
 } from "../workspace/use-load-state";
 import { AnalyticsPanel } from "./analytics-panel";
+import { MissingLensNotice } from "../lenses/lens-controls";
+import { useActiveLens } from "../lenses/lens-queries";
 import { useForgetMemory } from "./memory-actions";
 import { MemoryDetail } from "./memory-detail";
 import { MemoryMetricCards } from "./memory-metrics";
@@ -166,6 +168,7 @@ function MemoriesTableCard({
   const sectionRef = useRef<HTMLElement | null>(null);
   const { memories, query, total, totalIsLowerBound } = useTablePages(search);
   const tableState = useTenantLoadState()(query);
+  const { lensId, missing } = useActiveLens();
   const forget = useForgetMemory();
   const sorting = useMemo(
     () => parseMemorySort(search.memorySort),
@@ -239,11 +242,13 @@ function MemoriesTableCard({
     total,
     totalIsLowerBound,
   };
+  const isUnfiltered = !hasActiveFilters(search);
   const isEmptyGraph =
+    lensId === null &&
     query.isSuccess &&
     !query.isPlaceholderData &&
     total === 0 &&
-    !hasActiveFilters(search);
+    isUnfiltered;
 
   return (
     <section
@@ -254,10 +259,17 @@ function MemoriesTableCard({
       <h2 className="sr-only" id="memory-records-title">
         Memory records
       </h2>
-      {isEmptyGraph || tableState === "disabled" ? (
+      {missing ? (
+        <MissingLensNotice />
+      ) : isEmptyGraph || tableState === "disabled" ? (
         <OnboardingEmptyState />
       ) : (
         <MemoryDataTable
+          emptyMessage={
+            lensId !== null && isUnfiltered
+              ? "This lens holds no memories yet."
+              : "No memories match these filters."
+          }
           filter={search.memorySearch ?? ""}
           memories={memories}
           onFilterChange={updateFilter}

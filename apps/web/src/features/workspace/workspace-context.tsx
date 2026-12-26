@@ -16,10 +16,12 @@ import { formatError } from "../../lib/format";
 import { useStoredString } from "../../lib/stored-value";
 import { safeStringStorage } from "../../lib/storage";
 import { buildLoginHref, cleanBaseUrl } from "../../lib/urls";
+import { parseLensParam } from "../lenses/lens-search";
 import { parseSandboxParam } from "../sandboxes/sandbox-search";
 import {
   type OpenMemoryApi,
   type QueryScope,
+  type ReadScope,
   sessionQueryKey,
 } from "./query-keys";
 
@@ -38,6 +40,8 @@ export type WorkspaceConnection = {
   hasLoadedConnection: boolean;
   identityScope: string;
   isSessionFetched: boolean;
+  /** Active lens id from `?lens=`, or `null` for all memories. */
+  lensId: string | null;
   loginHref: string;
   /** Client that always targets Main (account, teams, sharing). */
   mainApi: OpenMemoryApi;
@@ -45,6 +49,8 @@ export type WorkspaceConnection = {
   mainScope: QueryScope;
   /** Scope of the active graph (Main or the sandbox in the URL). */
   queryScope: QueryScope;
+  /** `queryScope` plus the lens, for reads that go through it. */
+  readScope: ReadScope;
   requiresHostedSignIn: boolean;
   /** Active sandbox id from `?sandbox=`, or `null` for Main. */
   sandboxId: string | null;
@@ -154,6 +160,11 @@ function WorkspaceConnectionProvider({
       select: (search) => parseSandboxParam(search.sandbox),
       strict: false,
     }) ?? null;
+  const lensId =
+    useSearch({
+      select: (search) => parseLensParam(search.lens),
+      strict: false,
+    }) ?? null;
   const mainApi = useMemo(
     () =>
       createOpenMemoryClient(apiBaseUrl || "https://openmemory.local", {
@@ -199,6 +210,13 @@ function WorkspaceConnectionProvider({
     () => [{ dashboardScope: identityScope, sandbox: sandboxId }] as const,
     [identityScope, sandboxId],
   );
+  const readScope = useMemo(
+    () =>
+      [
+        { dashboardScope: identityScope, lens: lensId, sandbox: sandboxId },
+      ] as const,
+    [identityScope, lensId, sandboxId],
+  );
 
   const value = useMemo<WorkspaceConnection>(
     () => ({
@@ -210,10 +228,12 @@ function WorkspaceConnectionProvider({
       currentRedirectPath,
       identityScope,
       isSessionFetched: sessionQuery.isFetched,
+      lensId,
       loginHref: buildLoginHref(apiBaseUrl, currentRedirectPath),
       mainApi,
       mainScope,
       queryScope,
+      readScope,
       requiresHostedSignIn:
         hasLoadedConnection &&
         !usesLocalTenant &&
@@ -230,9 +250,11 @@ function WorkspaceConnectionProvider({
       currentRedirectPath,
       hasLoadedConnection,
       identityScope,
+      lensId,
       mainApi,
       mainScope,
       queryScope,
+      readScope,
       sandboxId,
       sessionQuery.isFetched,
       sessionUser,

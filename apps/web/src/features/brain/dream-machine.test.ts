@@ -6,7 +6,11 @@ import type {
 } from "@openmemory/client";
 import { describe, expect, test } from "vitest";
 import { createActor, fromPromise, waitFor } from "xstate";
-import { dreamMachine, pendingProposalIds } from "./dream-machine";
+import {
+  type AnalyzeInput,
+  dreamMachine,
+  pendingProposalIds,
+} from "./dream-machine";
 
 const NOW = "2026-12-20T00:00:00.000Z";
 
@@ -52,16 +56,17 @@ function run(status: DreamRun["status"] = "pending"): DreamRun {
 
 function startActor(
   overrides: {
-    analyze?: (input: { useAi: boolean }) => Promise<DreamRun>;
+    analyze?: (input: AnalyzeInput) => Promise<DreamRun>;
     apply?: (input: {
       proposalIds: string[];
       runId: string;
     }) => Promise<DreamApplyResult>;
     revert?: (input: { runId: string }) => Promise<DreamRevertResult>;
   } = {},
+  lens: string | null = null,
 ) {
   const calls = {
-    analyze: [] as Array<{ useAi: boolean }>,
+    analyze: [] as AnalyzeInput[],
     apply: [] as Array<{ proposalIds: string[]; runId: string }>,
     revert: [] as Array<{ runId: string }>,
   };
@@ -99,7 +104,7 @@ function startActor(
       }),
     },
   });
-  const actor = createActor(machine, { input: { useAi: false } });
+  const actor = createActor(machine, { input: { lens, useAi: false } });
   actor.start();
   return { actor, calls };
 }
@@ -113,6 +118,8 @@ describe("dreamMachine", () => {
       activeRun: null,
       error: null,
       lastResult: null,
+      lens: null,
+      nonDestructive: true,
       selectedOpIds: [],
       useAi: false,
     });
@@ -121,17 +128,37 @@ describe("dreamMachine", () => {
   test("analyzes with the useAi flag and preselects pending proposals", async () => {
     const { actor, calls } = startActor();
     actor.send({ type: "SET_USE_AI", value: true });
-    actor.send({ type: "ANALYZE" });
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
     expect(actor.getSnapshot().value).toBe("analyzing");
     const snapshot = await waitFor(actor, (s) => s.matches("reviewing"));
-    expect(calls.analyze).toEqual([{ useAi: true }]);
+    expect(calls.analyze).toEqual([
+      { lens: null, nonDestructive: true, useAi: true },
+    ]);
     expect(snapshot.context.activeRun?.id).toBe("run-1");
     expect(snapshot.context.selectedOpIds).toEqual(["op-1", "op-2"]);
   });
 
+  test("rewrites memories only when asked, and never inside a lens", async () => {
+    const everything = startActor();
+    everything.actor.send({ nonDestructive: false, type: "ANALYZE" });
+    await waitFor(everything.actor, (s) => s.matches("reviewing"));
+    everything.actor.send({ nonDestructive: true, type: "ANALYZE" });
+    await waitFor(everything.actor, (s) => s.matches("reviewing"));
+    expect(
+      everything.calls.analyze.map((input) => input.nonDestructive),
+    ).toEqual([false, true]);
+
+    const inLens = startActor({}, "coding");
+    inLens.actor.send({ nonDestructive: false, type: "ANALYZE" });
+    await waitFor(inLens.actor, (s) => s.matches("reviewing"));
+    expect(inLens.calls.analyze).toEqual([
+      { lens: "coding", nonDestructive: true, useAi: false },
+    ]);
+  });
+
   test("toggles operation selection and guards empty applies", async () => {
     const { actor } = startActor();
-    actor.send({ type: "ANALYZE" });
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
     await waitFor(actor, (s) => s.matches("reviewing"));
     actor.send({ opId: "op-1", type: "TOGGLE_OP" });
     expect(actor.getSnapshot().context.selectedOpIds).toEqual(["op-2"]);
@@ -145,7 +172,7 @@ describe("dreamMachine", () => {
 
   test("applies only the selected operations", async () => {
     const { actor, calls } = startActor();
-    actor.send({ type: "ANALYZE" });
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
     await waitFor(actor, (s) => s.matches("reviewing"));
     actor.send({ opId: "op-1", type: "TOGGLE_OP" });
     actor.send({ type: "APPLY" });
@@ -160,7 +187,7 @@ describe("dreamMachine", () => {
 
   test("reverts an applied run back to idle", async () => {
     const { actor, calls } = startActor();
-    actor.send({ type: "ANALYZE" });
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
     await waitFor(actor, (s) => s.matches("reviewing"));
     actor.send({ type: "APPLY" });
     await waitFor(actor, (s) => s.matches("applied"));
@@ -183,7 +210,7 @@ describe("dreamMachine", () => {
 
   test("ignores journal reverts while a review is open", async () => {
     const { actor, calls } = startActor();
-    actor.send({ type: "ANALYZE" });
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
     await waitFor(actor, (s) => s.matches("reviewing"));
     actor.send({ runId: "run-9", type: "REVERT" });
     expect(actor.getSnapshot().matches("reviewing")).toBe(true);
@@ -196,7 +223,7 @@ describe("dreamMachine", () => {
         throw new Error("boom");
       },
     });
-    actor.send({ type: "ANALYZE" });
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
     await waitFor(actor, (s) => s.matches("error"));
     actor.send({ runId: "run-9", type: "REVERT" });
     const snapshot = await waitFor(actor, (s) => s.matches("idle"));
@@ -213,7 +240,7 @@ describe("dreamMachine", () => {
         return run();
       },
     });
-    actor.send({ type: "ANALYZE" });
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
     let snapshot = await waitFor(actor, (s) => s.matches("error"));
     expect(snapshot.context.error).toBe("Workers AI unavailable");
     actor.send({ type: "RESET" });
@@ -221,10 +248,10 @@ describe("dreamMachine", () => {
     expect(snapshot.value).toBe("idle");
     expect(snapshot.context.error).toBeNull();
 
-    actor.send({ type: "ANALYZE" });
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
     await waitFor(actor, (s) => s.matches("error"));
     fail = false;
-    actor.send({ type: "ANALYZE" });
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
     snapshot = await waitFor(actor, (s) => s.matches("reviewing"));
     expect(snapshot.context.error).toBeNull();
   });
@@ -235,7 +262,7 @@ describe("dreamMachine", () => {
         throw new Error("Write quota exceeded");
       },
     });
-    actor.send({ type: "ANALYZE" });
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
     await waitFor(actor, (s) => s.matches("reviewing"));
     actor.send({ type: "APPLY" });
     const snapshot = await waitFor(actor, (s) => s.matches("error"));
@@ -244,7 +271,7 @@ describe("dreamMachine", () => {
 
   test("discarding a review returns to idle", async () => {
     const { actor } = startActor();
-    actor.send({ type: "ANALYZE" });
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
     await waitFor(actor, (s) => s.matches("reviewing"));
     actor.send({ type: "DISCARD" });
     const snapshot = actor.getSnapshot();

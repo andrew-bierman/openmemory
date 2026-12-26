@@ -15,12 +15,16 @@ export type DreamMachineContext = {
   activeRun: DreamRun | null;
   error: string | null;
   lastResult: DreamApplyResult | DreamRevertResult | null;
+  /** The lens a run stays inside, or `null` for all memories. */
+  lens: string | null;
+  /** The run may only add to the graph; stored memories stay as they are. */
+  nonDestructive: boolean;
   selectedOpIds: string[];
   useAi: boolean;
 };
 
 export type DreamMachineEvent =
-  | { type: "ANALYZE" }
+  | { nonDestructive: boolean; type: "ANALYZE" }
   | { type: "APPLY" }
   | { type: "DISCARD" }
   | { type: "RESET" }
@@ -28,7 +32,12 @@ export type DreamMachineEvent =
   | { type: "SET_USE_AI"; value: boolean }
   | { opId: string; type: "TOGGLE_OP" };
 
-export type DreamMachineInput = { useAi?: boolean };
+export type DreamMachineInput = { lens?: string | null; useAi?: boolean };
+
+export type AnalyzeInput = Pick<
+  DreamMachineContext,
+  "lens" | "nonDestructive" | "useAi"
+>;
 
 type ApplyInput = { proposalIds: string[]; runId: string };
 
@@ -53,7 +62,7 @@ export const dreamMachine = setup({
     input: {} as DreamMachineInput,
   },
   actors: {
-    analyze: fromPromise<DreamRun, { useAi: boolean }>(async () => {
+    analyze: fromPromise<DreamRun, AnalyzeInput>(async () => {
       throw new Error("analyze actor not provided");
     }),
     apply: fromPromise<DreamApplyResult, ApplyInput>(async () => {
@@ -69,6 +78,14 @@ export const dreamMachine = setup({
         toErrorMessage((event as { error?: unknown }).error),
     }),
     clearError: assign({ error: null }),
+    // Rewriting a memory would change it for every other lens too.
+    startAnalysis: assign({
+      error: null,
+      nonDestructive: ({ context, event }) =>
+        context.lens !== null ||
+        event.type !== "ANALYZE" ||
+        event.nonDestructive,
+    }),
   },
   guards: {
     hasSelection: ({ context }) => context.selectedOpIds.length > 0,
@@ -79,6 +96,8 @@ export const dreamMachine = setup({
     activeRun: null,
     error: null,
     lastResult: null,
+    lens: input?.lens ?? null,
+    nonDestructive: true,
     selectedOpIds: [],
     useAi: input?.useAi ?? false,
   }),
@@ -91,14 +110,18 @@ export const dreamMachine = setup({
   states: {
     idle: {
       on: {
-        ANALYZE: { target: "analyzing", actions: "clearError" },
+        ANALYZE: { target: "analyzing", actions: "startAnalysis" },
         REVERT: { target: "reverting", actions: "clearError" },
       },
     },
     analyzing: {
       invoke: {
         src: "analyze",
-        input: ({ context }) => ({ useAi: context.useAi }),
+        input: ({ context }) => ({
+          lens: context.lens,
+          nonDestructive: context.nonDestructive,
+          useAi: context.useAi,
+        }),
         onDone: {
           target: "reviewing",
           actions: assign({
@@ -124,7 +147,7 @@ export const dreamMachine = setup({
           target: "idle",
           actions: assign({ activeRun: null, selectedOpIds: [] }),
         },
-        ANALYZE: { target: "analyzing", actions: "clearError" },
+        ANALYZE: { target: "analyzing", actions: "startAnalysis" },
       },
     },
     applying: {
@@ -147,7 +170,7 @@ export const dreamMachine = setup({
     },
     applied: {
       on: {
-        ANALYZE: { target: "analyzing", actions: "clearError" },
+        ANALYZE: { target: "analyzing", actions: "startAnalysis" },
         REVERT: { target: "reverting", actions: "clearError" },
         RESET: {
           target: "idle",
@@ -174,7 +197,7 @@ export const dreamMachine = setup({
     },
     error: {
       on: {
-        ANALYZE: { target: "analyzing", actions: "clearError" },
+        ANALYZE: { target: "analyzing", actions: "startAnalysis" },
         REVERT: { target: "reverting", actions: "clearError" },
         RESET: {
           target: "idle",
