@@ -24,7 +24,15 @@ export type Profile = {
 
 export type ContextResult = {
   context: string;
-  memories: Memory[];
+  memories: SearchResult[];
+  /** Whether AI reordered the memories. Older servers leave it out. */
+  rerank?: {
+    applied: boolean;
+    attempted: boolean;
+    candidateCount: number;
+    model?: string;
+    reason?: string;
+  };
 };
 
 export type SearchResult = Memory & {
