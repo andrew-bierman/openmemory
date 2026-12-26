@@ -1,12 +1,23 @@
 import { Badge, Input, Label } from "@openmemory/ui";
 import { Plus, X } from "lucide-react";
-import { type FocusEvent, type KeyboardEvent, useState } from "react";
+import {
+  type FocusEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  useState,
+} from "react";
 import { parseTags } from "../../lib/format";
 import { hasTag } from "./lens-model";
 
 const MAX_SUGGESTIONS = 8;
 const MAX_TAGS = 50;
 const MAX_TAG_LENGTH = 80;
+
+/**
+ * Safari does not focus a clicked button, so the field would lose focus to
+ * nothing and take the half-typed tag as finished.
+ */
+const keepFocus = (event: MouseEvent) => event.preventDefault();
 
 /** Tags typed or picked from the person's own, each removable. */
 export function TagPicker({
@@ -94,6 +105,7 @@ export function TagPicker({
                     onChange(value.filter((item) => item !== tag));
                     document.getElementById(id)?.focus();
                   }}
+                  onMouseDown={keepFocus}
                   type="button"
                 >
                   <X aria-hidden="true" className="size-3" />
@@ -136,6 +148,7 @@ export function TagPicker({
                 add([tag]);
                 document.getElementById(id)?.focus();
               }}
+              onMouseDown={keepFocus}
               type="button"
             >
               <Plus aria-hidden="true" className="size-3 shrink-0" />
