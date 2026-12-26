@@ -1,12 +1,16 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
   API_URL,
+  apiJson,
   chooseLens,
   createMemory,
   deleteLens,
   expectRows,
+  listMemories,
   openWorkspace,
   saveLens,
+  settledMemories,
+  type StoredMemory,
   trackErrors,
   trackMemoryWrites,
 } from "./lens-support";
@@ -207,4 +211,267 @@ test("forking a sandbox leaves the lens behind and keeps the same lenses", async
   await expect(banner(page)).toContainText("House");
   await expectRows(page, HOME);
   expect(errors).toEqual([]);
+});
+
+const preview = (page: Page) => page.getByTestId("lens-preview");
+
+async function openNewLens(page: Page) {
+  await page.getByTestId("lens-menu").click();
+  await page.getByRole("menuitem", { name: "New lens…" }).click();
+  const dialog = page.getByRole("dialog", { name: "New lens" });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/** Tabs until `target` has focus, as someone without a mouse would. */
+async function tabTo(page: Page, target: Locator) {
+  for (let presses = 0; presses < 60; presses += 1) {
+    if (await target.evaluate((node) => node === document.activeElement)) {
+      return;
+    }
+    await page.keyboard.press("Tab");
+  }
+  throw new Error("The keyboard never reached the control.");
+}
+
+test("a coding lens is made, used and left with the keyboard alone", async ({
+  page,
+}) => {
+  const tenant = `lens-keyboard-e2e-${crypto.randomUUID()}`;
+  const errors = trackErrors(page);
+  const writes = trackMemoryWrites(page);
+  for (const content of CODE) await createMemory(tenant, content, ["code"]);
+  for (const content of HOME) await createMemory(tenant, content, ["home"]);
+  await openWorkspace(page, tenant);
+  await expectRows(page, [...CODE, ...HOME]);
+
+  await page.getByTestId("lens-menu").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "New lens" });
+  await expect(preview(page)).toContainText("Holds 5 memories");
+  await tabTo(page, dialog.getByRole("button", { name: "Coding" }));
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByLabel("Name")).toHaveValue("Coding");
+  await expect(dialog).toContainText("Id: coding");
+  // The starter saved nothing and chose no rule.
+  const create = dialog.getByRole("button", { name: "Create lens" });
+  await expect(create).toBeDisabled();
+  await expect(dialog.getByTestId("lens-everything")).toBeVisible();
+
+  await tabTo(page, dialog.getByRole("button", { name: "Add code" }));
+  await page.keyboard.press("Enter");
+  await expect(preview(page)).toContainText("Holds 3 memories");
+  await expect(preview(page).getByRole("listitem")).toHaveCount(3);
+  await expect(dialog.getByTestId("lens-everything")).toHaveCount(0);
+  await tabTo(page, create);
+  await page.keyboard.press("Enter");
+
+  await expect(dialog).toHaveCount(0);
+  await expect(banner(page)).toContainText("Lens · Coding");
+  expect(lensInUrl(page)).toBe("coding");
+  await expectRows(page, CODE);
+  const exit = banner(page).getByRole("button", { name: "Exit" });
+  await tabTo(page, exit);
+  await page.keyboard.press("Enter");
+  await expectRows(page, [...CODE, ...HOME]);
+  expect(writes).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("a lens made in another tab is never overwritten by one with its name", async ({
+  context,
+  page,
+}) => {
+  const tenant = `lens-taken-e2e-${crypto.randomUUID()}`;
+  for (const content of CODE) await createMemory(tenant, content, ["code"]);
+  for (const content of HOME) await createMemory(tenant, content, ["home"]);
+  await openWorkspace(page, tenant);
+  const second = await openNewLens(page);
+  await second.getByLabel("Name").fill("Coding");
+  await second.getByRole("button", { name: "Add home" }).click();
+  await expect(preview(page)).toContainText("Holds 2 memories");
+
+  const other = await context.newPage();
+  await openWorkspace(other, tenant);
+  const first = await openNewLens(other);
+  await first.getByLabel("Name").fill("Coding");
+  await first.getByRole("button", { name: "Add code" }).click();
+  await first.getByRole("button", { name: "Create lens" }).click();
+  await expect(banner(other)).toContainText("Coding");
+
+  await second.getByRole("button", { name: "Create lens" }).click();
+  await expect(second.getByRole("alert")).toHaveText(
+    "The id “coding” is taken. Choose another name.",
+  );
+  await expect(second).toBeVisible();
+  const { lenses } = await apiJson<{
+    lenses: Array<{ id: string; includeTags: string[] }>;
+  }>(tenant, "/v1/lenses");
+  expect(lenses).toEqual([
+    expect.objectContaining({ id: "coding", includeTags: ["code"] }),
+  ]);
+
+  await second.getByLabel("Name").fill("Coding at home");
+  await second.getByRole("button", { name: "Create lens" }).click();
+  await expect(banner(page)).toContainText("Coding at home");
+  await expectRows(page, HOME);
+});
+
+test("a lens without a rule needs a clear yes, and closing returns focus", async ({
+  page,
+}) => {
+  const tenant = `lens-rules-e2e-${crypto.randomUUID()}`;
+  await seed(tenant);
+  await openWorkspace(page, tenant, "/?lens=coding");
+  await page.getByTestId("lens-menu").click();
+  await page.getByRole("menuitem", { name: "Edit lens…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit lens" });
+  await expect(preview(page)).toContainText("Holds 3 memories");
+  const save = dialog.getByRole("button", { name: "Save lens" });
+  await expect(save).toBeEnabled();
+
+  await dialog.getByRole("button", { name: "Remove code" }).click();
+  await expect(dialog.getByTestId("lens-everything")).toContainText(
+    "this lens holds everything",
+  );
+  await expect(preview(page)).toContainText("Holds 5 memories");
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel("Save a lens that holds everything").check();
+  await expect(save).toBeEnabled();
+  // Another change takes the yes back.
+  await dialog.getByLabel("Name").fill("Coding and more");
+  await expect(save).toBeDisabled();
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("lens-menu")).toBeFocused();
+  await expectRows(page, CODE);
+
+  await page.getByTestId("lens-menu").click();
+  await page.getByRole("menuitem", { name: "Edit lens…" }).click();
+  await dialog.getByRole("button", { name: "Remove code" }).click();
+  await dialog.getByLabel("Save a lens that holds everything").check();
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  await expectRows(page, [...CODE, ...HOME]);
+  await expect(banner(page)).toContainText("Coding");
+});
+
+test("one memory is kept out, handed back to the rules, and put in by hand", async ({
+  page,
+}) => {
+  const tenant = `lens-assign-e2e-${crypto.randomUUID()}`;
+  const writes = trackMemoryWrites(page);
+  await seed(tenant);
+  const byId = (items: StoredMemory[]) =>
+    [...items].sort((left, right) => left.id.localeCompare(right.id));
+  const before = byId(await settledMemories(tenant));
+  await openWorkspace(page, tenant, "/?lens=coding");
+  await expectRows(page, CODE);
+  const [kept = "", ...others] = CODE;
+  await page
+    .locator("tbody tr", { hasText: kept })
+    .getByRole("button", { name: /Inspect/ })
+    .click();
+  const assignment = page.getByRole("region", { name: "Lens for this memory" });
+  await expect(assignment.getByLabel("Lens")).toHaveValue("coding");
+  await assignment.getByRole("button", { name: "Keep out" }).click();
+  await expectRows(page, others);
+  await assignment.getByRole("button", { name: "Let rules decide" }).click();
+  await expectRows(page, CODE);
+
+  await assignment.getByLabel("Lens").selectOption("house");
+  await assignment.getByRole("button", { name: "Put in" }).click();
+  await expect(page.getByText("This memory is in “House”")).toBeVisible();
+  // The menu stays reachable from the far end of the page.
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await chooseLens(page, "House");
+  await expectRows(page, [...HOME, kept]);
+  expect(byId(await listMemories(tenant))).toEqual(before);
+  expect(writes).toEqual([]);
+});
+
+test("deleting the active lens returns to all memories and deletes none", async ({
+  page,
+}) => {
+  const tenant = `lens-delete-e2e-${crypto.randomUUID()}`;
+  const errors = trackErrors(page);
+  const writes = trackMemoryWrites(page);
+  await seed(tenant);
+  await openWorkspace(page, tenant, "/?lens=coding");
+  await expectRows(page, CODE);
+  await page.getByTestId("lens-menu").click();
+  await page.getByRole("menuitem", { name: "Delete lens…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete “Coding”?" });
+  await expect(dialog).toContainText("No memory is deleted.");
+  await dialog.getByRole("button", { name: "Delete lens" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(banner(page)).toHaveCount(0);
+  expect(lensInUrl(page)).toBeNull();
+  await expectRows(page, [...CODE, ...HOME]);
+  await expect(
+    page.getByRole("region", { name: "Memory metrics" }),
+  ).toContainText("5 total");
+  await page.getByTestId("lens-menu").click();
+  await expect(page.getByRole("menuitemradio")).toHaveText([
+    "All memories",
+    "House",
+  ]);
+  expect(writes).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("a memory saved in a lens joins it unless unticked, and a failure can be retried", async ({
+  page,
+}) => {
+  const tenant = `lens-remember-e2e-${crypto.randomUUID()}`;
+  const writes = trackMemoryWrites(page);
+  await seed(tenant);
+  await openWorkspace(page, tenant, "/?lens=coding");
+  await expectRows(page, CODE);
+  const remember = async (content: string, joins: boolean) => {
+    await page.getByRole("button", { name: "Remember" }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Remember" });
+    await dialog.getByLabel("Memory").fill(content);
+    const box = dialog.getByLabel("Also put it in “Coding”");
+    await expect(box).toBeChecked();
+    if (!joins) await box.uncheck();
+    await dialog.getByRole("button", { name: "Save memory" }).click();
+    await expect(dialog).toHaveCount(0);
+  };
+
+  const joined = "Releases are tagged on Tuesdays.";
+  await remember(joined, true);
+  await expectRows(page, [...CODE, joined]);
+  const outside = "The bicycle needs a new chain.";
+  await remember(outside, false);
+  await expect(page.getByText("Memory saved", { exact: true })).toBeVisible();
+  await expectRows(page, [...CODE, joined]);
+
+  // Only the second request fails, once.
+  await page.route(
+    `${API_URL}/v1/lenses/coding/memories`,
+    (route) => route.abort(),
+    { times: 1 },
+  );
+  const late = "Hotfixes skip the release train.";
+  await remember(late, true);
+  await expect(
+    page.getByText("Memory saved, but it is not in “Coding”"),
+  ).toBeVisible();
+  await expectRows(page, [...CODE, joined]);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expectRows(page, [...CODE, joined, late]);
+
+  const items = await listMemories(tenant);
+  for (const content of [joined, outside, late]) {
+    const saved = items.filter((item) => item.content === content);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]?.tags).not.toContain("coding");
+    expect(saved[0]?.tags).not.toContain("code");
+  }
+  expect(writes).toEqual([]);
 });

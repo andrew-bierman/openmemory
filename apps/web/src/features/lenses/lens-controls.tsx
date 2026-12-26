@@ -1,3 +1,4 @@
+import type { Lens } from "@openmemory/client";
 import {
   Button,
   DropdownMenu,
@@ -6,15 +7,116 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   InfoTooltip,
 } from "@openmemory/ui";
-import { Glasses } from "lucide-react";
+import { Glasses, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  createContext,
+  lazy,
+  type ReactNode,
+  type RefObject,
+  Suspense,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { formatError } from "../../lib/format";
 import { useWorkspace } from "../workspace/workspace-context";
 import { lensLabel } from "./lens-model";
 import { EMPTY_LENSES, useActiveLens, useLensesQuery } from "./lens-queries";
 import { useSwitchLens } from "./use-switch-lens";
+
+const LensFormDialog = lazy(() =>
+  import("./lens-dialogs").then((module) => ({
+    default: module.LensFormDialog,
+  })),
+);
+const DeleteLensDialog = lazy(() =>
+  import("./lens-dialogs").then((module) => ({
+    default: module.DeleteLensDialog,
+  })),
+);
+
+type LensDialog =
+  | { kind: "create" }
+  | { kind: "edit"; lens: Lens }
+  | { kind: "delete"; lens: Lens };
+
+type LensDialogsValue = {
+  menuRef: RefObject<HTMLButtonElement | null>;
+  openDialog: (dialog: LensDialog) => void;
+};
+
+const LensDialogsContext = createContext<LensDialogsValue | null>(null);
+
+function useLensDialogs(): LensDialogsValue {
+  const value = useContext(LensDialogsContext);
+  if (!value) {
+    throw new Error("useLensDialogs must be used inside LensDialogsProvider.");
+  }
+  return value;
+}
+
+/** Hosts the lens dialogs; their code loads on first open. */
+export function LensDialogsProvider({
+  children,
+}: Readonly<{ children: ReactNode }>) {
+  const [dialog, setDialog] = useState<LensDialog | null>(null);
+  const menuRef = useRef<HTMLButtonElement | null>(null);
+  const openerRef = useRef<Element | null>(null);
+  const value = useMemo(
+    () => ({
+      menuRef,
+      openDialog: (next: LensDialog) => {
+        openerRef.current = document.activeElement;
+        setDialog(next);
+      },
+    }),
+    [],
+  );
+  // A menu item that opened the dialog is gone by the time it closes.
+  const onCloseAutoFocus = (event: Event) => {
+    event.preventDefault();
+    const opener = openerRef.current;
+    const target =
+      opener instanceof HTMLElement && opener.isConnected
+        ? opener
+        : menuRef.current;
+    target?.focus();
+  };
+  const onOpenChange = (open: boolean) => {
+    if (!open) {
+      setDialog(null);
+    }
+  };
+  return (
+    <LensDialogsContext.Provider value={value}>
+      {children}
+      {dialog ? (
+        <Suspense fallback={null}>
+          {dialog.kind === "delete" ? (
+            <DeleteLensDialog
+              lens={dialog.lens}
+              onCloseAutoFocus={onCloseAutoFocus}
+              onOpenChange={onOpenChange}
+              open
+            />
+          ) : (
+            <LensFormDialog
+              onCloseAutoFocus={onCloseAutoFocus}
+              lens={dialog.kind === "edit" ? dialog.lens : undefined}
+              onOpenChange={onOpenChange}
+              open
+            />
+          )}
+        </Suspense>
+      ) : null}
+    </LensDialogsContext.Provider>
+  );
+}
 
 /** Not a valid lens id, so no lens can have it. */
 const ALL_VALUE = "";
@@ -47,19 +149,23 @@ function LensListStatus() {
 export function LensMenu() {
   const { canQueryTenant } = useWorkspace();
   const switchLens = useSwitchLens();
+  const { menuRef, openDialog } = useLensDialogs();
   const lenses = useLensesQuery().data ?? EMPTY_LENSES;
   const { lens, lensId } = useActiveLens();
   if (!canQueryTenant) {
     return null;
   }
   const current = lens ? lensLabel(lens) : (lensId ?? "All memories");
+  // A modal menu locks page scroll, which drops the sticky header, and this
+  // menu with it, out of view on a scrolled page.
   return (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
         <Button
           aria-label={`Lens: ${current}`}
           className="h-10 min-w-10 px-2.5 sm:h-8 sm:min-w-8"
           data-testid="lens-menu"
+          ref={menuRef}
           size="sm"
           type="button"
           variant="outline"
@@ -78,7 +184,7 @@ export function LensMenu() {
           Read through a lens
         </DropdownMenuLabel>
         <DropdownMenuRadioGroup
-          onValueChange={(value) => switchLens(value || null)}
+          onValueChange={(value) => void switchLens(value || null)}
           value={lensId ?? ALL_VALUE}
         >
           <DropdownMenuRadioItem value={ALL_VALUE}>
@@ -91,6 +197,29 @@ export function LensMenu() {
           ))}
         </DropdownMenuRadioGroup>
         <LensListStatus />
+        <DropdownMenuSeparator />
+        {lens ? (
+          <>
+            <DropdownMenuItem
+              onSelect={() => openDialog({ kind: "edit", lens })}
+            >
+              <Pencil aria-hidden="true" />
+              Edit lens…
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => openDialog({ kind: "delete", lens })}
+              variant="destructive"
+            >
+              <Trash2 aria-hidden="true" />
+              Delete lens…
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
+        <DropdownMenuItem onSelect={() => openDialog({ kind: "create" })}>
+          <Plus aria-hidden="true" />
+          New lens…
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -129,7 +258,7 @@ export function LensBanner() {
       )}
       <Button
         className="ml-auto h-8 shrink-0 px-2 text-xs sm:h-7"
-        onClick={() => switchLens(null)}
+        onClick={() => void switchLens(null)}
         size="sm"
         type="button"
         variant="ghost"
@@ -166,7 +295,7 @@ export function MissingLensNotice() {
       </p>
       <Button
         className="h-10"
-        onClick={() => switchLens(null)}
+        onClick={() => void switchLens(null)}
         type="button"
         variant="outline"
       >

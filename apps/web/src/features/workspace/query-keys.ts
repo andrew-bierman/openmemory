@@ -90,6 +90,9 @@ export const workspaceKeys = {
     ["openmemory", "graph-stats", ...scope] as const,
   /** The saved lenses themselves; the same whichever lens is active. */
   lenses: (scope: QueryScope) => ["openmemory", "lenses", ...scope] as const,
+  /** What unsaved `rules` (JSON) would show, with the hand picks of `lensId`. */
+  lensPreview: (scope: QueryScope, lensId: string | undefined, rules: string) =>
+    ["openmemory", "lens-preview", lensId, rules, ...scope] as const,
   lensGraph: (scope: ReadScope) =>
     ["openmemory", "lens-graph", ...scope] as const,
   /**
@@ -153,6 +156,7 @@ export const MEMORY_GRAPH_PREFIXES = [
   "context",
   "lenses",
   "lens-graph",
+  "lens-preview",
   "dream-runs",
   "promote-preview",
   "restore-preview",

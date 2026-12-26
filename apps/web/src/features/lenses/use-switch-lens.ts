@@ -8,16 +8,15 @@ import { useCallback } from "react";
 export function useSwitchLens() {
   const navigate = useNavigate();
   return useCallback(
-    (lensId: string | null) => {
-      void navigate({
+    (lensId: string | null) =>
+      navigate({
         resetScroll: false,
         search: (previous: Record<string, unknown>) => ({
           ...previous,
           lens: lensId ?? undefined,
         }),
         to: ".",
-      });
-    },
+      }),
     [navigate],
   );
 }

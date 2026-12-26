@@ -8,6 +8,7 @@ export type StoredMemory = {
   createdAt: string;
   id: string;
   isLatest: boolean;
+  metadata?: { extraction?: { strategy?: string } };
   status: string;
   tags: string[];
   updatedAt: string;
@@ -44,6 +45,31 @@ export function createMemory(
     body: JSON.stringify({ content, tags, type }),
     method: "POST",
   });
+}
+
+export function listMemories(tenant: string) {
+  return apiJson<StoredMemory[]>(tenant, "/v1/memories?limit=50");
+}
+
+/**
+ * Waits for the background tagger, which adds to new memories a moment after
+ * they are saved, so that a later difference cannot be its work.
+ */
+export async function settledMemories(tenant: string) {
+  let memories: StoredMemory[] = [];
+  await expect
+    .poll(
+      async () => {
+        memories = await listMemories(tenant);
+        return memories.filter(
+          ({ metadata }) =>
+            metadata?.extraction?.strategy !== "deterministic-worker-v1",
+        ).length;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(0);
+  return memories;
 }
 
 export function saveLens(
