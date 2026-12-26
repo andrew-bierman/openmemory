@@ -200,6 +200,12 @@ const GENERIC_CLUSTER_TAGS = new Set([
 const NEGATION_PATTERN =
   /\b(?:no longer|never|avoid|disabled?|stopped?|deprecated|don't|do not|cannot|can't|won't|removed|dropped|not using|not allowed|instead of)\b/i;
 
+/**
+ * Any negating word. Too broad to call two related memories contradictory, but
+ * two that otherwise read alike are not duplicates when only one has it.
+ */
+const NEGATING_WORD_PATTERN = /\b(?:no|not|never|cannot|without)\b|n['’]t\b/i;
+
 const TRANSITION_PATTERN =
   /\b(?:switched to|migrated to|moved to|replaced|now uses|new default|instead of|updated to|supersedes|changed to|shifted to)\b/i;
 
@@ -1240,6 +1246,7 @@ function proposalDedupeKey(proposal: DreamProposal): string {
 
 type MemoryFeatures = {
   normalizedContent: string;
+  negated: boolean;
   contentTokens: Set<string>;
   domainTokens: Set<string>;
   tags: Set<string>;
@@ -1271,6 +1278,9 @@ function extractFeatures(memory: MemoryRecord): MemoryFeatures {
       .replace(/[^\p{L}\p{N}\s]+/gu, " ")
       .replace(/\s+/g, " ")
       .trim(),
+    negated:
+      NEGATING_WORD_PATTERN.test(memory.content) ||
+      NEGATION_PATTERN.test(memory.content),
     contentTokens,
     domainTokens,
     tags,
@@ -1287,6 +1297,10 @@ function computeDuplicateSimilarity(
     left.normalizedContent === right.normalizedContent
   ) {
     return 1;
+  }
+  // The token sets below leave out "not", so opposites would look identical.
+  if (left.negated !== right.negated) {
+    return 0;
   }
 
   const shorterLen = Math.min(

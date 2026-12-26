@@ -65,6 +65,22 @@ describe("recall reranking", () => {
     ]);
   });
 
+  test("applies model output that is followed by prose", async () => {
+    const env = makeEnv({
+      response: {
+        response: '{"ids":["mem_b"]}\nThese are the most relevant memories.',
+      },
+    });
+
+    const results = await rerankSearchResults(
+      env,
+      "launch owner",
+      makeResults(["mem_a", "mem_b"]),
+    );
+
+    expect(results.map((result) => result.id)).toEqual(["mem_b", "mem_a"]);
+  });
+
   test("falls back to deterministic order when model output is invalid", async () => {
     const memories = makeResults(["mem_a", "mem_b", "mem_c"]);
     const env = makeEnv({ response: { response: "not json" } });

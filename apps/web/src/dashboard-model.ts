@@ -35,7 +35,7 @@ export function getRecentActivity(
   const now = Number.isNaN(requestedNow.getTime()) ? new Date() : requestedNow;
   const days = Array.from({ length: 7 }, (_, index) => {
     const date = new Date(now);
-    date.setDate(now.getDate() - (6 - index));
+    date.setUTCDate(now.getUTCDate() - (6 - index));
     return {
       key: date.toISOString().slice(0, 10),
       label: date

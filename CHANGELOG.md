@@ -21,8 +21,14 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   to the lens fails, and says so when the lens was deleted meanwhile.
 - A dream run whose every proposal is rejected when applied ends as `rejected`
   instead of staying `pending`.
-- Recall reranking uses Workers AI output that arrives as an object instead of
-  falling back to the normal order.
+- Recall reranking uses Workers AI output that arrives as an object, or with
+  text after the JSON, instead of falling back to the normal order.
+- Dreaming no longer proposes merging a statement with its opposite, such as
+  "is allowed" and "is not allowed".
+- Dreaming ignores memories that have expired or are not valid yet. It used to
+  distill them into live procedures.
+- The seven-day activity chart no longer repeats or skips a day around a
+  daylight-saving change.
 - A graph over 32 MiB answers `409 graph_too_large` to an export or fork, and a
   replace import, restore or promote onto it is refused. It used to be replaced
   without a safety snapshot.
