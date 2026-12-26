@@ -13,7 +13,11 @@ import {
   type MemoryExtractionMessage,
 } from "./extraction-worker";
 import type { MemoryGraph } from "./memory-graph";
-import { enrichMemoryInput } from "./memory-signals";
+import {
+  enrichMemoryInput,
+  MEMORY_TAG_LIMIT,
+  mergeCapped,
+} from "./memory-signals";
 import { stripPluginEnrichment } from "./plugins";
 import { deleteTenantVectors, indexMemory } from "./semantic-index";
 import { ServiceUnavailableError } from "./service-errors";
@@ -248,7 +252,8 @@ export async function ingestConversationTranscript(options: {
           content: chunk.content,
           source: input.source,
           conversationId: input.conversationId,
-          tags: [...new Set([...input.tags, "conversation"])],
+          // A caller may already use every tag a memory can hold.
+          tags: mergeCapped(input.tags, ["conversation"], MEMORY_TAG_LIMIT),
           metadata: {
             ...stripPluginEnrichment({ metadata: input.metadata }).metadata,
             sourceId: options.sourceId,

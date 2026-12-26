@@ -4961,6 +4961,26 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     };
   }
 
+  /** How many active memories the undo of a run would take away. */
+  async countDreamRevertRemovals(runId: string): Promise<number> {
+    this.assertTenantActive();
+    return this.sqlState.storage.sql
+      .exec<DreamProposalRow>(
+        `select * from dream_proposals
+         where run_id = ? and status = 'applied' and kind = 'distill_procedure'`,
+        runId,
+      )
+      .toArray()
+      .filter((row) => {
+        const rollback = parseDreamRollback(row);
+        const created =
+          rollback?.kind === "distill_procedure"
+            ? this.readRevertibleProcedure(rollback.createdMemoryId, row.id)
+            : undefined;
+        return created?.status === "active" && created.isLatest;
+      }).length;
+  }
+
   async revertDreamRun(runId: string): Promise<
     | {
         run: DreamRun;
@@ -5003,12 +5023,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         .toArray();
 
       for (const row of appliedRows) {
-        const rollback = row.rollback_json
-          ? parseJson<DreamProposalRollback | undefined>(
-              row.rollback_json,
-              undefined,
-            )
-          : undefined;
+        const rollback = parseDreamRollback(row);
         if (rollback) {
           const effect = this.revertSingleDreamProposal(rollback, row.id);
           if (effect.restoredMemoryId) {
@@ -6146,7 +6161,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         keep &&
         keep.status !== "forgotten" &&
         (rollback.keepAfterUpdatedAt === undefined ||
-          keep.updatedAt === rollback.keepAfterUpdatedAt)
+          keep.updatedAt === rollback.keepAfterUpdatedAt) &&
+        !this.handDownKeepSnapshot(keep, rollback.keepSnapshot, proposalId)
       ) {
         // Merges no longer bump updated_at, so only restore the snapshot
         // timestamp for legacy rollbacks that recorded a newer applied value.
@@ -6254,22 +6270,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     // text and its derived_from provenance survive the undo. Edges of a
     // forgotten memory are hidden from every graph read.
     const createdId = rollback.createdMemoryId;
-    const incomingUpdates = this.sqlState.storage.sql
-      .exec<EdgeRow>(
-        `select * from edges where target_id = ? and relationship = 'updates'`,
-        createdId,
-      )
-      .toArray();
-    const hasExternalSupersession = incomingUpdates.some(
-      (edgeRow) =>
-        readDreamProposalId(rowToEdge(edgeRow).metadata) !== proposalId,
-    );
-    if (hasExternalSupersession) {
-      return {};
-    }
-
-    const created = this.readMemoryRecord(createdId);
-    if (!created || created.status === "forgotten") {
+    if (!this.readRevertibleProcedure(createdId, proposalId)) {
       return {};
     }
     this.invalidateMemoryShares(createdId);
@@ -6282,6 +6283,69 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return {
       deletedMemoryId: createdId,
     };
+  }
+
+  /**
+   * The procedure a distill proposal created, unless it is already forgotten or
+   * something outside the run has replaced it since.
+   */
+  private readRevertibleProcedure(createdId: string, proposalId: string) {
+    const hasExternalSupersession = this.sqlState.storage.sql
+      .exec<EdgeRow>(
+        `select * from edges where target_id = ? and relationship = 'updates'`,
+        createdId,
+      )
+      .toArray()
+      .some(
+        (edgeRow) =>
+          readDreamProposalId(rowToEdge(edgeRow).metadata) !== proposalId,
+      );
+    if (hasExternalSupersession) {
+      return undefined;
+    }
+    const created = this.readMemoryRecord(createdId);
+    return created?.status === "forgotten" ? undefined : created;
+  }
+
+  /**
+   * Undoing a merge under a newer one into the same memory must not drop what
+   * the newer one added. The newer merge takes over the older snapshot instead,
+   * so undoing it later restores the memory from before both. Returns whether a
+   * newer merge did.
+   */
+  private handDownKeepSnapshot(
+    keep: MemoryRecord,
+    snapshot: DreamKeepSnapshot,
+    proposalId: string,
+  ): boolean {
+    const seen = new Set<string>();
+    let newerId = readDreamProposalId(keep.metadata.dreamMerge);
+    while (newerId && newerId !== proposalId && !seen.has(newerId)) {
+      seen.add(newerId);
+      const row = this.sqlState.storage.sql
+        .exec<DreamProposalRow>(
+          `select * from dream_proposals where id = ? and status = 'applied'`,
+          newerId,
+        )
+        .toArray()[0];
+      const newer = row && parseDreamRollback(row);
+      if (newer?.kind !== "merge_duplicate") {
+        return false;
+      }
+      const olderId = readDreamProposalId(
+        newer.keepSnapshot.metadata.dreamMerge,
+      );
+      if (olderId === proposalId) {
+        this.sqlState.storage.sql.exec(
+          `update dream_proposals set rollback_json = ? where id = ?`,
+          JSON.stringify({ ...newer, keepSnapshot: snapshot }),
+          newerId,
+        );
+        return true;
+      }
+      newerId = olderId;
+    }
+    return false;
   }
 
   private restoreOrDeleteEdge(
@@ -6730,6 +6794,11 @@ function dreamProposalMemoryIds(proposal: DreamProposal): string[] {
   return redundantPair(proposal).flatMap(([id, standInId]) => [id, standInId]);
 }
 
+type DreamKeepSnapshot = Pick<
+  MemoryRecord,
+  "entityIds" | "id" | "metadata" | "tags" | "updatedAt"
+>;
+
 type DreamProposalRollback =
   | {
       kind: "link_memories";
@@ -6738,13 +6807,7 @@ type DreamProposalRollback =
     }
   | {
       kind: "merge_duplicate";
-      keepSnapshot: {
-        id: string;
-        tags: string[];
-        entityIds: string[];
-        metadata: Record<string, unknown>;
-        updatedAt: string;
-      };
+      keepSnapshot: DreamKeepSnapshot;
       keepAfterUpdatedAt?: string;
       duplicateSnapshot: {
         id: string;
@@ -6775,6 +6838,14 @@ type DreamProposalRollback =
       createdMemoryId: string;
       createdEdges: DreamEdgeKey[];
     };
+
+function parseDreamRollback(
+  row: Pick<DreamProposalRow, "rollback_json">,
+): DreamProposalRollback | undefined {
+  return row.rollback_json
+    ? parseJson<DreamProposalRollback | undefined>(row.rollback_json, undefined)
+    : undefined;
+}
 
 function readDreamProposalId(metadata: unknown): string | undefined {
   return isRecord(metadata) && typeof metadata.dreamProposalId === "string"

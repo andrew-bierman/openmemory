@@ -9,6 +9,7 @@ type DreamLifecycleGraph = Pick<
   MemoryGraph,
   | "applyDreamRun"
   | "consumeWriteQuota"
+  | "countDreamRevertRemovals"
   | "getIngestionGeneration"
   | "getMemory"
   | "revertDreamRun"
@@ -61,7 +62,10 @@ export async function applyAndIndexDreamRun(
 /** Charges for the undo of a run, reverts it and updates the vector index. */
 export async function revertAndIndexDreamRun(options: DreamRunContext) {
   const { env, tenantId, graph, plan, limits, run } = options;
-  const quota = computeDreamRevertQuota(run);
+  const quota = computeDreamRevertQuota(
+    run,
+    await graph.countDreamRevertRemovals(run.id),
+  );
   if (quota.writeCost > 0) {
     await enforceWriteQuota(graph, plan, limits, {
       memoryDelta: quota.memoryDelta,

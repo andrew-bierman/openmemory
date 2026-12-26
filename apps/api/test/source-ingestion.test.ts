@@ -4,6 +4,7 @@ import {
   chunkConversationMessages,
   chunkSourceContent,
   enqueueSourceIngestion,
+  ingestConversationTranscript,
   type IngestionQueueMessage,
   processSourceIngestionMessage,
 } from "../src/source-ingestion";
@@ -212,6 +213,48 @@ describe("source chunking", () => {
       if (!next) continue;
       expect(next.messageStartIndex).toBeGreaterThan(chunk.messageStartIndex);
     }
+  });
+});
+
+describe("conversation tags", () => {
+  const ingest = async (tags: string[]) => {
+    const createMemory = vi.fn(async (input: { tags: string[] }) => ({
+      ...input,
+      id: "memory-1",
+    }));
+    const graph = {
+      createMemory,
+      getIngestionGeneration: async () => 1,
+      isGenerationCurrent: async () => true,
+      linkRelatedMemories: async () => [],
+    };
+    await ingestConversationTranscript({
+      env: {} as Env,
+      graph: graph as never,
+      input: {
+        conversationId: "conversation-a",
+        messages: [{ role: "user", content: "Rotate the keys on Friday." }],
+        source: "test",
+        tags,
+        metadata: {},
+        chunkSize: 1_000,
+        overlap: 0,
+      },
+      sourceId: "source-tags",
+      tenantId: "tenant-a",
+    });
+    return createMemory.mock.calls[0]?.[0].tags;
+  };
+
+  test("a transcript with as many tags as allowed is stored with those tags", async () => {
+    const tags = Array.from({ length: 50 }, (_, index) => `tag-${index}`);
+    expect(await ingest(tags)).toEqual(tags);
+  });
+
+  test("a transcript with room left is tagged as a conversation", async () => {
+    expect(await ingest(["team"])).toEqual(
+      expect.arrayContaining(["team", "conversation"]),
+    );
   });
 });
 

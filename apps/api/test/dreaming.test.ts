@@ -1,6 +1,7 @@
 import {
   createDreamProposalId,
   createDreamRunId,
+  type DreamRun,
   DreamRunSchema,
   GRAPH_RELATIONSHIPS,
   type MemoryRecord,
@@ -19,6 +20,7 @@ import {
   runWorkersAiDreamPass,
   summarizeDreamProposals,
 } from "../src/dreaming";
+import { revertAndIndexDreamRun } from "../src/dream-lifecycle";
 import { createAndIndexMemory } from "../src/memory-lifecycle";
 import { enforceWriteQuota, PlanQuotaError } from "../src/plans";
 import {
@@ -576,6 +578,50 @@ describe("deterministic dreaming pass", () => {
     if (linkProposal?.kind === "link_memories") {
       expect(GRAPH_RELATIONSHIPS).toContain(linkProposal.payload.relationship);
     }
+  });
+});
+
+describe("dreaming over long entity ids", () => {
+  const LONG_ENTITY = `repo:${"nested-group/".repeat(11)}service`;
+  const day = (index: number) => `2026-06-0${index + 1}T00:00:00.000Z`;
+  const pass = (memories: MemoryRecord[]) =>
+    runDeterministicDreamPass(memories, [], {
+      runId: createDreamRunId(),
+      maxProposals: 30,
+    });
+
+  test("distills episodes that share an entity id longer than a tag may be", () => {
+    const proposals = pass(
+      ["Captured bookmark", "Verified ordering", "Watched dashboards"].map(
+        (content, index) =>
+          makeMemory(`mem_ep_${index}`, content, {
+            type: "episode",
+            tags: ["drill"],
+            entityIds: [LONG_ENTITY],
+            createdAt: day(index),
+          }),
+      ),
+    );
+    const distilled = proposals.find(
+      ({ kind }) => kind === "distill_procedure",
+    );
+    expect(distilled?.payload).toMatchObject({
+      content: expect.stringContaining(LONG_ENTITY),
+      sourceIds: expect.arrayContaining(["mem_ep_0", "mem_ep_1", "mem_ep_2"]),
+      tags: ["drill"],
+    });
+  });
+
+  test("links memories that share several long entity ids", () => {
+    const entityIds = ["a", "b", "c", "d"].map((id) => id + LONG_ENTITY);
+    const ids = ["mem_a".padEnd(200, "x"), "mem_b".padEnd(200, "x")] as const;
+    const proposals = pass([
+      makeMemory(ids[0], "Tokens rotate nightly", { entityIds }),
+      makeMemory(ids[1], "Gateway restarts drain", { entityIds }),
+    ]);
+    expect(proposals.map(({ kind }) => kind)).toEqual(["link_memories"]);
+    // The reason stays readable when the ids fill most of the summary.
+    expect(proposals[0]?.payload.rationale).toContain("4 significant");
   });
 });
 
@@ -1536,5 +1582,137 @@ describe("reversible dream journal apply -> revert round-trip", () => {
     );
     expect(await graph.getDreamRun(appliedRunId)).toBeUndefined();
     expect(await graph.listDreamRuns(100)).toHaveLength(25);
+  });
+});
+
+describe("undoing dream runs", () => {
+  type Graph = Awaited<ReturnType<typeof createLocalMemoryGraph>>["graph"];
+  type Draft =
+    | { kind: "merge_duplicate"; keepId: string; duplicateId: string }
+    | { kind: "distill_procedure"; sourceIds: string[] };
+
+  async function applyRun(graph: Graph, drafts: Draft[]) {
+    const runId = createDreamRunId();
+    const createdAt = new Date().toISOString();
+    const proposals = drafts.map(({ kind, ...payload }) => ({
+      id: createDreamProposalId(),
+      runId,
+      kind,
+      status: "pending",
+      origin: "deterministic",
+      confidence: 0.9,
+      summary: "Test.",
+      payload: {
+        ...(kind === "merge_duplicate"
+          ? { mergedTags: [], mergedEntityIds: [] }
+          : {
+              content: "Procedure: check the bookmark, then migrate.",
+              tags: [],
+              importance: 0.8,
+              confidence: 0.8,
+            }),
+        ...payload,
+        rationale: "Test.",
+      },
+      createdAt,
+    }));
+    await graph.saveDreamRun(
+      DreamRunSchema.parse({
+        id: runId,
+        status: "pending",
+        useAi: false,
+        aiUsed: false,
+        analyzedMemoryCount: 1,
+        proposals,
+        summary: {
+          total: proposals.length,
+          pending: proposals.length,
+          applied: 0,
+          rejected: 0,
+          reverted: 0,
+        },
+        createdAt,
+      }),
+    );
+    const applied = await graph.applyDreamRun(runId);
+    expect(applied?.appliedProposalIds).toHaveLength(drafts.length);
+    return applied!;
+  }
+
+  async function seed(graph: Graph, tags: string[]) {
+    const ids: string[] = [];
+    for (const tag of tags) {
+      const { id } = await graph.createMemory({
+        content: `Memory ${tag}`,
+        tags: [tag],
+      });
+      ids.push(id);
+    }
+    return ids as [string, string, string];
+  }
+
+  const undo = (graph: Graph, run: DreamRun, maxMemories: number) =>
+    revertAndIndexDreamRun({
+      env: {} as Env,
+      tenantId: "tenant-undo",
+      graph,
+      plan: "free",
+      limits: { ...PLAN_LIMITS.free, maxMemories } as unknown as PlanLimits,
+      run,
+    });
+
+  test("at the memory cap, the procedure an undo removes makes room for what it restores", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const [keepId, duplicateId, otherId] = await seed(graph, ["a", "b", "c"]);
+    const { run } = await applyRun(graph, [
+      { kind: "merge_duplicate", keepId, duplicateId },
+      { kind: "distill_procedure", sourceIds: [keepId, otherId] },
+    ]);
+
+    // Three active before, three after the apply, three after the undo.
+    const reverted = await undo(graph, run, 3);
+    expect(reverted?.run.status).toBe("reverted");
+    expect(await graph.listMemories(10)).toHaveLength(3);
+  });
+
+  test("a procedure that is already gone makes no room", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const [keepId, duplicateId, otherId] = await seed(graph, ["a", "b", "c"]);
+    const { run, createdMemoryIds } = await applyRun(graph, [
+      { kind: "merge_duplicate", keepId, duplicateId },
+      { kind: "distill_procedure", sourceIds: [keepId, otherId] },
+    ]);
+    await graph.forgetMemory(createdMemoryIds[0] ?? "", {});
+    await seed(graph, ["d"]);
+
+    await expect(undo(graph, run, 3)).rejects.toMatchObject({
+      code: "memory_limit_exceeded",
+    });
+  });
+
+  test("undoing an older merge keeps what a newer merge added, in either order", async () => {
+    const { graph } = await createLocalMemoryGraph();
+    const [keepId, firstId, secondId] = await seed(graph, ["a", "b", "c"]);
+    const before = await graph.getMemory(keepId);
+    const first = await applyRun(graph, [
+      { kind: "merge_duplicate", keepId, duplicateId: firstId },
+    ]);
+    const second = await applyRun(graph, [
+      { kind: "merge_duplicate", keepId, duplicateId: secondId },
+    ]);
+
+    await graph.revertDreamRun(first.run.id);
+    // The second duplicate is still merged, so its tag must stay findable.
+    expect((await graph.getMemory(secondId))?.status).toBe("superseded");
+    const between = await graph.getMemory(keepId);
+    expect(between?.tags).toContain("c");
+    expect(between?.metadata.dreamMerge).toMatchObject({
+      mergedFromId: secondId,
+    });
+
+    await graph.revertDreamRun(second.run.id);
+    const after = await graph.getMemory(keepId);
+    expect(after?.tags).toEqual(before?.tags);
+    expect(after?.metadata).toEqual(before?.metadata);
   });
 });
