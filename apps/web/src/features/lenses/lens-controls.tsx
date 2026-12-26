@@ -41,7 +41,7 @@ const DeleteLensDialog = lazy(() =>
 );
 
 type LensDialog =
-  | { kind: "create" }
+  | { consolidated?: boolean; kind: "create" }
   | { kind: "edit"; lens: Lens }
   | { kind: "delete"; lens: Lens };
 
@@ -52,7 +52,7 @@ type LensDialogsValue = {
 
 const LensDialogsContext = createContext<LensDialogsValue | null>(null);
 
-function useLensDialogs(): LensDialogsValue {
+export function useLensDialogs(): LensDialogsValue {
   const value = useContext(LensDialogsContext);
   if (!value) {
     throw new Error("useLensDialogs must be used inside LensDialogsProvider.");
@@ -106,6 +106,7 @@ export function LensDialogsProvider({
             />
           ) : (
             <LensFormDialog
+              consolidated={dialog.kind === "create" && dialog.consolidated}
               onCloseAutoFocus={onCloseAutoFocus}
               lens={dialog.kind === "edit" ? dialog.lens : undefined}
               onOpenChange={onOpenChange}

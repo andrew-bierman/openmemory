@@ -210,7 +210,7 @@ test("brand logo, Memory Lab presets, 2D/3D Brain visualizer, and time-travel sc
   });
   await expect(journal).toBeVisible();
   await dreaming
-    .getByRole("button", { name: "Weave & Clean Graph", exact: true })
+    .getByRole("button", { name: "Find overlaps", exact: true })
     .click();
   await expect(
     dreaming

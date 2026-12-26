@@ -148,8 +148,9 @@ their sources. Proposals about a memory that has since left the lens are
 rejected when you apply the run. Two memories can hold one edge of a kind, so a
 pair already linked is not linked again for a second lens.
 
-The default without a lens is `nonDestructive: false`, which the dashboard uses.
-MCP and the CLI (`openmemory dream`) always ask for non-destructive runs.
+The default without a lens is `nonDestructive: false`. MCP and the CLI
+(`openmemory dream`) always ask for non-destructive runs. So does "Find overlaps"
+in the dashboard; its separate "Rewrite memories" button does not.
 
 ### Listing memories
 

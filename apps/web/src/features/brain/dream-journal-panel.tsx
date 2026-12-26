@@ -4,14 +4,20 @@ import type {
   DreamRunStatus,
 } from "@openmemory/client";
 import { Badge, Button, InfoTooltip, Switch } from "@openmemory/ui";
-import { useQueryClient } from "@tanstack/react-query";
 import { useMachine } from "@xstate/react";
 import { Sparkles, Undo2, Wand2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { fromPromise } from "xstate";
+import { useLensDialogs } from "../lenses/lens-controls";
+import { lensLabel } from "../lenses/lens-model";
+import {
+  EMPTY_LENSES,
+  useActiveLens,
+  useLensesQuery,
+} from "../lenses/lens-queries";
 import { useSafetySnapshotNotice } from "../history/snapshot-restore";
-import { EMPTY_DREAM_RUNS, workspaceKeys } from "../workspace/query-keys";
+import { EMPTY_DREAM_RUNS } from "../workspace/query-keys";
 import {
   useAccountQuery,
   DREAM_JOURNAL_PAGE_SIZE,
@@ -22,12 +28,31 @@ import {
 import { useWorkspace } from "../workspace/workspace-context";
 import { dreamMachine } from "./dream-machine";
 
-const KIND_LABELS: Record<DreamProposal["kind"], string> = {
-  distill_procedure: "distill",
+type ProposalLabels = Record<DreamProposal["kind"], string>;
+
+const REWRITE_LABELS: ProposalLabels = {
+  distill_procedure: "add a procedure",
   link_memories: "link",
   merge_duplicate: "merge",
   supersede_outdated: "supersede",
 };
+const MARK_LABELS: ProposalLabels = {
+  ...REWRITE_LABELS,
+  merge_duplicate: "mark as duplicate",
+  supersede_outdated: "mark as outdated",
+};
+const LENS_LABELS: ProposalLabels = {
+  ...REWRITE_LABELS,
+  merge_duplicate: "hide in this lens",
+  supersede_outdated: "hide in this lens",
+};
+
+function proposalLabels(run: DreamRun): ProposalLabels {
+  if (!run.nonDestructive) {
+    return REWRITE_LABELS;
+  }
+  return run.lens ? LENS_LABELS : MARK_LABELS;
+}
 
 const RUN_STATUS_LABELS: Record<DreamRunStatus, string> = {
   applied: "applied",
@@ -49,8 +74,7 @@ function isRevertible(run: DreamRun): boolean {
 
 /** Dream actors bound to the workspace API, refreshing caches on success. */
 function useDreamMachine() {
-  const { api, queryScope } = useWorkspace();
-  const queryClient = useQueryClient();
+  const { api, lensId } = useWorkspace();
   const { invalidateMemoryGraph } = useWorkspaceInvalidation();
   const notify = useSafetySnapshotNotice();
   const machine = useMemo(
@@ -58,10 +82,13 @@ function useDreamMachine() {
       dreamMachine.provide({
         actors: {
           analyze: fromPromise(async ({ input }) => {
-            const run = await api.analyzeDream({ useAi: input.useAi });
-            await queryClient.invalidateQueries({
-              queryKey: workspaceKeys.dreamRuns(queryScope),
+            const run = await api.analyzeDream({
+              lens: input.lens ?? undefined,
+              nonDestructive: input.nonDestructive,
+              useAi: input.useAi,
             });
+            // Suggestions alone already change what a consolidated lens shows.
+            void invalidateMemoryGraph();
             return run;
           }),
           apply: fromPromise(async ({ input }) => {
@@ -83,9 +110,9 @@ function useDreamMachine() {
           }),
         },
       }),
-    [api, invalidateMemoryGraph, notify, queryClient, queryScope],
+    [api, invalidateMemoryGraph, notify],
   );
-  return useMachine(machine, { input: { useAi: false } });
+  return useMachine(machine, { input: { lens: lensId, useAi: false } });
 }
 
 function AiSynthesisToggle({
@@ -124,6 +151,59 @@ function AiSynthesisToggle({
   );
 }
 
+/** Says what applying this run does, and where its marks can be seen. */
+function RunEffect({ run }: Readonly<{ run: DreamRun }>) {
+  const { openDialog } = useLensDialogs();
+  const { sandboxId } = useWorkspace();
+  const { lens } = useActiveLens();
+  if (!run.nonDestructive) {
+    return (
+      <p className="m-0 text-xs text-foreground">
+        Applying rewrites stored memories: duplicates are merged and outdated
+        ones superseded. Undo puts them back
+        {sandboxId === null ? ", and a safety snapshot is taken first." : "."}
+      </p>
+    );
+  }
+  const marks = run.proposals.some(
+    ({ kind }) => kind === "merge_duplicate" || kind === "supersede_outdated",
+  );
+  if (!marks) {
+    return null;
+  }
+  if (lens?.consolidated) {
+    return (
+      <p className="m-0 text-xs text-muted-foreground">
+        This lens already hides these suggestions until the next analysis. Apply
+        to keep them hidden. Every memory stays stored as it is.
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <span className="min-w-0 flex-1 basis-56">
+        {lens
+          ? "This lens still shows redundant memories, so hiding has no effect yet."
+          : "Marks have no visible effect here. A lens that hides redundant memories uses them."}
+      </span>
+      <Button
+        onClick={() =>
+          openDialog(
+            lens
+              ? { kind: "edit", lens }
+              : { consolidated: true, kind: "create" },
+          )
+        }
+        size="sm"
+        type="button"
+        variant="outline"
+      >
+        {lens ? "Change this lens" : "Make such a lens"}
+      </Button>
+    </div>
+  );
+}
+
 function ProposalReview({
   onApply,
   onDiscard,
@@ -140,6 +220,7 @@ function ProposalReview({
   const pending = run.proposals.filter(
     (proposal) => proposal.status === "pending",
   );
+  const labels = proposalLabels(run);
   const selected = new Set(selectedOpIds);
   if (pending.length === 0) {
     return (
@@ -158,6 +239,7 @@ function ProposalReview({
       aria-label="Proposed graph operations"
       className="flex min-w-0 flex-col gap-2"
     >
+      <RunEffect run={run} />
       <ul className="m-0 grid list-none gap-1.5 p-0">
         {pending.map((proposal) => {
           const id = `dream-op-${proposal.id}`;
@@ -175,7 +257,7 @@ function ProposalReview({
               />
               <label className="grid min-w-0 gap-1 text-xs" htmlFor={id}>
                 <span className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant="outline">{KIND_LABELS[proposal.kind]}</Badge>
+                  <Badge variant="outline">{labels[proposal.kind]}</Badge>
                   <span className="text-muted-foreground tabular-nums">
                     {Math.round(proposal.confidence * 100)}%
                   </span>
@@ -204,7 +286,7 @@ function ProposalReview({
           Apply selected ({selectedOpIds.length})
         </Button>
         <Button onClick={onDiscard} size="sm" type="button" variant="ghost">
-          Discard
+          {run.nonDestructive ? "Close" : "Discard"}
         </Button>
       </div>
     </section>
@@ -215,24 +297,50 @@ function DreamJournal({
   busy,
   onRevert,
 }: Readonly<{ busy: boolean; onRevert: (runId: string) => void }>) {
+  const { lensId } = useWorkspace();
+  const [showsAll, setShowsAll] = useState(false);
   const [limit, setLimit] = useState(DREAM_JOURNAL_PAGE_SIZE);
-  const runsQuery = useDreamRunsQuery(limit);
+  const runsQuery = useDreamRunsQuery(showsAll ? null : lensId, limit);
+  const lenses = useLensesQuery().data ?? EMPTY_LENSES;
+  const lensName = (id: string) => {
+    const lens = lenses.find((item) => item.id === id);
+    return lens ? lensLabel(lens) : id;
+  };
   const isAwaiting = useAwaitingData()(runsQuery);
   const runs = runsQuery.data ?? EMPTY_DREAM_RUNS;
   // A full page means older runs may exist; grow the limit to show them.
   const hasMore = runs.length >= limit || runsQuery.isPlaceholderData;
   return (
     <section aria-label="Dream Journal" className="flex min-w-0 flex-col gap-2">
-      <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        Dream Journal
-      </h4>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          Dream Journal
+        </h4>
+        {lensId === null ? null : (
+          <span className="inline-flex items-center gap-2">
+            <Switch
+              checked={showsAll}
+              id="dreamAllRuns"
+              onCheckedChange={setShowsAll}
+            />
+            <label
+              className="text-xs font-medium text-muted-foreground"
+              htmlFor="dreamAllRuns"
+            >
+              Show runs outside this lens
+            </label>
+          </span>
+        )}
+      </div>
       {runs.length === 0 ? (
         <p className="m-0 text-xs text-muted-foreground">
           {isAwaiting
             ? "Loading dream runs…"
             : runsQuery.isError
               ? "Dream runs unavailable."
-              : "No dream runs yet."}
+              : lensId === null || showsAll
+                ? "No dream runs yet."
+                : "No dream runs in this lens yet."}
         </p>
       ) : (
         <ul className="m-0 grid list-none gap-1.5 p-0">
@@ -252,7 +360,8 @@ function DreamJournal({
               <span className="min-w-0 text-muted-foreground">
                 {run.summary.total} ops · {run.summary.applied} applied
                 {run.aiUsed ? " · AI" : ""}
-                {run.lens ? ` · lens ${run.lens}` : ""}
+                {run.lens ? ` · in lens ${lensName(run.lens)}` : ""}
+                {run.nonDestructive ? "" : " · rewrites memories"}
               </span>
               {isRevertible(run) ? (
                 <Button
@@ -293,7 +402,7 @@ type DreamSnapshot = ReturnType<typeof useDreamMachine>[0];
 type DreamSend = ReturnType<typeof useDreamMachine>[1];
 
 const BUSY_STATUS = {
-  analyzing: "Weaving graph…",
+  analyzing: "Looking for overlaps…",
   applying: "Applying operations…",
   reverting: "Reverting run…",
 } as const;
@@ -401,12 +510,18 @@ function DreamStage({
 }
 
 /**
- * Dreaming / Graph-Weaver: analyze the graph for links, merges, and
- * supersessions, review the proposed operations, apply a selection, and undo
- * any applied run from the Dream Journal.
+ * Dreaming / Graph-Weaver: analyze the graph, or the active lens, for overlaps,
+ * review the proposed operations, apply a selection, and undo any applied run
+ * from the Dream Journal.
  */
 export function DreamJournalPanel() {
-  const { usesLocalTenant } = useWorkspace();
+  const { readScope } = useWorkspace();
+  // A run belongs to the view it was made in, so another view starts afresh.
+  return <DreamWorkbench key={JSON.stringify(readScope)} />;
+}
+
+function DreamWorkbench() {
+  const { lensId, usesLocalTenant } = useWorkspace();
   const plan = useAccountQuery().data?.plan;
   const aiAllowed = usesLocalTenant || plan === "pro";
   const [snapshot, send] = useDreamMachine();
@@ -423,7 +538,7 @@ export function DreamJournalPanel() {
             Dreaming / Graph-Weaver
           </h3>
           <InfoTooltip
-            content="Proposes links, merges, and supersessions. Nothing changes until you apply, and every run can be undone."
+            content="Finds duplicates, outdated facts and missing links. Find overlaps never changes a stored memory, and every applied run can be undone."
             label="About Dreaming"
           />
         </div>
@@ -435,13 +550,24 @@ export function DreamJournalPanel() {
           />
           <Button
             disabled={busy}
-            onClick={() => send({ type: "ANALYZE" })}
+            onClick={() => send({ nonDestructive: true, type: "ANALYZE" })}
             size="sm"
             type="button"
           >
             <Wand2 aria-hidden="true" />
-            Weave &amp; Clean Graph
+            Find overlaps
           </Button>
+          {lensId === null ? (
+            <Button
+              disabled={busy}
+              onClick={() => send({ nonDestructive: false, type: "ANALYZE" })}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Rewrite memories
+            </Button>
+          ) : null}
         </div>
       </div>
       <p

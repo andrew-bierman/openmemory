@@ -79,8 +79,9 @@ export const workspaceKeys = {
       includeHistorical,
       ...scope,
     ] as const,
-  dreamRuns: (scope: QueryScope) =>
-    ["openmemory", "dream-runs", ...scope] as const,
+  /** The newest `limit` runs, all of them or those made inside `lens`. */
+  dreamRuns: (scope: QueryScope, lens: string | null, limit: number) =>
+    ["openmemory", "dream-runs", lens, limit, ...scope] as const,
   /** Cursor pages of every visible edge (`useInfiniteQuery`). */
   graphEdgePages: (scope: QueryScope) =>
     ["openmemory", "graph-edges", "pages", ...scope] as const,
@@ -93,6 +94,8 @@ export const workspaceKeys = {
   /** What unsaved `rules` (JSON) would show, with the hand picks of `lensId`. */
   lensPreview: (scope: QueryScope, lensId: string | undefined, rules: string) =>
     ["openmemory", "lens-preview", lensId, rules, ...scope] as const,
+  lensHidden: (scope: ReadScope) =>
+    ["openmemory", "lens-hidden", ...scope] as const,
   lensGraph: (scope: ReadScope) =>
     ["openmemory", "lens-graph", ...scope] as const,
   /**
@@ -156,6 +159,7 @@ export const MEMORY_GRAPH_PREFIXES = [
   "context",
   "lenses",
   "lens-graph",
+  "lens-hidden",
   "lens-preview",
   "dream-runs",
   "promote-preview",

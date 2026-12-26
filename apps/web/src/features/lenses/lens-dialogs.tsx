@@ -306,15 +306,16 @@ function RuleFields({
   );
 }
 
-/** Creates a lens, or edits `lens`. */
+/** Creates a lens, or edits `lens`. `consolidated` presets a new one. */
 export function LensFormDialog({
+  consolidated = false,
   lens,
   onCloseAutoFocus,
   onOpenChange,
   open,
-}: DialogProps & Readonly<{ lens?: Lens }>) {
+}: DialogProps & Readonly<{ consolidated?: boolean; lens?: Lens }>) {
   const [draft, setDraft] = useState<LensDraft>(() =>
-    lens ? lensToDraft(lens) : BLANK_LENS,
+    lens ? lensToDraft(lens) : { ...BLANK_LENS, consolidated },
   );
   const [starter, setStarter] = useState<LensStarter | null>(null);
   const [acceptsAll, setAcceptsAll] = useState(false);

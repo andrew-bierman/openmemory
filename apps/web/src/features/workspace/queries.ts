@@ -1,4 +1,5 @@
 import type {
+  DreamRun,
   Account,
   GraphEdge,
   GraphEdgePage,
@@ -327,16 +328,24 @@ export function useReadinessQuery() {
 /** Dream runs per "Show more" step; the API only accepts a `limit`. */
 export const DREAM_JOURNAL_PAGE_SIZE = 10;
 
-export function useDreamRunsQuery(limit: number = DREAM_JOURNAL_PAGE_SIZE) {
+export function useDreamRunsQuery(
+  lens: string | null = null,
+  limit: number = DREAM_JOURNAL_PAGE_SIZE,
+) {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useQuery({
     ...LIVE_QUERY,
     enabled: canQueryTenant,
-    placeholderData: keepPreviousData,
-    // The limit sits after the scope, so `["openmemory", "dream-runs"]`
-    // prefix invalidation still covers every page size.
-    queryKey: [...workspaceKeys.dreamRuns(queryScope), limit] as const,
-    queryFn: ({ signal }) => api.listDreamRuns(limit, { signal }),
+    // A longer page may show the shorter one meanwhile, never another lens's.
+    placeholderData: (previousData: DreamRun[] | undefined, previousQuery) =>
+      previousQuery &&
+      previousQuery.queryKey[2] === lens &&
+      isKeyInScope(previousQuery.queryKey, queryScope)
+        ? previousData
+        : undefined,
+    queryKey: workspaceKeys.dreamRuns(queryScope, lens, limit),
+    queryFn: ({ signal }) =>
+      api.listDreamRuns(limit, { lens: lens ?? undefined, signal }),
   });
 }
 
