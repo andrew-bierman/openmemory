@@ -155,11 +155,24 @@ async function readJwks(env: Env, issuer: string): Promise<JSONWebKeySet> {
     .select({ id: jwks.id, publicKey: jwks.publicKey })
     .from(jwks);
 
-  return {
-    keys: results.map((row) => ({
-      ...JSON.parse(row.publicKey),
-      alg: "EdDSA",
-      kid: row.id,
-    })),
-  };
+  // One unreadable row must not take every token down with it: skip it, and
+  // let a token signed by that key fail as an ordinary invalid token.
+  const keys: JSONWebKeySet["keys"] = [];
+  for (const row of results) {
+    try {
+      const publicKey: unknown = JSON.parse(row.publicKey);
+      if (typeof publicKey !== "object" || publicKey === null) {
+        throw new Error("jwk_not_an_object");
+      }
+      keys.push({ ...publicKey, alg: "EdDSA", kid: row.id });
+    } catch {
+      console.error(
+        JSON.stringify({
+          event: "openmemory.jwks_row_unreadable",
+          kid: row.id,
+        }),
+      );
+    }
+  }
+  return { keys };
 }
