@@ -4109,13 +4109,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     };
   }
 
-  /**
-   * `judged` holds verdicts on distilled procedures that are not saved yet. They
-   * replace the saved ones.
-   */
+  /** `unsavedVerdicts` on distilled procedures replace the saved ones. */
   private lensScopeView(
     lens: LensRules,
-    judged?: { included: string[]; excluded: string[] },
+    unsavedVerdicts?: { included: string[]; excluded: string[] },
   ): LensView {
     // SQLite's lower() only changes ASCII letters, so for other tags the
     // spellings in use are listed as well: "École" is stored as it was typed.
@@ -4133,10 +4130,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       }
       return JSON.stringify([...wanted]);
     };
-    const bindings = judged
+    const bindings = unsavedVerdicts
       ? [
-          JSON.stringify(judged.included),
-          JSON.stringify(judged.excluded),
+          JSON.stringify(unsavedVerdicts.included),
+          JSON.stringify(unsavedVerdicts.excluded),
           lens.id,
         ]
       : [lens.id];
@@ -4170,7 +4167,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
                   : `${rule === "exclude" ? "not " : ""}${tagMatch(alias)}`,
               ),
             ].join(" and ")})`;
-      const verdict = judged
+      const verdict = unsavedVerdicts
         ? `case when ${alias}.id in (select value from json_each(?)) then 1
              when ${alias}.id in (select value from json_each(?)) then 0 end,`
         : "";
@@ -6654,7 +6651,6 @@ type LensRow = {
   updated_at: string;
 };
 
-/** A lens that need not be saved. */
 type LensRules = LensInput & { id: string };
 
 type LensAssignmentRow = {
