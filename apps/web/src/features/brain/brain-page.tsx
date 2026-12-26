@@ -9,7 +9,7 @@ import {
 } from "@openmemory/ui";
 import { BarChart3, ChevronDown } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useMemo } from "react";
+import { lazy, Suspense, useCallback, useMemo } from "react";
 import { KnowledgeMap } from "../../dashboard-components";
 import { getDashboardMetrics } from "../../dashboard-model";
 import { useMemoryLabConfig } from "../../memory-lab-store";
@@ -134,6 +134,12 @@ function KnowledgeMapSkeleton() {
  * then graph stats, export /
  * index repair, graph import/restore, and the selected memory's neighbors.
  */
+const ComparePanel = lazy(() =>
+  import("../lenses/compare-panel").then((module) => ({
+    default: module.ComparePanel,
+  })),
+);
+
 export function BrainPage({
   memoryId,
   search,
@@ -144,7 +150,7 @@ export function BrainPage({
   const relationships =
     useGraphRelationshipsQuery().data ?? EMPTY_RELATIONSHIPS;
   const { lensId, readScope } = useWorkspace();
-  const lensMissing = useActiveLens().missing;
+  const { lens, missing: lensMissing } = useActiveLens();
   const isAwaiting = useAwaitingData();
   const graphStatsQuery = useGraphStatsQuery();
   const graphStats = graphStatsQuery.data ?? null;
@@ -244,6 +250,11 @@ export function BrainPage({
         />
       )}
       <DreamJournalPanel />
+      {lens ? (
+        <Suspense fallback={null}>
+          <ComparePanel key={JSON.stringify(readScope)} lens={lens} />
+        </Suspense>
+      ) : null}
       <Collapsible className="min-w-0 rounded-lg border border-border">
         <CollapsibleTrigger asChild>
           <Button
