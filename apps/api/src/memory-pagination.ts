@@ -117,15 +117,17 @@ function parseLimit(
   if (value === undefined || value.trim() === "") {
     return { ok: true, value: fallback };
   }
-  if (!/^\d+$/.test(value.trim())) {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed) || /^0+$/.test(trimmed)) {
     return invalidQuery("limit must be a positive integer.");
   }
-  const parsed = Number(value.trim());
-  if (!Number.isSafeInteger(parsed) || parsed < 1) {
-    return invalidQuery("limit must be a positive integer.");
-  }
+  const parsed = Number(trimmed);
   // Values above the maximum are clamped, not rejected; nextCursor continues.
-  return { ok: true, value: Math.min(parsed, max) };
+  // Decimal strings beyond Number.MAX_SAFE_INTEGER (or Infinity) clamp to max.
+  return {
+    ok: true,
+    value: Number.isFinite(parsed) ? Math.min(parsed, max) : max,
+  };
 }
 
 function parseEnum<const T extends readonly string[]>(

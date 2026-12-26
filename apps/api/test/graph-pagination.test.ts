@@ -26,6 +26,29 @@ describe("graph pagination helpers", () => {
     expect(parsePaginationParam("-10", 0, 0, Number.MAX_SAFE_INTEGER)).toBe(0);
   });
 
+  test("clamps numeric overflow strings to the bound instead of the fallback", () => {
+    expect(parsePaginationParam("1e309", 200, 1, 1000)).toBe(1000);
+    expect(parsePaginationParam("9".repeat(400), 200, 1, 1000)).toBe(1000);
+    expect(
+      parsePaginationParam("1e309", 0, 0, Number.MAX_SAFE_INTEGER),
+    ).toBe(Number.MAX_SAFE_INTEGER);
+    expect(
+      parsePaginationParam("9".repeat(400), 0, 0, Number.MAX_SAFE_INTEGER),
+    ).toBe(Number.MAX_SAFE_INTEGER);
+    expect(
+      parsePaginationParam("-1e309", 0, 0, Number.MAX_SAFE_INTEGER),
+    ).toBe(0);
+    // Literal non-finite tokens are not numeric query values.
+    expect(parsePaginationParam("Infinity", 200, 1, 1000)).toBe(200);
+  });
+
+  test("keeps fallback defaults inside the requested bounds", () => {
+    expect(parsePaginationParam("nope", 5000, 1, 1000)).toBe(1000);
+    expect(parsePaginationParam("", -5, 0, 100)).toBe(0);
+    expect(parsePaginationParam(undefined, 0, 10, 100)).toBe(10);
+    expect(clampPagination(Number.NaN, 5000, 1, 1000)).toBe(1000);
+  });
+
   test("builds visibility predicates for active and historical queries", () => {
     expect(memoryVisibilityWhere(false)).toBe(
       "status = 'active' and is_latest = 1",

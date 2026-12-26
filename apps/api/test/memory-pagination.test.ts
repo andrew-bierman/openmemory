@@ -5,10 +5,12 @@ import {
   type MemoryPageRequest,
   parseEdgePageQuery,
   parseMemoryPageQuery,
+  parseNeighborLimit,
   type RawQuery,
   wantsEdgePage,
   wantsMemoryPage,
 } from "../src/memory-pagination";
+import { parsePaginationParam } from "../src/pagination";
 import { createLocalMemoryGraph } from "./support/local-memory-graph";
 
 vi.mock("cloudflare:workers", () => ({
@@ -155,6 +157,30 @@ describe("memory page query parsing", () => {
     expect(request({ type: "all" }).type).toBeUndefined();
   });
 
+  test("clamps limits above the safe integer range to the max cap", () => {
+    expect(request({ limit: "9007199254740992" }).limit).toBe(200);
+    expect(request({ limit: "9".repeat(400) }).limit).toBe(200);
+    expect(
+      parseEdgePageQuery({ limit: "9".repeat(400) }, SCOPE),
+    ).toMatchObject({ ok: true, value: { limit: 5000 } });
+    expect(parseNeighborLimit({ limit: "9007199254740992" })).toMatchObject({
+      ok: true,
+      value: 500,
+    });
+  });
+
+  test("legacy huge numeric offsets clamp to the end of the list", async () => {
+    const { graph } = await seededGraph(dataset.slice(0, 15));
+    const offset = parsePaginationParam(
+      "1e309",
+      0,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    );
+    expect(offset).toBe(Number.MAX_SAFE_INTEGER);
+    expect(await graph.listMemories(10, false, offset)).toEqual([]);
+  });
+
   test.each([
     [{ limit: "0" }],
     [{ limit: "-5" }],
@@ -174,9 +200,9 @@ describe("memory page query parsing", () => {
   });
 });
 
-describe("memory keyset pagination", () => {
-  const dataset = Array.from({ length: 137 }, (_, index) => memory(index));
+const dataset = Array.from({ length: 137 }, (_, index) => memory(index));
 
+describe("memory keyset pagination", () => {
   test.each([
     ["updated", "desc"],
     ["updated", "asc"],
