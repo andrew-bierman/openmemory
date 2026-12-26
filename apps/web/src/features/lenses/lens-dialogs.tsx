@@ -21,7 +21,7 @@ import {
 } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { formatError } from "../../lib/format";
+import { formatError, formatMemoryCount } from "../../lib/format";
 import { BRAIN_MEMORY_PAGE_QUERY } from "../brain/use-brain-graph-data";
 import { useMemoryPages, useWorkspaceInvalidation } from "../workspace/queries";
 import { workspaceKeys } from "../workspace/query-keys";
@@ -57,8 +57,6 @@ type LensRules = Pick<
   "consolidated" | "excludeTags" | "includeTags" | "match" | "types"
 >;
 
-class LensSaveError extends Error {}
-
 /** The rules as they were a moment ago, so typing does not ask on every key. */
 function useSettled(rules: string) {
   const [settled, setSettled] = useState(rules);
@@ -90,13 +88,23 @@ function usePreview(rules: LensRules, lensId: string | undefined) {
   };
 }
 
+/** `null` while the count is not known yet. */
+function previewSummary(total: number | null) {
+  if (total === null) {
+    return "Counting…";
+  }
+  return total === 0
+    ? "Holds no memories yet"
+    : `Holds ${formatMemoryCount(total, false)}`;
+}
+
 function LensPreviewPanel({
   lensId,
   rules,
 }: Readonly<{ lensId: string | undefined; rules: LensRules }>) {
   const preview = usePreview(rules, lensId);
   const { data, error, isCounting } = preview;
-  const total = data?.total ?? 0;
+  const failed = error !== null && !isCounting;
   return (
     <section
       aria-busy={isCounting}
@@ -108,19 +116,15 @@ function LensPreviewPanel({
         aria-live="polite"
         className="m-0 text-xs font-medium text-foreground tabular-nums"
       >
-        {error && !isCounting ? (
+        {failed ? (
           <span className="text-destructive">
             Couldn’t preview: {formatError(error)}
           </span>
-        ) : isCounting ? (
-          "Counting…"
-        ) : total === 0 ? (
-          "Holds no memories yet"
         ) : (
-          `Holds ${total.toLocaleString("en-US")} ${total === 1 ? "memory" : "memories"}`
+          previewSummary(isCounting ? null : (data?.total ?? 0))
         )}
       </p>
-      {error && !isCounting ? (
+      {failed ? (
         <Button
           className="justify-self-start"
           onClick={() => void preview.refetch()}
@@ -159,14 +163,10 @@ function useSaveLens(lens: Lens | undefined, onSaved: () => void) {
       const { lenses } = await api.listLenses();
       const exists = lenses.some((item) => item.id === id);
       if (!lens && exists) {
-        throw new LensSaveError(
-          `The id “${id}” is taken. Choose another name.`,
-        );
+        throw new Error(`The id “${id}” is taken. Choose another name.`);
       }
       if (lens && !exists) {
-        throw new LensSaveError(
-          "This lens was deleted elsewhere. Nothing was saved.",
-        );
+        throw new Error("This lens was deleted elsewhere. Nothing was saved.");
       }
       return api.saveLens(id, draftToInput(draft));
     },
@@ -306,6 +306,68 @@ function RuleFields({
   );
 }
 
+function NameField({
+  id,
+  isNew,
+  name,
+  onChange,
+}: Readonly<{
+  id: string;
+  isNew: boolean;
+  name: string;
+  onChange: (name: string) => void;
+}>) {
+  return (
+    <div className="grid min-w-0 gap-1.5">
+      <Label htmlFor="lens-name">Name</Label>
+      <Input
+        aria-describedby="lens-id"
+        autoComplete="off"
+        className="h-10 sm:h-9"
+        id="lens-name"
+        maxLength={NAME_MAX}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder="Coding"
+        value={name}
+      />
+      <p
+        className="m-0 text-xs wrap-anywhere text-muted-foreground"
+        id="lens-id"
+      >
+        {id ? (
+          <>
+            Id: <code>{id}</code>
+            {isNew ? ". It cannot change after saving." : null}
+          </>
+        ) : (
+          "The id for links and agents comes from the name."
+        )}
+      </p>
+    </div>
+  );
+}
+
+/** A lens without a rule holds every memory, so saving one takes a tick. */
+function EverythingNotice({
+  accepted,
+  onAccept,
+}: Readonly<{ accepted: boolean; onAccept: (accepted: boolean) => void }>) {
+  return (
+    <div
+      className="grid gap-2 rounded-lg border border-border p-3 text-sm"
+      data-testid="lens-everything"
+    >
+      <p className="m-0">
+        With no rule, this lens holds everything. Add a tag or a type to narrow
+        it.
+      </p>
+      <CheckRow checked={accepted} id="lens-accept-all" onChange={onAccept}>
+        Save a lens that holds everything
+      </CheckRow>
+    </div>
+  );
+}
+
 /** Creates a lens, or edits `lens`. `consolidated` presets a new one. */
 export function LensFormDialog({
   consolidated = false,
@@ -356,32 +418,12 @@ export function LensFormDialog({
               picked={starter}
             />
           )}
-          <div className="grid min-w-0 gap-1.5">
-            <Label htmlFor="lens-name">Name</Label>
-            <Input
-              aria-describedby="lens-id"
-              autoComplete="off"
-              className="h-10 sm:h-9"
-              id="lens-name"
-              maxLength={NAME_MAX}
-              onChange={(event) => change({ name: event.target.value })}
-              placeholder="Coding"
-              value={draft.name}
-            />
-            <p
-              className="m-0 text-xs wrap-anywhere text-muted-foreground"
-              id="lens-id"
-            >
-              {id ? (
-                <>
-                  Id: <code>{id}</code>
-                  {lens ? null : ". It cannot change after saving."}
-                </>
-              ) : (
-                "The id for links and agents comes from the name."
-              )}
-            </p>
-          </div>
+          <NameField
+            id={id}
+            isNew={!lens}
+            name={draft.name}
+            onChange={(name) => change({ name })}
+          />
           <div className="grid min-w-0 gap-1.5">
             <Label htmlFor="lens-description">Description (optional)</Label>
             <Input
@@ -439,28 +481,11 @@ export function LensFormDialog({
             }}
           />
           {everything ? (
-            <div
-              className="grid gap-2 rounded-lg border border-border p-3 text-sm"
-              data-testid="lens-everything"
-            >
-              <p className="m-0">
-                With no rule, this lens holds everything. Add a tag or a type to
-                narrow it.
-              </p>
-              <CheckRow
-                checked={acceptsAll}
-                id="lens-accept-all"
-                onChange={setAcceptsAll}
-              >
-                Save a lens that holds everything
-              </CheckRow>
-            </div>
+            <EverythingNotice accepted={acceptsAll} onAccept={setAcceptsAll} />
           ) : null}
           {save.error ? (
             <p className="m-0 text-sm text-destructive" role="alert">
-              {save.error instanceof LensSaveError
-                ? save.error.message
-                : formatError(save.error)}
+              {formatError(save.error)}
             </p>
           ) : null}
           <DialogFooter>

@@ -40,6 +40,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { formatMemoryCount } from "../../lib/format";
 import {
   MEMORY_STATUS_OPTIONS,
   type MemoryTableSorting,
@@ -281,11 +282,6 @@ function DebouncedFilterInput({
       type="search"
     />
   );
-}
-
-function formatMemoryCount(total: number, isLowerBound: boolean) {
-  const count = total.toLocaleString("en-US");
-  return `${count}${isLowerBound ? "+" : ""} ${total === 1 && !isLowerBound ? "memory" : "memories"}`;
 }
 
 /**

@@ -8,6 +8,11 @@ export function formatError(error: unknown) {
   return error instanceof Error ? error.message : "Unexpected error";
 }
 
+export function formatMemoryCount(total: number, isLowerBound: boolean) {
+  const count = total.toLocaleString("en-US");
+  return `${count}${isLowerBound ? "+" : ""} ${total === 1 && !isLowerBound ? "memory" : "memories"}`;
+}
+
 export function parseTags(value: string) {
   return value
     .split(",")

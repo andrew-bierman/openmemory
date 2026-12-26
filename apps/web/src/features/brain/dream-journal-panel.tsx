@@ -293,6 +293,62 @@ function ProposalReview({
   );
 }
 
+function DreamRunRow({
+  busy,
+  lensName,
+  onRevert,
+  run,
+}: Readonly<{
+  busy: boolean;
+  lensName: string | null;
+  onRevert: (runId: string) => void;
+  run: DreamRun;
+}>) {
+  return (
+    <li className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-xs">
+      <Badge variant={run.status === "applied" ? "default" : "secondary"}>
+        {RUN_STATUS_LABELS[run.status]}
+      </Badge>
+      <span className="font-mono text-muted-foreground">
+        {formatRunTime(run.createdAt)}
+      </span>
+      <span className="min-w-0 text-muted-foreground">
+        {run.summary.total} ops · {run.summary.applied} applied
+        {run.aiUsed ? " · AI" : ""}
+        {lensName ? ` · in lens ${lensName}` : ""}
+        {run.nonDestructive ? "" : " · rewrites memories"}
+      </span>
+      {isRevertible(run) ? (
+        <Button
+          className="ml-auto"
+          disabled={busy}
+          onClick={() => onRevert(run.id)}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <Undo2 aria-hidden="true" />
+          Undo
+        </Button>
+      ) : null}
+    </li>
+  );
+}
+
+function emptyJournalText({
+  isAwaiting,
+  isError,
+  isLens,
+}: Readonly<{ isAwaiting: boolean; isError: boolean; isLens: boolean }>) {
+  if (isAwaiting) {
+    return "Loading dream runs…";
+  }
+  if (isError) {
+    return "Dream runs unavailable.";
+  }
+  return isLens ? "No dream runs in this lens yet." : "No dream runs yet.";
+}
+
 function DreamJournal({
   busy,
   onRevert,
@@ -300,7 +356,8 @@ function DreamJournal({
   const { lensId } = useWorkspace();
   const [showsAll, setShowsAll] = useState(false);
   const [limit, setLimit] = useState(DREAM_JOURNAL_PAGE_SIZE);
-  const runsQuery = useDreamRunsQuery(showsAll ? null : lensId, limit);
+  const viewedLens = showsAll ? null : lensId;
+  const runsQuery = useDreamRunsQuery(viewedLens, limit);
   const lenses = useLensesQuery().data ?? EMPTY_LENSES;
   const lensName = (id: string) => {
     const lens = lenses.find((item) => item.id === id);
@@ -334,49 +391,22 @@ function DreamJournal({
       </div>
       {runs.length === 0 ? (
         <p className="m-0 text-xs text-muted-foreground">
-          {isAwaiting
-            ? "Loading dream runs…"
-            : runsQuery.isError
-              ? "Dream runs unavailable."
-              : lensId === null || showsAll
-                ? "No dream runs yet."
-                : "No dream runs in this lens yet."}
+          {emptyJournalText({
+            isAwaiting,
+            isError: runsQuery.isError,
+            isLens: viewedLens !== null,
+          })}
         </p>
       ) : (
         <ul className="m-0 grid list-none gap-1.5 p-0">
           {runs.map((run) => (
-            <li
-              className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-xs"
+            <DreamRunRow
+              busy={busy}
               key={run.id}
-            >
-              <Badge
-                variant={run.status === "applied" ? "default" : "secondary"}
-              >
-                {RUN_STATUS_LABELS[run.status]}
-              </Badge>
-              <span className="font-mono text-muted-foreground">
-                {formatRunTime(run.createdAt)}
-              </span>
-              <span className="min-w-0 text-muted-foreground">
-                {run.summary.total} ops · {run.summary.applied} applied
-                {run.aiUsed ? " · AI" : ""}
-                {run.lens ? ` · in lens ${lensName(run.lens)}` : ""}
-                {run.nonDestructive ? "" : " · rewrites memories"}
-              </span>
-              {isRevertible(run) ? (
-                <Button
-                  className="ml-auto"
-                  disabled={busy}
-                  onClick={() => onRevert(run.id)}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  <Undo2 aria-hidden="true" />
-                  Undo
-                </Button>
-              ) : null}
-            </li>
+              lensName={run.lens ? lensName(run.lens) : null}
+              onRevert={onRevert}
+              run={run}
+            />
           ))}
         </ul>
       )}

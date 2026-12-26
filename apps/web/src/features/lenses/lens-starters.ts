@@ -9,7 +9,7 @@ export type LensStarter = {
   name: string;
 };
 
-export const BLANK_STARTER: LensStarter = {
+const BLANK_STARTER: LensStarter = {
   description: "",
   hints: [],
   label: "Blank",
