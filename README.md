@@ -31,13 +31,13 @@ Sign in with GitHub (email one-time codes also work) at [openmemory.biermancolle
 
 ```sh
 # any client
-npx add-mcp https://openmemory.biermancollective.com/mcp
+npx add-mcp "https://openmemory.biermancollective.com/mcp"
 
 # Claude Code
-claude mcp add --transport http openmemory https://openmemory.biermancollective.com/mcp
+claude mcp add --transport http openmemory "https://openmemory.biermancollective.com/mcp"
 
 # Codex CLI
-codex mcp add openmemory --url https://openmemory.biermancollective.com/mcp
+codex mcp add openmemory --url "https://openmemory.biermancollective.com/mcp"
 ```
 
 Cursor (`~/.cursor/mcp.json`):

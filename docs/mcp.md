@@ -122,7 +122,7 @@ Shared workspace tools expose only explicitly shared, read-only memory versions 
 ### Any client (`add-mcp`)
 
 ```sh
-npx add-mcp https://openmemory.biermancollective.com/mcp
+npx add-mcp "https://openmemory.biermancollective.com/mcp"
 ```
 
 This connects the client. The server's `initialize` response carries short instructions on when to recall and when to write back, so clients that use server instructions need nothing else.
@@ -140,13 +140,13 @@ The same repo holds [`openmemory-backfill`](../skills/openmemory-backfill/SKILL.
 ### Claude Code
 
 ```sh
-claude mcp add --transport http openmemory https://openmemory.biermancollective.com/mcp
+claude mcp add --transport http openmemory "https://openmemory.biermancollective.com/mcp"
 ```
 
 ### Codex CLI
 
 ```sh
-codex mcp add openmemory --url https://openmemory.biermancollective.com/mcp
+codex mcp add openmemory --url "https://openmemory.biermancollective.com/mcp"
 ```
 
 ### Cursor (`~/.cursor/mcp.json`)
@@ -231,6 +231,10 @@ area of your life or work do not pull in context from another:
 ```sh
 npx add-mcp "https://openmemory.biermancollective.com/mcp?lens=<lens-id>"
 ```
+
+Keep the quotes: zsh reads a bare `?` as a file pattern and refuses the
+command. In the dashboard, choose the lens and open Connect: every command and
+config there already has the address, with the sandbox too if one is open.
 
 Clients that support custom headers can send `x-openmemory-lens: <lens-id>`
 instead. On a pinned connection:
