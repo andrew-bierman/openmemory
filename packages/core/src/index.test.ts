@@ -23,6 +23,7 @@ import {
   normalizeGraphRelationship,
   normalizeTenantId,
   SearchSchema,
+  UpdateMemorySchema,
 } from ".";
 
 describe("core contracts", () => {
@@ -38,6 +39,16 @@ describe("core contracts", () => {
 
   test("rejects empty memory content", () => {
     expect(() => CreateMemorySchema.parse({ content: "" })).toThrow();
+  });
+
+  test("rejects whitespace-only memory content on create and update", () => {
+    for (const content of ["   ", "\n\t ", "\u00A0\u2003"]) {
+      expect(() => CreateMemorySchema.parse({ content })).toThrow();
+      expect(() => UpdateMemorySchema.parse({ content })).toThrow();
+    }
+    expect(CreateMemorySchema.parse({ content: "  keep  " }).content).toBe(
+      "  keep  ",
+    );
   });
 
   test("applies search defaults", () => {
