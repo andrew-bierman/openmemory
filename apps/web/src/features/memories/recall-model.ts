@@ -1,4 +1,4 @@
-import type { Memory } from "@openmemory/client";
+import { type Memory, OpenMemoryApiError } from "@openmemory/client";
 import type { MemoryLabConfig } from "@openmemory/core";
 
 export const CONTEXT_PRE_CLASS =
@@ -26,6 +26,17 @@ export function sourceLabel(memory: Memory): string {
     ? `${text.slice(0, SOURCE_LABEL_MAX - 1)}…`
     : text;
 }
+
+/** Today's recalls are used up; asking again before tomorrow cannot help. */
+export function isRecallLimitError(error: unknown): boolean {
+  return (
+    error instanceof OpenMemoryApiError &&
+    error.code === "daily_recall_limit_exceeded"
+  );
+}
+
+export const RECALL_LIMIT_MESSAGE =
+  "You have used all of today’s recalls. They reset at midnight UTC.";
 
 export function averageUtility(memories: readonly Memory[]): number | null {
   const values = memories

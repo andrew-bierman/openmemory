@@ -325,6 +325,7 @@ export type MemoryTablePaging = {
 };
 
 export function MemoryDataTable({
+  emptyMessage,
   filter,
   memories,
   onFilterChange,
@@ -338,6 +339,8 @@ export function MemoryDataTable({
   statusFilter,
   typeFilter,
 }: Readonly<{
+  /** Said in place of rows when there are none. */
+  emptyMessage: string;
   filter: string;
   memories: Memory[];
   onFilterChange: (value: string) => void;
@@ -522,15 +525,24 @@ export function MemoryDataTable({
           ) : null}
         </TableBody>
       </Table>
-      <MemoryTableFooter paging={paging} rowCount={rows.length} />
+      <MemoryTableFooter
+        emptyMessage={emptyMessage}
+        paging={paging}
+        rowCount={rows.length}
+      />
     </div>
   );
 }
 
 function MemoryTableFooter({
+  emptyMessage,
   paging,
   rowCount,
-}: Readonly<{ paging: MemoryTablePaging; rowCount: number }>) {
+}: Readonly<{
+  emptyMessage: string;
+  paging: MemoryTablePaging;
+  rowCount: number;
+}>) {
   if (paging.error) {
     return (
       <div
@@ -550,7 +562,7 @@ function MemoryTableFooter({
   if (rowCount === 0) {
     return (
       <p className="px-4 py-6 text-center text-xs text-muted-foreground">
-        No memories match these filters.
+        {emptyMessage}
       </p>
     );
   }

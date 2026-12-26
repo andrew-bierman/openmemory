@@ -13,6 +13,8 @@ import { useCallback, useMemo } from "react";
 import { KnowledgeMap } from "../../dashboard-components";
 import { getDashboardMetrics } from "../../dashboard-model";
 import { useMemoryLabConfig } from "../../memory-lab-store";
+import { AllMemoriesNote, MissingLensNotice } from "../lenses/lens-controls";
+import { useActiveLens } from "../lenses/lens-queries";
 import { useForgetMemory } from "../memories/memory-actions";
 import { MemoryDetail } from "../memories/memory-detail";
 import {
@@ -141,7 +143,8 @@ export function BrainPage({
   const graphData = useBrainGraphData(nodeCap);
   const relationships =
     useGraphRelationshipsQuery().data ?? EMPTY_RELATIONSHIPS;
-  const { queryScope } = useWorkspace();
+  const { lensId, readScope } = useWorkspace();
+  const lensMissing = useActiveLens().missing;
   const isAwaiting = useAwaitingData();
   const graphStatsQuery = useGraphStatsQuery();
   const graphStats = graphStatsQuery.data ?? null;
@@ -153,18 +156,22 @@ export function BrainPage({
     graphData.memories,
     graphData.edges,
     graphData.isStreaming,
-    queryScope,
+    readScope,
   );
-  const edges = useMergedGraphEdges(committed.edges, memoryId);
+  // Neighbors come from the whole graph, so a lens draws only its own edges.
+  const mergedEdges = useMergedGraphEdges(committed.edges, memoryId);
+  const edges = lensId === null ? mergedEdges : committed.edges;
   const selectedMemory = useMemoryQuery(memoryId).data ?? null;
-  // A selected memory outside the loaded pages still gets a node.
+  // A selected memory outside the loaded pages still gets a node, but one
+  // outside the lens does not.
   const memories = useMemo(
     () =>
+      lensId === null &&
       selectedMemory &&
       !committed.memories.some((memory) => memory.id === selectedMemory.id)
         ? [...committed.memories, selectedMemory]
         : committed.memories,
-    [committed.memories, selectedMemory],
+    [committed.memories, lensId, selectedMemory],
   );
   const metrics = useMemo(
     () => getDashboardMetrics(graphStats, oauthConnections),
@@ -199,6 +206,10 @@ export function BrainPage({
       }),
     [updateFilters],
   );
+
+  if (lensMissing) {
+    return <MissingLensNotice />;
+  }
 
   return (
     <Card className="panel flex min-w-0 flex-col gap-4 overflow-hidden p-4 sm:p-5">
@@ -243,6 +254,7 @@ export function BrainPage({
             <span className="inline-flex items-center gap-2">
               <BarChart3 aria-hidden="true" className="size-4" />
               Graph stats
+              <AllMemoriesNote />
             </span>
             <ChevronDown
               aria-hidden="true"

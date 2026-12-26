@@ -29,7 +29,7 @@ function MemoryCount({ data }: Readonly<{ data: BrainGraphData }>) {
     : formatCount(data.memories.length);
   const total = data.memoriesUnavailable
     ? "—"
-    : `~${formatCount(data.memoriesTotal)}${data.memoriesTotalIsLowerBound ? "+" : ""}`;
+    : `${data.memoriesTotalIsEstimate ? "~" : ""}${formatCount(data.memoriesTotal)}${data.memoriesTotalIsLowerBound ? "+" : ""}`;
   return (
     <span>
       Loaded <strong className="font-semibold text-foreground">{loaded}</strong>{" "}
@@ -87,6 +87,9 @@ export function GraphLoadStatus({
         <MemoryCount data={data} />
         <span aria-hidden="true">·</span>
         <EdgeCount data={data} />
+        {data.lensTruncated ? (
+          <span>· This lens holds more than the graph can show</span>
+        ) : null}
         {data.error ? (
           <span className="text-destructive" role="alert">
             · {data.error}

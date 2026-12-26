@@ -14,6 +14,7 @@ import { useStoredString } from "../../lib/stored-value";
 import { safeGitHubIssueUrl } from "../../lib/urls";
 import { useMediaQuery } from "../../lib/use-media-query";
 import { MemoryPresetPill, useMemoryLabConfig } from "../../memory-lab-store";
+import { LensBanner, LensMenu } from "../lenses/lens-controls";
 import {
   SandboxBanner,
   SandboxDialogsProvider,
@@ -121,6 +122,7 @@ function HeaderActions() {
 
   return (
     <div className="ml-auto flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
+      <LensMenu />
       <MemoryPresetPill
         config={memoryLab.config}
         onOpenLab={openLab}
@@ -164,7 +166,10 @@ function WorkspaceHeader() {
         </h1>
         <HeaderActions />
       </div>
-      <SandboxBanner />
+      <div className="flex min-w-0 flex-wrap">
+        <SandboxBanner />
+        <LensBanner />
+      </div>
       <QuotaBanner />
     </header>
   );

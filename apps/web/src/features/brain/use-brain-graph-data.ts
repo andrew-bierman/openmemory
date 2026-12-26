@@ -1,13 +1,15 @@
 import type { GraphEdge, Memory } from "@openmemory/client";
 import { useCallback, useEffect, useMemo } from "react";
 import { formatError } from "../../lib/format";
-import { EMPTY_GRAPH_EDGES } from "../workspace/query-keys";
+import { useLensGraphQuery } from "../lenses/lens-queries";
+import { EMPTY_GRAPH_EDGES, EMPTY_MEMORIES } from "../workspace/query-keys";
 import {
   type MemoryPageParams,
   useGraphEdgePagesQuery,
   useAwaitingData,
   useMemoryPages,
 } from "../workspace/queries";
+import { useWorkspace } from "../workspace/workspace-context";
 
 /**
  * Newest-updated first, every status except forgotten (the Brain's
@@ -34,10 +36,14 @@ export type BrainGraphData = {
   isLoadingMemories: boolean;
   /** More pages will arrive without user action. */
   isStreaming: boolean;
+  /** The lens holds more than its graph shows, which nothing can load. */
+  lensTruncated: boolean;
   memories: Memory[];
   memoriesTotal: number;
   /** No page ever loaded (error or signed out), so counts are unknown. */
   memoriesUnavailable: boolean;
+  /** The server counted without reading every row; a lens counts them all. */
+  memoriesTotalIsEstimate: boolean;
   memoriesTotalIsLowerBound: boolean;
   retry: () => void;
 };
@@ -45,11 +51,48 @@ export type BrainGraphData = {
 /**
  * Loads the knowledge map progressively: the first page renders right away,
  * further memory pages stream in until `nodeCap` memories are loaded (all of
- * them for `Infinity`), and edge pages stream in until the last one.
+ * them for `Infinity`), and edge pages stream in until the last one. A lens
+ * has its own graph, which comes in one read.
  */
 export function useBrainGraphData(nodeCap: number): BrainGraphData {
-  const memoryPages = useMemoryPages(BRAIN_MEMORY_PAGE_QUERY);
-  const edgePages = useGraphEdgePagesQuery();
+  const all = useAllMemoriesGraph(nodeCap);
+  const lens = useLensGraph();
+  return useWorkspace().lensId === null ? all : lens;
+}
+
+function useLensGraph(): BrainGraphData {
+  const query = useLensGraphQuery();
+  const { data, refetch } = query;
+  const isAwaiting = useAwaitingData()(query);
+  const retry = useCallback(() => {
+    void refetch();
+  }, [refetch]);
+  const memories = data?.memories ?? EMPTY_MEMORIES;
+  const edges = data?.edges ?? EMPTY_GRAPH_EDGES;
+  return {
+    edges,
+    edgesLoading: query.isFetching,
+    edgesTotal: data ? edges.length : null,
+    error: query.error ? formatError(query.error) : null,
+    hasMoreMemories: false,
+    isAwaitingEdges: isAwaiting,
+    isAwaitingMemories: isAwaiting,
+    isLoadingMemories: query.isFetching,
+    isStreaming: false,
+    lensTruncated: data?.truncated ?? false,
+    memories,
+    memoriesTotal: memories.length,
+    memoriesTotalIsEstimate: false,
+    memoriesTotalIsLowerBound: data?.truncated ?? false,
+    memoriesUnavailable: !data,
+    retry,
+  };
+}
+
+function useAllMemoriesGraph(nodeCap: number): BrainGraphData {
+  const enabled = useWorkspace().lensId === null;
+  const memoryPages = useMemoryPages(BRAIN_MEMORY_PAGE_QUERY, { enabled });
+  const edgePages = useGraphEdgePagesQuery({ enabled });
   const isAwaiting = useAwaitingData();
   const loadedCount = memoryPages.memories.length;
   const {
@@ -60,6 +103,7 @@ export function useBrainGraphData(nodeCap: number): BrainGraphData {
   } = memoryPages.query;
   useEffect(() => {
     if (
+      enabled &&
       hasMoreMemories &&
       !isFetchingMemories &&
       !memoriesFailed &&
@@ -68,6 +112,7 @@ export function useBrainGraphData(nodeCap: number): BrainGraphData {
       void fetchNextMemories();
     }
   }, [
+    enabled,
     fetchNextMemories,
     hasMoreMemories,
     isFetchingMemories,
@@ -83,10 +128,10 @@ export function useBrainGraphData(nodeCap: number): BrainGraphData {
     isFetching: isFetchingEdges,
   } = edgePages;
   useEffect(() => {
-    if (hasMoreEdges && !isFetchingEdges && !edgesFailed) {
+    if (enabled && hasMoreEdges && !isFetchingEdges && !edgesFailed) {
       void fetchNextEdges();
     }
-  }, [edgesFailed, fetchNextEdges, hasMoreEdges, isFetchingEdges]);
+  }, [edgesFailed, enabled, fetchNextEdges, hasMoreEdges, isFetchingEdges]);
   const edges = useMemo(
     () => edgeData?.pages.flatMap((page) => page.items) ?? EMPTY_GRAPH_EDGES,
     [edgeData],
@@ -127,8 +172,10 @@ export function useBrainGraphData(nodeCap: number): BrainGraphData {
       edgesLoading ||
       isFetchingMemories ||
       (hasMoreMemories && !memoriesFailed && loadedCount < nodeCap),
+    lensTruncated: false,
     memories: memoryPages.memories,
     memoriesTotal: memoryPages.total,
+    memoriesTotalIsEstimate: true,
     memoriesUnavailable: memoryPages.query.data === undefined,
     memoriesTotalIsLowerBound: memoryPages.totalIsLowerBound,
     retry,

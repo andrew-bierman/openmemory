@@ -33,6 +33,7 @@ import {
   MEMORY_GRAPH_PREFIXES,
   OAUTH_PREFIXES,
   type QueryScope,
+  type ReadScope,
   workspaceKeys,
 } from "./query-keys";
 import { useWorkspace } from "./workspace-context";
@@ -42,15 +43,23 @@ import { useWorkspace } from "./workspace-context";
 
 export type MemoryPageParams = Omit<MemoryPageQuery, "cursor">;
 
+type MemoryPagesOptions = {
+  enabled?: boolean;
+  /** Read all memories, whichever lens is active. */
+  ignoreLens?: boolean;
+};
+
 /**
  * Cursor-paged `GET /v1/memories` for one filter/sort combination. Pages
  * load on demand (`fetchNextPage`); nothing here walks the whole graph.
  */
 export function useMemoryPagesQuery(
   query: MemoryPageParams,
-  options?: { enabled?: boolean },
+  options?: MemoryPagesOptions,
 ) {
-  const { api, canQueryTenant, queryScope } = useWorkspace();
+  const { api, canQueryTenant, lensId, readScope } = useWorkspace();
+  const lens = options?.ignoreLens ? null : lensId;
+  const scope: ReadScope = [{ ...readScope[0], lens }];
   return useInfiniteQuery({
     ...LIVE_PAGED_QUERY,
     enabled: canQueryTenant && (options?.enabled ?? true),
@@ -58,21 +67,24 @@ export function useMemoryPagesQuery(
       lastPage.nextCursor ?? undefined,
     initialPageParam: undefined as string | undefined,
     // Keep the previous rows on screen while a new filter's first page
-    // loads, but never another identity's or sandbox's rows.
+    // loads, but never another identity's, sandbox's or lens's rows.
     placeholderData: (previous, previousQuery) =>
-      previousQuery && isKeyInScope(previousQuery.queryKey, queryScope)
+      previousQuery && isKeyInScope(previousQuery.queryKey, scope)
         ? previous
         : undefined,
-    queryKey: workspaceKeys.memoryPages(queryScope, query),
+    queryKey: workspaceKeys.memoryPages(scope, query),
     queryFn: ({ pageParam, signal }) =>
-      api.listMemoriesPage({ ...query, cursor: pageParam }, { signal }),
+      api.listMemoriesPage(
+        { ...query, cursor: pageParam, lens: lens ?? undefined },
+        { signal },
+      ),
   });
 }
 
 /** {@link useMemoryPagesQuery} plus its flattened, memoized rows. */
 export function useMemoryPages(
   query: MemoryPageParams,
-  options?: { enabled?: boolean },
+  options?: MemoryPagesOptions,
 ) {
   const pages = useMemoryPagesQuery(query, options);
   const summary = useMemo(() => summarizeMemoryPages(pages.data), [pages.data]);
@@ -83,11 +95,11 @@ export function useMemoryPages(
 export const GRAPH_EDGE_PAGE_SIZE = 5000;
 
 /** Cursor pages of every visible edge; callers stream them in. */
-export function useGraphEdgePagesQuery() {
+export function useGraphEdgePagesQuery(options?: { enabled?: boolean }) {
   const { api, canQueryTenant, queryScope } = useWorkspace();
   return useInfiniteQuery({
     ...LIVE_PAGED_QUERY,
-    enabled: canQueryTenant,
+    enabled: canQueryTenant && (options?.enabled ?? true),
     getNextPageParam: (lastPage: GraphEdgePage) =>
       lastPage.nextCursor ?? undefined,
     initialPageParam: undefined as string | undefined,
@@ -232,12 +244,13 @@ export function useNeighborMemories(
 }
 
 export function useProfileQuery() {
-  const { api, canQueryTenant, queryScope } = useWorkspace();
+  const { api, canQueryTenant, lensId, readScope } = useWorkspace();
   return useQuery({
     ...LIVE_QUERY,
     enabled: canQueryTenant,
-    queryKey: workspaceKeys.profile(queryScope),
-    queryFn: ({ signal }) => api.getProfile({ signal }),
+    queryKey: workspaceKeys.profile(readScope),
+    queryFn: ({ signal }) =>
+      api.getProfile({ lens: lensId ?? undefined, signal }),
   });
 }
 
@@ -340,14 +353,14 @@ export function useAccountQuery() {
 }
 
 export function useContextQuery(recallQuery: string | undefined) {
-  const { api, canQueryTenant, queryScope } = useWorkspace();
+  const { api, canQueryTenant, lensId, readScope } = useWorkspace();
   const { config } = useMemoryLabConfig();
   const limit = config.retrieval.resultLimit;
   const includeHistorical = config.evolution.showSuperseded;
   return useQuery({
     enabled: canQueryTenant && Boolean(recallQuery),
     queryKey: workspaceKeys.context(
-      queryScope,
+      readScope,
       recallQuery,
       limit,
       includeHistorical,
@@ -356,6 +369,7 @@ export function useContextQuery(recallQuery: string | undefined) {
       api.getContext(recallQuery ?? "", {
         includeHistorical,
         includeProfile: true,
+        lens: lensId ?? undefined,
         limit,
         signal,
       }),

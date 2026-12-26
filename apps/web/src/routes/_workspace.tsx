@@ -12,6 +12,10 @@ import {
 } from "../features/landing/visitor-hint";
 import { SnapshotRestoreProvider } from "../features/history/snapshot-restore";
 import {
+  LENS_SEARCH_KEY,
+  validateLensSearch,
+} from "../features/lenses/lens-search";
+import {
   SANDBOX_SEARCH_KEY,
   validateSandboxSearch,
 } from "../features/sandboxes/sandbox-search";
@@ -24,10 +28,16 @@ import { WorkspaceShell } from "../features/workspace/workspace-shell";
 import { MemoryLabProvider } from "../memory-lab-store";
 
 export const Route = createFileRoute("/_workspace")({
-  // `?sandbox=<id>` scopes the workspace to a sandbox. The middleware carries
-  // it across every navigation; set it to `undefined` to return to Main.
-  validateSearch: validateSandboxSearch,
-  search: { middlewares: [retainSearchParams([SANDBOX_SEARCH_KEY])] },
+  // `?sandbox=<id>` scopes the workspace to a sandbox and `?lens=<id>` reads it
+  // through a lens. The middleware carries both across every navigation; set
+  // one to `undefined` to return to Main or to all memories.
+  validateSearch: (search: Record<string, unknown>) => ({
+    ...validateSandboxSearch(search),
+    ...validateLensSearch(search),
+  }),
+  search: {
+    middlewares: [retainSearchParams([SANDBOX_SEARCH_KEY, LENS_SEARCH_KEY])],
+  },
   loader: () => ({
     visitorHint: readVisitorHint(),
   }),

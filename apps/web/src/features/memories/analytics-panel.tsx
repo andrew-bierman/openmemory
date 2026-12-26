@@ -14,6 +14,7 @@ import {
 } from "../../dashboard-model";
 import { useMinuteClock } from "../../lib/clock";
 import type { LoadState } from "../workspace/load-state";
+import { AllMemoriesNote } from "../lenses/lens-controls";
 import { PendingValue } from "../workspace/pending-value";
 import { EMPTY_MEMORIES } from "../workspace/query-keys";
 import {
@@ -72,6 +73,7 @@ export function AnalyticsPanel({
               className="h-4 w-4 text-muted-foreground"
             />
             <span>Analytics &amp; graph health</span>
+            <AllMemoriesNote />
             <span className="text-xs font-normal text-muted-foreground tabular-nums">
               <PendingValue className="w-4" state={recentState}>
                 {recentCaptureCount}
