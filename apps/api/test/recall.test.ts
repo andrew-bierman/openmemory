@@ -24,6 +24,28 @@ describe("recall reranking", () => {
     });
   });
 
+  test.each([
+    { response: { ids: ["mem_c", "mem_a"] } },
+    { result: { ids: ["mem_c", "mem_a"] } },
+    { choices: [{ message: { content: { ids: ["mem_c", "mem_a"] } } }] },
+  ])("applies output that arrives already parsed: %j", async (response) => {
+    const results = await rerankSearchResults(
+      makeEnv({ response }),
+      "launch owner",
+      makeResults(["mem_a", "mem_b", "mem_c"]),
+    );
+
+    expect(results.map((result) => result.id)).toEqual([
+      "mem_c",
+      "mem_a",
+      "mem_b",
+    ]);
+    expect(results[0]?.metadata.rerank).toEqual({
+      status: "applied",
+      model: "@cf/test/reranker",
+    });
+  });
+
   test("ignores duplicate and unknown ids from model output", async () => {
     const memories = makeResults(["mem_a", "mem_b", "mem_c"]);
     const env = makeEnv({
@@ -121,6 +143,16 @@ describe("recall reranking", () => {
     },
     {
       response: { response: '{"ids":[123]}' },
+      status: "fallback",
+      reason: "invalid_output",
+    },
+    {
+      response: { response: { ids: [] } },
+      status: "empty",
+      reason: undefined,
+    },
+    {
+      response: { response: { ids: [123] } },
       status: "fallback",
       reason: "invalid_output",
     },

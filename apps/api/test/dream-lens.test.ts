@@ -175,6 +175,43 @@ describe("dreaming inside a lens", () => {
     );
   });
 
+  test("a run whose every proposal is rejected does not stay open", async () => {
+    const { graph } = await setup();
+    const run = await analyze(graph, { lens: "work" });
+    await graph.assignLens("work", { exclude: await idsIn(graph, "work") });
+
+    // Rejecting only some of them leaves the rest to decide.
+    const [first] = run.proposals;
+    const some = await graph.applyDreamRun(run.id, [first?.id ?? ""]);
+    expect(some?.run.status).toBe("pending");
+
+    const all = await graph.applyDreamRun(run.id);
+    expect(all?.appliedProposalIds).toEqual([]);
+    expect(all?.run).toMatchObject({
+      status: "rejected",
+      summary: { pending: 0, applied: 0, rejected: run.proposals.length },
+    });
+    expect(all?.run.appliedAt).toBeUndefined();
+    expect((await graph.getDreamRun(run.id))?.status).toBe("rejected");
+    expect((await graph.applyDreamRun(run.id))?.run.status).toBe("rejected");
+  });
+
+  test("a rejected run holds nothing to undo, so retention drops it", async () => {
+    const { graph } = await setup();
+    const run = await analyze(graph, { lens: "work" });
+    await graph.assignLens("work", { exclude: await idsIn(graph, "work") });
+    await graph.applyDreamRun(run.id);
+    for (let i = 1; i <= 25; i += 1) {
+      await graph.saveDreamRun({
+        ...run,
+        id: `dream_later_${i}`,
+        proposals: [],
+        createdAt: new Date(Date.parse(run.createdAt) + i).toISOString(),
+      });
+    }
+    expect(await graph.getDreamRun(run.id)).toBeUndefined();
+  });
+
   test("runs are listed by lens", async () => {
     const { graph } = await setup();
     const work = await analyze(graph, { lens: "work" });

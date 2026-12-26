@@ -532,6 +532,37 @@ describe("MCP connections pinned to a lens", () => {
     expect(await graph.search({ q: "Osprey", lens: "beta" })).toEqual([]);
   });
 
+  test.each(["deleted", "unavailable"])(
+    "a memory saved while its lens is %s is reported as stored",
+    async (mode) => {
+      const { graph } = await setup();
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      const assignLens = graph.assignLens.bind(graph);
+      vi.spyOn(graph, "assignLens").mockImplementation(async (id, input) => {
+        if (mode === "unavailable") throw new Error("private storage detail");
+        await graph.deleteLens(id);
+        return assignLens(id, input);
+      });
+      const mcp = await connect(graph);
+      const response = await mcp.send("tools/call", {
+        name: "remember",
+        arguments: { content: "Osprey budget approved", lens: "alpha" },
+      });
+      const { result } = (await response.json()) as {
+        result: { isError?: boolean; content: { text: string }[] };
+      };
+      const stored = await graph.search({ q: "Osprey" });
+      expect(stored).toHaveLength(1);
+      expect(result.isError).toBeFalsy();
+      const text = result.content[0]?.text;
+      expect(text).toContain(`Stored ${stored[0]?.id}`);
+      expect(text).toContain('not added to the lens "alpha"');
+      expect(text).not.toContain("private");
+      expect(errorSpy).toHaveBeenCalledTimes(mode === "unavailable" ? 1 : 0);
+      errorSpy.mockRestore();
+    },
+  );
+
   test("an unpinned call can name a lens; an unknown one is refused", async () => {
     const { graph, red, blue } = await setup();
     const mcp = await connect(graph);

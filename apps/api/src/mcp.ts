@@ -554,10 +554,20 @@ async function handleMcpRequest(
           plan,
           limits,
         });
-        if (scope !== undefined) {
-          await graph.assignLens(scope, { include: [memory.id] });
+        const stored = `Stored ${memory.id}: ${memory.content}`;
+        if (scope === undefined) return textTool(stored);
+        // The memory is saved by now. An error would make the agent save it
+        // again, so a lens deleted meanwhile, or a failed assignment, is a note.
+        try {
+          if (await graph.assignLens(scope, { include: [memory.id] })) {
+            return textTool(stored);
+          }
+        } catch (error) {
+          reportFailure(error);
         }
-        return textTool(`Stored ${memory.id}: ${memory.content}`);
+        return textTool(
+          `${stored}\nIt was not added to the lens "${scope}", which may have been deleted. Do not store it again.`,
+        );
       }),
   );
 

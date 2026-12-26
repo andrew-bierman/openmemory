@@ -4778,7 +4778,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
              where id != ?
              order by created_at desc, id desc
              limit -1 offset ?
-           ) where status in ('pending', 'reverted')`,
+           ) where status in ('pending', 'rejected', 'reverted')`,
           run.id,
           MAX_RETAINED_DREAM_RUNS - 1,
         )
@@ -4931,7 +4931,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           ? "partial"
           : appliedCount > 0
             ? "applied"
-            : existingRun.status;
+            : updatedRows.length > 0 && pendingCount === 0
+              ? "rejected"
+              : existingRun.status;
       const nextAppliedAt =
         appliedCount > 0
           ? (existingRun.applied_at ?? now)

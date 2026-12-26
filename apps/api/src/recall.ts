@@ -257,12 +257,12 @@ function parseRerankIds(value: unknown) {
     response.choices?.[0]?.text,
   ];
   for (const candidate of textCandidates) {
-    if (typeof candidate !== "string") {
-      continue;
-    }
-    const parsed = parseJsonObject(candidate);
+    // Workers AI may return JSON output as an object instead of text.
+    const parsed =
+      typeof candidate === "string" ? parseJsonObject(candidate) : candidate;
     if (
-      Array.isArray(parsed?.ids) &&
+      isRecord(parsed) &&
+      Array.isArray(parsed.ids) &&
       parsed.ids.every((id) => typeof id === "string")
     ) {
       return parsed.ids as string[];

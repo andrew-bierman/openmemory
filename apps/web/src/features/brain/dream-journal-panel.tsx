@@ -58,6 +58,7 @@ const RUN_STATUS_LABELS: Record<DreamRunStatus, string> = {
   applied: "applied",
   partial: "partially applied",
   pending: "proposed",
+  rejected: "rejected",
   reverted: "reverted",
 };
 

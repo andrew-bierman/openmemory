@@ -667,7 +667,8 @@ export type DreamProposalKind =
 export type DreamProposalStatus =
   "pending" | "applied" | "rejected" | "reverted";
 
-export type DreamRunStatus = "pending" | "applied" | "partial" | "reverted";
+export type DreamRunStatus =
+  "pending" | "applied" | "partial" | "rejected" | "reverted";
 
 export type DreamProposalOrigin = "deterministic" | "workers_ai";
 
