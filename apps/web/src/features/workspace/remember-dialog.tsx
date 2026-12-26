@@ -106,10 +106,12 @@ function useCreateMemory(onSaved: () => void) {
       toast.error(message);
     },
     onMutate: () => setError(null),
-    onSuccess: async (memory, { lens }) => {
+    onSuccess: (memory, { lens }) => {
       onSaved();
       if (lens) {
-        await putInLens(memory.id, lens);
+        // Not awaited: the form resets once this returns, and by then the
+        // next memory may be half typed. It reports its own outcome.
+        void putInLens(memory.id, lens);
         return;
       }
       toast.success("Memory saved");
