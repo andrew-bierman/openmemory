@@ -1,9 +1,5 @@
 import type { Memory } from "@openmemory/client";
 import {
-  MEMORY_LAB_PRESETS,
-  normalizeRetrievalWeights,
-} from "@openmemory/core";
-import {
   Button,
   Card,
   Input,
@@ -18,19 +14,22 @@ import { Send, ThumbsDown, ThumbsUp } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { toast } from "sonner";
 import { formatError } from "../../lib/format";
-import { useMemoryLabConfig } from "../../memory-lab-store";
-import { useActiveLens } from "../lenses/lens-queries";
+import { lensLabel } from "../lenses/lens-model";
+import {
+  EMPTY_LENSES,
+  useActiveLens,
+  useLensesQuery,
+} from "../lenses/lens-queries";
 import { useContextQuery, useProfileQuery } from "../workspace/queries";
 import type { LoadState } from "../workspace/load-state";
 import { useTenantLoadState } from "../workspace/use-load-state";
 import { useWorkspace } from "../workspace/workspace-context";
 import {
-  averageUtility,
   CONTEXT_PRE_CLASS,
-  DECAY_LABELS,
   isRecallLimitError,
   RECALL_LIMIT_MESSAGE,
   RECALL_SUGGESTIONS,
+  REASON_LABELS,
   sourceLabel,
 } from "./recall-model";
 
@@ -78,52 +77,59 @@ export function RecallForm({
   );
 }
 
-/** Retrieval preset and signal breakdown behind the assembled context. */
-function RecallReasoning({
-  memories,
-}: Readonly<{ memories: readonly Memory[] }>) {
-  const { config } = useMemoryLabConfig();
-  const weights = normalizeRetrievalWeights(config.retrieval);
-  const presetLabel =
-    config.preset === "custom"
-      ? "Custom"
-      : MEMORY_LAB_PRESETS[config.preset].label;
-  const utility = averageUtility(memories);
-  const accesses = memories.reduce(
-    (sum, memory) => sum + (memory.accessCount ?? 0),
-    0,
-  );
-  const decay = DECAY_LABELS[config.evolution.decayModel];
+type Recall = NonNullable<ReturnType<typeof useContextQuery>["data"]>;
+
+/** What this recall was asked for and what the API said about each memory. */
+function RecallReasoning({ recall }: Readonly<{ recall: Recall }>) {
+  const { asked, memories, rerank } = recall;
+  const lenses = useLensesQuery().data ?? EMPTY_LENSES;
+  const lens = lenses.find((item) => item.id === asked.lensId);
   return (
-    <Reasoning
-      summary={`${presetLabel} · ${memories.length} recalled`}
-      title="Retrieval trace"
-    >
-      <div className="flex min-w-0 flex-wrap gap-1.5">
-        <SignalBadge label="Vectorize" value={`${weights.semanticPercent}%`} />
-        <SignalBadge label="BM25" value={`${weights.keywordPercent}%`} />
-        <SignalBadge
-          label={`HippoRAG PPR · ${config.retrieval.hopDepth}-hop`}
-          value={`${weights.graphPercent}%`}
-        />
-        <SignalBadge
-          label={decay}
-          value={
-            config.evolution.decayModel === "none"
-              ? "off"
-              : `${config.evolution.decayHalfLifeDays}d`
-          }
-        />
-        <SignalBadge
-          label="AI rerank"
-          value={config.retrieval.aiRerank ? "on" : "off"}
-        />
-        {utility === null ? null : (
-          <SignalBadge label="MemRL Q̄" value={utility.toFixed(2)} />
-        )}
-        {accesses > 0 ? (
-          <SignalBadge label="Accesses" value={String(accesses)} />
-        ) : null}
+    <Reasoning summary={`${memories.length} recalled`} title="Retrieval trace">
+      <div className="grid min-w-0 gap-2.5" data-testid="recall-trace">
+        <div className="flex min-w-0 flex-wrap gap-1.5">
+          <SignalBadge
+            label="Lens"
+            value={lens ? lensLabel(lens) : (asked.lensId ?? "All memories")}
+          />
+          <SignalBadge label="Result limit" value={String(asked.limit)} />
+          <SignalBadge
+            label="History"
+            value={asked.includeHistorical ? "included" : "left out"}
+          />
+          {rerank ? (
+            <SignalBadge
+              label="AI rerank"
+              value={rerank.applied ? "applied" : "not applied"}
+            />
+          ) : null}
+        </div>
+        <ol className="m-0 grid min-w-0 list-none gap-2 p-0">
+          {memories.map((memory) => (
+            <li className="grid min-w-0 gap-1" key={memory.id}>
+              <span className="truncate text-foreground">{memory.content}</span>
+              <span className="flex flex-wrap gap-1.5">
+                <SignalBadge
+                  label="Found by"
+                  value={REASON_LABELS[memory.reason]}
+                />
+                <SignalBadge label="Score" value={memory.score.toFixed(2)} />
+                {typeof memory.utilityQ === "number" ? (
+                  <SignalBadge
+                    label="Usefulness"
+                    value={memory.utilityQ.toFixed(2)}
+                  />
+                ) : null}
+                {memory.accessCount ? (
+                  <SignalBadge
+                    label="Marked helpful"
+                    value={String(memory.accessCount)}
+                  />
+                ) : null}
+              </span>
+            </li>
+          ))}
+        </ol>
       </div>
     </Reasoning>
   );
@@ -300,7 +306,7 @@ export function ContextAndProfile({
         <pre className={CONTEXT_PRE_CLASS}>
           {contextQuery.data?.context || contextMessage}
         </pre>
-        {recalled.length > 0 ? (
+        {contextQuery.data && recalled.length > 0 ? (
           <>
             <RecallSources
               key={recallQuery ?? ""}
@@ -308,7 +314,7 @@ export function ContextAndProfile({
               onInspect={onInspect}
               selectedMemoryId={selectedMemoryId}
             />
-            <RecallReasoning memories={recalled} />
+            <RecallReasoning recall={contextQuery.data} />
           </>
         ) : null}
       </Card>
