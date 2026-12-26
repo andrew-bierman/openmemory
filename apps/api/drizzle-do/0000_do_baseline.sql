@@ -36,7 +36,9 @@ CREATE TABLE `dream_runs` (
 	`analyzed_memory_count` integer DEFAULT 0 NOT NULL,
 	`created_at` text NOT NULL,
 	`applied_at` text,
-	`reverted_at` text
+	`reverted_at` text,
+	`lens_id` text,
+	`non_destructive` integer DEFAULT 0 NOT NULL
 );
 --> statement-breakpoint
 CREATE INDEX `dream_runs_created_at_idx` ON `dream_runs` ("created_at" desc);--> statement-breakpoint

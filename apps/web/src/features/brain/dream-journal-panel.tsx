@@ -252,6 +252,7 @@ function DreamJournal({
               <span className="min-w-0 text-muted-foreground">
                 {run.summary.total} ops · {run.summary.applied} applied
                 {run.aiUsed ? " · AI" : ""}
+                {run.lens ? ` · lens ${run.lens}` : ""}
               </span>
               {isRevertible(run) ? (
                 <Button

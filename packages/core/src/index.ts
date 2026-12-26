@@ -803,6 +803,10 @@ export const DreamRunSchema = z.object({
   aiUsed: z.boolean().default(false),
   aiModel: z.string().min(1).max(200).optional(),
   aiFallbackReason: z.string().min(1).max(200).optional(),
+  /** The lens the run read, and the only one its results show in. */
+  lens: LensIdSchema.optional(),
+  /** Applying it only adds edges and distilled memories. */
+  nonDestructive: z.boolean().default(false),
   analyzedMemoryCount: z.number().int().min(0),
   proposals: z.array(DreamProposalSchema),
   summary: DreamRunSummarySchema,
@@ -813,11 +817,30 @@ export const DreamRunSchema = z.object({
 
 export type DreamRun = z.infer<typeof DreamRunSchema>;
 
-export const DreamAnalyzeRequestSchema = z.object({
-  useAi: z.boolean().default(false),
-  maxMemories: z.number().int().min(2).max(200).default(100),
-  maxProposals: z.number().int().min(1).max(50).default(25),
-});
+/**
+ * A lens run is always non-destructive: retiring a memory would change it for
+ * every other lens that shows it.
+ */
+export const DreamAnalyzeRequestSchema = z
+  .object({
+    useAi: z.boolean().default(false),
+    maxMemories: z.number().int().min(2).max(200).default(100),
+    maxProposals: z.number().int().min(1).max(50).default(25),
+    lens: LensIdSchema.optional(),
+    nonDestructive: z.boolean().optional(),
+  })
+  .refine(
+    ({ lens, nonDestructive }) =>
+      lens === undefined || nonDestructive !== false,
+    {
+      message: "a run scoped to a lens is always non-destructive",
+      path: ["nonDestructive"],
+    },
+  )
+  .transform((request) => ({
+    ...request,
+    nonDestructive: request.nonDestructive ?? request.lens !== undefined,
+  }));
 
 export type DreamAnalyzeRequest = z.infer<typeof DreamAnalyzeRequestSchema>;
 

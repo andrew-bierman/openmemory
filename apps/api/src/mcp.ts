@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   ContextSchema,
   CreateMemorySchema,
+  type DreamRun,
   ForgetMemorySchema,
   LENS_HEADER,
   LENS_QUERY_PARAM,
@@ -22,6 +23,11 @@ import {
   resolveAuth,
   resolveTenant,
 } from "./auth";
+import {
+  applyAndIndexDreamRun,
+  revertAndIndexDreamRun,
+} from "./dream-lifecycle";
+import { analyzeDreamGraph } from "./dreaming";
 import type { Env } from "./env";
 import { formatProceduresMarkdown } from "./frontier-ranking";
 import { RouteError } from "./graph-import";
@@ -38,6 +44,7 @@ import {
 import {
   enforceDailyQuota,
   enforceTenantRateLimit,
+  enforceWriteQuota,
   getPlanLimits,
   PlanQuotaError,
   planErrorPayload,
@@ -206,6 +213,7 @@ async function handleMcpRequest(
 
   type McpGraph = Pick<
     MemoryGraph,
+    | "applyDreamRun"
     | "assignLens"
     | "checkRateLimit"
     | "consumeDailyQuota"
@@ -213,14 +221,20 @@ async function handleMcpRequest(
     | "createMemory"
     | "createMemoryWithQuota"
     | "forgetMemory"
+    | "getDreamRun"
     | "getIngestionGeneration"
     | "getLens"
+    | "getMemory"
     | "getProfile"
     | "getUsageSnapshot"
     | "isMemoryInLens"
     | "linkRelatedMemories"
+    | "listDreamRuns"
     | "listMemories"
     | "listProcedures"
+    | "readDreamScope"
+    | "revertDreamRun"
+    | "saveDreamRun"
     | "search"
   >;
   const parentGraph = getGraph(env, tenant.tenantId);
@@ -651,6 +665,135 @@ async function handleMcpRequest(
       }),
   );
 
+  /** A run the call may see: with a lens, only one made inside that lens. */
+  async function findDreamRun(runId: string, scope: string | undefined) {
+    const run = await graph.getDreamRun(runId);
+    if (!run || (scope !== undefined && run.lens !== scope)) {
+      throw new RouteError(404, "not_found", "Dream run not found.");
+    }
+    return run;
+  }
+  const dreamRunId = z.string().min(1).max(200);
+
+  server.tool(
+    "dream",
+    "Consolidate stored memories: find duplicates, outdated facts, missing links and repeated episodes. Never edits, merges or removes a stored memory; it only adds links and distilled procedures. Call it with action analyze to get proposals, show them to the user, then apply the run, or only some of its proposals. revert undoes an applied run. Use when the user asks to tidy, link or consolidate their memories.",
+    {
+      action: z
+        .enum(["analyze", "apply", "revert"])
+        .describe(
+          "analyze: propose changes and apply nothing. apply: add what a run proposed. revert: undo a run.",
+        ),
+      runId: dreamRunId
+        .optional()
+        .describe("The run to apply or revert. Required for both."),
+      proposalIds: z
+        .array(z.string().min(1).max(200))
+        .min(1)
+        .max(50)
+        .optional()
+        .describe("For apply: only these proposals. Omit for all of them."),
+      maxProposals: z
+        .number()
+        .int()
+        .min(1)
+        .max(50)
+        .optional()
+        .describe("For analyze: most proposals to return. Default 25."),
+      lens: lensParam,
+    },
+    ADDITIVE_TOOL,
+    async ({ action, runId, proposalIds, maxProposals, lens }) =>
+      toolResult(async () => {
+        const scope = await resolveLens(lens);
+        if (action === "analyze") {
+          await enforceWriteQuota(graph, plan, limits, {
+            memoryDelta: 0,
+            writeCost: 1,
+          });
+          const run = await analyzeDreamGraph({
+            env,
+            graph,
+            plan,
+            request: { lens: scope, nonDestructive: true, maxProposals },
+          });
+          return textTool(JSON.stringify(describeDreamRun(run)));
+        }
+        if (!runId) return errorTool(`runId is required to ${action} a run.`);
+        const run = await findDreamRun(runId, scope);
+        if (!run.nonDestructive) {
+          return errorTool(
+            "This run would rewrite memories. Review it in the dashboard, or analyze again here.",
+          );
+        }
+        const context = {
+          env,
+          tenantId: effectiveTenantId,
+          graph,
+          plan,
+          limits,
+          run,
+        };
+        if (action === "revert") {
+          const reverted = await revertAndIndexDreamRun(context);
+          if (!reverted) return errorTool("Dream run not found.");
+          return textTool(
+            JSON.stringify({
+              runId,
+              status: reverted.run.status,
+              reverted: reverted.revertedProposalIds,
+              hiddenMemoryIds: reverted.deletedMemoryIds,
+            }),
+          );
+        }
+        // The lens may have been deleted since the run was analyzed.
+        await resolveLens(run.lens);
+        const applied = await applyAndIndexDreamRun({
+          ...context,
+          proposalIds,
+        });
+        if (!applied) return errorTool("Dream run not found.");
+        return textTool(
+          JSON.stringify({
+            runId,
+            status: applied.run.status,
+            applied: applied.appliedProposalIds,
+            createdMemoryIds: applied.createdMemoryIds,
+          }),
+        );
+      }),
+  );
+
+  server.tool(
+    "dream_list",
+    "List recent dream (consolidation) runs with their status, or read the proposals of one run. Changes nothing.",
+    {
+      runId: dreamRunId
+        .optional()
+        .describe("Return this run with its proposals instead of the list."),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(25)
+        .optional()
+        .describe("Maximum runs, from 1 to 25. Default 10."),
+      lens: lensParam,
+    },
+    READ_ONLY_TOOL,
+    async ({ runId, limit = 10, lens }) =>
+      toolResult(async () => {
+        const scope = await resolveLens(lens);
+        const result = runId
+          ? describeDreamRun(await findDreamRun(runId, scope))
+          : (await graph.listDreamRuns(limit, scope)).map((run) => {
+              const { proposals: _, ...summary } = describeDreamRun(run);
+              return summary;
+            });
+        return textTool(JSON.stringify(result));
+      }),
+  );
+
   server.registerResource(
     "profile",
     "openmemory://profile",
@@ -976,6 +1119,29 @@ function textTool(text: string): ToolResult {
 
 function errorTool(text: string): ToolResult {
   return { ...textTool(text), isError: true };
+}
+
+/** A run without its rollback data and unset fields. */
+function describeDreamRun(run: DreamRun) {
+  return {
+    runId: run.id,
+    status: run.status,
+    lens: run.lens,
+    nonDestructive: run.nonDestructive,
+    createdAt: run.createdAt,
+    analyzedMemoryCount: run.analyzedMemoryCount,
+    summary: run.summary,
+    proposals: run.proposals.map(
+      ({ id, kind, status, confidence, summary, payload }) => ({
+        id,
+        kind,
+        status,
+        confidence,
+        summary,
+        payload,
+      }),
+    ),
+  };
 }
 
 function textResource(uri: URL, text: string, mimeType = "text/markdown") {

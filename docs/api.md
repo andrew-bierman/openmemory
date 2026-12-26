@@ -85,21 +85,60 @@ back to all memories.
 
 - duplicates and outdated memories that the newest dream analysis proposes to
   merge or supersede, before you apply anything
+- those that an applied [non-destructive run](#dreaming) marked
 - episodes that an active distilled procedure was made from
 
 Each is hidden only while the memory that stands in for it is active, within its
-validity dates and in the same lens. Historical and `asOf` reads show them. Nothing is written, so
-undoing a dream run or turning the flag off brings them back.
+validity dates and in the same lens. Runs made inside another lens do not count.
+Historical and `asOf` reads show them. No memory is changed, so undoing a dream
+run or turning the flag off brings them back.
 
-**Dreaming respects lenses.** It refuses to merge two memories when a lens shows
-only one of them. A distilled procedure is in the lenses that show all of its
-sources, and is kept out of the others. This is judged again whenever you change
-the lens or its assignments. A procedure you put in or out by hand stays there.
+**Dreaming respects lenses.** It can [stay inside one](#dreaming). A run over
+everything refuses to merge two memories when a lens shows only one of them, and
+a procedure it distills is in the lenses that show all of its sources and kept
+out of the others. This is judged again whenever you change the lens or its
+assignments. A procedure you put in or out by hand stays there.
 
 **A lens is not a permission.** The same token can still read without one. To
 keep an MCP client inside a lens, [pin its connection](mcp.md#lenses). Lenses
 do not apply to `GET /v1/memories`, the other graph routes, exports or shared
 workspaces.
+
+### Dreaming
+
+Dreaming looks for near-duplicates, outdated facts, unlinked related memories and
+repeated episodes. It proposes changes, and nothing happens until you apply them.
+
+- `POST /v1/dream/analyze` with `{ lens?, nonDestructive?, maxMemories?,
+  maxProposals?, useAi? }` saves a run with its proposals. `useAi` needs Pro.
+- `GET /v1/dream/runs` (optional `limit`, `lens`), `GET /v1/dream/runs/:id`
+- `POST /v1/dream/runs/:id/apply` with `{ proposalIds? }`
+- `POST /v1/dream/runs/:id/revert`
+
+**Non-destructive runs.** With `nonDestructive: true`, applying a run only adds
+to the graph. Every stored memory keeps its text, tags, status and dates.
+
+| Proposal | Non-destructive | Otherwise |
+| --- | --- | --- |
+| `link_memories` | Adds the edge, unless it exists | Adds or replaces the edge |
+| `merge_duplicate` | Adds a `relates_to` edge | Merges the tags and supersedes the duplicate |
+| `supersede_outdated` | Adds a `relates_to` edge | Supersedes the older memory |
+| `distill_procedure` | Adds a procedure with `derived_from` edges | The same |
+
+A [consolidated lens](#lenses) hides the memories such a run marked as duplicate
+or outdated. Undoing the run removes the edges and hides the procedure.
+
+**Dreaming inside a lens.** With `lens`, a run reads only the memories in that
+lens and is always non-destructive: superseding a memory would change it for
+every other lens. `nonDestructive: false` with a lens answers `400`, and an
+unknown lens `404 lens_not_found`. The edges and procedures it creates show only
+in that lens and in reads without a lens, even when another lens shows all of
+their sources. Proposals about a memory that has since left the lens are
+rejected when you apply the run. Two memories can hold one edge of a kind, so a
+pair already linked is not linked again for a second lens.
+
+The default without a lens is `nonDestructive: false`, which the dashboard uses.
+MCP and the CLI (`openmemory dream`) always ask for non-destructive runs.
 
 ### Listing memories
 
@@ -318,7 +357,7 @@ See [deployment](deployment.md#operator-admin-access).
 - `GET /v1/operator/audit?limit=50` — recent operator audit entries, newest first
 
 ### MCP Streamable HTTP
-- `POST /mcp` (10 tools: `remember`, `recall`, `profile`, `forget`, `shared_workspaces`, `shared_list`, `shared_read`, `shared_search`, `snapshot_list`, `snapshot_create`; resources: `openmemory://profile`, `openmemory://recent`; prompt: `context`)
+- `POST /mcp` (12 tools: `remember`, `recall`, `profile`, `forget`, `shared_workspaces`, `shared_list`, `shared_read`, `shared_search`, `snapshot_list`, `snapshot_create`, `dream`, `dream_list`; resources: `openmemory://profile`, `openmemory://recent`; prompt: `context`)
 - `POST /mcp?lens=<lens-id>` (or the `x-openmemory-lens` header) keeps the connection inside one of your [lenses](#lenses)
 - `POST /mcp?sandbox=<sandbox-id>` (or the `x-openmemory-sandbox` header) points memory tools at a sandbox owned by the authenticated tenant
 
@@ -346,15 +385,15 @@ curl "$OPENMEMORY_API_URL/v1/memories" \
 
 | Access | Scopes | Routes |
 | --- | --- | --- |
-| Read | `memory:read` | `GET /v1/memories`, `GET /v1/memories/:id`, `GET /v1/memories/:id/history`, `GET /v1/lenses`, `GET /v1/lenses/:id/graph`, `GET /v1/sources/:sourceId`, `GET /v1/profile`, `GET /v1/readiness`, `GET /v1/snapshots`, `GET /v1/graph/edges`, `GET /v1/graph/stats`, `GET /v1/graph/relationships`, `GET /v1/graph/:id/neighbors`, `GET /v1/dream/runs`, `POST /v1/search`, `POST /v1/recall`, `POST /v1/context`, `POST /v1/imports/preview` |
-| Write | `memory:read` and `memory:write` | `POST /v1/memories`, `POST /v1/ingest`, `POST /v1/sources`, `POST /v1/sources/async`, `POST /v1/conversations`, `POST /v1/conversations/async`, `PATCH /v1/memories/:id`, `DELETE /v1/memories/:id`, `POST /v1/memories/:id/feedback`, `POST /v1/graph/edges`, `POST /v1/snapshots`, `POST /v1/exports`, `POST /v1/dream/analyze` |
-| Session only | none: a token answers `403 { "error": "session_required" }` | every method on `/v1/plugins*` and `/v1/sandboxes*`, including `GET`; `DELETE /v1/tenant`; `POST /v1/memories/forget`; `POST /v1/imports`; `POST /v1/snapshots/:snapshotId/restore`; `DELETE /v1/snapshots/:snapshotId`; `POST /v1/index/repair`; `POST /v1/dream/runs/:runId/apply`; `POST /v1/dream/runs/:runId/revert`; `PUT` and `DELETE /v1/lenses/:id`; `POST /v1/lenses/:id/memories`; any request that sends `x-openmemory-sandbox` |
+| Read | `memory:read` | `GET /v1/memories`, `GET /v1/memories/:id`, `GET /v1/memories/:id/history`, `GET /v1/lenses`, `GET /v1/lenses/:id/graph`, `GET /v1/sources/:sourceId`, `GET /v1/profile`, `GET /v1/readiness`, `GET /v1/snapshots`, `GET /v1/graph/edges`, `GET /v1/graph/stats`, `GET /v1/graph/relationships`, `GET /v1/graph/:id/neighbors`, `GET /v1/dream/runs`, `GET /v1/dream/runs/:id`, `POST /v1/search`, `POST /v1/recall`, `POST /v1/context`, `POST /v1/imports/preview` |
+| Write | `memory:read` and `memory:write` | `POST /v1/memories`, `POST /v1/ingest`, `POST /v1/sources`, `POST /v1/sources/async`, `POST /v1/conversations`, `POST /v1/conversations/async`, `PATCH /v1/memories/:id`, `DELETE /v1/memories/:id`, `POST /v1/memories/:id/feedback`, `POST /v1/graph/edges`, `POST /v1/snapshots`, `POST /v1/exports`, `POST /v1/dream/analyze`, and for non-destructive runs `POST /v1/dream/runs/:id/apply` and `POST /v1/dream/runs/:id/revert` |
+| Session only | none: a token answers `403 { "error": "session_required" }` | every method on `/v1/plugins*` and `/v1/sandboxes*`, including `GET`; `DELETE /v1/tenant`; `POST /v1/memories/forget`; `POST /v1/imports`; `POST /v1/snapshots/:snapshotId/restore`; `DELETE /v1/snapshots/:snapshotId`; `POST /v1/index/repair`; applying or reverting a dream run that is not non-destructive; `PUT` and `DELETE /v1/lenses/:id`; `POST /v1/lenses/:id/memories`; any request that sends `x-openmemory-sandbox` |
 
 What a token cannot do, whatever its scopes:
 
 - **Sandboxes.** A token reaches only the personal graph. A request with the `x-openmemory-sandbox` header answers `403 session_required` before the sandbox is looked up, and the sandbox routes are closed to tokens.
 - **Plugins.** Listing, creating, changing, deleting and testing plugins all need the session; the list holds webhook endpoints.
-- **Purge, replace and bulk rewrite.** Tenant purge, bulk forget (`POST /v1/memories/forget`), graph import, snapshot restore and delete, index repair, and dream apply or revert are more than the `memory:write` consent covers. A token can still forget one memory at a time with `DELETE /v1/memories/:id`.
+- **Purge, replace and bulk rewrite.** Tenant purge, bulk forget (`POST /v1/memories/forget`), graph import, snapshot restore and delete, index repair, and applying or reverting a dream run that rewrites memories are more than the `memory:write` consent covers. [Non-destructive runs](#dreaming) only add to the graph, so a token may apply and revert those. A token can still forget one memory at a time with `DELETE /v1/memories/:id`.
 - **New routes.** A write route that is not in the Write row is session only until it is added there.
 
 Scope and route class are checked before the tenant's graph or sandbox registry is touched, so an under-scoped token learns nothing about them. `/v1/account*`, `/v1/oauth/*`, `/v1/workspaces*` and `/v1/workspace-invitations*` accept only the session cookie, and `/v1/operator/*` only operator credentials. Plan quotas and the per-tenant rate limit apply to token calls as they do to session calls. The session cookie's origin and JSON content-type checks do not apply to token calls.

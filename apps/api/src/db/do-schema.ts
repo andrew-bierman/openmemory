@@ -243,6 +243,8 @@ export const dreamRuns = sqliteTable(
     createdAt: text("created_at").notNull(),
     appliedAt: text("applied_at"),
     revertedAt: text("reverted_at"),
+    lensId: text("lens_id"),
+    nonDestructive: integer("non_destructive").notNull().default(0),
   },
   (t) => [index("dream_runs_created_at_idx").on(sql`${t.createdAt} desc`)],
 );

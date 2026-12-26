@@ -127,6 +127,11 @@ chooses. OpenMemory ships none. `memory_lenses` holds the rules and
 judged by their sources (`derived` = 1). A lens is applied when
 reading and never changes a memory. See [Lenses](api.md#lenses).
 
+**Dream runs.** `dream_runs.lens_id` names the lens a run read, and
+`non_destructive` = 1 means that applying it changes no memory. What a run inside
+a lens creates carries `metadata.dreamLens`, on edges and on distilled
+procedures, and other lenses leave it out. See [Dreaming](api.md#dreaming).
+
 ## Relationship Taxonomy
 
 The canonical graph relationship catalog is exported from
@@ -316,10 +321,11 @@ sequenceDiagram
   API-->>Client: MCP tool response
 ```
 
-MCP exposes 10 tools over streamable HTTP:
+MCP exposes 12 tools over streamable HTTP:
 
 - Personal graph (`memory:read`, `memory:write`): `remember`, `recall`, `profile`, `forget`
 - Snapshots: `snapshot_list` (`memory:read`), `snapshot_create` (`memory:write`)
+- Dreaming: `dream_list` (`memory:read`), `dream` (`memory:write`)
 - Shared workspaces (`memory:shared:read`, OAuth required): `shared_workspaces`, `shared_list`, `shared_read`, `shared_search`
 
 Resources: `openmemory://profile`, `openmemory://recent`. Prompt: `context`.

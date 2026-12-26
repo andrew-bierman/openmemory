@@ -102,6 +102,7 @@ describe("MCP tools over the real transport", () => {
       .filter((tool) => tool.annotations?.readOnlyHint)
       .map((tool) => tool.name);
     expect(readOnly.sort()).toEqual([
+      "dream_list",
       "profile",
       "recall",
       "shared_list",
@@ -114,7 +115,7 @@ describe("MCP tools over the real transport", () => {
       .filter((tool) => tool.annotations?.destructiveHint)
       .map((tool) => tool.name);
     expect(destructive).toEqual(["forget"]);
-    expect(tools).toHaveLength(10);
+    expect(tools).toHaveLength(12);
   });
 
   test("input over the limits is refused before anything is charged or written", async () => {

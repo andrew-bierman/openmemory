@@ -13,9 +13,10 @@ For the underlying 2025–2026 memory research and trade-off analysis, see [`doc
 - **D1 Control Plane**: Drizzle ORM schema (`apps/api/src/db/schema.ts`) and schema-only Drizzle Kit migrations (`apps/api/drizzle/`), applied to production via CI migration gates with ordering and D1 Time Travel recovery verification.
 - **Per-Tenant Durable Object Graph**: SQLite-backed `MemoryGraph` DO per user with typed memories (`fact`, `preference`, `decision`, `episode`, `insight`, `profile`), canonical relationship taxonomy (`packages/core`), soft-forget/supersession, R2 exports, validated merge/replace imports, confirmed tenant/account deletion, named + automatic R2 snapshots, bulk forget by id behind a safety snapshot (`POST /v1/memories/forget`), and isolated sandbox forks with promote ([snapshots-and-sandboxes.md](snapshots-and-sandboxes.md)). The dashboard has a sidebar graph switcher (`?sandbox=<id>`), a `/history` snapshot timeline with restore, and Undo toasts for every safety snapshot.
 - **Semantic & Async Pipelines**: Workers AI embeddings + Vectorize tenant-scoped vector indexing with `/v1/index/repair`, document/conversation chunking (`/v1/sources`, `/v1/conversations`), and Cloudflare Queues + Workflows for async ingestion and entity extraction.
-- **Streamable HTTP MCP Surface (10 tools)**:
+- **Streamable HTTP MCP Surface (12 tools)**:
   - Personal tools: `remember`, `recall`, `profile`, `forget` (`memory:read`, `memory:write`)
   - Snapshot tools: `snapshot_list` (`memory:read`), `snapshot_create` (`memory:write`)
+  - Dreaming tools: `dream_list` (`memory:read`), `dream` (`memory:write`)
   - Shared workspace read-only tools: `shared_workspaces`, `shared_list`, `shared_read`, `shared_search` (`memory:shared:read`)
   - Resources & prompts: `openmemory://profile`, `openmemory://recent`, and `context` prompt
   - Official MCP Registry manifest in `server.json` validated by `bun run mcp:server-manifest:check`
