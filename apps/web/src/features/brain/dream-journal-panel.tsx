@@ -609,7 +609,8 @@ function DreamWorkbench() {
       </p>
       <DreamStage send={send} snapshot={snapshot} />
       <DreamJournal
-        busy={busy}
+        // The machine takes no undo while a review is open.
+        busy={busy || snapshot.matches("reviewing")}
         onRevert={(runId) => send({ runId, type: "REVERT" })}
       />
     </section>
