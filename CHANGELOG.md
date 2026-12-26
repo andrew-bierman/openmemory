@@ -119,6 +119,13 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- **Reading a lens** ([docs](docs/api.md#lenses)): `GET /v1/memories?lens=<id>`
+  pages through one, `POST /v1/lenses/preview` counts what its rules would show
+  without saving them, and `GET /v1/lenses/:id/hidden` lists what a consolidated
+  lens leaves out, why, and what stands in for it.
+- Snapshots store lenses, and a replace restore adds back those that no longer
+  exist ([docs](docs/snapshots-and-sandboxes.md#snapshots-include-lenses)).
+  They used to be lost with a purge.
 - **Dreaming inside a lens** ([docs](docs/api.md#dreaming)): `lens` on
   `POST /v1/dream/analyze` keeps a run, its links and its distilled procedures
   inside one lens. `nonDestructive: true`, always on with a lens, only adds
