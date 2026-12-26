@@ -351,6 +351,8 @@ function lensReads({ graph }: Local, lens: string) {
   return {
     list: () => graph.listMemories(50, false, 0, lens),
     page: () => graph.listMemoriesPage(pageRequest({ lens })),
+    preview: () => graph.previewLens({ id: lens, consolidated: true }),
+    hidden: () => graph.getLensHidden(lens),
     pastPage: () =>
       graph.listMemoriesPage(pageRequest({ lens, status: "historical" })),
     graph: () => graph.getLensGraph(lens, 100),
@@ -443,6 +445,43 @@ describe(`lenses over ${COUNT} memories agree with the documented rules`, () => 
       );
     }
   });
+
+  test.each(CASES)(
+    "$lens: preview and hidden list",
+    async ({ lens, rules }) => {
+      const { graph, world } = big;
+      const { active, hidden, scope } = oracle(world, rules);
+      const latest = (items: Memory[]) =>
+        idsOf(
+          [...items].sort(
+            (a, b) =>
+              b.updatedAt.localeCompare(a.updatedAt) ||
+              b.id.localeCompare(a.id),
+          ),
+        );
+      // Editing the saved lens counts its assignments. A new one has none.
+      const edited = await graph.previewLens({ ...rules, id: lens });
+      expect(edited.total).toBe(active.length);
+      expect(idsOf(edited.sample)).toEqual(latest(active).slice(0, 10));
+      const bare = { ...world, assignments: { include: [], exclude: [] } };
+      const fresh = await graph.previewLens(rules);
+      expect(fresh.total).toBe(oracle(bare, rules).active.length);
+
+      const standInOf = new Map(world.redundant);
+      const listed = await graph.getLensHidden(lens);
+      expect(listed?.truncated).toBe(false);
+      expect(
+        listed?.items.map(({ memory, standIn }) => [memory.id, standIn.id]),
+      ).toEqual(
+        latest(
+          scope.filter(
+            (item) =>
+              hidden.has(item.id) && item.status === "active" && item.isLatest,
+          ),
+        ).map((id) => [id, standInOf.get(id)]),
+      );
+    },
+  );
 
   test.each(CASES)("$lens: search", async ({ lens, rules }) => {
     const { graph, world } = big;
@@ -784,6 +823,17 @@ describe("consolidated lenses keep what nothing stands in for", () => {
     await local.graph.saveLens("lean", { consolidated: true });
     const listed = await local.graph.listMemories(10, false, 0, "lean");
     expect(sorted(idsOf(listed))).toEqual(["c", "y"]);
+    // The stand-in named is one the lens shows, not the hidden one between.
+    const hidden = await local.graph.getLensHidden("lean");
+    expect(
+      hidden?.items
+        .map(({ memory, standIn, reason }) => [memory.id, standIn.id, reason])
+        .sort(),
+    ).toEqual([
+      ["a", "c", "duplicate"],
+      ["b", "c", "outdated"],
+      ["x", "y", "duplicate"],
+    ]);
   });
 });
 
@@ -815,6 +865,11 @@ test("a lens made after a distillation judges the procedure by its sources", asy
   // A new version of the procedure still holds the text of its sources.
   const edited = await graph.updateMemory(mixed, { content: "Kestrel v2" });
 
+  // A preview judges them the same way before there is anything saved.
+  const preview = await graph.previewLens({ includeTags: ["red"] });
+  expect(preview.total).toBe(3);
+  expect(sorted(idsOf(preview.sample))).toEqual(sorted(["red", "red2", pure]));
+
   await graph.saveLens("red", { includeTags: ["red"] });
   const shown = idsOf(await graph.listProcedures(10, "red"));
   expect(shown).not.toContain(edited?.id);
@@ -832,6 +887,10 @@ test("a lens made after a distillation judges the procedure by its sources", asy
 
   // Changing the lens later keeps a choice made by hand.
   await graph.assignLens("red", { include: [edited?.id ?? ""] });
+  const kept = await graph.previewLens({ id: "red", includeTags: ["blue"] });
+  expect(sorted(idsOf(kept.sample))).toEqual(
+    sorted(["blue", edited?.id ?? ""]),
+  );
   await graph.saveLens("red", { includeTags: ["red"], name: "Red" });
   expect(idsOf(await graph.listProcedures(10, "red"))).toContain(edited?.id);
 });

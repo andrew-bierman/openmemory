@@ -380,6 +380,7 @@ describe("OAuth bearer tokens on /v1 tenant routes", () => {
     ["GET", "/v1/sandboxes", undefined],
     ["POST", "/v1/plugins", {}],
     ["GET", "/v1/plugins", undefined],
+    ["POST", "/v1/lenses/preview", {}],
   ])("%s %s is refused for any token", async (method, path, body) => {
     const f = await fixture();
     await f.graph.createMemory({ content: "Must survive a bearer call" });
@@ -613,6 +614,16 @@ describe("OAuth bearer tokens on /v1 tenant routes", () => {
   });
 });
 
+test("a read token sees what a lens hides", async () => {
+  const f = await fixture();
+  await f.graph.saveLens("lean", { consolidated: true });
+  const response = await quietly(async () =>
+    f.send("GET", "/v1/lenses/lean/hidden", { bearer: await token() }),
+  );
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ items: [], truncated: false });
+});
+
 describe("dreaming with an OAuth token", () => {
   async function dreamFixture() {
     const f = await fixture();
@@ -738,6 +749,7 @@ describe("the route table", () => {
     "PUT /v1/lenses/:lensId": "session_only",
     "DELETE /v1/lenses/:lensId": "session_only",
     "POST /v1/lenses/:lensId/memories": "session_only",
+    "POST /v1/lenses/preview": "session_only",
     "POST /v1/plugins": "session_only",
     "PATCH /v1/plugins/:pluginId": "session_only",
     "DELETE /v1/plugins/:pluginId": "session_only",
@@ -776,6 +788,7 @@ describe("the route table", () => {
       "GET /v1/memories/:id/history": "read",
       "GET /v1/lenses": "read",
       "GET /v1/lenses/:lensId/graph": "read",
+      "GET /v1/lenses/:lensId/hidden": "read",
       "GET /v1/profile": "read",
       "GET /v1/readiness": "read",
       "GET /v1/snapshots": "read",

@@ -119,6 +119,22 @@ test("a graph past 1,000 memories pages, counts and scopes without gaps", async 
   );
   expect(workPages.total).toBe(workIds.size);
   expect(sortedIds(workPages.items)).toEqual([...workIds].sort());
+  const rules = { includeTags: ["WORK"] };
+  const preview = await api.post<{ total: number; sample: MemoryRecord[] }>(
+    "/v1/lenses/preview",
+    { ...rules, id: "work" },
+  );
+  expect(preview.total).toBe(workIds.size);
+  expect(preview.sample).toHaveLength(10);
+  expect(outside(preview.sample, workIds)).toEqual([]);
+  // One memory was moved each way, so the rules alone count the same number.
+  expect(await api.post("/v1/lenses/preview", rules)).toMatchObject({
+    total: workIds.size,
+  });
+  for (const body of [{ includeTag: ["work"] }, { id: "Not an id" }]) {
+    const refused = await api.request("POST", "/v1/lenses/preview", body);
+    expect(refused.status).toBe(400);
+  }
 
   for (const [query, shown] of [
     ["", 200],
@@ -196,6 +212,10 @@ test("every lens-aware route refuses an unknown lens", async () => {
       ["POST", "/v1/context", { q, lens }],
       ["GET", `/v1/profile?lens=${lens}`],
       ["GET", `/v1/lenses/${lens}/graph`],
+      ["GET", `/v1/lenses/${lens}/hidden`],
+      ["GET", `/v1/memories?lens=${lens}`],
+      ["GET", `/v1/memories?lens=${lens}&limit=5`],
+      ["GET", `/v1/memories?lens=${lens}&status=historical&q=Quartz`],
       ["POST", `/v1/lenses/${lens}/memories`, { include: ["known"] }],
       ["DELETE", `/v1/lenses/${lens}`],
       ["POST", `/mcp?lens=${lens}`, rpc],
@@ -218,6 +238,9 @@ test("every lens-aware route refuses an unknown lens", async () => {
       expect(JSON.stringify(result)).not.toContain("Quartz ledger entry");
     }
   }
+  // A blank id is no lens either; it must not list everything.
+  const blank = await api.request("GET", "/v1/memories?lens=");
+  expect(blank.status).toBe(404);
   // The refused remember calls left nothing behind.
   const { items } = await api.pageAll<MemoryRecord>("/v1/memories?status=all");
   expect(items.map((memory) => memory.id)).toEqual(["known"]);

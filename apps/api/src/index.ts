@@ -26,6 +26,7 @@ import {
   LensAssignmentSchema,
   LensIdSchema,
   LensInputSchema,
+  LensPreviewSchema,
   MAX_LENSES,
 } from "@openmemory/core";
 import { Elysia, t } from "elysia";
@@ -1995,6 +1996,30 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       );
       if (!result) throw lensNotFound();
       return result;
+    },
+  )
+  .post(
+    "/v1/lenses/preview",
+    async ({ body, headers, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      return graph.previewLens(LensPreviewSchema.strict().parse(body ?? {}));
+    },
+  )
+  .get(
+    "/v1/lenses/:lensId/hidden",
+    async ({ headers, params, request, requestEnv, status }) => {
+      const { tenant, graph } = await withTenant(requestEnv, request, headers);
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const hidden = await graph.getLensHidden(params.lensId);
+      if (!hidden) throw lensNotFound();
+      return hidden;
     },
   )
   .get(

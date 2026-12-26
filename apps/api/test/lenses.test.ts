@@ -241,6 +241,151 @@ describe("lenses", () => {
   });
 });
 
+describe("trying a lens before saving it", () => {
+  test("counts what the list shows once the same rules are saved", async () => {
+    const { graph, plain } = await setup();
+    await graph.createMemory({
+      content: "Kestrel choice",
+      tags: ["RED"],
+      type: "decision",
+    });
+    for (const [index, rules] of [
+      {},
+      { includeTags: ["red"] },
+      { excludeTags: ["Red"] },
+      { types: ["decision"] },
+      { includeTags: ["red", "blue"], excludeTags: ["blue"], types: ["fact"] },
+      { match: "assigned" },
+      { includeTags: ["nothing"] },
+    ].entries()) {
+      const id = `try-${index}`;
+      const before = [await graph.exportLenses(), await graph.exportGraph()];
+      const fresh = await graph.previewLens(rules);
+      const [lenses, exported] = before;
+      expect(await graph.exportLenses()).toEqual(lenses);
+      expect((await graph.exportGraph()).memories).toEqual(
+        (exported as { memories: unknown[] }).memories,
+      );
+      await graph.saveLens(id, rules);
+      const listed = await graph.listMemories(50, false, 0, id);
+      expect(fresh.total, JSON.stringify(rules)).toBe(listed.length);
+      expect(ids(fresh.sample)).toEqual(ids(listed));
+
+      // Hand-picked memories count for the saved lens only.
+      await graph.assignLens(id, { include: [plain.id] });
+      const picked = await graph.listMemories(50, false, 0, id);
+      expect((await graph.previewLens({ ...rules, id })).total).toBe(
+        picked.length,
+      );
+      expect((await graph.previewLens(rules)).total).toBe(fresh.total);
+    }
+  });
+
+  test("shows at most ten, last updated first", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    for (let index = 0; index < 12; index += 1) {
+      await graph.createMemory({ content: `Kestrel ${index}` });
+    }
+    const { total, sample } = await graph.previewLens({});
+    expect(total).toBe(12);
+    expect(sample).toHaveLength(10);
+    const times = sample.map((memory) => memory.updatedAt);
+    expect(times).toEqual([...times].sort().reverse());
+  });
+});
+
+describe("what a consolidated lens hides", () => {
+  test("names the reason and the stand-in until the run is undone", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    const add = (content: string, type: "fact" | "episode" = "fact") =>
+      graph.createMemory({ content: `Kestrel ${content}`, type });
+    const [keep, copy, newer, older, first, second] = [
+      await add("plan"),
+      await add("plan again"),
+      await add("office is in Oslo"),
+      await add("office is in Bergen"),
+      await add("run one", "episode"),
+      await add("run two", "episode"),
+    ];
+    await graph.saveLens("lean", { consolidated: true });
+    await graph.saveLens("full", {});
+    const runId = createDreamRunId();
+    const payloads = [
+      merge(keep.id, copy.id),
+      {
+        kind: "supersede_outdated",
+        payload: {
+          newerId: newer.id,
+          outdatedId: older.id,
+          rationale: "Newer.",
+        },
+      },
+      {
+        kind: "distill_procedure",
+        payload: {
+          sourceIds: [first.id, second.id],
+          content: "Kestrel procedure",
+          tags: [],
+          importance: 0.8,
+          confidence: 0.8,
+          rationale: "Repeated.",
+        },
+      },
+    ];
+    const createdAt = new Date().toISOString();
+    const proposals = payloads.map((item) => ({
+      ...item,
+      id: createDreamProposalId(),
+      runId,
+      status: "pending" as const,
+      origin: "deterministic" as const,
+      confidence: 0.9,
+      summary: "Proposal.",
+      createdAt,
+    })) as DreamProposal[];
+    await graph.saveDreamRun(
+      DreamRunSchema.parse({
+        id: runId,
+        lens: "lean",
+        nonDestructive: true,
+        analyzedMemoryCount: 6,
+        proposals,
+        summary: summarizeDreamProposals(proposals),
+        createdAt,
+      }),
+    );
+    const applied = await graph.applyDreamRun(runId);
+    const procedureId = applied?.createdMemoryIds[0];
+    const hidden = await graph.getLensHidden("lean");
+    expect(hidden?.truncated).toBe(false);
+    expect(
+      Object.fromEntries(
+        (hidden?.items ?? []).map(({ memory, standIn, reason }) => [
+          memory.id,
+          [standIn.id, reason],
+        ]),
+      ),
+    ).toEqual({
+      [copy.id]: [keep.id, "duplicate"],
+      [older.id]: [newer.id, "outdated"],
+      [first.id]: [procedureId, "distilled"],
+      [second.id]: [procedureId, "distilled"],
+    });
+    // The same memories, exactly, are missing from the list.
+    expect(ids(await graph.listMemories(50, false, 0, "lean"))).toEqual(
+      [keep.id, newer.id, procedureId].sort(),
+    );
+    expect(await graph.getLensHidden("full")).toEqual({
+      items: [],
+      truncated: false,
+    });
+    expect(await graph.getLensHidden("gone")).toBeUndefined();
+
+    await graph.revertDreamRun(runId);
+    expect((await graph.getLensHidden("lean"))?.items).toEqual([]);
+  });
+});
+
 describe("consolidated lenses", () => {
   test("hide what an open dream run found redundant, without writing", async () => {
     const { graph, red, plain } = await setup();

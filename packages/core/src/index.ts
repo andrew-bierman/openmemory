@@ -372,6 +372,11 @@ export const LensInputSchema = z.object({
   consolidated: z.boolean().default(false),
 });
 
+/** Rules to try without saving them. `id` names the saved lens they edit. */
+export const LensPreviewSchema = LensInputSchema.extend({
+  id: LensIdSchema.optional(),
+});
+
 export const LensAssignmentSchema = z.object({
   include: z.array(z.string().min(1).max(200)).max(1_000).default([]),
   exclude: z.array(z.string().min(1).max(200)).max(1_000).default([]),
@@ -385,6 +390,8 @@ export type Lens = LensInput & {
   createdAt: string;
   updatedAt: string;
 };
+/** Why a consolidated lens hides a memory. */
+export type LensHiddenReason = "duplicate" | "outdated" | "distilled";
 export const MAX_LENSES = 50;
 export const LENS_HEADER = "x-openmemory-lens";
 /** Query parameter equivalent of {@link LENS_HEADER} for MCP URLs. */

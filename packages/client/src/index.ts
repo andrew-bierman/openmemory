@@ -791,6 +791,28 @@ export type LensAssignmentInput = {
   clear?: string[];
 };
 
+export type LensPreviewInput = LensInput & {
+  /** The saved lens these rules edit, so that its assignments count. */
+  id?: string;
+};
+
+export type LensPreview = {
+  /** Active memories the lens would show. */
+  total: number;
+  /** Up to ten of them, last updated first. */
+  sample: Memory[];
+};
+
+export type LensHidden = {
+  items: Array<{
+    memory: Memory;
+    /** The memory the lens shows instead. */
+    standIn: Memory;
+    reason: "duplicate" | "outdated" | "distilled";
+  }>;
+  truncated: boolean;
+};
+
 export type LensGraph = {
   lens: Lens;
   memories: Memory[];
@@ -1719,6 +1741,16 @@ export function createOpenMemoryClient(
       unwrap<{ lensId: string; notFound: string[] }>(
         client.v1.lenses(idParam(id)).memories.post(input),
       ),
+    /** What a lens with these rules would show. Saves nothing. */
+    previewLens: (input: LensPreviewInput, requestOptions?: RequestOptions) =>
+      unwrap<LensPreview>(
+        client.v1.lenses.preview.post(input, edenOptions(requestOptions)),
+      ),
+    /** What a consolidated lens leaves out, and what stands in for it. */
+    getLensHidden: (id: string, requestOptions?: RequestOptions) =>
+      unwrap<LensHidden>(
+        client.v1.lenses(idParam(id)).hidden.get(edenOptions(requestOptions)),
+      ),
     getLensGraph: (
       id: string,
       input: { limit?: number } = {},
@@ -2254,10 +2286,14 @@ type EdenClient = {
     };
     lenses: {
       get(options?: EdenRequestOptions): EdenResult;
+      preview: {
+        post(input: LensPreviewInput, options?: EdenRequestOptions): EdenResult;
+      };
     } & ((params: { id: string }) => {
       put(input: LensInput): EdenResult;
       delete(): EdenResult;
       memories: { post(input: LensAssignmentInput): EdenResult };
+      hidden: { get(options?: EdenRequestOptions): EdenResult };
       graph: { get(options?: EdenRequestOptions): EdenResult };
     });
     graph: ((params: { id: string }) => {
