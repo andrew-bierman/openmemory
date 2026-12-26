@@ -151,6 +151,10 @@ test("snapshot, forget, restore, and undo the restore from its toast", async ({
   const errors = trackErrors(page);
   const kept = await createMemory(tenant, "Remember the release checklist.");
   await createMemory(tenant, "Second memory so the graph is not trivial.");
+  await apiJson(tenant, "/v1/lenses/release", {
+    body: JSON.stringify({ includeTags: ["release"], name: "Release work" }),
+    method: "PUT",
+  });
   await openWorkspace(page, tenant, "/history");
   await expect(page.getByTestId("active-view-title")).toHaveText("History");
   await expect(page.getByText("No snapshots yet")).toBeVisible();
@@ -174,6 +178,8 @@ test("snapshot, forget, restore, and undo the restore from its toast", async ({
     .click();
   await expect.poll(() => memoryStatus(tenant, kept.id)).not.toBe("active");
 
+  await apiJson(tenant, "/v1/lenses/release", { method: "DELETE" });
+
   // Restore the snapshot; the tenant id must be typed to confirm.
   await page
     .getByRole("navigation", { name: "Main navigation" })
@@ -183,6 +189,9 @@ test("snapshot, forget, restore, and undo the restore from its toast", async ({
   const dialog = page.getByRole("dialog");
   const restorePreview = dialog.getByRole("list", { name: "Restore preview" });
   await expect(restorePreview).toContainText("Memories2");
+  await expect(dialog.getByTestId("lenses-restored")).toHaveText(
+    "Lenses brought back: Release work",
+  );
   const restoreButton = dialog.getByRole("button", {
     name: "Restore",
     exact: true,
@@ -192,6 +201,11 @@ test("snapshot, forget, restore, and undo the restore from its toast", async ({
   await restoreButton.click();
   await expect(dialog).toHaveCount(0);
   await expect.poll(() => memoryStatus(tenant, kept.id)).toBe("active");
+  const { lenses } = await apiJson<{ lenses: Array<{ id: string }> }>(
+    tenant,
+    "/v1/lenses",
+  );
+  expect(lenses.map((lens) => lens.id)).toEqual(["release"]);
 
   // The restore's own safety snapshot powers "Undo".
   const toast = page
