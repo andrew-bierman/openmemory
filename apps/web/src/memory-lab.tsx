@@ -661,7 +661,11 @@ function JsonConfig({
     message: string;
   } | null>(null);
   const saved = serializeMemoryLabConfig(config);
-  // An edit belongs to the settings it started from; new ones replace it.
+  // An edit belongs to the settings it started from; new ones replace it for
+  // good, so returning to the old settings does not bring it back.
+  if (draft && draft.from !== saved) {
+    setDraft(null);
+  }
   const text = draft?.from === saved ? draft.text : saved;
 
   const handleCopyJson = async () => {

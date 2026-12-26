@@ -327,6 +327,16 @@ test("the Lab separates what is used from what is only saved, and the trace show
 
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   const trace = page.getByTestId("recall-trace");
+  type Answer = {
+    memories: Array<{ content: string; reason: string; score: number }>;
+    rerank?: { applied: boolean };
+  };
+  let answer: Answer | undefined;
+  page.on("response", async (response) => {
+    if (response.url() === `${API_URL}/v1/context` && response.ok()) {
+      answer = await response.json().catch(() => undefined);
+    }
+  });
   const recall = async () => {
     await nav.getByRole("link", { name: "Memories", exact: true }).click();
     const before = asked.length;
@@ -344,20 +354,82 @@ test("the Lab separates what is used from what is only saved, and the trace show
   await expect(trace).toContainText("Result limit8");
   await expect(trace).toContainText("Historyincluded");
   await expect(trace.getByRole("listitem")).toHaveCount(2);
-  await expect(trace.getByText("Score")).toHaveCount(2);
+  // Each memory shows the reason and score this answer gave it.
+  const labels: Record<string, string> = {
+    graph: "Linked",
+    keyword: "Keywords",
+    semantic: "Meaning",
+  };
+  await expect.poll(() => answer?.memories.length).toBe(2);
+  for (const memory of answer?.memories ?? []) {
+    const row = trace.getByRole("listitem").filter({ hasText: memory.content });
+    await expect(row).toContainText(`Found by${labels[memory.reason]}`);
+    await expect(row).toContainText(`Score${memory.score.toFixed(2)}`);
+  }
+  if (answer?.rerank) {
+    await expect(trace).toContainText(
+      `AI rerank${answer.rerank.applied ? "applied" : "not applied"}`,
+    );
+  } else {
+    await expect(trace).not.toContainText("AI rerank");
+  }
   await expect(trace.getByText(/BM25|hop|FadeMem|%/)).toHaveCount(0);
 
-  // A weight is only saved. The same question is not even asked again.
+  // A weight is only saved: if the question is asked again, it is the same one.
   await nav.getByRole("link", { name: "Lab", exact: true }).click();
   await unused.getByRole("button", { name: "Saved, not used yet" }).click();
   await expect(unused).toContainText("Changing one has no effect.");
   await weight.fill("0.9");
   await expect(weight).toHaveValue("0.9");
-  expect(await recall()).toEqual([]);
+  for (const again of await recall()) {
+    expect(again).toEqual(first);
+  }
 
   await nav.getByRole("link", { name: "Lab", exact: true }).click();
   await page.locator("#labResultLimit").fill("5");
   const [second] = await recall();
   expect(second).toEqual({ ...first, limit: 5 });
   await expect(trace).toContainText("Result limit5");
+
+  await nav.getByRole("link", { name: "Lab", exact: true }).click();
+  await page
+    .getByRole("switch", { name: "Show superseded and historical nodes" })
+    .click();
+  const [third] = await recall();
+  expect(third).toEqual({ ...second, includeHistorical: false });
+  await expect(trace).toContainText("Historyleft out");
+});
+
+test("typed tags and JSON edits in the Lab are kept, applied and dropped as shown", async ({
+  page,
+}) => {
+  await openWorkspace(page, `lab-edits-e2e-${crypto.randomUUID()}`, "/lab");
+  await page.getByRole("button", { name: "Saved, not used yet" }).click();
+  const tags = page.locator("#labDefaultTags");
+  await tags.fill("");
+  await tags.pressSequentially("alpha, beta");
+  await expect(tags).toHaveValue("alpha, beta");
+
+  await page
+    .getByRole("button", { name: "Import / export JSON config" })
+    .click();
+  const json = page.locator("#memoryLabJson");
+  const limit = page.locator("#labResultLimit");
+  const before = await json.inputValue();
+  expect(JSON.parse(before).capture.defaultTags).toEqual(["alpha", "beta"]);
+
+  // An applied edit reaches the setting.
+  const edited = JSON.parse(before);
+  edited.retrieval.resultLimit = 12;
+  await json.fill(JSON.stringify(edited));
+  await page.getByRole("button", { name: "Apply JSON config" }).click();
+  await expect(limit).toHaveValue("12");
+
+  // An edit left behind by a changed setting stays gone when it changes back.
+  await json.fill("{ half an edit");
+  await limit.fill("13");
+  await expect(json).not.toHaveValue(/half an edit/);
+  await limit.fill("12");
+  await expect(limit).toHaveValue("12");
+  await expect(json).not.toHaveValue(/half an edit/);
 });
