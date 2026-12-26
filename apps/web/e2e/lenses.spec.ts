@@ -1,3 +1,5 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
   API_URL,
@@ -721,3 +723,74 @@ for (const width of [390, 768, 1440]) {
     await fits();
   });
 }
+
+test("an agent connected with the copied address stays in the lens", async ({
+  page,
+}) => {
+  const tenant = `lens-agent-e2e-${crypto.randomUUID()}`;
+  const errors = trackErrors(page);
+  await seed(tenant);
+  await openWorkspace(page, tenant, "/?lens=coding");
+  await expectRows(page, CODE);
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("link", { name: "Connect", exact: true })
+    .click();
+  const note = page.getByTestId("mcp-lens-note");
+  await expect(note).toContainText("new memories go into it");
+  await expect(note).toContainText("A lens is not a permission");
+  const snippet = page.getByTestId("mcp-client-snippet");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await snippet.getByRole("button", { name: /^Copy/ }).first().click();
+  await expect(snippet.getByRole("status").first()).toHaveText(/Copied/);
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  const address = /^npx add-mcp "([^"]+)"$/.exec(copied.trim())?.[1] ?? "";
+  expect(new URL(address).searchParams.get("lens")).toBe("coding");
+
+  const client = new Client({ name: "lens-e2e", version: "0.0.0" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(address), {
+      requestInit: { headers: { "x-openmemory-user-id": tenant } },
+    }),
+  );
+  const learned = "Falcon rollbacks take two minutes.";
+  try {
+    await client.callTool({
+      arguments: { content: learned, type: "fact" },
+      name: "remember",
+    });
+    const inside = JSON.stringify(
+      await client.callTool({
+        arguments: { query: "falcon rollbacks" },
+        name: "recall",
+      }),
+    );
+    expect(inside).toContain(learned);
+    const outside = JSON.stringify(
+      await client.callTool({
+        arguments: { query: "kitchen boiler serviced" },
+        name: "recall",
+      }),
+    );
+    expect(outside).not.toContain("boiler is serviced");
+  } finally {
+    await client.close();
+  }
+
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("link", { name: "Memories", exact: true })
+    .click();
+  await expect(banner(page)).toContainText("Coding");
+  await page.reload({ waitUntil: "networkidle" });
+  await expectRows(page, [...CODE, learned]);
+  expect(errors).toEqual([]);
+});
+
+test("Connect offers no address for a lens that is gone", async ({ page }) => {
+  const tenant = `lens-agent-gone-e2e-${crypto.randomUUID()}`;
+  await seed(tenant);
+  await openWorkspace(page, tenant, "/connect?lens=gone");
+  await expect(page.getByTestId("missing-lens")).toBeVisible();
+  await expect(page.getByTestId("mcp-client-snippet")).toHaveCount(0);
+});

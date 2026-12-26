@@ -48,26 +48,45 @@ export function isMcpClientId(value: string): value is McpClientId {
 }
 
 /**
- * MCP discovery URLs. With `sandboxId`, the server URL targets that sandbox
- * (`/mcp?sandbox=<id>`); OAuth endpoints are the same as Main's.
+ * MCP discovery URLs. With `sandboxId` or `lensId`, the server URL keeps the
+ * connection to that sandbox or lens (`/mcp?sandbox=<id>&lens=<id>`); OAuth
+ * endpoints stay the same.
  */
 export function getMcpEndpoints(
   baseUrl: string,
   sandboxId?: string | null,
+  lensId?: string | null,
 ): McpEndpoints {
   const mcpPath = baseUrl ? `${baseUrl}/mcp` : "/mcp";
+  const params = new URLSearchParams();
+  if (sandboxId) {
+    params.set("sandbox", sandboxId);
+  }
+  if (lensId) {
+    params.set("lens", lensId);
+  }
   return {
     authServerMetadataUrl: baseUrl
       ? `${baseUrl}/.well-known/oauth-authorization-server/api/auth`
       : "/.well-known/oauth-authorization-server/api/auth",
     issuerUrl: baseUrl ? `${baseUrl}/api/auth` : "/api/auth",
-    mcpUrl: sandboxId
-      ? `${mcpPath}?sandbox=${encodeURIComponent(sandboxId)}`
-      : mcpPath,
+    mcpUrl: params.size > 0 ? `${mcpPath}?${params}` : mcpPath,
     protectedResourceMetadataUrl: baseUrl
       ? `${baseUrl}/.well-known/oauth-protected-resource/mcp`
       : "/.well-known/oauth-protected-resource/mcp",
   };
+}
+
+/**
+ * One argument in bash, zsh, PowerShell and cmd alike, where a bare `?` or `&`
+ * would mean something. Double quotes, as cmd knows no others.
+ */
+function shellArg(url: string): string {
+  const inert = url.replace(
+    /["$`\\!]/g,
+    (character) => `%${character.charCodeAt(0).toString(16)}`,
+  );
+  return `"${inert}"`;
 }
 
 function json(value: unknown): string {
@@ -99,7 +118,7 @@ export const MCP_CLIENT_PRESETS: Record<McpClientId, McpClientPreset> = {
     label: "Any agent",
     summary: "One command installs OpenMemory into every detected agent.",
     snippets: ({ mcpUrl }) => [
-      { code: `npx add-mcp ${mcpUrl}`, language: "bash" },
+      { code: `npx add-mcp ${shellArg(mcpUrl)}`, language: "bash" },
     ],
     note: DCR_NOTE,
   },
@@ -108,7 +127,7 @@ export const MCP_CLIENT_PRESETS: Record<McpClientId, McpClientPreset> = {
     summary: "Register the remote server, then run /mcp to sign in.",
     snippets: ({ mcpUrl }) => [
       {
-        code: `claude mcp add --transport http ${SERVER_NAME} ${mcpUrl}`,
+        code: `claude mcp add --transport http ${SERVER_NAME} ${shellArg(mcpUrl)}`,
         language: "bash",
       },
     ],
@@ -119,7 +138,7 @@ export const MCP_CLIENT_PRESETS: Record<McpClientId, McpClientPreset> = {
     summary: "Add the server, then run codex mcp login openmemory.",
     snippets: ({ mcpUrl }) => [
       {
-        code: `codex mcp add ${SERVER_NAME} --url ${mcpUrl}`,
+        code: `codex mcp add ${SERVER_NAME} --url ${shellArg(mcpUrl)}`,
         language: "bash",
       },
       {

@@ -261,7 +261,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await expect(clientConfig).toContainText(PROTECTED_RESOURCE_METADATA_URL);
   // `/connect` defaults to the universal add-mcp installer.
   await expect(page.getByTestId("mcp-client-snippet")).toContainText(
-    `npx add-mcp ${MCP_URL}`,
+    `npx add-mcp "${MCP_URL}"`,
   );
   // Manual OAuth registration is tucked inside a collapsed disclosure.
   const advanced = page.getByRole("button", {

@@ -58,6 +58,10 @@ jobs:
       - name: Secret scan
         run: bun run security:secrets
 
+      # The copied connect commands are tested in both shells people paste into.
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends zsh
+
       - name: Check
         run: bun run verify
 
