@@ -288,7 +288,11 @@ test("a coding lens is made, used and left with the keyboard alone", async ({
   await page.getByTestId("lens-menu").focus();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("menu")).toBeVisible();
+  await expect(
+    page.getByRole("menuitemradio", { name: "All memories" }),
+  ).toBeFocused();
   await page.keyboard.press("End");
+  await expect(page.getByRole("menuitem", { name: "New lens…" })).toBeFocused();
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog", { name: "New lens" });
   await expect(preview(page)).toContainText("Holds 5 memories");
