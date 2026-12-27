@@ -210,9 +210,9 @@ const OptionalMemoryTagsSchema =
   MemoryTagListSchema.transform(uniqueTags).optional();
 
 /**
- * A memory is visible from `validFrom` up to, not including, `validUntil`. A
- * window that ends before or when it starts is never visible at any time, so
- * the memory would be stored and then unreachable by recall.
+ * A memory or edge is visible from `validFrom` up to, not including,
+ * `validUntil`. A window that ends before or when it starts is never visible at
+ * any time, so it would be stored and then unreachable by recall.
  */
 const requireNonEmptyValidityWindow = (
   value: { validFrom?: string; validUntil?: string },
@@ -266,9 +266,10 @@ export const SearchSchema = z.object({
   lens: LensIdSchema.optional(),
 });
 
-export const GraphEdgeSchema = z.object({
-  sourceId: z.string().min(1),
-  targetId: z.string().min(1),
+/** The fields of `GraphEdgeSchema`, for stored edges and `.shape` callers. */
+export const GraphEdgeFieldsSchema = z.object({
+  sourceId: z.string().min(1).max(200),
+  targetId: z.string().min(1).max(200),
   relationship: z
     .string()
     .min(1)
@@ -285,6 +286,12 @@ export const GraphEdgeSchema = z.object({
   validFrom: z.string().datetime().optional(),
   validUntil: z.string().datetime().optional(),
 });
+
+/** An edge to save. */
+export const GraphEdgeSchema = GraphEdgeFieldsSchema.refine(
+  (edge) => edge.sourceId !== edge.targetId,
+  { path: ["targetId"], message: "An edge must join two memories." },
+).superRefine(requireNonEmptyValidityWindow);
 
 export const MemoryRecordSchema = z.object({
   id: z.string().min(1).max(200),
@@ -312,7 +319,11 @@ export const MemoryRecordSchema = z.object({
   updatedAt: z.string().datetime(),
 });
 
-export const GraphEdgeRecordSchema = GraphEdgeSchema.extend({
+/**
+ * A stored edge. Older graphs can hold self-loops and empty validity windows,
+ * and their exports must still import.
+ */
+export const GraphEdgeRecordSchema = GraphEdgeFieldsSchema.extend({
   weight: z.number().min(0).max(1),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),

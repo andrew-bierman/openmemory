@@ -501,7 +501,7 @@ describe("edge and forget integrity", () => {
 
     sql.exec("update edges set valid_until = ?", "2026-02-01T00:00:00.000Z");
     const restarted = await graph.addEdge(input);
-    expect(restarted.validFrom > "2026-02-01").toBe(true);
+    expect((restarted.validFrom ?? "") > "2026-02-01").toBe(true);
   });
 
   test("an edge to a forgotten memory is refused without charging a write", async () => {

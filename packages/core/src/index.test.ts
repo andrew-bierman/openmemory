@@ -9,6 +9,7 @@ import {
   DreamApplyRequestSchema,
   DreamRunSchema,
   GRAPH_RELATIONSHIPS,
+  GraphEdgeRecordSchema,
   GraphEdgeSchema,
   GraphExportPayloadSchema,
   GraphRelationshipCatalog,
@@ -265,6 +266,41 @@ describe("core contracts", () => {
         metadata: {},
       }).relationship,
     ).toBe("next_chunk");
+  });
+
+  test("rejects an edge that joins nothing or never holds", () => {
+    const edge = { sourceId: "a", targetId: "b", relationship: "supports" };
+    const start = "2026-01-01T00:00:00.000Z";
+    const end = "2026-02-01T00:00:00.000Z";
+    const issuePaths = (input: object) =>
+      GraphEdgeSchema.safeParse({ ...edge, ...input }).error?.issues.map(
+        (issue) => issue.path.join("."),
+      );
+
+    expect(issuePaths({ validFrom: start, validUntil: end })).toBeUndefined();
+    expect(issuePaths({ validUntil: start })).toBeUndefined();
+    expect(issuePaths({ targetId: "a" })).toEqual(["targetId"]);
+    expect(issuePaths({ validFrom: end, validUntil: start })).toEqual([
+      "validUntil",
+    ]);
+    expect(issuePaths({ validFrom: start, validUntil: start })).toEqual([
+      "validUntil",
+    ]);
+    expect(issuePaths({ sourceId: "a".repeat(201) })).toEqual(["sourceId"]);
+  });
+
+  test("still reads stored edges that new input may not contain", () => {
+    const stored = {
+      sourceId: "a",
+      targetId: "a",
+      relationship: "supports",
+      weight: 0.5,
+      validFrom: "2026-02-01T00:00:00.000Z",
+      validUntil: "2026-01-01T00:00:00.000Z",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    expect(GraphEdgeRecordSchema.safeParse(stored).success).toBe(true);
   });
 
   test("rejects graph relationships outside the launch taxonomy", () => {

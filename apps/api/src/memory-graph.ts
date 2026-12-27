@@ -27,6 +27,7 @@ import {
   pluginSecretHint,
   UpdatePluginSchema,
   GraphEdgeSchema,
+  normalizeGraphRelationship,
   type GraphExportPayload,
   GraphExportPayloadSchema,
   GraphRelationshipCatalog,
@@ -222,6 +223,8 @@ const SEARCH_INDEX_VERSION = 1;
 const SEARCH_BACKFILL_BATCH = 500;
 const SEARCH_BACKFILL_ALARM_ROWS = 5_000;
 const SEARCH_BACKFILL_REQUEST_ROWS = 500;
+/** Newest memories recall reads when `memories_fts` cannot be used. */
+const LEXICAL_SCAN_ROWS = 1_000;
 /** `totalEstimate` counts at most this many rows. */
 export const MEMORY_PAGE_COUNT_CAP = 10_000;
 
@@ -240,6 +243,16 @@ const MEMORY_PAGE_STATUS_SQL: Record<MemoryPageRequest["status"], string> = {
   historical: "m.status != 'forgotten'",
   all: "1 = 1",
 };
+
+function logSearchIndexError(event: string, index: string, error: unknown) {
+  console.error(
+    JSON.stringify({
+      event,
+      index,
+      message: error instanceof Error ? error.message : "unknown_error",
+    }),
+  );
+}
 
 export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   declare protected ctx: DurableObjectRuntimeState;
@@ -864,8 +877,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   /**
-   * Runs a bulk graph write atomically. The search index flags live in memory,
-   * so a rollback has to put them back to match the restored tables.
+   * Runs a write that may touch the search indexes atomically. Their flags live
+   * in memory, so a rollback has to put them back to match the restored tables.
    */
   private runGraphWriteSync<T>(closure: () => T): T {
     const { fts5Available, searchIndexReady, searchIndexWritable } = this;
@@ -1385,6 +1398,19 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       // index-backed even if an alarm is delayed.
       this.backfillSearchIndex(SEARCH_BACKFILL_REQUEST_ROWS);
     }
+    try {
+      return this.readMemoriesPage(request, this.searchIndexReady);
+    } catch (error) {
+      if (!request.q || !this.searchIndexReady) throw error;
+      // The scan gives the same results. If it fails too, the index was not
+      // the cause and stays on.
+      const page = this.readMemoriesPage(request, false);
+      this.disableSearchIndex(error);
+      return page;
+    }
+  }
+
+  private readMemoriesPage(request: MemoryPageRequest, useIndex: boolean) {
     // Every status but `active` asks for memories that are no longer current,
     // so consolidation does not apply, as in historical recall.
     const view = this.openLensView(request.lens, request.status !== "active");
@@ -1405,7 +1431,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       bindings.push(request.tag);
     }
     if (request.q) {
-      const search = this.memorySearchPredicate(request.q, request.status);
+      const search = this.memorySearchPredicate(
+        request.q,
+        request.status,
+        useIndex,
+      );
       where.push(search.sql);
       bindings.push(...search.bindings);
     }
@@ -1479,13 +1509,14 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   private memorySearchPredicate(
     q: string,
     status: MemoryPageRequest["status"],
+    useIndex = this.searchIndexReady,
   ): { sql: string; bindings: unknown[] } {
     const contains = `(instr(lower(m.content), lower(?)) > 0
         or instr(lower(coalesce((select group_concat(value, ' ') from json_each(m.tags_json)), '')), lower(?)) > 0
         or instr(lower(coalesce(json_extract(m.metadata_json, '$.title'), '')), lower(?)) > 0)`;
     const containsBindings = [q, q, q];
     const indexCoversStatus = status !== "forgotten" && status !== "all";
-    if (this.searchIndexReady && indexCoversStatus && [...q].length >= 3) {
+    if (useIndex && indexCoversStatus && [...q].length >= 3) {
       return {
         sql: `m.rowid in (select rowid from memories_search where memories_search match ?) and ${contains}`,
         bindings: [trigramPhrase(q), ...containsBindings],
@@ -2051,16 +2082,24 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           : relationship.direction,
     };
     const now = new Date().toISOString();
+    const validUntil = normalizeIsoTimestamp(edge.validUntil);
     // Saving an edge again keeps its start, or `asOf` queries would lose it for
-    // the time before. One that had already ended starts over.
-    const existingUntilMs = parseIsoMs(existing?.valid_until ?? undefined);
-    const existingEnded =
-      existingUntilMs !== undefined && existingUntilMs <= Date.parse(now);
+    // the time before. One that had already ended starts over, unless this save
+    // also ends it in the past.
+    const endedBy = (until: string | null | undefined) => {
+      const untilMs = parseIsoMs(until ?? undefined);
+      return untilMs !== undefined && untilMs <= Date.parse(now);
+    };
+    const startsOver =
+      endedBy(existing?.valid_until) && !endedBy(edge.validUntil);
+    const impliedStart = (startsOver ? undefined : existing?.valid_from) ?? now;
+    // A start the caller did not give must not fall on or after the end they
+    // did give. The start is then unknown, as for a memory saved that way.
     const validFrom =
       normalizeIsoTimestamp(edge.validFrom) ??
-      (existingEnded ? undefined : existing?.valid_from) ??
-      now;
-    const validUntil = normalizeIsoTimestamp(edge.validUntil);
+      (validUntil !== undefined && impliedStart >= validUntil
+        ? undefined
+        : impliedStart);
     const createdAt = existing?.created_at ?? now;
     if (
       archive &&
@@ -2078,7 +2117,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       edge.relationship,
       weight,
       JSON.stringify(metadata),
-      validFrom,
+      validFrom ?? null,
       validUntil ?? null,
       createdAt,
       now,
@@ -2296,7 +2335,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       .toArray()
       .map((row) => {
         const definition = getGraphRelationshipDefinition(
-          GraphEdgeSchema.shape.relationship.parse(row.relationship),
+          normalizeGraphRelationship(row.relationship),
         );
         return {
           relationship: row.relationship,
@@ -3207,7 +3246,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           last_rowid integer not null
         );
       `);
-      const state = this.readSearchIndexState();
+      const saved = this.readSearchIndexState();
+      // A state row can outlive its table. A new, empty table is not ready.
+      const state = this.hasTable("memories_search") ? saved : undefined;
       if (state?.version !== SEARCH_INDEX_VERSION) {
         this.sqlState.storage.sql.exec(`drop table if exists memories_search`);
       }
@@ -3239,10 +3280,21 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         return;
       }
       this.scheduleSearchBackfill();
-    } catch {
-      this.searchIndexWritable = false;
-      this.searchIndexReady = false;
+    } catch (error) {
+      // Writes skip the index from here on, so its state must not say ready.
+      this.disableSearchIndex(error);
     }
+  }
+
+  private hasTable(name: string) {
+    return (
+      this.sqlState.storage.sql
+        .exec(
+          `select 1 as one from sqlite_master where type = 'table' and name = ?`,
+          name,
+        )
+        .toArray().length > 0
+    );
   }
 
   private readSearchIndexState() {
@@ -3330,19 +3382,17 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       }
       return false;
     } catch (error) {
-      console.error(
-        JSON.stringify({
-          event: "openmemory.search_backfill_error",
-          message: error instanceof Error ? error.message : "unknown_error",
-        }),
-      );
-      this.disableSearchIndex();
+      this.disableSearchIndex(error, "openmemory.search_backfill_error");
       return false;
     }
   }
 
   /** Stops using the index and forces a rebuild on the next start. */
-  private disableSearchIndex() {
+  private disableSearchIndex(
+    error: unknown,
+    event = "openmemory.search_index_disabled",
+  ) {
+    logSearchIndexError(event, "memories_search", error);
     this.searchIndexWritable = false;
     this.searchIndexReady = false;
     try {
@@ -3370,8 +3420,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         tags.join(" "),
         rowid,
       );
-    } catch {
-      this.disableSearchIndex();
+    } catch (error) {
+      this.disableSearchIndex(error);
     }
   }
 
@@ -3384,90 +3434,141 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         `delete from memories_search where rowid = ?`,
         rowid,
       );
-    } catch {
-      this.disableSearchIndex();
+    } catch (error) {
+      this.disableSearchIndex(error);
     }
   }
 
+  /**
+   * `memories_fts` ranks recall. While it is unavailable, writes skip it and
+   * recall scans, so `memories_fts_state` holds a row that makes the next start
+   * rebuild it: row counts alone cannot show an entry with old text.
+   */
   private initFts5() {
     try {
       this.sqlState.storage.sql.exec(`
-        create virtual table if not exists memories_fts using fts5(
-          memory_id unindexed,
-          content,
-          tags,
-          tokenize='porter unicode61'
+        create table if not exists memories_fts_state (
+          id integer primary key check (id = 1),
+          stale integer not null
         );
       `);
-      this.fts5Available = true;
-      const [{ count: ftsCount = 0 } = { count: 0 }] = this.sqlState.storage.sql
-        .exec<{ count: number }>(`select count(*) as count from memories_fts`)
-        .toArray();
-      const [{ count: memCount = 0 } = { count: 0 }] = this.sqlState.storage.sql
-        .exec<{ count: number }>(
-          `select count(*) as count from memories where status != 'forgotten'`,
+      if (this.isFts5Stale()) {
+        // Dropped, not emptied: a damaged index can refuse deletes.
+        this.sqlState.storage.sql.exec(`drop table if exists memories_fts`);
+      }
+      this.createFts5Table();
+      if (this.hasFts5Drift()) {
+        this.sqlState.storage.sql.exec(`drop table if exists memories_fts`);
+        this.createFts5Table();
+        this.fillFts5();
+      }
+      this.markFts5Current();
+    } catch (error) {
+      this.disableFts5(error);
+    }
+  }
+
+  private createFts5Table() {
+    this.sqlState.storage.sql.exec(`
+      create virtual table if not exists memories_fts using fts5(
+        memory_id unindexed,
+        content,
+        tags,
+        tokenize='porter unicode61'
+      );
+    `);
+  }
+
+  private isFts5Stale() {
+    return (
+      this.sqlState.storage.sql
+        .exec(`select 1 as one from memories_fts_state where stale = 1`)
+        .toArray().length > 0
+    );
+  }
+
+  /** Whether the entries are not exactly one per memory that is not forgotten. */
+  private hasFts5Drift() {
+    const sql = this.sqlState.storage.sql;
+    const [{ count: ftsCount = 0 } = { count: 0 }] = sql
+      .exec<{ count: number }>(`select count(*) as count from memories_fts`)
+      .toArray();
+    const [{ count: memCount = 0 } = { count: 0 }] = sql
+      .exec<{ count: number }>(
+        `select count(*) as count from memories where status != 'forgotten'`,
+      )
+      .toArray();
+    if (ftsCount !== memCount) return true;
+    // Equal counts can hide one memory missing and another left behind.
+    return (
+      sql
+        .exec(
+          `select 1 as one
+           from memories_fts f
+           left join memories m on m.rowid = f.rowid and m.status != 'forgotten'
+           where m.id is null or m.id != f.memory_id
+           limit 1`,
+        )
+        .toArray().length > 0
+    );
+  }
+
+  private fillFts5() {
+    const chunkSize = 500;
+    let lastRowId = 0;
+    while (true) {
+      const rows = this.sqlState.storage.sql
+        .exec<{
+          rowid: number;
+          id: string;
+          content: string;
+          tags_json: string;
+        }>(
+          `select rowid, id, content, tags_json
+           from memories
+           where status != 'forgotten' and rowid > ?
+           order by rowid asc
+           limit ?`,
+          lastRowId,
+          chunkSize,
         )
         .toArray();
-
-      let needsRebuild = ftsCount !== memCount;
-      if (!needsRebuild && ftsCount > 0) {
-        const sample = this.sqlState.storage.sql
-          .exec<{ memory_id: string; expected_id: string | null }>(
-            `select f.memory_id as memory_id, m.id as expected_id
-             from memories_fts f
-             left join memories m on m.rowid = f.rowid and m.status != 'forgotten'
-             limit 1`,
-          )
-          .toArray()[0];
-        if (!sample || sample.expected_id !== sample.memory_id) {
-          needsRebuild = true;
-        }
+      for (const row of rows) {
+        const tags = parseJson<string[]>(row.tags_json, []);
+        this.sqlState.storage.sql.exec(
+          `insert into memories_fts (rowid, memory_id, content, tags) values (?, ?, ?, ?)`,
+          row.rowid,
+          row.id,
+          row.content,
+          tags.join(" "),
+        );
+        lastRowId = row.rowid;
       }
-
-      if (needsRebuild) {
-        this.sqlState.storage.sql.exec(`delete from memories_fts`);
-        if (memCount > 0) {
-          const chunkSize = 500;
-          let lastRowId = 0;
-          while (true) {
-            const rows = this.sqlState.storage.sql
-              .exec<{
-                rowid: number;
-                id: string;
-                content: string;
-                tags_json: string;
-              }>(
-                `select rowid, id, content, tags_json
-                 from memories
-                 where status != 'forgotten' and rowid > ?
-                 order by rowid asc
-                 limit ?`,
-                lastRowId,
-                chunkSize,
-              )
-              .toArray();
-            if (rows.length === 0) {
-              break;
-            }
-            for (const row of rows) {
-              const tags = parseJson<string[]>(row.tags_json, []);
-              this.sqlState.storage.sql.exec(
-                `insert into memories_fts (rowid, memory_id, content, tags) values (?, ?, ?, ?)`,
-                row.rowid,
-                row.id,
-                row.content,
-                tags.join(" "),
-              );
-              lastRowId = row.rowid;
-            }
-            if (rows.length < chunkSize) {
-              break;
-            }
-          }
-        }
+      if (rows.length < chunkSize) {
+        return;
       }
+    }
+  }
+
+  private markFts5Current() {
+    this.sqlState.storage.sql.exec(`delete from memories_fts_state`);
+    this.fts5Available = true;
+  }
+
+  /** Stops using the index and forces a rebuild on the next start. */
+  private disableFts5(error: unknown) {
+    logSearchIndexError(
+      "openmemory.search_index_disabled",
+      "memories_fts",
+      error,
+    );
+    this.fts5Available = false;
+    try {
+      this.sqlState.storage.sql.exec(
+        `insert or replace into memories_fts_state (id, stale) values (1, 1)`,
+      );
     } catch {
-      this.fts5Available = false;
+      // The next start still rebuilds if the rows no longer line up.
     }
   }
 
@@ -3512,8 +3613,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         content,
         tags.join(" "),
       );
-    } catch {
-      this.fts5Available = false;
+    } catch (error) {
+      this.disableFts5(error);
     }
   }
 
@@ -3527,8 +3628,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         `delete from memories_fts where rowid = ?`,
         rowid,
       );
-    } catch {
-      this.fts5Available = false;
+    } catch (error) {
+      this.disableFts5(error);
     }
   }
 
@@ -3548,8 +3649,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         `delete from memories_fts where rowid = ?`,
         targetRowId,
       );
-    } catch {
-      this.fts5Available = false;
+    } catch (error) {
+      this.disableFts5(error);
     }
   }
 
@@ -3562,14 +3663,15 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         // An empty graph has a complete index.
         this.writeSearchIndexState("ready", 0);
         this.searchIndexReady = true;
-      } catch {
-        this.disableSearchIndex();
+      } catch (error) {
+        this.disableSearchIndex(error);
       }
     }
-    // An index that was turned off still holds text. The next start makes a
-    // new one.
+    // An index that was turned off still holds text. With no memories left, a
+    // new one costs nothing and is complete.
     if (!this.searchIndexWritable) {
       this.dropSearchTable("memories_search");
+      this.initSearchIndex();
     }
     try {
       this.sqlState.storage.sql.exec(`delete from memories_fts`);
@@ -3577,8 +3679,10 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       this.sqlState.storage.sql.exec(
         `insert into memories_fts (memories_fts) values ('rebuild')`,
       );
-    } catch {
-      this.fts5Available = false;
+      // Empty matches the graph again, even if writes had skipped the index.
+      this.markFts5Current();
+    } catch (error) {
+      this.disableFts5(error);
       this.dropSearchTable("memories_fts");
     }
   }
@@ -4490,25 +4594,43 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       return;
     }
 
+    // Filter before the cutoff, or superseded versions, memories outside their
+    // validity window and untagged matches can use up every row and hide the
+    // ones asked for.
+    const visible = temporalVisibilitySql("m", {
+      includeHistorical: !options.liveOnly,
+      now: options.now,
+      asOf: options.asOf,
+    });
+    const visibleSql = `${visible.sql} ${options.view.sqlFor("m")}`;
+    const visibleBindings = [...visible.bindings, ...options.view.bindings];
+    // Untagged matches stay in: they can seed graph hops to tagged ones.
+    const readWithTagged = <T>(
+      limit: number,
+      read: (filterSql: string, bindings: string[]) => T[],
+    ) => {
+      const rows = read("", []);
+      if (options.tags.length > 0 && rows.length === limit) {
+        rows.push(
+          ...read(
+            `and exists (
+               select 1 from memory_tags t
+               where t.memory_id = m.id
+                 and t.tag in (${options.tags.map(() => "?").join(",")})
+             )`,
+            options.tags,
+          ),
+        );
+      }
+      return rows;
+    };
+
     let usedFts5 = false;
     if (this.fts5Available) {
       const ftsQuery = buildFts5MatchQuery(options.query);
       if (ftsQuery) {
         try {
-          // Filter before the cutoff, or superseded versions, memories outside
-          // their validity window and untagged matches can use up all 120 rows
-          // and hide the ones asked for.
-          const visible = temporalVisibilitySql("m", {
-            includeHistorical: !options.liveOnly,
-            now: options.now,
-            asOf: options.asOf,
-          });
-          const visibleSql = `${visible.sql} ${options.view.sqlFor("m")}`;
-          const visibleBindings = [
-            ...visible.bindings,
-            ...options.view.bindings,
-          ];
-          const readTopMatches = (filterSql: string, bindings: string[]) =>
+          const rows = readWithTagged(120, (filterSql, bindings) =>
             this.sqlState.storage.sql
               .exec<MemoryRow & { bm25_score: number }>(
                 `select m.*, bm25(memories_fts) as bm25_score
@@ -4521,21 +4643,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
                 ...visibleBindings,
                 ...bindings,
               )
-              .toArray();
-          // Untagged matches stay in: they can seed graph hops to tagged ones.
-          const rows = readTopMatches("", []);
-          if (options.tags.length > 0 && rows.length === 120) {
-            rows.push(
-              ...readTopMatches(
-                `and exists (
-                   select 1 from memory_tags t
-                   where t.memory_id = m.id
-                     and t.tag in (${options.tags.map(() => "?").join(",")})
-                 )`,
-                options.tags,
-              ),
-            );
-          }
+              .toArray(),
+          );
           for (const row of rows) {
             const memory = rowToMemory(row);
             const coverage = computeTermCoverage(
@@ -4559,13 +4668,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       }
     }
 
-    if (!usedFts5) {
-      const rows = this.sqlState.storage.sql
-        .exec<MemoryRow>(
-          `select * from memories where true ${options.view.sql} order by created_at desc limit 1000`,
-          ...options.view.bindings,
-        )
-        .toArray();
+    const scoreByCoverage = (rows: MemoryRow[]) => {
       for (const row of rows) {
         const memory = rowToMemory(row);
         const coverage = computeTermCoverage(
@@ -4579,29 +4682,36 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           options.coverageById.set(memory.id, coverage);
         }
       }
-      return;
+    };
+
+    if (!usedFts5) {
+      scoreByCoverage(
+        readWithTagged(LEXICAL_SCAN_ROWS, (filterSql, bindings) =>
+          this.sqlState.storage.sql
+            .exec<MemoryRow>(
+              `select m.* from memories m
+               where m.status != 'forgotten' ${visibleSql} ${filterSql}
+               order by m.created_at desc
+               limit ?`,
+              ...visibleBindings,
+              ...bindings,
+              LEXICAL_SCAN_ROWS,
+            )
+            .toArray(),
+        ),
+      );
     }
 
+    // Neither read above covers forgotten memories: they are not indexed.
     if (options.includeForgotten) {
-      const forgottenRows = this.sqlState.storage.sql
-        .exec<MemoryRow>(
-          `select * from memories where status = 'forgotten' ${options.view.sql} order by updated_at desc limit 200`,
-          ...options.view.bindings,
-        )
-        .toArray();
-      for (const row of forgottenRows) {
-        const memory = rowToMemory(row);
-        const coverage = computeTermCoverage(
-          options.queryTerms,
-          memory.content,
-          memory.tags,
-        );
-        if (coverage > 0) {
-          options.memoryById.set(memory.id, memory);
-          options.bm25Scores.set(memory.id, coverage);
-          options.coverageById.set(memory.id, coverage);
-        }
-      }
+      scoreByCoverage(
+        this.sqlState.storage.sql
+          .exec<MemoryRow>(
+            `select * from memories where status = 'forgotten' ${options.view.sql} order by updated_at desc limit 200`,
+            ...options.view.bindings,
+          )
+          .toArray(),
+      );
     }
   }
 
@@ -4887,7 +4997,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     // The lens or its memories may have changed since the run was analyzed.
     const scope = lens ? this.lensScopeView(lens) : NO_LENS;
 
-    this.runTransactionSync(() => {
+    this.runGraphWriteSync(() => {
       const rows = this.sqlState.storage.sql
         .exec<DreamProposalRow>(
           `select * from dream_proposals where run_id = ? order by rowid asc`,
@@ -5038,7 +5148,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const deletedMemoryIds: string[] = [];
     const updatedMemoryIds: string[] = [];
 
-    this.runTransactionSync(() => {
+    this.runGraphWriteSync(() => {
       const appliedRows = this.sqlState.storage.sql
         .exec<DreamProposalRow>(
           `select * from dream_proposals
@@ -6395,9 +6505,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     if (previousEdge) {
       this.insertEdge({
         ...previousEdge,
-        relationship: GraphEdgeSchema.shape.relationship.parse(
-          previousEdge.relationship,
-        ),
+        relationship: normalizeGraphRelationship(previousEdge.relationship),
       });
       return;
     }

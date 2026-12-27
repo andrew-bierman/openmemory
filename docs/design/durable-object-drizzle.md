@@ -69,7 +69,9 @@ so one code path serves fresh and old tenants. Order a tenant sees it:
    `memory_plugins` (+`memory_plugins_created_at_idx`), `graph_snapshots`
    (+`graph_snapshots_reason_created_idx`), `graph_sandboxes`.
 6. `initFts5()`: virtual table `memories_fts` (fts5, porter unicode61) and a
-   rebuild from `memories` when counts or the sampled rowid mapping disagree.
+   rebuild from `memories` when counts or the rowid mapping disagree, or when
+   the ordinary table `memories_fts_state` (`check (id = 1)`) says that writes
+   skipped the index.
 7. `initSearchIndex()`: ordinary table `memory_search_index_state`
    (`check (id = 1)`), drop/recreate of the contentless trigram FTS5 table
    `memories_search` when `SEARCH_INDEX_VERSION` changes, state row, and an
@@ -78,7 +80,8 @@ so one code path serves fresh and old tenants. Order a tenant sees it:
 ### What drizzle cannot represent (listed, not dropped)
 
 - `memories_fts` and `memories_search` FTS5 virtual tables and their shadow
-  tables (`*_data`, `*_idx`, `*_docsize`, `*_config`, `*_content`). They are
+  tables (`*_data`, `*_idx`, `*_docsize`, `*_config`, `*_content`), and the
+  `memories_fts_state` bookkeeping row that goes with them. They are
   excluded from the baseline and from the equivalence dump (the test asserts
   they exist in legacy). They stay in `memory-graph.ts` (`initFts5`,
   `initSearchIndex`), including their version-driven drop/rebuild.

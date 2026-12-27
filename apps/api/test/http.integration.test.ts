@@ -237,6 +237,25 @@ test("worker API isolates tenants and supports memory recall plus graph edges", 
     error: "invalid_graph_edge",
   });
 
+  const emptyWindow = await worker.fetch("/v1/graph/edges", {
+    method: "POST",
+    headers: {
+      ...tenantHeaders(tenantA),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      sourceId: memoryB.id,
+      targetId: memoryA.id,
+      relationship: "supports",
+      validFrom: "2026-02-01T00:00:00.000Z",
+      validUntil: "2026-01-01T00:00:00.000Z",
+    }),
+  });
+  expect(emptyWindow.status).toBe(422);
+  expect(await emptyWindow.json()).toMatchObject({
+    error: "invalid_graph_edge",
+  });
+
   const relationshipCatalog = await getJson<GraphRelationshipResponse[]>(
     await worker.fetch("/v1/graph/relationships", {
       headers: tenantHeaders(tenantA),

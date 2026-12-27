@@ -26,6 +26,16 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   `validFrom` is rejected with a 400. It used to be stored and then never
   appear in recall at any time. The CLI's `--valid-until` now also rejects a
   value equal to `--valid-from`.
+- `POST /v1/graph/edges` rejects a `validUntil` that is not after `validFrom`
+  with a 422. Saving an ended edge again with a past `validUntil` keeps its
+  start, and an edge saved with only a past `validUntil` no longer gets a start
+  after its end.
+- A search index that failed or was skipped during a write is rebuilt on the
+  next start. It could be trusted again with missing or old text, so recall and
+  memory listings missed memories. A listing search whose index fails now scans
+  instead of returning an error.
+- Recall without its full-text index no longer lets forgotten, superseded,
+  expired or untagged memories use up the 1,000 rows it scans.
 - MCP `remember` no longer reports an error for a memory it saved when adding it
   to the lens fails, and says so when the lens was deleted meanwhile.
 - A dream run whose every proposal is rejected when applied ends as `rejected`
