@@ -1,6 +1,6 @@
 ---
 name: openmemory
-description: Recall and store long-term memory with the OpenMemory MCP server. Use at the start of a task that past preferences, decisions or project context could affect, when the user says "remember this", "last time", "as we decided", "what do you know about me" or "forget that", when a lasting preference, decision, fact, lesson or procedure comes up, and when connecting an agent to OpenMemory.
+description: Recall and store long-term memory with the OpenMemory MCP server or CLI. Use at the start of a task that past preferences, decisions or project context could affect, when the user says "remember this", "last time", "as we decided", "what do you know about me" or "forget that", when a lasting preference, decision, fact, lesson or procedure comes up, and when connecting an agent to OpenMemory.
 ---
 
 # OpenMemory
@@ -9,10 +9,12 @@ OpenMemory is one memory store shared by every agent a person connects. Recall b
 
 ## Setup
 
-If the OpenMemory tools are missing, ask the person to run this and approve access in the browser:
+If the OpenMemory MCP tools are missing, ask the person to connect their client and approve access in the browser, or sign in with the CLI:
 
 ```sh
 npx add-mcp https://openmemory.biermancollective.com/mcp
+# or with @openmemory/cli (in shell/scripted environments)
+openmemory login
 ```
 
 ## When to recall
@@ -80,6 +82,18 @@ If a call fails with an `invalid_scope` error, tell the user to reconnect and ap
 ## Lenses
 
 A lens is a view the user defined to keep areas of their memory apart. If the user or their instructions name one, pass it on every call: `recall(query, lens)`, `remember(content, lens)`, `profile(lens)`. Don't guess an id, and don't drop the lens to find more. A connection to `/mcp?lens=<id>` is already limited to its lens, so omit the parameter there.
+
+## CLI (`@openmemory/cli`)
+
+When MCP is unavailable or you are working from a shell or script, use the `@openmemory/cli` commands with the same recall-first, durable-write rules (`--json` outputs structured JSON):
+
+```sh
+openmemory recall "Acme API deployment" --limit 8
+openmemory remember "As of 2026-12, Acme API deploys from main." --type decision --tag acme
+openmemory forget <id> --reason "Replaced by new deploy flow"
+```
+
+`openmemory remember -` reads from stdin, `--lens` / `--as-of` / `--include-historical` work on `openmemory recall`, and `openmemory status` checks the active sign-in.
 
 ## Only when asked
 

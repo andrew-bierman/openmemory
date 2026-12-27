@@ -29,6 +29,13 @@ import {
 import { printable } from "./ingest/errors";
 import { runForget, runRecall, runRemember } from "./memory";
 import {
+  SKILL_ACTIONS,
+  defaultSkillsDir,
+  installSkills,
+  listSkills,
+  showSkill,
+} from "./skill";
+import {
   CliError,
   DEFAULT_BASE_URL,
   loginCommand,
@@ -87,6 +94,12 @@ Usage: openmemory <command> [options]
     --lens <id>           For every dream command: stay inside this lens
   collect                 Write local history digests for review; uploads nothing
     --out <dir>, --source <list>, --github <user>
+  skill [install] [name]  Install an optional agent skill (default: openmemory)
+    --dir <path>          Target skills directory (default: ~/.agents/skills)
+    --all                 Install all bundled skills
+    --dry-run             Report what would be written without writing
+  skill list              List bundled agent skills
+  skill show [name]       Print a bundled SKILL.md to stdout
 
 dream apply and dream revert take --dry-run. ingest, backfill and undo take:
     --dry-run             Report what would happen and change nothing
@@ -856,6 +869,55 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         { path: directory },
         `Digests written to ${directory}. Nothing was uploaded.`,
       );
+      return 0;
+    }
+
+    case "skill": {
+      const { values, positionals } = parse(args, {
+        dir: { type: "string" },
+        all: { type: "boolean" },
+        "dry-run": { type: "boolean" },
+      });
+      if (values.help) break;
+      const [action = "install", ...rest] = positionals;
+      if (!(SKILL_ACTIONS as readonly string[]).includes(action))
+        throw usageError(
+          `Unknown skill command "${action}". Use ${SKILL_ACTIONS.join(", ")}.`,
+        );
+      if (action === "list") {
+        noPaths(rest);
+        if (values.dir !== undefined)
+          throw usageError("--dir does not apply to skill list");
+        if (values.all) throw usageError("--all does not apply to skill list");
+        if (values["dry-run"])
+          throw usageError("--dry-run does not apply to skill list");
+        const { data, text } = listSkills();
+        print(values.json, data, text);
+        return 0;
+      }
+      if (action === "show") {
+        if (rest.length > 1)
+          throw usageError(`Unexpected argument: ${rest[1]}`);
+        if (values.dir !== undefined)
+          throw usageError("--dir does not apply to skill show");
+        if (values.all) throw usageError("--all does not apply to skill show");
+        if (values["dry-run"])
+          throw usageError("--dry-run does not apply to skill show");
+        const { data, text } = showSkill(rest[0]);
+        print(values.json, data, text);
+        return 0;
+      }
+      if (values.all && rest.length > 0)
+        throw usageError("skill install --all does not take a skill name");
+      if (rest.length > 1) throw usageError(`Unexpected argument: ${rest[1]}`);
+      const dir = resolve(values.dir ?? defaultSkillsDir(home));
+      const { data, text } = installSkills({
+        name: rest[0],
+        all: values.all,
+        dir,
+        dryRun: values["dry-run"],
+      });
+      print(values.json, data, text);
       return 0;
     }
 
