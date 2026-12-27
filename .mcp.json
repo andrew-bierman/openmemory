@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "openmemory": {
+      "type": "http",
+      "url": "https://openmemory.biermancollective.com/mcp"
+    }
+  }
+}

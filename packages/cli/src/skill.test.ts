@@ -40,21 +40,26 @@ beforeEach(() => {
 afterEach(() => rmSync(directory, { recursive: true, force: true }));
 
 describe("skill", () => {
-  test("installs openmemory skill to ~/.agents/skills/openmemory/SKILL.md by default", async () => {
-    const target = join(
-      directory,
-      ".agents",
-      "skills",
-      "openmemory",
+  test("installs openmemory skill and references/ to ~/.agents/skills/openmemory by default", async () => {
+    const targetDir = join(directory, ".agents", "skills", "openmemory");
+    const targetSkill = join(targetDir, "SKILL.md");
+    const targetCliRef = join(targetDir, "references", "cli.md");
+    const targetBackfillRef = join(targetDir, "references", "backfill.md");
+    const expectedFiles = [
       "SKILL.md",
-    );
+      "references/backfill.md",
+      "references/cli.md",
+    ];
+
     expect(await cli(["skill"])).toBe(0);
-    expect(existsSync(target)).toBe(true);
+    expect(existsSync(targetSkill)).toBe(true);
+    expect(existsSync(targetCliRef)).toBe(true);
+    expect(existsSync(targetBackfillRef)).toBe(true);
     const expected = readFileSync(
       resolve(import.meta.dirname, "../../../skills/openmemory/SKILL.md"),
       "utf8",
     );
-    expect(readFileSync(target, "utf8")).toBe(expected);
+    expect(readFileSync(targetSkill, "utf8")).toBe(expected);
     expect(out[0]).toContain("Installed openmemory skill");
 
     // Re-running is idempotent and reports unchanged.
@@ -63,14 +68,22 @@ describe("skill", () => {
     expect(JSON.parse(out[0] ?? "")).toEqual({
       dir: join(directory, ".agents", "skills"),
       dryRun: false,
-      skills: [{ name: "openmemory", path: target, status: "unchanged" }],
+      skills: [
+        {
+          name: "openmemory",
+          path: targetDir,
+          status: "unchanged",
+          files: expectedFiles,
+        },
+      ],
     });
   });
 
   test("updates an outdated skill file and supports --dry-run", async () => {
     const customDir = join(directory, "custom-skills");
-    const target = join(customDir, "openmemory", "SKILL.md");
-    mkdirSync(join(customDir, "openmemory"), { recursive: true });
+    const targetDir = join(customDir, "openmemory");
+    const target = join(targetDir, "SKILL.md");
+    mkdirSync(targetDir, { recursive: true });
     writeFileSync(target, "stale\n", "utf8");
 
     expect(
@@ -86,7 +99,14 @@ describe("skill", () => {
     expect(JSON.parse(out[0] ?? "")).toEqual({
       dir: customDir,
       dryRun: true,
-      skills: [{ name: "openmemory", path: target, status: "updated" }],
+      skills: [
+        {
+          name: "openmemory",
+          path: targetDir,
+          status: "updated",
+          files: ["SKILL.md", "references/backfill.md", "references/cli.md"],
+        },
+      ],
     });
     expect(readFileSync(target, "utf8")).toBe("stale\n");
 
@@ -94,24 +114,7 @@ describe("skill", () => {
     expect(await cli(["skill", "install", "--dir", customDir])).toBe(0);
     expect(out[0]).toContain("Updated openmemory skill");
     expect(readFileSync(target, "utf8")).not.toBe("stale\n");
-  });
-
-  test("installs all bundled skills with --all", async () => {
-    const customDir = join(directory, "all-skills");
-    expect(
-      await cli(["skill", "install", "--all", "--dir", customDir, "--json"]),
-    ).toBe(0);
-    const parsed = JSON.parse(out[0] ?? "") as {
-      skills: { name: string; status: string }[];
-    };
-    expect(parsed.skills.map((s) => s.name)).toEqual([
-      "openmemory",
-      "openmemory-backfill",
-    ]);
-    expect(existsSync(join(customDir, "openmemory", "SKILL.md"))).toBe(true);
-    expect(existsSync(join(customDir, "openmemory-backfill", "SKILL.md"))).toBe(
-      true,
-    );
+    expect(existsSync(join(targetDir, "references", "cli.md"))).toBe(true);
   });
 
   test("lists and shows bundled skills", async () => {
@@ -119,10 +122,7 @@ describe("skill", () => {
     const listData = JSON.parse(out[0] ?? "") as {
       skills: { name: string; description: string }[];
     };
-    expect(listData.skills.map((s) => s.name)).toEqual([
-      "openmemory",
-      "openmemory-backfill",
-    ]);
+    expect(listData.skills.map((s) => s.name)).toEqual(["openmemory"]);
     expect(listData.skills[0]?.description).toContain("OpenMemory");
 
     out = [];
@@ -133,7 +133,6 @@ describe("skill", () => {
   test.each([
     [["skill", "bogus"], 'Unknown skill command "bogus"'],
     [["skill", "install", "bogus"], 'Unknown skill "bogus"'],
-    [["skill", "install", "--all", "openmemory"], "does not take a skill name"],
     [["skill", "install", "a", "b"], "Unexpected argument: b"],
     [["skill", "list", "extra"], "Unexpected argument: extra"],
     [["skill", "list", "--dir", "custom-dir"], "--dir does not apply"],

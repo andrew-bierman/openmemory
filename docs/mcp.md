@@ -127,17 +127,27 @@ npx add-mcp "https://openmemory.biermancollective.com/mcp"
 
 This connects the client. The server's `initialize` response carries short instructions on when to recall and when to write back, so clients that use server instructions need nothing else.
 
-### Agent skill (optional)
+### Agent plugin and skill (optional)
 
-The [`openmemory` skill](../skills/openmemory/SKILL.md) covers the same ground in more detail: choosing a type, correcting a memory, historical recall, scopes, sandboxes and snapshots. It does not connect the client, so run `add-mcp` too.
+The [`openmemory` skill](../skills/openmemory/SKILL.md) covers the same ground with progressive disclosure: core recall/write rules in `SKILL.md`, CLI usage in [`references/cli.md`](../skills/openmemory/references/cli.md), and history import in [`references/backfill.md`](../skills/openmemory/references/backfill.md).
+
+Install the coding-agent plugin to bundle both the MCP config and the skill (so updates stay in sync), or install the skill standalone:
 
 ```sh
+# Claude Code plugin (MCP + skill, updated via /plugin update)
+/plugin marketplace add andrew-bierman/openmemory
+/plugin install openmemory@openmemory-marketplace
+
+# Gemini CLI extension
+gemini extensions install https://github.com/andrew-bierman/openmemory
+
+# Standalone skill (does not connect MCP; run add-mcp too)
 npx skills add andrew-bierman/openmemory --skill openmemory
-# or install from a local checkout into ~/.agents/skills/openmemory/SKILL.md
+# or install from a local checkout into ~/.agents/skills/openmemory/
 bun run openmemory skill install
 ```
 
-The same repo holds [`openmemory-backfill`](../skills/openmemory-backfill/SKILL.md), which imports a person's existing history. Run the command without `--skill` to choose from both.
+Cursor can also load the plugin from [`.cursor-plugin/plugin.json`](../.cursor-plugin/plugin.json).
 
 ### Claude Code
 

@@ -94,9 +94,8 @@ Usage: openmemory <command> [options]
     --lens <id>           For every dream command: stay inside this lens
   collect                 Write local history digests for review; uploads nothing
     --out <dir>, --source <list>, --github <user>
-  skill [install] [name]  Install an optional agent skill (default: openmemory)
+  skill [install] [name]  Install the optional agent skill (default: openmemory)
     --dir <path>          Target skills directory (default: ~/.agents/skills)
-    --all                 Install all bundled skills
     --dry-run             Report what would be written without writing
   skill list              List bundled agent skills
   skill show [name]       Print a bundled SKILL.md to stdout
@@ -875,7 +874,6 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
     case "skill": {
       const { values, positionals } = parse(args, {
         dir: { type: "string" },
-        all: { type: "boolean" },
         "dry-run": { type: "boolean" },
       });
       if (values.help) break;
@@ -888,7 +886,6 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         noPaths(rest);
         if (values.dir !== undefined)
           throw usageError("--dir does not apply to skill list");
-        if (values.all) throw usageError("--all does not apply to skill list");
         if (values["dry-run"])
           throw usageError("--dry-run does not apply to skill list");
         const { data, text } = listSkills();
@@ -900,20 +897,16 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
           throw usageError(`Unexpected argument: ${rest[1]}`);
         if (values.dir !== undefined)
           throw usageError("--dir does not apply to skill show");
-        if (values.all) throw usageError("--all does not apply to skill show");
         if (values["dry-run"])
           throw usageError("--dry-run does not apply to skill show");
         const { data, text } = showSkill(rest[0]);
         print(values.json, data, text);
         return 0;
       }
-      if (values.all && rest.length > 0)
-        throw usageError("skill install --all does not take a skill name");
       if (rest.length > 1) throw usageError(`Unexpected argument: ${rest[1]}`);
       const dir = resolve(values.dir ?? defaultSkillsDir(home));
       const { data, text } = installSkills({
         name: rest[0],
-        all: values.all,
         dir,
         dryRun: values["dry-run"],
       });

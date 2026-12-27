@@ -52,15 +52,23 @@ Cursor (`~/.cursor/mcp.json`):
 
 The dashboard's Connect page also has presets for VS Code, Claude Desktop, ChatGPT, Antigravity, Windsurf and Gemini CLI. Scopes and discovery URLs: [docs/mcp.md](docs/mcp.md).
 
-Optionally, add the [`openmemory` skill](skills/openmemory/SKILL.md), a longer guide to when agents should recall and write back. The MCP server already sends the short version to every client.
+Optionally, install the OpenMemory plugin (bundles the MCP server config and the [`openmemory` skill](skills/openmemory/SKILL.md), so updates stay in sync) or add the skill standalone:
 
 ```sh
+# Claude Code plugin (MCP + skill, kept updated via /plugin update)
+/plugin marketplace add andrew-bierman/openmemory
+/plugin install openmemory@openmemory-marketplace
+
+# Gemini CLI extension
+gemini extensions install https://github.com/andrew-bierman/openmemory
+
+# Standalone skill (without plugin)
 npx skills add andrew-bierman/openmemory --skill openmemory
-# or install from a local checkout into ~/.agents/skills/openmemory/SKILL.md
+# or install from a local checkout into ~/.agents/skills/openmemory/
 bun run openmemory skill install
 ```
 
-The repo also holds [`openmemory-backfill`](skills/openmemory-backfill/SKILL.md), a skill for importing your existing history. Leave out `--skill openmemory` to choose from both.
+Cursor can also install the plugin from this repository via [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json). History backfill instructions live in [`references/backfill.md`](skills/openmemory/references/backfill.md).
 
 ### Local
 

@@ -1,8 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { CliError } from "./types";
 
-export const SKILL_NAMES = ["openmemory", "openmemory-backfill"] as const;
+export const SKILL_NAMES = ["openmemory"] as const;
 export type SkillName = (typeof SKILL_NAMES)[number];
 
 export const SKILL_ACTIONS = ["install", "list", "show"] as const;
@@ -16,6 +22,7 @@ export type SkillInstallEntry = {
   name: SkillName;
   path: string;
   status: SkillInstallStatus;
+  files: string[];
 };
 
 const SKILLS_ROOT = resolve(import.meta.dirname, "../../../skills");
@@ -40,6 +47,23 @@ export function readBundledSkill(name: SkillName): string {
       `Bundled skill "${name}" was not found at ${sourcePath}.`,
     );
   return readFileSync(sourcePath, "utf8");
+}
+
+function collectSkillFiles(root: string, current = root): string[] {
+  const entries = readdirSync(current, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  const files: string[] = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+    const fullPath = join(current, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...collectSkillFiles(root, fullPath));
+    } else if (entry.isFile()) {
+      files.push(relative(root, fullPath).split("\\").join("/"));
+    }
+  }
+  return files.sort();
 }
 
 function parseDescription(markdown: string): string {
@@ -75,51 +99,71 @@ export function showSkill(name: string | undefined): Output {
   };
 }
 
-/** Runs `openmemory skill [install]`: writes SKILL.md into `<dir>/<name>/SKILL.md`. */
+/** Runs `openmemory skill [install]`: copies the skill directory (including references/) into `<dir>/<name>/`. */
 export function installSkills(options: {
   name?: string;
-  all?: boolean;
   dir: string;
   dryRun?: boolean;
 }): Output {
-  const names: readonly SkillName[] = options.all
-    ? SKILL_NAMES
-    : [resolveSkillName(options.name)];
+  const name = resolveSkillName(options.name);
+  const sourceDir = join(SKILLS_ROOT, name);
+  if (!existsSync(join(sourceDir, "SKILL.md")))
+    throw new CliError(
+      `Bundled skill "${name}" was not found at ${join(sourceDir, "SKILL.md")}.`,
+    );
+
   const dryRun = Boolean(options.dryRun);
-  const entries: SkillInstallEntry[] = names.map((name) => {
-    const content = readBundledSkill(name);
-    const targetPath = join(options.dir, name, "SKILL.md");
+  const targetDir = join(options.dir, name);
+  const files = collectSkillFiles(sourceDir);
+
+  let installedCount = 0;
+  let unchangedCount = 0;
+
+  for (const relPath of files) {
+    const content = readFileSync(join(sourceDir, relPath), "utf8");
+    const targetPath = join(targetDir, relPath);
     const existing = existsSync(targetPath)
       ? readFileSync(targetPath, "utf8")
       : undefined;
-    const status: SkillInstallStatus =
+    const fileStatus: SkillInstallStatus =
       existing === undefined
         ? "installed"
         : existing === content
           ? "unchanged"
           : "updated";
-    if (!dryRun && status !== "unchanged") {
+    if (fileStatus === "installed") installedCount += 1;
+    else if (fileStatus === "unchanged") unchangedCount += 1;
+
+    if (!dryRun && fileStatus !== "unchanged") {
       mkdirSync(dirname(targetPath), { recursive: true });
       writeFileSync(targetPath, content, "utf8");
     }
-    return { name, path: targetPath, status };
-  });
+  }
 
-  const text = entries
-    .map((entry) => {
-      if (dryRun) {
-        return entry.status === "unchanged"
-          ? `Dry run: ${entry.name} is already up to date at ${entry.path}.`
-          : `Dry run: would ${entry.status === "installed" ? "install" : "update"} ${entry.name} at ${entry.path}.`;
-      }
-      if (entry.status === "unchanged")
-        return `${entry.name} is already up to date at ${entry.path}.`;
-      return `${entry.status === "installed" ? "Installed" : "Updated"} ${entry.name} skill at ${entry.path}.`;
-    })
-    .join("\n");
+  const status: SkillInstallStatus =
+    unchangedCount === files.length
+      ? "unchanged"
+      : installedCount === files.length
+        ? "installed"
+        : "updated";
+
+  const entry: SkillInstallEntry = {
+    name,
+    path: targetDir,
+    status,
+    files,
+  };
+
+  const text = dryRun
+    ? status === "unchanged"
+      ? `Dry run: ${name} is already up to date at ${targetDir} (${files.length} files).`
+      : `Dry run: would ${status === "installed" ? "install" : "update"} ${name} at ${targetDir} (${files.length} files).`
+    : status === "unchanged"
+      ? `${name} is already up to date at ${targetDir} (${files.length} files).`
+      : `${status === "installed" ? "Installed" : "Updated"} ${name} skill at ${targetDir} (${files.length} files).`;
 
   return {
-    data: { dir: options.dir, dryRun, skills: entries },
+    data: { dir: options.dir, dryRun, skills: [entry] },
     text,
   };
 }

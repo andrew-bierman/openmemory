@@ -1,0 +1,11 @@
+{
+  "name": "openmemory",
+  "version": "0.4.0",
+  "description": "One memory graph for every AI agent you use — persistent recall, durable memory writes, and graph consolidation via OpenMemory MCP.",
+  "contextFileName": "GEMINI.md",
+  "mcpServers": {
+    "openmemory": {
+      "httpUrl": "https://openmemory.biermancollective.com/mcp"
+    }
+  }
+}

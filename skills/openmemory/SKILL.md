@@ -9,13 +9,13 @@ OpenMemory is one memory store shared by every agent a person connects. Recall b
 
 ## Setup
 
-If the OpenMemory MCP tools are missing, ask the person to connect their client and approve access in the browser, or sign in with the CLI:
+If the OpenMemory MCP tools are missing, ask the person to connect their client (or install the OpenMemory plugin) and approve access in the browser:
 
 ```sh
 npx add-mcp https://openmemory.biermancollective.com/mcp
-# or with @openmemory/cli (in shell/scripted environments)
-openmemory login
 ```
+
+For shell or scripted workflows without MCP, see [references/cli.md](references/cli.md).
 
 ## When to recall
 
@@ -83,17 +83,10 @@ If a call fails with an `invalid_scope` error, tell the user to reconnect and ap
 
 A lens is a view the user defined to keep areas of their memory apart. If the user or their instructions name one, pass it on every call: `recall(query, lens)`, `remember(content, lens)`, `profile(lens)`. Don't guess an id, and don't drop the lens to find more. A connection to `/mcp?lens=<id>` is already limited to its lens, so omit the parameter there.
 
-## CLI (`@openmemory/cli`)
+## References (load when needed)
 
-When MCP is unavailable or you are working from a shell or script, use the `@openmemory/cli` commands with the same recall-first, durable-write rules (`--json` outputs structured JSON):
-
-```sh
-openmemory recall "Acme API deployment" --limit 8
-openmemory remember "As of 2026-12, Acme API deploys from main." --type decision --tag acme
-openmemory forget <id> --reason "Replaced by new deploy flow"
-```
-
-`openmemory remember -` reads from stdin, `--lens` / `--as-of` / `--include-historical` work on `openmemory recall`, and `openmemory status` checks the active sign-in.
+- **CLI (`@openmemory/cli`)**: [references/cli.md](references/cli.md) — `openmemory login`, `openmemory recall`, `openmemory remember`, `openmemory forget`, `openmemory ingest`, `openmemory dream`, and `--json` output for shell/scripted workflows.
+- **Bulk history backfill**: [references/backfill.md](references/backfill.md) — collecting digests from agent threads, shell history, GitHub, and chat-app exports, then reviewing and importing.
 
 ## Only when asked
 
@@ -101,5 +94,3 @@ openmemory forget <id> --reason "Replaced by new deploy flow"
 - **Snapshots.** `snapshot_create(label)` saves the whole graph before an experiment or large cleanup and uses a daily export. `snapshot_list()` shows what exists. Restoring happens in the dashboard, not over MCP.
 - **Dreaming.** `dream(action, lens)` with action `analyze` proposes links, duplicates, outdated facts and procedures. Show the proposals, then call `dream(action, runId, proposalIds)` with `apply`. It never changes stored memories, and `revert` undoes a run. `dream_list()` shows earlier runs.
 - **Sandboxes.** To experiment on an isolated copy, the user creates a sandbox in the dashboard and connects to `https://openmemory.biermancollective.com/mcp?sandbox=<id>`. Personal memory tools then use the copy; snapshot tools are refused.
-
-To import a person's existing history in bulk, use the openmemory-backfill skill from the same repo.

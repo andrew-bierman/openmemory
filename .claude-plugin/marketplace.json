@@ -1,0 +1,20 @@
+{
+  "name": "openmemory-marketplace",
+  "owner": {
+    "name": "Andrew Bierman",
+    "url": "https://openmemory.biermancollective.com"
+  },
+  "metadata": {
+    "description": "Official OpenMemory plugin marketplace for Claude Code and Claude Desktop.",
+    "version": "0.4.0"
+  },
+  "plugins": [
+    {
+      "name": "openmemory",
+      "source": "./",
+      "description": "One memory graph for every AI agent you use — MCP server config and progressive-disclosure openmemory skill.",
+      "version": "0.4.0",
+      "category": "productivity"
+    }
+  ]
+}
