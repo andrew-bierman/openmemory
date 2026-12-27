@@ -56,6 +56,8 @@ Optionally, add the [`openmemory` skill](skills/openmemory/SKILL.md), a longer g
 
 ```sh
 npx skills add andrew-bierman/openmemory --skill openmemory
+# or install from a local checkout into ~/.agents/skills/openmemory/SKILL.md
+bun run openmemory skill install
 ```
 
 The repo also holds [`openmemory-backfill`](skills/openmemory-backfill/SKILL.md), a skill for importing your existing history. Leave out `--skill openmemory` to choose from both.

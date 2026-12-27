@@ -133,6 +133,8 @@ The [`openmemory` skill](../skills/openmemory/SKILL.md) covers the same ground i
 
 ```sh
 npx skills add andrew-bierman/openmemory --skill openmemory
+# or install from a local checkout into ~/.agents/skills/openmemory/SKILL.md
+bun run openmemory skill install
 ```
 
 The same repo holds [`openmemory-backfill`](../skills/openmemory-backfill/SKILL.md), which imports a person's existing history. Run the command without `--skill` to choose from both.
