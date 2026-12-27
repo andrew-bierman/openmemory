@@ -374,37 +374,3 @@ export function classifyBrainRegion(memoryType: string): BrainRegion {
       return "semantic";
   }
 }
-
-export function normalizeRetrievalWeights(
-  retrieval: Pick<
-    MemoryLabConfig["retrieval"],
-    "semanticWeight" | "keywordWeight" | "graphWeight"
-  >,
-): {
-  semanticPercent: number;
-  keywordPercent: number;
-  graphPercent: number;
-} {
-  const total =
-    retrieval.semanticWeight + retrieval.keywordWeight + retrieval.graphWeight;
-  if (total <= 0) {
-    return {
-      semanticPercent: 34,
-      keywordPercent: 33,
-      graphPercent: 33,
-    };
-  }
-
-  const semanticPercent = Math.round((retrieval.semanticWeight / total) * 100);
-  const keywordPercent = Math.min(
-    100 - semanticPercent,
-    Math.round((retrieval.keywordWeight / total) * 100),
-  );
-  const graphPercent = Math.max(0, 100 - semanticPercent - keywordPercent);
-
-  return {
-    semanticPercent,
-    keywordPercent,
-    graphPercent,
-  };
-}

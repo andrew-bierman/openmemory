@@ -8,7 +8,6 @@ import {
   MEMORY_LAB_PRESET_LIST,
   MEMORY_LAB_PRESETS,
   MemoryLabConfigSchema,
-  normalizeRetrievalWeights,
   parseMemoryLabConfig,
   serializeMemoryLabConfig,
 } from "./memory-config";
@@ -95,29 +94,5 @@ describe("memory lab configuration", () => {
         },
       }),
     ).toThrow();
-  });
-
-  test("normalizes retrieval weights into percentages summing to 100", () => {
-    const normalized = normalizeRetrievalWeights({
-      semanticWeight: 0.45,
-      keywordWeight: 0.25,
-      graphWeight: 0.3,
-    });
-    expect(normalized).toEqual({
-      semanticPercent: 45,
-      keywordPercent: 25,
-      graphPercent: 30,
-    });
-
-    const fallback = normalizeRetrievalWeights({
-      semanticWeight: 0,
-      keywordWeight: 0,
-      graphWeight: 0,
-    });
-    expect(
-      fallback.semanticPercent +
-        fallback.keywordPercent +
-        fallback.graphPercent,
-    ).toBe(100);
   });
 });
