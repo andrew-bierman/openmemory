@@ -463,8 +463,8 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         throw usageError(`--type must be one of ${MEMORY_TYPES.join(", ")}`);
       const validFrom = parseDate("valid-from", values["valid-from"]);
       const validUntil = parseDate("valid-until", values["valid-until"]);
-      if (validFrom && validUntil && validUntil < validFrom)
-        throw usageError("--valid-until must not be before --valid-from");
+      if (validFrom && validUntil && validUntil <= validFrom)
+        throw usageError("--valid-until must be after --valid-from");
       const content = (
         positionals.length === 1 && positionals[0] === "-"
           ? await (deps.stdin ?? (() => Bun.stdin.text()))()

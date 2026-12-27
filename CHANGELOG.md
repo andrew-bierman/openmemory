@@ -22,6 +22,10 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- Remembering or updating a memory with a `validUntil` that is not after its
+  `validFrom` is rejected with a 400. It used to be stored and then never
+  appear in recall at any time. The CLI's `--valid-until` now also rejects a
+  value equal to `--valid-from`.
 - MCP `remember` no longer reports an error for a memory it saved when adding it
   to the lens fails, and says so when the lens was deleted meanwhile.
 - A dream run whose every proposal is rejected when applied ends as `rejected`
