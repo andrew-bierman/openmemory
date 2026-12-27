@@ -2,6 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 import {
   API_URL,
   apiJson,
+  chooseLens,
   createMemory,
   expectRows,
   openWorkspace,
@@ -399,42 +400,56 @@ async function prepareFailure(page: Page, tenant: string, action: Failing) {
   };
 }
 
+/**
+ * Clicks, and lets the API refuse the request only once it is on its way.
+ * Breaking it before the click could take the button away with it.
+ */
+async function failInFlight(
+  page: Page,
+  action: Failing,
+  { breakIt, button }: Awaited<ReturnType<typeof prepareFailure>>,
+  whileHeld: () => Promise<void> = async () => {},
+) {
+  const route = new RegExp(`/v1/dream/runs/[^/]+/${FAILURE[action].path}$`);
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  // The real request, only later.
+  await page.route(route, async (intercepted) => {
+    if (intercepted.request().method() === "POST") {
+      await held;
+    }
+    await intercepted.continue();
+  });
+  const sent = page.waitForRequest(
+    (request) => request.method() === "POST" && route.test(request.url()),
+  );
+  await button.click();
+  await sent;
+  await whileHeld();
+  await breakIt();
+  const returned = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" && route.test(response.url()),
+  );
+  release();
+  expect((await returned).status()).toBe(404);
+}
+
 for (const action of ["apply", "undo"] as const) {
   const failure = FAILURE[action];
-  const route = new RegExp(`/v1/dream/runs/[^/]+/${failure.path}$`);
 
   test(`a failed ${action} is still reported after a lens switch`, async ({
     page,
   }) => {
     const tenant = `lens-gone-${action}-e2e-${crypto.randomUUID()}`;
     const errors = trackErrors(page);
-    const { breakIt, button } = await prepareFailure(page, tenant, action);
-    let release = () => {};
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
+    const prepared = await prepareFailure(page, tenant, action);
+    await failInFlight(page, action, prepared, async () => {
+      await chooseLens(page, "Two");
+      await expect(page.getByTestId("lens-banner")).toContainText("Two");
     });
-    // The real request, only later.
-    await page.route(route, async (intercepted) => {
-      if (intercepted.request().method() === "POST") {
-        await held;
-      }
-      await intercepted.continue();
-    });
-    const sent = page.waitForRequest(
-      (request) => request.method() === "POST" && route.test(request.url()),
-    );
-    await button.click();
-    await sent;
-    await page.getByTestId("lens-menu").click();
-    await page.getByRole("menuitemradio", { name: "Two" }).click();
-    await expect(page.getByTestId("lens-banner")).toContainText("Two");
-    await breakIt();
-    const returned = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" && route.test(response.url()),
-    );
-    release();
-    expect((await returned).status()).toBe(404);
 
     await expect(errorToasts(page)).toHaveCount(1);
     await expect(errorToasts(page)).toContainText(failure.toast);
@@ -448,9 +463,8 @@ for (const action of ["apply", "undo"] as const) {
   }) => {
     const tenant = `lens-inline-${action}-e2e-${crypto.randomUUID()}`;
     const errors = trackErrors(page);
-    const { breakIt, button } = await prepareFailure(page, tenant, action);
-    await breakIt();
-    await button.click();
+    const prepared = await prepareFailure(page, tenant, action);
+    await failInFlight(page, action, prepared);
 
     await expect(dreaming(page).getByRole("alert")).toContainText(
       failure.reason,
