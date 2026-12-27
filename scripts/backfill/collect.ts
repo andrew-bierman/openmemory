@@ -6,7 +6,7 @@
  *
  * A thin wrapper: the sources and their formats live in packages/cli/src/backfill.
  *
- * Nothing leaves the machine. Extraction and import are separate steps (see skills/openmemory-backfill).
+ * Nothing leaves the machine. Extraction and import are separate steps (see skills/openmemory/references/backfill.md).
  */
 import { homedir } from "node:os";
 import { join } from "node:path";

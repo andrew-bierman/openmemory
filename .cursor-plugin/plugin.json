@@ -1,0 +1,16 @@
+{
+  "name": "openmemory",
+  "displayName": "OpenMemory",
+  "version": "0.4.0",
+  "description": "One memory graph for every AI agent you use — MCP tools and agent skill for durable recall, memory writes, and consolidation.",
+  "author": {
+    "name": "Andrew Bierman",
+    "url": "https://openmemory.biermancollective.com"
+  },
+  "license": "AGPL-3.0-only",
+  "homepage": "https://openmemory.biermancollective.com",
+  "repository": "https://github.com/andrew-bierman/openmemory",
+  "keywords": ["memory", "mcp", "knowledge-graph", "agents"],
+  "mcpServers": "./.mcp.json",
+  "skills": "./skills/"
+}
