@@ -114,7 +114,6 @@ export type MemoryLabPresetMeta = {
   id: NamedMemoryLabPresetId;
   label: string;
   shortLabel: string;
-  description: string;
   config: MemoryLabConfig;
 };
 
@@ -126,8 +125,6 @@ export const MEMORY_LAB_PRESETS: Record<
     id: "balanced",
     label: "Balanced Personal",
     shortLabel: "Balanced",
-    description:
-      "Even hybrid recall across vector, keyword, and 2-hop graph links with live time-travel.",
     config: MemoryLabConfigSchema.parse({
       version: 1,
       preset: "balanced",
@@ -178,8 +175,6 @@ export const MEMORY_LAB_PRESETS: Record<
     id: "coding",
     label: "Coding & Decisions",
     shortLabel: "Coding",
-    description:
-      "Prioritizes architecture decisions, facts, and procedural playbooks with tighter 1-hop graph focus.",
     config: MemoryLabConfigSchema.parse({
       version: 1,
       preset: "coding",
@@ -229,8 +224,6 @@ export const MEMORY_LAB_PRESETS: Record<
     id: "research",
     label: "Deep Research & Multi-Hop",
     shortLabel: "Deep Research",
-    description:
-      "Expands to 3-hop associative graph walks with semantic + graph bias and full temporal history.",
     config: MemoryLabConfigSchema.parse({
       version: 1,
       preset: "research",
@@ -282,8 +275,6 @@ export const MEMORY_LAB_PRESETS: Record<
     id: "minimal",
     label: "Minimal / Deterministic",
     shortLabel: "Minimal",
-    description:
-      "Zero AI reranking, strict keyword + vector retrieval, and lean deterministic archiving.",
     config: MemoryLabConfigSchema.parse({
       version: 1,
       preset: "minimal",
