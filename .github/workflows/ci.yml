@@ -14,7 +14,7 @@ on:
   pull_request:
 
 concurrency:
-  group: '${{ github.workflow }}-${{ github.event_name == "schedule" && "schedule" || github.ref }}'
+  group: "${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}"
   cancel-in-progress: true
 
 jobs:
