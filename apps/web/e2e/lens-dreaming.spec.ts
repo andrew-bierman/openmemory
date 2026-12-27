@@ -319,3 +319,146 @@ test("an analysis that returns after a lens switch cannot be applied", async ({
   ).toBe(true);
   expect(errors).toEqual([]);
 });
+
+type Failing = "apply" | "undo";
+
+const FAILURE = {
+  apply: {
+    path: "apply",
+    reason: "No lens has this id.",
+    toast: "Applying the dream run failed",
+  },
+  undo: {
+    path: "revert",
+    reason: "must name a sandbox owned by the authenticated tenant",
+    toast: "Undoing the dream run failed",
+  },
+} as const;
+
+const errorToasts = (page: Page) =>
+  page.locator('[data-sonner-toast][data-type="error"]');
+
+/**
+ * Opens lens One with an apply or undo one click away, and returns what makes
+ * the API itself refuse it: apply needs the run's lens, undo needs its sandbox.
+ */
+async function prepareFailure(page: Page, tenant: string, action: Failing) {
+  let headers: Record<string, string> = {};
+  let query = "lens=one";
+  let sandboxId = "";
+  if (action === "undo") {
+    ({ id: sandboxId } = await apiJson<{ id: string }>(
+      tenant,
+      "/v1/sandboxes",
+      { body: JSON.stringify({ name: "Doomed" }), method: "POST" },
+    ));
+    headers = { "x-openmemory-sandbox": sandboxId };
+    query += `&sandbox=${sandboxId}`;
+  }
+  const inScope = <T>(path: string, method: string, body?: unknown) =>
+    apiJson<T>(tenant, path, {
+      body: body === undefined ? undefined : JSON.stringify(body),
+      headers,
+      method,
+    });
+  for (const content of [DUPLICATE, KEPT]) {
+    await inScope("/v1/memories", "POST", {
+      content,
+      tags: ["code"],
+      type: "fact",
+    });
+  }
+  for (const [id, name] of [
+    ["one", "One"],
+    ["two", "Two"],
+  ]) {
+    await inScope(`/v1/lenses/${id}`, "PUT", { includeTags: ["code"], name });
+  }
+  if (action === "undo") {
+    const run = await inScope<DreamRun>("/v1/dream/analyze", "POST", {
+      lens: "one",
+      nonDestructive: true,
+      useAi: false,
+    });
+    await inScope(`/v1/dream/runs/${run.id}/apply`, "POST", {});
+  }
+  await openWorkspace(page, tenant, `/brain?${query}`);
+  if (action === "apply") {
+    await dreaming(page).getByRole("button", { name: "Find overlaps" }).click();
+  }
+  const button = dreaming(page).getByRole("button", {
+    name: action === "apply" ? /^Apply selected/ : /^Undo$/,
+  });
+  await expect(button).toBeEnabled();
+  return {
+    breakIt: () =>
+      action === "apply"
+        ? apiJson(tenant, "/v1/lenses/one", { method: "DELETE" })
+        : apiJson(tenant, `/v1/sandboxes/${sandboxId}`, { method: "DELETE" }),
+    button,
+  };
+}
+
+for (const action of ["apply", "undo"] as const) {
+  const failure = FAILURE[action];
+  const route = new RegExp(`/v1/dream/runs/[^/]+/${failure.path}$`);
+
+  test(`a failed ${action} is still reported after a lens switch`, async ({
+    page,
+  }) => {
+    const tenant = `lens-gone-${action}-e2e-${crypto.randomUUID()}`;
+    const errors = trackErrors(page);
+    const { breakIt, button } = await prepareFailure(page, tenant, action);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The real request, only later.
+    await page.route(route, async (intercepted) => {
+      if (intercepted.request().method() === "POST") {
+        await held;
+      }
+      await intercepted.continue();
+    });
+    const sent = page.waitForRequest(
+      (request) => request.method() === "POST" && route.test(request.url()),
+    );
+    await button.click();
+    await sent;
+    await page.getByTestId("lens-menu").click();
+    await page.getByRole("menuitemradio", { name: "Two" }).click();
+    await expect(page.getByTestId("lens-banner")).toContainText("Two");
+    await breakIt();
+    const returned = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" && route.test(response.url()),
+    );
+    release();
+    expect((await returned).status()).toBe(404);
+
+    await expect(errorToasts(page)).toHaveCount(1);
+    await expect(errorToasts(page)).toContainText(failure.toast);
+    await expect(errorToasts(page)).toContainText(failure.reason);
+    await expect(dreaming(page).getByRole("alert")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test(`a failed ${action} with its panel open is reported inline only`, async ({
+    page,
+  }) => {
+    const tenant = `lens-inline-${action}-e2e-${crypto.randomUUID()}`;
+    const errors = trackErrors(page);
+    const { breakIt, button } = await prepareFailure(page, tenant, action);
+    await breakIt();
+    await button.click();
+
+    await expect(dreaming(page).getByRole("alert")).toContainText(
+      failure.reason,
+    );
+    // A toast would render a moment after the alert and then dismiss itself, so
+    // count once: a retrying assertion would pass after it is gone.
+    await page.waitForTimeout(1_000);
+    expect(await errorToasts(page).count()).toBe(0);
+    expect(errors).toEqual([]);
+  });
+}

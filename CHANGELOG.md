@@ -22,6 +22,8 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- A dream apply or undo that fails after you switch lens or leave the page is
+  now reported in a toast. It used to be reported nowhere.
 - Remembering or updating a memory with a `validUntil` that is not after its
   `validFrom` is rejected with a 400. It used to be stored and then never
   appear in recall at any time. The CLI's `--valid-until` now also rejects a

@@ -26,7 +26,7 @@ import {
   useWorkspaceInvalidation,
 } from "../workspace/queries";
 import { useWorkspace } from "../workspace/workspace-context";
-import { dreamMachine } from "./dream-machine";
+import { dreamMachine, toErrorMessage } from "./dream-machine";
 
 type ProposalLabels = Record<DreamProposal["kind"], string>;
 
@@ -73,6 +73,22 @@ function isRevertible(run: DreamRun): boolean {
   return run.status === "applied" || run.status === "partial";
 }
 
+/** A panel that is gone has no inline alert, so a toast reports the failure. */
+async function reportIfGone<T>(
+  signal: AbortSignal,
+  failure: string,
+  request: Promise<T>,
+): Promise<T> {
+  try {
+    return await request;
+  } catch (caught) {
+    if (signal.aborted) {
+      toast.error(`${failure}: ${toErrorMessage(caught)}`);
+    }
+    throw caught;
+  }
+}
+
 /** Dream actors bound to the workspace API, refreshing caches on success. */
 function useDreamMachine() {
   const { api, lensId } = useWorkspace();
@@ -92,10 +108,14 @@ function useDreamMachine() {
             void invalidateMemoryGraph();
             return run;
           }),
-          apply: fromPromise(async ({ input }) => {
-            const result = await api.applyDreamRun(input.runId, {
-              proposalIds: input.proposalIds,
-            });
+          apply: fromPromise(async ({ input, signal }) => {
+            const result = await reportIfGone(
+              signal,
+              "Applying the dream run failed",
+              api.applyDreamRun(input.runId, {
+                proposalIds: input.proposalIds,
+              }),
+            );
             await invalidateMemoryGraph();
             notify(
               `Applied ${result.appliedProposalIds.length} graph operations`,
@@ -103,8 +123,12 @@ function useDreamMachine() {
             );
             return result;
           }),
-          revert: fromPromise(async ({ input }) => {
-            const result = await api.revertDreamRun(input.runId);
+          revert: fromPromise(async ({ input, signal }) => {
+            const result = await reportIfGone(
+              signal,
+              "Undoing the dream run failed",
+              api.revertDreamRun(input.runId),
+            );
             await invalidateMemoryGraph();
             toast.success("Dream run reverted");
             return result;
