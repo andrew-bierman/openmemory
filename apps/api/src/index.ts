@@ -2544,11 +2544,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         return status(errorStatus(tenantError(tenant)), tenant);
       }
 
-      // Checked here, not in the schema: old exports may contain self-loops.
-      const parsedEdge = GraphEdgeSchema.refine(
-        (edge) => edge.sourceId !== edge.targetId,
-        { path: ["targetId"], message: "An edge must join two memories." },
-      ).safeParse({ metadata: {}, ...body });
+      const parsedEdge = GraphEdgeSchema.safeParse(body);
       if (!parsedEdge.success) {
         return status(422, {
           error: "invalid_graph_edge" as const,
