@@ -169,6 +169,7 @@ export default {
       },
     };
     const headers = new Headers(request.headers);
+    headers.delete("content-length");
     headers.set("content-type", "application/json");
     // One address per sign-in (198.18.0.0/15 is reserved for testing): a shared
     // one spends the 10-sends-per-15-minutes IP limit across the whole suite.

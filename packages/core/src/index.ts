@@ -206,11 +206,30 @@ const MemoryTagSchema = z.string().trim().min(1).max(80);
 const MemoryTagListSchema = z.array(MemoryTagSchema).max(50);
 const uniqueTags = (tags: string[]) => [...new Set(tags)];
 const MemoryTagsSchema = MemoryTagListSchema.transform(uniqueTags).default([]);
-const OptionalMemoryTagsSchema = MemoryTagListSchema.transform(
-  uniqueTags,
-).optional();
+const OptionalMemoryTagsSchema =
+  MemoryTagListSchema.transform(uniqueTags).optional();
 
-export const CreateMemorySchema = z.object({
+/**
+ * A memory is visible from `validFrom` up to, not including, `validUntil`. A
+ * window that ends before or when it starts is never visible at any time, so
+ * the memory would be stored and then unreachable by recall.
+ */
+const requireNonEmptyValidityWindow = (
+  value: { validFrom?: string; validUntil?: string },
+  ctx: z.RefinementCtx,
+) => {
+  if (value.validFrom === undefined || value.validUntil === undefined) return;
+  if (Date.parse(value.validUntil) <= Date.parse(value.validFrom)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["validUntil"],
+      message: "validUntil must be after validFrom",
+    });
+  }
+};
+
+/** The fields of `CreateMemorySchema`, for callers that need `.shape`. */
+export const CreateMemoryFieldsSchema = z.object({
   content: MemoryContentSchema,
   source: z.string().min(1).max(120).default("api"),
   conversationId: z.string().min(1).max(200).optional(),
@@ -223,6 +242,10 @@ export const CreateMemorySchema = z.object({
   validUntil: z.string().datetime().optional(),
   entityIds: z.array(z.string().min(1).max(160)).max(50).default([]),
 });
+
+export const CreateMemorySchema = CreateMemoryFieldsSchema.superRefine(
+  requireNonEmptyValidityWindow,
+);
 
 /** Names a lens. Chosen by the user; OpenMemory defines none of its own. */
 export const LensIdSchema = z
@@ -345,17 +368,19 @@ export const BenchmarkFixtureSchema = z.object({
   edges: z.array(BenchmarkEdgeFixtureSchema).max(50_000).default([]),
 });
 
-export const UpdateMemorySchema = z.object({
-  content: MemoryContentSchema,
-  relationship: z.enum(["updates", "extends", "derives"]).default("updates"),
-  source: z.string().min(1).max(120).default("api"),
-  tags: OptionalMemoryTagsSchema,
-  metadata: MemoryMetadataInputSchema,
-  confidence: z.number().min(0).max(1).optional(),
-  importance: z.number().min(0).max(1).optional(),
-  validFrom: z.string().datetime().optional(),
-  validUntil: z.string().datetime().optional(),
-});
+export const UpdateMemorySchema = z
+  .object({
+    content: MemoryContentSchema,
+    relationship: z.enum(["updates", "extends", "derives"]).default("updates"),
+    source: z.string().min(1).max(120).default("api"),
+    tags: OptionalMemoryTagsSchema,
+    metadata: MemoryMetadataInputSchema,
+    confidence: z.number().min(0).max(1).optional(),
+    importance: z.number().min(0).max(1).optional(),
+    validFrom: z.string().datetime().optional(),
+    validUntil: z.string().datetime().optional(),
+  })
+  .superRefine(requireNonEmptyValidityWindow);
 
 export const ForgetMemorySchema = z.object({
   reason: z.string().min(1).max(500).optional(),

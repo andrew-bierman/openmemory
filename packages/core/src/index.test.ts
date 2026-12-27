@@ -28,6 +28,37 @@ import {
 } from ".";
 
 describe("core contracts", () => {
+  test("rejects a validity window that ends before or when it starts", () => {
+    const window = (validFrom: string, validUntil: string) => ({
+      content: "Rotates the signing key",
+      validFrom,
+      validUntil,
+    });
+    for (const schema of [CreateMemorySchema, UpdateMemorySchema]) {
+      const inverted = schema.safeParse(
+        window("2030-01-01T00:00:00.000Z", "2020-01-01T00:00:00.000Z"),
+      );
+      expect(inverted.success).toBe(false);
+      expect(inverted.error?.issues[0]?.path).toEqual(["validUntil"]);
+      // An empty window is as unreachable as an inverted one.
+      expect(
+        schema.safeParse(
+          window("2030-01-01T00:00:00.000Z", "2030-01-01T00:00:00.000Z"),
+        ).success,
+      ).toBe(false);
+      expect(
+        schema.safeParse(
+          window("2030-01-01T00:00:00.000Z", "2030-01-01T00:00:00.001Z"),
+        ).success,
+      ).toBe(true);
+      // One bound alone cannot conflict.
+      expect(
+        schema.safeParse({ content: "x", validUntil: "2020-01-01T00:00:00Z" })
+          .success,
+      ).toBe(true);
+    }
+  });
+
   test("creates memory ids with the expected prefix", () => {
     expect(createMemoryId()).toMatch(/^mem_/);
   });
@@ -94,14 +125,13 @@ describe("core contracts", () => {
         tags: ["  Work  ", "Work", "École", "😀", "work"],
       }).tags,
     ).toEqual(["Work", "École", "😀", "work"]);
-    expect(CreateMemorySchema.parse({ content: "Untagged" }).tags).toEqual(
-      [],
-    );
+    expect(CreateMemorySchema.parse({ content: "Untagged" }).tags).toEqual([]);
     expect(
-      UpdateMemorySchema.parse({ content: "Updated", tags: [" a ", "a"] })
-        .tags,
+      UpdateMemorySchema.parse({ content: "Updated", tags: [" a ", "a"] }).tags,
     ).toEqual(["a"]);
-    expect(UpdateMemorySchema.parse({ content: "Updated" }).tags).toBeUndefined();
+    expect(
+      UpdateMemorySchema.parse({ content: "Updated" }).tags,
+    ).toBeUndefined();
     expect(
       LensInputSchema.parse({
         includeTags: [" Red ", "Red"],
@@ -115,9 +145,7 @@ describe("core contracts", () => {
       expect(() =>
         UpdateMemorySchema.parse({ content: "Tagged", tags: [blank] }),
       ).toThrow();
-      expect(() =>
-        SearchSchema.parse({ q: "Atlas", tags: [blank] }),
-      ).toThrow();
+      expect(() => SearchSchema.parse({ q: "Atlas", tags: [blank] })).toThrow();
     }
     expect(() =>
       CreateMemorySchema.parse({ content: "Tagged", tags: null }),

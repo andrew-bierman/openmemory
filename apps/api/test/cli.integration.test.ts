@@ -101,12 +101,21 @@ beforeAll(async () => {
   await mkdir(root, { recursive: true });
   directory = await mkdtemp(join(root, "e2e-"));
   configDir = join(directory, "config");
-  const session = await request("/api/__test/session", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "headless@example.test", name: "Headless" }),
-  });
-  cookie = (session.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  let session: Response | undefined;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    session = await request("/api/__test/session", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        email: "headless@example.test",
+        name: "Headless",
+      }),
+    });
+    cookie = (session.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    if (session.ok && cookie.includes("session_token")) break;
+    if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  expect(session?.status, await session?.clone().text()).toBe(200);
   expect(cookie).toContain("session_token");
 }, 180_000);
 

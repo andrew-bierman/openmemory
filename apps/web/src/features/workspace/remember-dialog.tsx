@@ -1,5 +1,5 @@
 import {
-  CreateMemorySchema,
+  CreateMemoryFieldsSchema,
   type MemoryType,
   MemoryTypeSchema,
 } from "@openmemory/core";
@@ -34,8 +34,8 @@ import { ErrorBanner } from "./error-banner";
 import { useWorkspaceInvalidation } from "./queries";
 import { useWorkspace, useWorkspaceFeedback } from "./workspace-context";
 
-const contentSchema = CreateMemorySchema.shape.content;
-const tagsSchema = CreateMemorySchema.shape.tags.removeDefault();
+const contentSchema = CreateMemoryFieldsSchema.shape.content;
+const tagsSchema = CreateMemoryFieldsSchema.shape.tags.removeDefault();
 
 function validateContent(value: string) {
   if (!value.trim()) {

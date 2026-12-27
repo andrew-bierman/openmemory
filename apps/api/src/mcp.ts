@@ -2,7 +2,7 @@ import type { ExecutionContext } from "@cloudflare/workers-types";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
   ContextSchema,
-  CreateMemorySchema,
+  CreateMemoryFieldsSchema,
   type DreamRun,
   ForgetMemorySchema,
   LENS_HEADER,
@@ -521,10 +521,10 @@ async function handleMcpRequest(
     "remember",
     "Store a durable memory for future sessions. Use when the user states a preference, makes a decision, shares a lasting fact, or asks you to remember something, and when you learn a lesson or procedure worth reusing. Every call adds a new memory and never edits an existing one, so recall first if it may already be stored. To correct a memory, store the new statement, then forget the old id. Never store secrets, credentials or transient chatter.",
     {
-      content: CreateMemorySchema.shape.content.describe(
+      content: CreateMemoryFieldsSchema.shape.content.describe(
         "One self-contained statement that names its subject. Recall returns only this text and an id, so include any date, reason or source that matters.",
       ),
-      tags: CreateMemorySchema.shape.tags
+      tags: CreateMemoryFieldsSchema.shape.tags
         .removeDefault()
         .optional()
         .describe("Short topic labels, such as the project name."),
@@ -535,25 +535,25 @@ async function handleMcpRequest(
         .record(z.unknown())
         .optional()
         .describe("Extra structured data to keep. Recall does not show it."),
-      confidence: CreateMemorySchema.shape.confidence
+      confidence: CreateMemoryFieldsSchema.shape.confidence
         .removeDefault()
         .optional()
         .describe(
           "How sure you are that the statement is true, from 0 to 1. Default 0.8.",
         ),
-      importance: CreateMemorySchema.shape.importance
+      importance: CreateMemoryFieldsSchema.shape.importance
         .removeDefault()
         .optional()
         .describe(
           "How much a future session needs this, from 0 (trivia) to 1 (critical). Default 0.5.",
         ),
-      validFrom: CreateMemorySchema.shape.validFrom.describe(
+      validFrom: CreateMemoryFieldsSchema.shape.validFrom.describe(
         "UTC ISO-8601 time ending in Z, such as 2026-01-31T00:00:00Z, from which the memory holds. Omit when it holds from now.",
       ),
-      validUntil: CreateMemorySchema.shape.validUntil.describe(
+      validUntil: CreateMemoryFieldsSchema.shape.validUntil.describe(
         "UTC ISO-8601 time ending in Z, such as 2026-12-31T00:00:00Z, after which the memory no longer holds. Omit when it has no end.",
       ),
-      conversationId: CreateMemorySchema.shape.conversationId.describe(
+      conversationId: CreateMemoryFieldsSchema.shape.conversationId.describe(
         "Id of the conversation this memory came from, up to 200 characters. Omit if unknown.",
       ),
       lens: lensParam,
