@@ -482,12 +482,25 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
     },
     async recall(input) {
       const reply = await request("POST", "/v1/recall", input);
-      if (!Array.isArray(reply.body)) {
+      if (
+        !Array.isArray(reply.body) ||
+        !reply.body.every((record) => {
+          const row = asObject(record);
+          return (
+            record !== null &&
+            typeof record === "object" &&
+            !Array.isArray(record) &&
+            isText(row.id) &&
+            MEMORY_ID.test(row.id) &&
+            isText(row.content)
+          );
+        })
+      ) {
         throw new CliError(
           `Unexpected reply from ${baseUrl}/v1/recall (HTTP ${reply.status}). Update the CLI or the server.`,
         );
       }
-      return reply.body.map((record) => asObject(record) as RecalledMemory);
+      return reply.body as RecalledMemory[];
     },
     async forget(id, reason) {
       // "." and ".." survive encoding and would address another route.
