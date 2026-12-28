@@ -1,0 +1,686 @@
+import type {
+  GraphEdge,
+  GraphRelationshipDefinition,
+  Memory,
+} from "@openmemory/client";
+import {
+  type BrainColorBy,
+  classifyBrainRegion,
+  type MemoryLabConfig,
+} from "@openmemory/core";
+import { type ComponentType, type Ref, useCallback, useMemo } from "react";
+import type { Brain3DLink, Brain3DNode } from "./brain-graph-3d";
+import {
+  getKnowledgeMap,
+  getRelationshipDistribution,
+  getSelectedNodeRelationships,
+  type KnowledgeNode,
+  sortMemoriesByDate,
+} from "./dashboard-model";
+
+/** Above this many links, ambient effects are dropped to stay responsive. */
+export const DENSE_GRAPH_LINKS = 1500;
+/** Node cards added to the page at a time; the canvas shows every node. */
+export const NODE_CARD_PAGE_SIZE = 100;
+
+const TYPE_COLORS: Record<string, string> = {
+  decision: "#7c3aed",
+  episode: "#059669",
+  fact: "#2563eb",
+  insight: "#0891b2",
+  preference: "#d97706",
+  procedure: "#4f46e5",
+  profile: "#db2777",
+};
+
+const REGION_COLORS: Record<string, string> = {
+  episodic: "#0891b2",
+  procedural: "#f59e0b",
+  semantic: "#6366f1",
+};
+
+const LIFECYCLE_COLORS: Record<string, string> = {
+  active: "#10b981",
+  archived: "#64748b",
+  historical: "#f59e0b",
+  superseded: "#f59e0b",
+};
+
+export function getBrainNodeColor(
+  memory: Pick<Memory, "isLatest" | "status" | "type">,
+  colorBy: BrainColorBy,
+): string {
+  if (colorBy === "region") {
+    return REGION_COLORS[classifyBrainRegion(memory.type)] ?? "#6366f1";
+  }
+
+  if (colorBy === "lifecycle") {
+    if (memory.status === "active" && memory.isLatest) {
+      return LIFECYCLE_COLORS.active;
+    }
+    if (memory.status === "archived") {
+      return LIFECYCLE_COLORS.archived;
+    }
+    return LIFECYCLE_COLORS.superseded;
+  }
+
+  return TYPE_COLORS[memory.type] ?? "#2563eb";
+}
+
+export function getBrainColorLegend(colorBy: BrainColorBy): Array<{
+  color: string;
+  label: string;
+}> {
+  if (colorBy === "region") {
+    return [
+      { color: REGION_COLORS.episodic, label: "Episodic" },
+      { color: REGION_COLORS.semantic, label: "Semantic" },
+      { color: REGION_COLORS.procedural, label: "Procedural" },
+    ];
+  }
+
+  if (colorBy === "lifecycle") {
+    return [
+      { color: LIFECYCLE_COLORS.active, label: "Active" },
+      { color: LIFECYCLE_COLORS.superseded, label: "Historical / Superseded" },
+      { color: LIFECYCLE_COLORS.archived, label: "Archived" },
+    ];
+  }
+
+  return [
+    { color: TYPE_COLORS.fact, label: "Fact" },
+    { color: TYPE_COLORS.decision, label: "Decision" },
+    { color: TYPE_COLORS.insight, label: "Insight" },
+    { color: TYPE_COLORS.preference, label: "Preference" },
+    { color: TYPE_COLORS.episode, label: "Episode" },
+    { color: TYPE_COLORS.profile, label: "Profile" },
+    { color: TYPE_COLORS.procedure, label: "Procedure" },
+  ];
+}
+
+export function detectWebGLSupport(): boolean {
+  if (typeof document === "undefined") {
+    return false;
+  }
+
+  try {
+    const canvas = document.createElement("canvas");
+    const gl =
+      canvas.getContext("webgl2", { failIfMajorPerformanceCaveat: false }) ??
+      canvas.getContext("webgl", { failIfMajorPerformanceCaveat: false });
+    if (!gl) {
+      return false;
+    }
+    const loseContext = gl.getExtension("WEBGL_lose_context");
+    loseContext?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let cachedWebGLSupport: boolean | null = null;
+
+export function getWebGLSupportSnapshot(): boolean {
+  cachedWebGLSupport ??= detectWebGLSupport();
+  return cachedWebGLSupport;
+}
+
+export function getAssumedWebGLSupport(): boolean {
+  return true;
+}
+
+export function subscribeNever(): () => void {
+  return () => {};
+}
+
+export type VisualizationSettings = MemoryLabConfig["visualization"];
+type VisualizationOverride<Key extends keyof VisualizationSettings> = {
+  base: VisualizationSettings[Key];
+  value: VisualizationSettings[Key];
+};
+export type VisualizationOverrides = {
+  [Key in keyof VisualizationSettings]?: VisualizationOverride<Key>;
+};
+
+/**
+ * Local display tweaks win only while the Memory Lab field they were made
+ * against is unchanged, so a new preset still resets them without effects.
+ */
+export function resolveVisualization(
+  config: VisualizationSettings,
+  overrides: VisualizationOverrides,
+): VisualizationSettings {
+  const resolved: Record<string, unknown> = { ...config };
+  for (const [key, override] of Object.entries(overrides)) {
+    if (
+      override &&
+      Object.is(override.base, config[key as keyof VisualizationSettings])
+    ) {
+      resolved[key] = override.value;
+    }
+  }
+  return resolved as VisualizationSettings;
+}
+
+export function formatShortDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "Unknown";
+  }
+
+  // Explicit locale + time zone keep SSR and hydration output identical.
+  return date.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+export function formatTimelineStamp(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "Unknown";
+  }
+
+  return date.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "UTC",
+    timeZoneName: "short",
+  });
+}
+
+export function get2DLinkKey(rawLink: object): string {
+  const link = rawLink as {
+    relationship: string;
+    source: { id?: string } | string;
+    target: { id?: string } | string;
+  };
+  const sourceId =
+    typeof link.source === "string" ? link.source : (link.source?.id ?? "");
+  const targetId =
+    typeof link.target === "string" ? link.target : (link.target?.id ?? "");
+  return `${sourceId}:${targetId}:${link.relationship}`;
+}
+
+export function truncateGraphLabel(label: string) {
+  return label.length > 16 ? `${label.slice(0, 15)}...` : label;
+}
+
+export function getCompactMemoryText(content: string) {
+  const clean = content.replace(/\s+/g, " ").trim();
+  return clean.length > 74 ? `${clean.slice(0, 73)}...` : clean;
+}
+
+export type ForceGraph2DComponent = ComponentType<{
+  backgroundColor?: string;
+  cooldownTicks?: number;
+  graphData: {
+    nodes: KnowledgeNode[];
+    links: Array<{
+      relationship: string;
+      source: string;
+      target: string;
+      weight: number;
+    }>;
+  };
+  height?: number;
+  linkCanvasObject?: (
+    link: object,
+    ctx: CanvasRenderingContext2D,
+    globalScale: number,
+  ) => void;
+  linkCanvasObjectMode?: () => "after" | "before" | "replace";
+  linkColor?: (link: object) => string;
+  linkDirectionalParticleSpeed?: number;
+  linkDirectionalParticles?: number | ((link: object) => number);
+  linkLabel?: (link: object) => string;
+  nodeCanvasObject?: (
+    node: object,
+    ctx: CanvasRenderingContext2D,
+    globalScale: number,
+  ) => void;
+  nodeColor?: (node: object) => string;
+  nodeId?: string;
+  nodeLabel?: (node: object) => string;
+  nodeVal?: (node: object) => number;
+  onEngineStop?: () => void;
+  onNodeClick?: (node: object) => void;
+  onNodeHover?: (node: object | null) => void;
+  ref?: Ref<ForceGraph2DMethods>;
+  width?: number;
+}>;
+
+export type ForceGraph2DMethods = {
+  centerAt: (x?: number, y?: number, ms?: number) => void;
+  d3Force?: (name: string) => unknown;
+  d3ReheatSimulation?: () => void;
+  zoom: (scale?: number, ms?: number) => void;
+  zoomToFit: (ms?: number, padding?: number) => void;
+};
+
+function filterActiveTimelineMemories(
+  memories: Memory[],
+  showSuperseded: boolean,
+): Memory[] {
+  const eligible = memories.filter((memory) => {
+    if (memory.status === "forgotten") {
+      return false;
+    }
+    if (!showSuperseded && (memory.status !== "active" || !memory.isLatest)) {
+      return false;
+    }
+    return true;
+  });
+
+  return sortMemoriesByDate(eligible, "createdAt", "asc", (left, right) =>
+    left.id.localeCompare(right.id),
+  );
+}
+
+function sliceTimelineMemories(
+  activeTimelineMemories: Memory[],
+  effectiveTimelineStep: number,
+  isTimeTravelActive: boolean,
+): Memory[] {
+  if (!isTimeTravelActive) {
+    return activeTimelineMemories;
+  }
+
+  const cutoffMemory = activeTimelineMemories[effectiveTimelineStep - 1];
+  if (!cutoffMemory) {
+    return activeTimelineMemories;
+  }
+  const cutoffMs = Date.parse(cutoffMemory.createdAt);
+  return activeTimelineMemories.filter((memory, index) => {
+    const createdMs = Date.parse(memory.createdAt);
+    if (Number.isNaN(createdMs) || Number.isNaN(cutoffMs)) {
+      return index < effectiveTimelineStep;
+    }
+    return (
+      createdMs < cutoffMs ||
+      (createdMs === cutoffMs && index < effectiveTimelineStep)
+    );
+  });
+}
+
+function computeDegreeMap(
+  links: Array<{ source: { id: string }; target: { id: string } }>,
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const link of links) {
+    counts.set(link.source.id, (counts.get(link.source.id) ?? 0) + 1);
+    counts.set(link.target.id, (counts.get(link.target.id) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function computeHighlightSets(
+  focusNodeId: string | null,
+  links: Array<{
+    relationship: string;
+    source: { id: string };
+    target: { id: string };
+  }>,
+) {
+  const nodeIds = new Set<string>();
+  const linkKeys = new Set<string>();
+  if (!focusNodeId) {
+    return { highlightedNodeIds: nodeIds, highlightedLinkKeys: linkKeys };
+  }
+
+  nodeIds.add(focusNodeId);
+  for (const link of links) {
+    if (link.source.id === focusNodeId || link.target.id === focusNodeId) {
+      nodeIds.add(link.source.id);
+      nodeIds.add(link.target.id);
+      linkKeys.add(`${link.source.id}:${link.target.id}:${link.relationship}`);
+    }
+  }
+  return { highlightedNodeIds: nodeIds, highlightedLinkKeys: linkKeys };
+}
+
+function computeRecencyRange(nodes: KnowledgeNode[]) {
+  const timestamps = nodes
+    .map((node) => Date.parse(node.memory.updatedAt))
+    .filter((value) => !Number.isNaN(value));
+  if (timestamps.length === 0) {
+    return { min: 0, max: 1 };
+  }
+  // A loop, not `Math.min(...timestamps)`: spreading a very large graph
+  // into call arguments overflows the stack.
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (const timestamp of timestamps) {
+    min = Math.min(min, timestamp);
+    max = Math.max(max, timestamp);
+  }
+  return { min, max };
+}
+
+export function useBrainGraphModel({
+  colorBy,
+  focusNodeId,
+  graphRelationship,
+  graphSearch,
+  graphType,
+  maxNodes,
+  memories,
+  memoryLabConfig,
+  neighbors,
+  nodeSizing,
+  relationshipCatalog,
+  selectedMemoryId,
+  showOrphans,
+  timelineStep,
+}: Readonly<{
+  colorBy: BrainColorBy;
+  focusNodeId: string | null;
+  graphRelationship: string;
+  graphSearch: string;
+  graphType: string;
+  maxNodes?: number;
+  memories: Memory[];
+  memoryLabConfig: MemoryLabConfig;
+  neighbors: GraphEdge[];
+  nodeSizing: VisualizationSettings["nodeSizing"];
+  relationshipCatalog: GraphRelationshipDefinition[];
+  selectedMemoryId: string | null;
+  showOrphans: boolean;
+  timelineStep: number | null;
+}>) {
+  const activeTimelineMemories = useMemo(
+    () =>
+      filterActiveTimelineMemories(
+        memories,
+        memoryLabConfig.evolution.showSuperseded,
+      ),
+    [memories, memoryLabConfig.evolution.showSuperseded],
+  );
+
+  const effectiveTimelineStep =
+    timelineStep === null
+      ? activeTimelineMemories.length
+      : Math.min(
+          Math.max(1, timelineStep),
+          Math.max(1, activeTimelineMemories.length),
+        );
+  const isTimeTravelActive =
+    memoryLabConfig.evolution.timeTravelEnabled &&
+    activeTimelineMemories.length > 0 &&
+    timelineStep !== null &&
+    effectiveTimelineStep < activeTimelineMemories.length;
+
+  const timeFilteredMemories = useMemo(
+    () =>
+      sliceTimelineMemories(
+        activeTimelineMemories,
+        effectiveTimelineStep,
+        isTimeTravelActive,
+      ),
+    [activeTimelineMemories, effectiveTimelineStep, isTimeTravelActive],
+  );
+
+  const asOfTimestamp =
+    activeTimelineMemories[effectiveTimelineStep - 1]?.createdAt ?? null;
+
+  const memoryTypes = useMemo(
+    () =>
+      Array.from(new Set(memories.map((memory) => memory.type))).sort(
+        (left, right) => left.localeCompare(right),
+      ),
+    [memories],
+  );
+
+  // Topology is independent of selection: selecting a node must never rebuild
+  // graphData or reheat the 2D/3D force simulation.
+  const baseGraph = useMemo(
+    () =>
+      getKnowledgeMap(timeFilteredMemories, neighbors, null, {
+        maxNodes,
+        relationship: "all",
+        search: graphSearch,
+        type: graphType,
+      }),
+    [graphSearch, graphType, maxNodes, neighbors, timeFilteredMemories],
+  );
+
+  const relationshipTypes = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...relationshipCatalog.map(
+            (relationship) => relationship.relationship,
+          ),
+          ...baseGraph.links.map((link) => link.relationship),
+        ]),
+      ).sort((left, right) => left.localeCompare(right)),
+    [baseGraph.links, relationshipCatalog],
+  );
+
+  const relationshipLabelById = useMemo(
+    () =>
+      new Map(
+        relationshipCatalog.map((relationship) => [
+          relationship.relationship,
+          relationship.label,
+        ]),
+      ),
+    [relationshipCatalog],
+  );
+
+  const rawGraph = useMemo(
+    () =>
+      graphRelationship === "all"
+        ? baseGraph
+        : {
+            nodes: baseGraph.nodes,
+            links: baseGraph.links.filter(
+              (link) => link.relationship === graphRelationship,
+            ),
+          },
+    [baseGraph, graphRelationship],
+  );
+
+  const matchingNodes = baseGraph.matchingNodes ?? baseGraph.nodes.length;
+  const hiddenByCap = Math.max(0, matchingNodes - baseGraph.nodes.length);
+
+  const degreeById = useMemo(
+    () => computeDegreeMap(rawGraph.links),
+    [rawGraph.links],
+  );
+
+  const graph = useMemo(() => {
+    if (showOrphans || rawGraph.links.length === 0) {
+      return rawGraph;
+    }
+
+    const connectedNodes = rawGraph.nodes.filter(
+      (node) => (degreeById.get(node.id) ?? 0) > 0,
+    );
+    const visibleIds = new Set(connectedNodes.map((node) => node.id));
+    return {
+      nodes: connectedNodes,
+      links: rawGraph.links.filter(
+        (link) =>
+          visibleIds.has(link.source.id) && visibleIds.has(link.target.id),
+      ),
+    };
+  }, [degreeById, rawGraph, showOrphans]);
+
+  const { highlightedNodeIds, highlightedLinkKeys } = useMemo(
+    () => computeHighlightSets(focusNodeId, graph.links),
+    [focusNodeId, graph.links],
+  );
+
+  const edgeWeightByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const edge of neighbors) {
+      map.set(
+        `${edge.sourceId}:${edge.targetId}:${edge.relationship}`,
+        edge.weight,
+      );
+    }
+    return map;
+  }, [neighbors]);
+
+  const recencyRange = useMemo(
+    () => computeRecencyRange(graph.nodes),
+    [graph.nodes],
+  );
+
+  const computeNodeRadius = useCallback(
+    (node: KnowledgeNode) => {
+      if (nodeSizing === "recency") {
+        const updated = Date.parse(node.memory.updatedAt);
+        const span = Math.max(1, recencyRange.max - recencyRange.min);
+        const ratio = Number.isNaN(updated)
+          ? 0.5
+          : (updated - recencyRange.min) / span;
+        return Math.round(5.5 + ratio * 6);
+      }
+      const degree = degreeById.get(node.id) ?? 0;
+      return Math.min(
+        12,
+        5.5 + degree * 1.4 + Math.min(3, node.memory.tags.length * 0.5),
+      );
+    },
+    [degreeById, nodeSizing, recencyRange.max, recencyRange.min],
+  );
+
+  // Colors and sizes stay out of graphData: new data restarts the 2D layout.
+  const nodeStyleById = useMemo(
+    () =>
+      new Map(
+        graph.nodes.map((node) => [
+          node.id,
+          {
+            color: getBrainNodeColor(node.memory, colorBy),
+            radius: computeNodeRadius(node),
+          },
+        ]),
+      ),
+    [colorBy, computeNodeRadius, graph.nodes],
+  );
+
+  const graph2DData = useMemo(
+    () => ({
+      nodes: graph.nodes.map((node) => ({ ...node })),
+      links: graph.links.map((link) => ({
+        source: link.source.id,
+        target: link.target.id,
+        relationship: link.relationship,
+        weight:
+          edgeWeightByKey.get(
+            `${link.source.id}:${link.target.id}:${link.relationship}`,
+          ) ?? 0.5,
+      })),
+    }),
+    [edgeWeightByKey, graph],
+  );
+
+  const graph3DNodes = useMemo<Brain3DNode[]>(
+    () =>
+      graph.nodes.map((node) => ({
+        accessCount: node.memory.accessCount,
+        color: getBrainNodeColor(node.memory, colorBy),
+        degree: degreeById.get(node.id) ?? 0,
+        id: node.id,
+        isLatest: node.memory.isLatest,
+        label: node.label,
+        radius: computeNodeRadius(node),
+        region: classifyBrainRegion(node.memory.type),
+        status: node.memory.status,
+        tags: node.memory.tags,
+        title: node.title,
+        type: node.memory.type,
+        updatedAt: node.memory.updatedAt,
+        utilityQ: node.memory.utilityQ,
+      })),
+    [colorBy, computeNodeRadius, degreeById, graph.nodes],
+  );
+
+  const graph3DLinks = useMemo<Brain3DLink[]>(
+    () =>
+      graph.links.map((link) => {
+        const key = `${link.source.id}:${link.target.id}:${link.relationship}`;
+        return {
+          key,
+          relationship: link.relationship,
+          source: link.source.id,
+          target: link.target.id,
+          weight: edgeWeightByKey.get(key) ?? 0.5,
+        };
+      }),
+    [edgeWeightByKey, graph.links],
+  );
+
+  // Label priority: the best-connected nodes are named first, so a dense graph
+  // reads as a few landmarks that fill in as you zoom, not a wall of text.
+  const labelRankById = useMemo(() => {
+    const ranked = [...graph.nodes].sort(
+      (a, b) => (degreeById.get(b.id) ?? 0) - (degreeById.get(a.id) ?? 0),
+    );
+    return new Map(ranked.map((node, index) => [node.id, index]));
+  }, [degreeById, graph.nodes]);
+
+  const relationshipDistribution = useMemo(
+    () => getRelationshipDistribution(graph.links),
+    [graph.links],
+  );
+  const selectedNode = useMemo(
+    () => graph.nodes.find((node) => node.id === selectedMemoryId) ?? null,
+    [graph.nodes, selectedMemoryId],
+  );
+  const selectedRelationships = useMemo(
+    () =>
+      selectedNode
+        ? getSelectedNodeRelationships({
+            links: graph.links,
+            nodes: [{ ...selectedNode, isSelected: true }],
+          })
+        : [],
+    [graph.links, selectedNode],
+  );
+  const selectedSignals = selectedNode
+    ? Array.from(
+        new Set([
+          ...selectedNode.memory.tags,
+          ...selectedNode.memory.entityIds,
+        ]),
+      ).slice(0, 6)
+    : [];
+
+  const legend = useMemo(() => getBrainColorLegend(colorBy), [colorBy]);
+
+  return {
+    activeTimelineMemories,
+    asOfTimestamp,
+    effectiveTimelineStep,
+    graph,
+    graph2DData,
+    graph3DLinks,
+    graph3DNodes,
+    hiddenByCap,
+    highlightedLinkKeys,
+    highlightedNodeIds,
+    isDenseGraph: graph.links.length > DENSE_GRAPH_LINKS,
+    isTimeTravelActive,
+    labelRankById,
+    legend,
+    matchingNodes,
+    memoryTypes,
+    nodeStyleById,
+    relationshipDistribution,
+    relationshipLabelById,
+    relationshipTypes,
+    selectedNode,
+    selectedRelationships,
+    selectedSignals,
+    timeFilteredMemories,
+    visibleRelationshipCount: relationshipDistribution.length,
+  };
+}

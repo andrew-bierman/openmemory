@@ -14,15 +14,20 @@ import {
 import { type LoadState, withFallbackState } from "../workspace/load-state";
 import { PendingBlock, PendingValue } from "../workspace/pending-value";
 
-const loadCharts = () => import("./overview-charts");
 const ActivityChart = lazy(() =>
-  loadCharts().then((module) => ({ default: module.ActivityChart })),
+  import("./overview-charts").then((module) => ({
+    default: module.ActivityChart,
+  })),
 );
 const TypeDistributionChart = lazy(() =>
-  loadCharts().then((module) => ({ default: module.TypeDistributionChart })),
+  import("./overview-charts").then((module) => ({
+    default: module.TypeDistributionChart,
+  })),
 );
 const LifecycleChart = lazy(() =>
-  loadCharts().then((module) => ({ default: module.LifecycleChart })),
+  import("./overview-charts").then((module) => ({
+    default: module.LifecycleChart,
+  })),
 );
 
 const SECTION_LABEL =
