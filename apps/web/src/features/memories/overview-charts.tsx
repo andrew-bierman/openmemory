@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
-import type { ActivityPoint, DistributionPoint } from "../../dashboard-model";
+// This module is already loaded exclusively via React.lazy in DashboardOverview;
+// dynamic `import("recharts")` here defeats Rollup tree-shaking and bloats
+// `charts-vendor` from 406 kB to 656 kB (exceeding the 500 kB bundle budget).
+// oxlint-disable-next-line react-doctor/prefer-dynamic-import
 import {
   Bar,
   BarChart,
@@ -10,10 +13,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import type { ActivityPoint, DistributionPoint } from "../../dashboard-model";
 import { useTheme } from "../../lib/theme";
-
-// Recharts lives only in this module, which DashboardOverview loads with
-// React.lazy once the Analytics panel opens.
 
 function useChartPalette() {
   const { resolvedTheme } = useTheme();

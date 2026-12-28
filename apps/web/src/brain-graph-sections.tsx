@@ -1,0 +1,702 @@
+import {
+  type BrainColorBy,
+  type BrainRenderer,
+  classifyBrainRegion,
+} from "@openmemory/core";
+import {
+  Badge,
+  Button,
+  InfoTooltip,
+  Input,
+  Label,
+  NativeSelect,
+  Slider,
+  Switch,
+} from "@openmemory/ui";
+import {
+  Box,
+  Brain,
+  Clock,
+  Layers,
+  Maximize2,
+  Network,
+  SlidersHorizontal,
+} from "lucide-react";
+import type { BrainLayoutMode } from "./brain-graph-3d";
+import {
+  formatShortDate,
+  formatTimelineStamp,
+  getCompactMemoryText,
+  type VisualizationSettings,
+} from "./brain-graph-model";
+import type {
+  DistributionPoint,
+  KnowledgeNode,
+  SelectedNodeRelationship,
+} from "./dashboard-model";
+
+const SEGMENT_BASE =
+  "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const SEGMENT_ACTIVE = `${SEGMENT_BASE} bg-background font-semibold text-foreground shadow-xs`;
+const SEGMENT_IDLE = `${SEGMENT_BASE} font-medium text-muted-foreground hover:text-foreground`;
+
+export function BrainMapHeader({
+  hiddenByCap,
+  matchingNodes,
+  nodeCount,
+  visibleRelationshipCount,
+}: Readonly<{
+  hiddenByCap: number;
+  matchingNodes: number;
+  nodeCount: number;
+  visibleRelationshipCount: number;
+}>) {
+  return (
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+        <span>Knowledge map</span>
+        <InfoTooltip
+          content="Drag nodes to inspect neighborhoods, toggle 2D/3D, color by cognitive region, or scrub time-travel."
+          label="Knowledge map help"
+        />
+      </span>
+      <strong
+        className="text-xs font-semibold text-foreground tabular-nums"
+        data-testid="graph-node-count"
+      >
+        {nodeCount.toLocaleString("en-US")} nodes · {visibleRelationshipCount}{" "}
+        relationships
+        {hiddenByCap > 0 ? (
+          <span className="font-normal text-muted-foreground">
+            {" "}
+            · cap hides {hiddenByCap.toLocaleString("en-US")} of{" "}
+            {matchingNodes.toLocaleString("en-US")}
+          </span>
+        ) : null}
+      </strong>
+    </div>
+  );
+}
+
+export function GraphExplorerControls({
+  graphRelationship,
+  graphSearch,
+  graphType,
+  memoryTypes,
+  onFit,
+  onRelationshipChange,
+  onSearchChange,
+  onTypeChange,
+  relationshipLabelById,
+  relationshipTypes,
+}: Readonly<{
+  graphRelationship: string;
+  graphSearch: string;
+  graphType: string;
+  memoryTypes: string[];
+  onFit: () => void;
+  onRelationshipChange: (value: string) => void;
+  onSearchChange: (value: string) => void;
+  onTypeChange: (value: string) => void;
+  relationshipLabelById: Map<string, string>;
+  relationshipTypes: string[];
+}>) {
+  return (
+    <div className="graph-controls mb-3 grid min-w-0 grid-cols-1 gap-2 md:grid-cols-[minmax(0,1fr)_140px_170px_auto]">
+      <Input
+        aria-label="Filter graph memories"
+        onChange={(event) => onSearchChange(event.target.value)}
+        placeholder="Filter memories, tags, or entities"
+        value={graphSearch}
+      />
+      <NativeSelect
+        aria-label="Filter graph by memory type"
+        onChange={(event) => onTypeChange(event.target.value)}
+        value={graphType}
+      >
+        <option value="all">All types</option>
+        {memoryTypes.map((type) => (
+          <option key={type} value={type}>
+            {type}
+          </option>
+        ))}
+      </NativeSelect>
+      <NativeSelect
+        aria-label="Filter graph by relationship"
+        onChange={(event) => onRelationshipChange(event.target.value)}
+        value={graphRelationship}
+      >
+        <option value="all">All relationships</option>
+        {relationshipTypes.map((relationship) => (
+          <option key={relationship} value={relationship}>
+            {relationshipLabelById.get(relationship) ?? relationship}
+          </option>
+        ))}
+      </NativeSelect>
+      <Button onClick={onFit} type="button" variant="outline">
+        Fit graph
+      </Button>
+    </div>
+  );
+}
+
+export function BrainVisualizerControls({
+  colorBy,
+  controlsOpen,
+  layoutMode,
+  legend,
+  onColorByChange,
+  onFit,
+  onLayoutModeChange,
+  onRendererChange,
+  onToggleControls,
+  renderer,
+}: Readonly<{
+  colorBy: BrainColorBy;
+  controlsOpen: boolean;
+  layoutMode: BrainLayoutMode;
+  legend: Array<{ color: string; label: string }>;
+  onColorByChange: (next: BrainColorBy) => void;
+  onFit: () => void;
+  onLayoutModeChange: (next: BrainLayoutMode) => void;
+  onRendererChange: (next: BrainRenderer) => void;
+  onToggleControls: () => void;
+  renderer: BrainRenderer;
+}>) {
+  return (
+    <>
+      <div
+        aria-label="Brain visualizer controls"
+        className="mb-2.5 flex min-w-0 flex-wrap items-center justify-between gap-2"
+      >
+        <div
+          aria-label="Brain renderer mode"
+          className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5"
+          role="group"
+        >
+          <button
+            aria-pressed={renderer === "2d"}
+            className={`${renderer === "2d" ? SEGMENT_ACTIVE : SEGMENT_IDLE} gap-1.5`}
+            onClick={() => onRendererChange("2d")}
+            type="button"
+          >
+            <Layers aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+            2D Canvas
+          </button>
+          <button
+            aria-pressed={renderer === "3d"}
+            className={`${renderer === "3d" ? SEGMENT_ACTIVE : SEGMENT_IDLE} gap-1.5`}
+            onClick={() => onRendererChange("3d")}
+            type="button"
+          >
+            <Box aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+            3D Brain
+          </button>
+        </div>
+
+        {renderer === "3d" ? (
+          <div
+            aria-label="Brain layout mode"
+            className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5"
+            role="group"
+          >
+            <button
+              aria-pressed={layoutMode === "atlas"}
+              className={`${layoutMode === "atlas" ? SEGMENT_ACTIVE : SEGMENT_IDLE} gap-1.5`}
+              onClick={() => onLayoutModeChange("atlas")}
+              type="button"
+            >
+              <Brain aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              Brain Atlas
+            </button>
+            <button
+              aria-pressed={layoutMode === "force"}
+              className={`${layoutMode === "force" ? SEGMENT_ACTIVE : SEGMENT_IDLE} gap-1.5`}
+              onClick={() => onLayoutModeChange("force")}
+              type="button"
+            >
+              <Network aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              Force
+            </button>
+          </div>
+        ) : null}
+
+        <div
+          aria-label="Color brain nodes by"
+          className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5"
+          role="group"
+        >
+          <button
+            aria-pressed={colorBy === "type"}
+            className={colorBy === "type" ? SEGMENT_ACTIVE : SEGMENT_IDLE}
+            onClick={() => onColorByChange("type")}
+            type="button"
+          >
+            Type
+          </button>
+          <button
+            aria-pressed={colorBy === "region"}
+            className={colorBy === "region" ? SEGMENT_ACTIVE : SEGMENT_IDLE}
+            onClick={() => onColorByChange("region")}
+            type="button"
+          >
+            Brain Region
+          </button>
+          <button
+            aria-pressed={colorBy === "lifecycle"}
+            className={colorBy === "lifecycle" ? SEGMENT_ACTIVE : SEGMENT_IDLE}
+            onClick={() => onColorByChange("lifecycle")}
+            type="button"
+          >
+            Lifecycle
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            aria-expanded={controlsOpen}
+            onClick={onToggleControls}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />
+            Display
+          </Button>
+          <Button onClick={onFit} size="sm" type="button" variant="outline">
+            <Maximize2 aria-hidden="true" className="h-3.5 w-3.5" />
+            Reset zoom
+          </Button>
+        </div>
+      </div>
+
+      <div
+        aria-label="Brain color legend"
+        className="mb-2.5 flex flex-wrap items-center gap-3 text-xs text-muted-foreground"
+      >
+        {legend.map((entry) => (
+          <span
+            className="inline-flex items-center gap-1.5 font-medium"
+            key={entry.label}
+          >
+            <i
+              className="inline-block h-2.5 w-2.5 rounded-full"
+              style={{ backgroundColor: entry.color }}
+            />
+            {entry.label}
+          </span>
+        ))}
+      </div>
+    </>
+  );
+}
+
+export function BrainDisplayControlsPanel({
+  linkDistance,
+  linkParticles,
+  nodeSizing,
+  onOverride,
+  repulsionStrength,
+  showEdgeLabels,
+  showOrphans,
+}: Readonly<{
+  linkDistance: number;
+  linkParticles: boolean;
+  nodeSizing: VisualizationSettings["nodeSizing"];
+  onOverride: <Key extends keyof VisualizationSettings>(
+    key: Key,
+    value: VisualizationSettings[Key],
+  ) => void;
+  repulsionStrength: number;
+  showEdgeLabels: boolean;
+  showOrphans: boolean;
+}>) {
+  return (
+    <div
+      aria-label="Brain physics and display controls"
+      className="mb-2.5 grid gap-3 rounded-lg border border-border bg-muted/50 p-3"
+    >
+      <div className="flex flex-wrap gap-4">
+        <div className="inline-flex items-center gap-2">
+          <Label className="text-xs" htmlFor="brainShowOrphans">
+            Show orphans
+          </Label>
+          <Switch
+            aria-label="Toggle orphan nodes"
+            checked={showOrphans}
+            id="brainShowOrphans"
+            onCheckedChange={(checked) => onOverride("showOrphans", checked)}
+          />
+        </div>
+        <div className="inline-flex items-center gap-2">
+          <Label className="text-xs" htmlFor="brainEdgeLabels">
+            Edge labels
+          </Label>
+          <Switch
+            aria-label="Toggle edge labels"
+            checked={showEdgeLabels}
+            id="brainEdgeLabels"
+            onCheckedChange={(checked) => onOverride("showEdgeLabels", checked)}
+          />
+        </div>
+        <div className="inline-flex items-center gap-2">
+          <Label className="text-xs" htmlFor="brainParticleFlow">
+            Particle flow
+          </Label>
+          <Switch
+            aria-label="Toggle link particle flow"
+            checked={linkParticles}
+            id="brainParticleFlow"
+            onCheckedChange={(checked) => onOverride("linkParticles", checked)}
+          />
+        </div>
+      </div>
+      <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
+        <Slider
+          id="brainRepulsionSlider"
+          label="Repulsion"
+          max={400}
+          min={30}
+          onValueChange={(value) => onOverride("repulsionStrength", value)}
+          step={10}
+          value={repulsionStrength}
+          valueLabel={String(repulsionStrength)}
+        />
+        <Slider
+          id="brainLinkDistanceSlider"
+          label="Link distance"
+          max={200}
+          min={30}
+          onValueChange={(value) => onOverride("linkDistance", value)}
+          step={5}
+          value={linkDistance}
+          valueLabel={`${linkDistance}px`}
+        />
+        <div className="grid min-w-0 gap-1.5">
+          <Label htmlFor="brainNodeSizing">Node sizing</Label>
+          <NativeSelect
+            id="brainNodeSizing"
+            onChange={(event) =>
+              onOverride(
+                "nodeSizing",
+                event.target.value as VisualizationSettings["nodeSizing"],
+              )
+            }
+            value={nodeSizing}
+          >
+            <option value="degree">Degree</option>
+            <option value="recency">Recency</option>
+          </NativeSelect>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function BrainTimeTravelScrubber({
+  asOfTimestamp,
+  effectiveTimelineStep,
+  filteredCount,
+  isTimeTravelActive,
+  onResetLive,
+  onStepChange,
+  totalCount,
+}: Readonly<{
+  asOfTimestamp: string | null;
+  effectiveTimelineStep: number;
+  filteredCount: number;
+  isTimeTravelActive: boolean;
+  onResetLive: () => void;
+  onStepChange: (nextStep: number | null) => void;
+  totalCount: number;
+}>) {
+  return (
+    <div
+      aria-label="Time-travel scrubber"
+      className="mb-2.5 grid gap-2 rounded-lg border border-border bg-muted/50 px-3 py-2.5"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+          <Clock
+            aria-hidden="true"
+            className="h-3.5 w-3.5 text-muted-foreground"
+          />
+          Time-Travel
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={isTimeTravelActive ? "default" : "secondary"}>
+            {isTimeTravelActive && asOfTimestamp
+              ? `As of ${formatTimelineStamp(asOfTimestamp)}`
+              : "Live (latest)"}
+          </Badge>
+          <span className="text-xs text-muted-foreground tabular-nums">
+            {filteredCount} of {totalCount} memories
+          </span>
+          {isTimeTravelActive ? (
+            <Button
+              onClick={onResetLive}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Live
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      <input
+        aria-label="Time-travel timeline"
+        className="h-2 w-full cursor-pointer appearance-none rounded-full bg-muted accent-primary"
+        max={totalCount}
+        min={1}
+        onChange={(event) => {
+          const nextValue = Number(event.target.value);
+          onStepChange(nextValue >= totalCount ? null : nextValue);
+        }}
+        step={1}
+        type="range"
+        value={effectiveTimelineStep}
+      />
+    </div>
+  );
+}
+
+export function BrainEmptyTimeTravelBanner({
+  effectiveTimelineStep,
+  onResetLive,
+  totalCount,
+}: Readonly<{
+  effectiveTimelineStep: number;
+  onResetLive: () => void;
+  totalCount: number;
+}>) {
+  return (
+    <div
+      aria-label="Time-travel scrubber"
+      className="mb-2.5 grid gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2.5"
+      role="region"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>
+          Time-travel paused at {effectiveTimelineStep} of {totalCount} memories
+        </span>
+        <Button onClick={onResetLive} size="sm" type="button" variant="outline">
+          Live
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function BrainGraphSidebar({
+  linkCount,
+  nodeCount,
+  relationshipDistribution,
+  relationshipLabelById,
+  selectedNode,
+  selectedRelationships,
+  selectedSignals,
+  visibleRelationshipCount,
+}: Readonly<{
+  linkCount: number;
+  nodeCount: number;
+  relationshipDistribution: DistributionPoint[];
+  relationshipLabelById: Map<string, string>;
+  selectedNode: KnowledgeNode | null;
+  selectedRelationships: SelectedNodeRelationship[];
+  selectedSignals: string[];
+  visibleRelationshipCount: number;
+}>) {
+  return (
+    <aside
+      aria-label="Graph relationship summary"
+      className="grid min-w-0 content-start gap-2.5 rounded-lg border border-border bg-muted/50 p-3"
+    >
+      <div className="grid gap-0.5 border-b border-border pb-2.5">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Visible graph
+        </span>
+        <strong className="text-xl font-bold text-foreground tabular-nums">
+          {nodeCount}
+        </strong>
+        <small className="truncate text-xs text-muted-foreground tabular-nums">
+          {linkCount} links · {visibleRelationshipCount} types
+        </small>
+      </div>
+      <div className="grid gap-0.5 border-b border-border pb-2.5">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Selected node
+        </span>
+        <strong className="text-base font-bold text-foreground">
+          {selectedNode?.memory.type ?? "None"}
+        </strong>
+        <small className="truncate text-xs text-muted-foreground">
+          {selectedNode?.label ?? "Select a node to inspect"}
+        </small>
+      </div>
+      {selectedNode ? (
+        <article
+          aria-label="Selected memory graph detail"
+          className="grid gap-2 rounded-lg border border-border bg-card p-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex flex-wrap items-center gap-1">
+              <Badge>{selectedNode.memory.type}</Badge>
+              <Badge variant="outline">
+                {classifyBrainRegion(selectedNode.memory.type)}
+              </Badge>
+            </div>
+            <time
+              className="text-xs font-medium text-muted-foreground tabular-nums"
+              dateTime={selectedNode.memory.updatedAt}
+            >
+              {formatShortDate(selectedNode.memory.updatedAt)}
+            </time>
+          </div>
+          <p className="m-0 line-clamp-2 wrap-anywhere text-xs font-medium leading-snug text-foreground">
+            {selectedNode.memory.content}
+          </p>
+          <ul
+            aria-label="Selected memory signals"
+            className="m-0 flex list-none flex-wrap gap-1.5 p-0"
+          >
+            {selectedSignals.map((signal) => (
+              <li
+                className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                key={signal}
+              >
+                {signal}
+              </li>
+            ))}
+          </ul>
+        </article>
+      ) : null}
+      <ul
+        aria-label="Visible relationship types"
+        className="m-0 grid list-none gap-2 p-0"
+      >
+        {relationshipDistribution.length === 0 ? (
+          <li className="text-xs text-muted-foreground">No visible links</li>
+        ) : (
+          relationshipDistribution.slice(0, 5).map((relationship) => (
+            <li
+              className="grid grid-cols-[minmax(70px,1fr)_minmax(44px,0.8fr)_auto] items-center gap-2 text-xs"
+              key={relationship.label}
+            >
+              <span className="min-w-0 truncate font-medium text-foreground">
+                {relationship.label}
+              </span>
+              <div
+                aria-hidden="true"
+                className="h-1.5 overflow-hidden rounded-full bg-border"
+              >
+                <i
+                  className="block h-full rounded-full bg-primary"
+                  style={{
+                    inlineSize: `${Math.max(8, relationship.percent)}%`,
+                  }}
+                />
+              </div>
+              <strong className="text-xs font-semibold text-muted-foreground tabular-nums">
+                {relationship.count}
+              </strong>
+            </li>
+          ))
+        )}
+      </ul>
+      <ul
+        aria-label="Selected memory relationships"
+        className="m-0 grid list-none gap-2 p-0"
+      >
+        {selectedRelationships.length === 0 ? (
+          <li className="rounded-lg border border-border bg-card p-2.5 text-xs text-muted-foreground">
+            Select a memory to inspect links.
+          </li>
+        ) : (
+          selectedRelationships.slice(0, 4).map((relationship) => (
+            <li
+              className="grid gap-0.5 rounded-lg border border-border bg-card p-2.5"
+              key={`${relationship.direction}:${relationship.relationship}:${relationship.memory.id}`}
+            >
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {relationshipLabelById.get(relationship.relationship) ??
+                  relationship.relationship}
+              </span>
+              <strong className="text-xs font-semibold text-foreground">
+                {relationship.memory.type}
+              </strong>
+              <small className="line-clamp-2 wrap-anywhere text-xs text-muted-foreground">
+                {relationship.direction === "incoming" ? "From" : "To"} ·{" "}
+                {getCompactMemoryText(relationship.memory.content)}
+              </small>
+            </li>
+          ))
+        )}
+      </ul>
+    </aside>
+  );
+}
+
+export function BrainNodeCardGrid({
+  cardLimit,
+  nodes,
+  onInspect,
+  onShowMore,
+  selectedMemoryId,
+}: Readonly<{
+  cardLimit: number;
+  nodes: KnowledgeNode[];
+  onInspect: (id: string) => Promise<void>;
+  onShowMore: () => void;
+  selectedMemoryId: string | null;
+}>) {
+  return (
+    <>
+      <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        {nodes.slice(0, cardLimit).map((node) => (
+          <button
+            className={
+              node.id === selectedMemoryId
+                ? "graph-node-card flex min-h-[70px] min-w-0 cursor-pointer flex-col items-stretch justify-between gap-1.5 rounded-lg border border-primary bg-muted/70 p-2.5 text-left ring-1 ring-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "graph-node-card flex min-h-[70px] min-w-0 cursor-pointer flex-col items-stretch justify-between gap-1.5 rounded-lg border border-border bg-card p-2.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            }
+            key={node.id}
+            onClick={() => void onInspect(node.id)}
+            type="button"
+          >
+            <span className="grid min-w-0 gap-0.5">
+              <strong className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {node.memory.type}
+              </strong>
+              <small className="truncate text-xs text-muted-foreground">
+                {node.memory.tags.slice(0, 3).join(", ") || "untagged"}
+              </small>
+            </span>
+            <span className="truncate text-xs font-semibold text-foreground">
+              {node.label}
+            </span>
+          </button>
+        ))}
+      </div>
+      {nodes.length > cardLimit ? (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span
+            className="text-xs text-muted-foreground tabular-nums"
+            data-testid="node-card-count"
+          >
+            Listing {cardLimit.toLocaleString("en-US")} of{" "}
+            {nodes.length.toLocaleString("en-US")} nodes
+          </span>
+          <Button
+            onClick={onShowMore}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Show more
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
+}

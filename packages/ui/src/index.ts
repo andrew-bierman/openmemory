@@ -16,8 +16,10 @@ export {
   AccordionTrigger,
 } from "./components/accordion";
 export { Avatar, AvatarFallback, AvatarImage } from "./components/avatar";
-export { Badge, type BadgeProps, badgeVariants } from "./components/badge";
-export { Button, type ButtonProps, buttonVariants } from "./components/button";
+export { Badge, type BadgeProps } from "./components/badge";
+export { badgeVariants } from "./components/badge-variants";
+export { Button, type ButtonProps } from "./components/button";
+export { buttonVariants } from "./components/button-variants";
 export {
   Card,
   CardContent,
