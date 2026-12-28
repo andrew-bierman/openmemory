@@ -6,6 +6,12 @@ export {
   type RecallInput,
   type RememberInput,
 } from "./api";
-export { itemKey, loadItems, parseRecords } from "./items";
+export {
+  itemKey,
+  loadItems,
+  normalizeTags,
+  parseRecords,
+  tagsProblem,
+} from "./items";
 export { defaultLedgerPath } from "./ledger";
 export { runIngest, undoIngest } from "./run";

@@ -103,6 +103,38 @@ describe("usage", () => {
     expect(posted).toEqual([]);
   });
 
+  test("remember accepts a padded 80-character tag and trims it", async () => {
+    const tag = ` ${"a".repeat(80)} `;
+    expect(await cli(["remember", "x", "--tag", tag])).toBe(0);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body.tags).toEqual(["a".repeat(80)]);
+  });
+
+  test.each([
+    ["blank", ["--tag", "   "], "--tag must be"],
+    ["81 characters", ["--tag", "a".repeat(81)], "--tag must be"],
+    [
+      "81 characters after trim",
+      ["--tag", ` ${"a".repeat(81)} `],
+      "--tag must be",
+    ],
+    [
+      "51 tags",
+      Array.from({ length: 51 }, (_, index) => [
+        "--tag",
+        `tag-${index}`,
+      ]).flat(),
+      "at most 50 tags",
+    ],
+  ])(
+    "remember rejects a %s as a usage error without uploading",
+    async (_name, tagArgs, message) => {
+      expect(await cli(["remember", "x", ...tagArgs])).toBe(2);
+      expect(err.join("\n")).toContain(message);
+      expect(posted).toEqual([]);
+    },
+  );
+
   test("the server must be a bare https origin, or http on loopback", () => {
     expect(parseBaseUrl("https://a.test/")).toBe("https://a.test");
     expect(parseBaseUrl("http://127.0.0.1:8787")).toBe("http://127.0.0.1:8787");
@@ -277,13 +309,57 @@ describe("backfill", () => {
       '{"kind":"memory","content":" "}',
       '{"kind":"source","content":"x"}',
       '{"kind":"memory","content":"x","type":"rumor"}',
+      '{"kind":"memory","content":"x","tags":"a"}',
       '{"kind":"memory","content":"x","tags":[1]}',
+      '{"kind":"memory","content":"x","tags":[" "]}',
+      JSON.stringify({
+        kind: "memory",
+        content: "x",
+        tags: [`${"a".repeat(81)} `],
+      }),
+      JSON.stringify({
+        kind: "memory",
+        content: "x",
+        tags: Array(51).fill("a"),
+      }),
       '{"kind":"memory","content":"x","metadata":[]}',
       '{"kind":"memory","content":"x","identity":1}',
       '{"kind":"memory","content":"x","identity":""}',
       '{"kind":"memory","content":"x","identity":"  "}',
     ])
       expect(() => parsePlan(`${good}\n${bad}`)).toThrow("line 2");
+  });
+
+  test("a malformed plan tag array is refused before anything is uploaded", async () => {
+    const cases = [
+      ['{"kind":"memory","content":"x","tags":"a"}', "tags must be an array"],
+      ['{"kind":"memory","content":"x","tags":[1]}', "each tag"],
+      ['{"kind":"memory","content":"x","tags":["  "]}', "each tag"],
+      [
+        JSON.stringify({
+          kind: "memory",
+          content: "x",
+          tags: [`${"a".repeat(81)} `],
+        }),
+        "each tag",
+      ],
+      [
+        JSON.stringify({
+          kind: "memory",
+          content: "x",
+          tags: Array(51).fill("a"),
+        }),
+        "more than 50 tags",
+      ],
+    ];
+    for (const [line, problem] of cases) {
+      const plan = join(directory, "plan.jsonl");
+      writeFileSync(plan, `${line}\n`);
+      expect(await cli(["backfill", "--from", plan, "--yes"])).toBe(1);
+      expect(err.join("\n")).toContain(`${plan}: line 1: ${problem}`);
+      expect(posted).toEqual([]);
+      err = [];
+    }
   });
 
   // Items that share an identity are uploaded once, so a blank one would drop
