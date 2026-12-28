@@ -151,7 +151,8 @@ ORDER BY p95_duration_ms DESC
 FORMAT JSON`,
     evaluate: (rows, config) => {
       const sorted = [...rows].sort(
-        (a, b) => rowMetric(b, "p95_duration_ms") - rowMetric(a, "p95_duration_ms"),
+        (a, b) =>
+          rowMetric(b, "p95_duration_ms") - rowMetric(a, "p95_duration_ms"),
       );
       const eligible = sorted.find(
         (row) => rowMetric(row, "requests") >= config.minRequests,

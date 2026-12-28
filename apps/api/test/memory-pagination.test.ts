@@ -160,9 +160,9 @@ describe("memory page query parsing", () => {
   test("clamps limits above the safe integer range to the max cap", () => {
     expect(request({ limit: "9007199254740992" }).limit).toBe(200);
     expect(request({ limit: "9".repeat(400) }).limit).toBe(200);
-    expect(
-      parseEdgePageQuery({ limit: "9".repeat(400) }, SCOPE),
-    ).toMatchObject({ ok: true, value: { limit: 5000 } });
+    expect(parseEdgePageQuery({ limit: "9".repeat(400) }, SCOPE)).toMatchObject(
+      { ok: true, value: { limit: 5000 } },
+    );
     expect(parseNeighborLimit({ limit: "9007199254740992" })).toMatchObject({
       ok: true,
       value: 500,
@@ -171,12 +171,7 @@ describe("memory page query parsing", () => {
 
   test("legacy huge numeric offsets clamp to the end of the list", async () => {
     const { graph } = await seededGraph(dataset.slice(0, 15));
-    const offset = parsePaginationParam(
-      "1e309",
-      0,
-      0,
-      Number.MAX_SAFE_INTEGER,
-    );
+    const offset = parsePaginationParam("1e309", 0, 0, Number.MAX_SAFE_INTEGER);
     expect(offset).toBe(Number.MAX_SAFE_INTEGER);
     expect(await graph.listMemories(10, false, offset)).toEqual([]);
   });
