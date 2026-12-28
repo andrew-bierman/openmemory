@@ -151,19 +151,40 @@ function parseJson(body: string): unknown {
   }
 }
 
+const isText = (value: unknown) => typeof value === "string";
+const isIdList = (value: unknown) =>
+  Array.isArray(value) && value.every(isText);
+
 /** Refuses a reply this version cannot read, such as one from an older server. */
 function asDreamRun(value: unknown): DreamRun {
   const run = asObject(value);
   if (
-    typeof run.id !== "string" ||
+    !isText(run.id) ||
+    !isText(run.status) ||
+    !isText(run.createdAt) ||
+    typeof run.analyzedMemoryCount !== "number" ||
+    (run.lens !== undefined && !isText(run.lens)) ||
     typeof run.nonDestructive !== "boolean" ||
-    !Array.isArray(run.proposals)
+    !Array.isArray(run.proposals) ||
+    !run.proposals.every((proposal) => {
+      const fields = asObject(proposal);
+      return ["id", "kind", "status", "summary"].every((field) =>
+        isText(fields[field]),
+      );
+    })
   ) {
     throw new CliError(
       "The server does not support openmemory dream. Update the server first.",
     );
   }
   return run as DreamRun;
+}
+
+/** The write already went out, so an unreadable reply leaves the outcome unknown. */
+function unreadable(action: string): never {
+  throw new CliError(
+    `The reply to dream ${action} could not be read, so it is unknown whether the server applied it. Check the run in the dashboard before trying again.`,
+  );
 }
 
 function describe({ status, data }: Reply) {
@@ -401,7 +422,12 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
       if (lens !== undefined) query.set("lens", lens);
       if (limit !== undefined) query.set("limit", String(limit));
       const reply = await request("GET", `/v1/dream/runs?${query}`);
-      return (Array.isArray(reply.body) ? reply.body : []).map(asDreamRun);
+      if (!Array.isArray(reply.body)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/dream/runs (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.body.map(asDreamRun);
     },
     async getDream(runId) {
       const reply = await request("GET", dreamPath(runId));
@@ -413,10 +439,20 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
     async applyDream(runId, proposalIds) {
       const path = dreamPath(runId, "/apply");
       const reply = await request("POST", path, { proposalIds });
+      if (
+        !isIdList(reply.data.appliedProposalIds) ||
+        !isIdList(reply.data.createdMemoryIds)
+      )
+        unreadable("apply");
       return reply.data as DreamApplied;
     },
     async revertDream(runId) {
       const reply = await request("POST", dreamPath(runId, "/revert"), {});
+      if (
+        !isIdList(reply.data.revertedProposalIds) ||
+        !isIdList(reply.data.deletedMemoryIds)
+      )
+        unreadable("revert");
       return reply.data as DreamReverted;
     },
     createMemory: ({ content, type, tags, metadata }) =>

@@ -266,6 +266,9 @@ describe("backfill", () => {
   test("a broken review file fails with its line number", () => {
     const good = '{"kind":"memory","content":"x"}';
     expect(parsePlan(`${good}\n\n`)).toHaveLength(1);
+    expect(
+      parsePlan(`${good}\n{"kind":"memory","content":"y","identity":"i"}\n`),
+    ).toHaveLength(2);
     for (const bad of [
       "{",
       "[]",
@@ -276,8 +279,64 @@ describe("backfill", () => {
       '{"kind":"memory","content":"x","type":"rumor"}',
       '{"kind":"memory","content":"x","tags":[1]}',
       '{"kind":"memory","content":"x","metadata":[]}',
+      '{"kind":"memory","content":"x","identity":1}',
+      '{"kind":"memory","content":"x","identity":""}',
+      '{"kind":"memory","content":"x","identity":"  "}',
     ])
       expect(() => parsePlan(`${good}\n${bad}`)).toThrow("line 2");
+  });
+
+  // Items that share an identity are uploaded once, so a blank one would drop
+  // every line after the first without saying so.
+  test("a blank identity is refused before anything is uploaded", async () => {
+    const plan = join(directory, "plan.jsonl");
+    writeFileSync(
+      plan,
+      '{"kind":"memory","content":"one","identity":""}\n{"kind":"memory","content":"two","identity":" "}\n',
+    );
+    expect(await cli(["backfill", "--from", plan, "--yes"])).toBe(1);
+    expect(err.join("\n")).toContain(
+      `${plan}: line 1: identity must be a non-empty string`,
+    );
+    expect(posted).toEqual([]);
+  });
+});
+
+describe("undo", () => {
+  const notes = (names: string[]) =>
+    names.map((name) => {
+      const path = join(directory, `${name}.md`);
+      writeFileSync(path, `Note ${name}\n`);
+      return path;
+    });
+  const forgetter = () => {
+    const paths: string[] = [];
+    return {
+      paths,
+      fetch: async (input: string | URL, init?: RequestInit) => {
+        if (init?.method === "DELETE")
+          paths.push(new URL(String(input)).pathname);
+        return Response.json({ ok: true });
+      },
+    };
+  };
+
+  test("forgets nothing when one of the paths has no ledger", async () => {
+    const [a, b] = notes(["a", "b"]);
+    expect(await cli(["ingest", a, b])).toBe(0);
+    const never = join(directory, "never.md");
+    const { paths, fetch } = forgetter();
+    expect(await cli(["undo", a, never], { fetch })).toBe(1);
+    expect(err.join("\n")).toContain("Nothing to undo: no ledger at");
+    expect(paths).toEqual([]);
+    expect(await cli(["undo", a, b, "--json"], { fetch })).toBe(0);
+    expect(JSON.parse(out.at(-1) ?? "")).toMatchObject({ forgotten: 2 });
+    expect(paths).toHaveLength(2);
+  });
+
+  test("names the missing backfill ledger", async () => {
+    expect(await cli(["undo", "--backfill"])).toBe(1);
+    expect(err.join("\n")).toContain("Nothing to undo: no ledger at");
   });
 });
 
@@ -369,7 +428,11 @@ describe("dream", () => {
   beforeEach(() => {
     requests = [];
   });
-  const server = (run: Record<string, unknown> = workRun): CliDeps => ({
+  const server = (
+    run: Record<string, unknown> = workRun,
+    // Replaces fields of the apply and revert replies.
+    result: Record<string, unknown> = {},
+  ): CliDeps => ({
     fetch: async (input, init) => {
       const { pathname, search } = new URL(String(input));
       const method = init?.method ?? "GET";
@@ -381,6 +444,7 @@ describe("dream", () => {
           run: { ...run, status: "applied" },
           appliedProposalIds,
           createdMemoryIds: [],
+          ...result,
         });
       }
       if (pathname.endsWith("/revert")) {
@@ -388,6 +452,7 @@ describe("dream", () => {
           run: { ...run, status: "reverted" },
           revertedProposalIds: ["dprop_1"],
           deletedMemoryIds: [],
+          ...result,
         });
       }
       if (pathname === "/v1/dream/runs") return Response.json([run]);
@@ -482,6 +547,43 @@ describe("dream", () => {
     expect(await cli(["dream", "revert", "dream_1"], server())).toBe(0);
     expect(requests.at(-1)?.path).toBe("/v1/dream/runs/dream_1/revert");
     expect(out[0]).toContain("Reverted 1");
+  });
+
+  // The write already went out, so an unreadable reply must say what is
+  // unknown instead of failing on a missing field.
+  test.each([
+    ["apply", { appliedProposalIds: undefined }],
+    ["apply", { createdMemoryIds: "mem_1" }],
+    ["revert", { revertedProposalIds: null }],
+    ["revert", { deletedMemoryIds: [1] }],
+  ])(
+    "an unreadable %s reply says the outcome is unknown",
+    async (action, bad) => {
+      expect(
+        await cli(["dream", action, "dream_1"], server(workRun, bad)),
+      ).toBe(1);
+      expect(err.at(-1)).toContain("could not be read");
+      expect(err.at(-1)).toContain("dashboard");
+      expect(err.at(-1)).not.toMatch(/is not an object|is not a function/);
+    },
+  );
+
+  test("a run list or a run this version cannot read is an error", async () => {
+    const notAList = server();
+    notAList.fetch = async () => Response.json({ runs: [] });
+    expect(await cli(["dream", "runs"], notAList)).toBe(1);
+    expect(err[0]).toContain("Unexpected reply");
+    for (const run of [
+      { ...workRun, proposals: [{}] },
+      { ...workRun, proposals: [{ id: "dprop_1" }] },
+      { ...workRun, lens: null },
+      { ...workRun, createdAt: undefined },
+      { ...workRun, status: 3 },
+      { ...workRun, analyzedMemoryCount: "4" },
+    ]) {
+      expect(await cli(["dream"], server(run))).toBe(1);
+      expect(err.at(-1)).toContain("Update the server");
+    }
   });
 
   test("a dry run, another lens and a rewriting run change nothing", async () => {

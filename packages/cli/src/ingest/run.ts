@@ -310,7 +310,9 @@ export async function undoIngest(
     if (summary.missing && !summary.forgotten) {
       gone.clear();
       runtime.err(
-        `The server knows none of these memories, so ${name} was kept. Check that you are signed in to the account that uploaded them; if they are already deleted, delete that file.`,
+        summary.failed
+          ? `${summary.failed} could not be forgotten, so ${name} was kept. Run the same command again.`
+          : `The server knows none of these memories, so ${name} was kept. Check that you are signed in to the account that uploaded them; if they are already deleted, delete that file.`,
       );
     }
     if (fatal !== undefined) throw fatal;

@@ -709,6 +709,25 @@ describe("undoIngest", () => {
     expect(errors.join("\n")).toContain("signed in to the account");
   });
 
+  test("says so when forgets failed, instead of blaming the account", async () => {
+    const ledgerPath = join(directory(), "ledger");
+    const text = `${itemKey(memory("a"))} mem_a\n${itemKey(memory("b"))} mem_b\n`;
+    writeFileSync(ledgerPath, text);
+    const { runtime, api, errors } = setup(({ path }) =>
+      path.endsWith("mem_a")
+        ? json(404, { error: "not_found" })
+        : json(400, { error: "bad_request" }),
+    );
+    expect(await undoIngest(runtime, api, { ledgerPath })).toMatchObject({
+      forgotten: 0,
+      missing: 1,
+      failed: 1,
+    });
+    expect(read(ledgerPath)).toBe(text);
+    expect(errors.join("\n")).toContain("1 could not be forgotten");
+    expect(errors.join("\n")).not.toContain("signed in to the account");
+  });
+
   test("a missing ledger is an error", async () => {
     const { runtime, api } = setup(accept);
     const ledgerPath = join(directory(), "none");

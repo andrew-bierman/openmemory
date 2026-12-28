@@ -22,6 +22,14 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- `openmemory undo` with several paths forgets nothing when one of them has no
+  ledger. It used to forget the others first and then fail. When forgets fail
+  outright, it now says so instead of blaming the account.
+- A backfill review line with a blank `identity` is refused before anything is
+  uploaded. Every later line with the same blank identity used to be dropped as
+  a duplicate.
+- A dream reply the CLI cannot read, and a recall result whose optional fields
+  are of another type, no longer end in a raw JavaScript error.
 - A dream apply or undo that fails after you switch lens or leave the page is
   now reported in a toast. It used to be reported nowhere.
 - Remembering or updating a memory with a `validUntil` that is not after its

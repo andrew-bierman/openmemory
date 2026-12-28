@@ -280,8 +280,13 @@ export function parsePlan(text: string): IngestItem[] {
         Array.isArray(metadata))
     )
       return fail("metadata must be an object");
-    if (identity !== undefined && typeof identity !== "string")
-      return fail("identity must be a string");
+    // Items that share an identity are uploaded once, so a blank one would
+    // silently drop every line after the first.
+    if (
+      identity !== undefined &&
+      (typeof identity !== "string" || !identity.trim())
+    )
+      return fail("identity must be a non-empty string");
     return [value as IngestItem];
   });
 }
@@ -750,6 +755,16 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
             : uniquePaths(positionals).map((path) =>
                 defaultLedgerPath([path], runtime),
               );
+      // Every ledger is checked first, so one missing file cannot leave the
+      // others half undone.
+      const missing: string[] = [];
+      for (const ledgerPath of ledgers)
+        if (!(await Bun.file(ledgerPath).exists()))
+          missing.push(printable(ledgerPath));
+      if (missing.length > 0)
+        throw new CliError(
+          `Nothing to undo: no ledger at ${missing.join(", ")}`,
+        );
       const api = apiFor(runtime);
       const result = {
         total: 0,
