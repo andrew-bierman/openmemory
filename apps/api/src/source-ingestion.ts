@@ -498,7 +498,6 @@ export function chunkConversationMessages(
         throw new Error("conversation_chunking_did_not_converge");
       }
       currentMessages = carryOverConversationMessages(currentMessages, overlap);
-      currentLength = renderConversationMessages(currentMessages).length;
     }
     currentMessages.push(message);
     currentLength = renderConversationMessages(currentMessages).length;

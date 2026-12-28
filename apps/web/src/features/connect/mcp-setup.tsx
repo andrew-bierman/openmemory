@@ -491,6 +491,110 @@ function AdvancedOAuthClients({
   );
 }
 
+function McpSetupHeader({ sandboxId }: Readonly<{ sandboxId: string | null }>) {
+  return (
+    <div className="flex items-center gap-2">
+      <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+        MCP
+      </h2>
+      <InfoTooltip
+        content="Connect any MCP client in one step. OAuth 2.1 + PKCE with Dynamic Client Registration handles sign-in."
+        label="About MCP setup"
+      />
+      {sandboxId ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Badge
+              className="gap-1"
+              data-testid="mcp-sandbox-badge"
+              tabIndex={0}
+              variant="outline"
+            >
+              <GitBranch aria-hidden="true" className="size-3" />
+              Sandbox URL
+            </Badge>
+          </TooltipTrigger>
+          <TooltipContent>
+            Clients added with this URL read and write the active sandbox.
+          </TooltipContent>
+        </Tooltip>
+      ) : null}
+    </div>
+  );
+}
+
+function McpEndpointsSection({
+  endpoints,
+  scopes,
+}: Readonly<{ endpoints: McpEndpoints; scopes: string[] }>) {
+  const clientConfig = {
+    transport: "streamable-http",
+    url: endpoints.mcpUrl,
+    authorizationServer: endpoints.authServerMetadataUrl,
+    protectedResource: endpoints.protectedResourceMetadataUrl,
+    scopes,
+  };
+  return (
+    <>
+      <div className="flex items-center gap-2">
+        <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+          Endpoints
+        </h2>
+        <InfoTooltip
+          content="Discovery URLs for clients that ask for them explicitly."
+          label="About MCP endpoints"
+        />
+      </div>
+      <EndpointFields endpoints={endpoints} />
+      <CodeBlock
+        code={JSON.stringify(clientConfig, null, 2)}
+        copyLabel="Copy client config"
+        data-testid="mcp-client-config"
+        filename="client-config.json"
+        language="json"
+      />
+    </>
+  );
+}
+
+function RegisteredClientsStatus({
+  canManageClients,
+  clients,
+  isDeleting,
+  isSessionResolving,
+  onDelete,
+  state,
+}: Readonly<{
+  canManageClients: boolean;
+  clients: OAuthClientRegistration[];
+  isDeleting: boolean;
+  isSessionResolving: boolean;
+  onDelete: (clientId: string) => void;
+  state: LoadState;
+}>) {
+  return (
+    <>
+      {canManageClients || isSessionResolving ? null : <SignInToRegister />}
+      {state === "loading" ? (
+        <PendingBlock className="h-4" label="Loading registered clients" />
+      ) : canManageClients && clients.length === 0 ? (
+        <p className="m-0 text-xs text-muted-foreground">
+          {state === "error"
+            ? "Registered clients are unavailable."
+            : "No registered clients yet."}
+        </p>
+      ) : null}
+      {clients.length > 0 ? (
+        <ClientList
+          clients={clients}
+          isDeleting={isDeleting}
+          onDelete={onDelete}
+        />
+      ) : null}
+    </>
+  );
+}
+
 /**
  * MCP Connect Hub: per-client 1-click presets, authorized connections,
  * discovery endpoints, and (tucked away) manual OAuth client registration.
@@ -520,43 +624,10 @@ export function McpSetup({
     ...BASE_SCOPES,
     ...(sharedReadAccess ? ["memory:shared:read"] : []),
   ];
-  const clientConfig = {
-    transport: "streamable-http",
-    url: endpoints.mcpUrl,
-    authorizationServer: endpoints.authServerMetadataUrl,
-    protectedResource: endpoints.protectedResourceMetadataUrl,
-    scopes,
-  };
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      <div className="flex items-center gap-2">
-        <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
-          MCP
-        </h2>
-        <InfoTooltip
-          content="Connect any MCP client in one step. OAuth 2.1 + PKCE with Dynamic Client Registration handles sign-in."
-          label="About MCP setup"
-        />
-        {sandboxId ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Badge
-                className="gap-1"
-                data-testid="mcp-sandbox-badge"
-                tabIndex={0}
-                variant="outline"
-              >
-                <GitBranch aria-hidden="true" className="size-3" />
-                Sandbox URL
-              </Badge>
-            </TooltipTrigger>
-            <TooltipContent>
-              Clients added with this URL read and write the active sandbox.
-            </TooltipContent>
-          </Tooltip>
-        ) : null}
-      </div>
+      <McpSetupHeader sandboxId={sandboxId} />
       {lensMissing ? (
         <MissingLensNotice />
       ) : (
@@ -580,25 +651,7 @@ export function McpSetup({
         state={connectionsState}
       />
       {lensMissing ? null : (
-        <>
-          <div className="flex items-center gap-2">
-            <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
-              Endpoints
-            </h2>
-            <InfoTooltip
-              content="Discovery URLs for clients that ask for them explicitly."
-              label="About MCP endpoints"
-            />
-          </div>
-          <EndpointFields endpoints={endpoints} />
-          <CodeBlock
-            code={JSON.stringify(clientConfig, null, 2)}
-            copyLabel="Copy client config"
-            data-testid="mcp-client-config"
-            filename="client-config.json"
-            language="json"
-          />
-        </>
+        <McpEndpointsSection endpoints={endpoints} scopes={scopes} />
       )}
       <AdvancedOAuthClients
         canManageClients={canManageClients}
@@ -616,23 +669,14 @@ export function McpSetup({
           onSharedReadAccessChange={setSharedReadAccess}
           sharedReadAccess={sharedReadAccess}
         />
-        {canManageClients || isSessionResolving ? null : <SignInToRegister />}
-        {clientsState === "loading" ? (
-          <PendingBlock className="h-4" label="Loading registered clients" />
-        ) : canManageClients && clients.length === 0 ? (
-          <p className="m-0 text-xs text-muted-foreground">
-            {clientsState === "error"
-              ? "Registered clients are unavailable."
-              : "No registered clients yet."}
-          </p>
-        ) : null}
-        {clients.length > 0 ? (
-          <ClientList
-            clients={clients}
-            isDeleting={deleteClient.isPending}
-            onDelete={(clientId) => deleteClient.mutate(clientId)}
-          />
-        ) : null}
+        <RegisteredClientsStatus
+          canManageClients={canManageClients}
+          clients={clients}
+          isDeleting={deleteClient.isPending}
+          isSessionResolving={isSessionResolving}
+          onDelete={(clientId) => deleteClient.mutate(clientId)}
+          state={clientsState}
+        />
       </AdvancedOAuthClients>
     </div>
   );

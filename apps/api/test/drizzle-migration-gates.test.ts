@@ -37,8 +37,11 @@ afterEach(() => {
 
 describe("Drizzle migration gates (scripts/check-drizzle-migrations.ts)", () => {
   test("never resolves /tmp as temp root", () => {
-    expect(resolveSafeTmpRoot("/tmp")).not.toMatch(/^\/tmp(?:\/|$)/);
-    expect(resolveSafeTmpRoot("/tmp/sub")).not.toMatch(/^\/tmp(?:\/|$)/);
+    const ramTmp = `${path.sep}tmp`;
+    expect(resolveSafeTmpRoot(ramTmp)).not.toMatch(/^\/tmp(?:\/|$)/);
+    expect(resolveSafeTmpRoot(path.join(ramTmp, "sub"))).not.toMatch(
+      /^\/tmp(?:\/|$)/,
+    );
     expect(resolveSafeTmpRoot("/custom/cache/dir")).toBe("/custom/cache/dir");
   });
 

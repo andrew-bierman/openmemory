@@ -1,5 +1,3 @@
-// biome-ignore lint/suspicious/noTsIgnore: Cloudflare provides this runtime-only module inside workerd.
-// @ts-ignore
 import { DurableObject } from "cloudflare:workers";
 import {
   ContextSchema,
