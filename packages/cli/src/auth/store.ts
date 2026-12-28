@@ -35,12 +35,15 @@ function errorCode(error: unknown) {
 function isCredentials(value: unknown): value is Credentials {
   const candidate = value as Partial<Credentials> | null;
   return (
+    candidate !== null &&
     typeof candidate === "object" &&
-    typeof candidate?.baseUrl === "string" &&
+    typeof candidate.baseUrl === "string" &&
     typeof candidate.clientId === "string" &&
     typeof candidate.accessToken === "string" &&
     typeof candidate.expiresAt === "number" &&
-    ["string", "undefined"].includes(typeof candidate.refreshToken)
+    Number.isFinite(candidate.expiresAt) &&
+    ["string", "undefined"].includes(typeof candidate.refreshToken) &&
+    ["string", "undefined"].includes(typeof candidate.scope)
   );
 }
 
