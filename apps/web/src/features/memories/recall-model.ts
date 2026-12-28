@@ -3,7 +3,6 @@ import {
   OpenMemoryApiError,
   type SearchResult,
 } from "@openmemory/client";
-import type { MemoryLabConfig } from "@openmemory/core";
 
 export const CONTEXT_PRE_CLASS =
   "context m-0 min-w-0 max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/50 px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground";

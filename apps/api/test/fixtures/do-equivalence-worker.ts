@@ -1,4 +1,3 @@
-// @ts-expect-error Cloudflare provides this runtime-only module inside workerd.
 import { DurableObject } from "cloudflare:workers";
 import bundle from "../../drizzle-do/migrations.js";
 import { adoptLegacyBaseline } from "../../src/db/do-adoption";

@@ -580,11 +580,16 @@ export async function compareMigrationSqlAndDrizzleExport(
   }
 }
 
+const RAM_TMP_PREFIX = `${path.sep}tmp`;
+
 export function resolveSafeTmpRoot(envTmpDir = process.env.TMPDIR): string {
   const trimmed = envTmpDir?.trim();
   if (trimmed) {
     const resolved = path.resolve(trimmed);
-    if (resolved !== "/tmp" && !resolved.startsWith("/tmp/")) {
+    if (
+      resolved !== RAM_TMP_PREFIX &&
+      !resolved.startsWith(`${RAM_TMP_PREFIX}${path.sep}`)
+    ) {
       return resolved;
     }
   }

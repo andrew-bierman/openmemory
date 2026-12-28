@@ -82,7 +82,7 @@ const LIFECYCLE_COLORS: Record<string, string> = {
   superseded: "#f59e0b",
 };
 
-export function getBrainNodeColor(
+function getBrainNodeColor(
   memory: Pick<Memory, "isLatest" | "status" | "type">,
   colorBy: BrainColorBy,
 ): string {
@@ -103,7 +103,7 @@ export function getBrainNodeColor(
   return TYPE_COLORS[memory.type] ?? "#2563eb";
 }
 
-export function getBrainColorLegend(colorBy: BrainColorBy): Array<{
+function getBrainColorLegend(colorBy: BrainColorBy): Array<{
   color: string;
   label: string;
 }> {
@@ -134,7 +134,7 @@ export function getBrainColorLegend(colorBy: BrainColorBy): Array<{
   ];
 }
 
-export function detectWebGLSupport(): boolean {
+function detectWebGLSupport(): boolean {
   if (typeof document === "undefined") {
     return false;
   }
