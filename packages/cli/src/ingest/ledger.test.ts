@@ -32,7 +32,7 @@ afterEach(() => {
 
 describe("ingest/errors", () => {
   test("printable strips control chars, bidi overrides, and bounds length", () => {
-    expect(printable("ok\x1b[31mred\n\tline\u202Ertl\u200F")).toBe(
+    expect(printable("ok\x1B[31mred\n\tline\u202Ertl\u200F")).toBe(
       "ok [31mred linertl",
     );
     expect(printable("a".repeat(20), 10)).toBe("aaaaaaaaaa...");
