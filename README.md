@@ -184,7 +184,9 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability and [PRIVACY.md](PRIVAC
 ```sh
 bun install
 bun run verify                  # types, unit tests, migration and manifest checks, secret scan
-bun run format:check            # Prettier
+bun run lint                    # Bun type-aware linter (--max-warnings 0)
+bun run format:check            # Bun formatter (bun fmt --check)
+bun run react-doctor:check      # React Doctor health gate (score 100/100)
 bun run test:integration:local  # Wrangler Durable Object + D1 integration tests
 bun run test:e2e:local          # Playwright browser tests
 ```
@@ -193,6 +195,7 @@ bun run test:e2e:local          # Playwright browser tests
 | ------------------------------------ | --------------------------------------------------------------------------- |
 | [`apps/api`](apps/api)               | Worker: Elysia API, MCP, Better Auth, `MemoryGraph` Durable Object, plugins |
 | [`apps/web`](apps/web)               | TanStack Start dashboard, Brain, Memory Lab, Connect hub                    |
+| [`packages/cli`](packages/cli)       | `openmemory` CLI and local skill installer                                  |
 | [`packages/core`](packages/core)     | Zod schemas, edge taxonomy, plan limits, plugin SDK helpers                 |
 | [`packages/client`](packages/client) | Typed Eden client                                                           |
 | [`packages/ui`](packages/ui)         | Shared UI components                                                        |
