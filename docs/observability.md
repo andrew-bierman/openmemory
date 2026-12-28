@@ -52,7 +52,7 @@ The workflow thresholds are:
 - alert on any `openmemory.request_error` in 5 minutes
 - alert when 5xx responses exceed 2% for 5 minutes after minimum request volume
 - alert when `/v1/search`, `/v1/context`, `/v1/graph/stats`, `/v1/sources`,
-  or `/mcp` p95 latency exceeds 2s for 10 minutes
+  or `/mcp` p95 latency exceeds 2s for 10 minutes after minimum request volume
 - alert when rate-limited responses exceed 5% for 10 minutes after minimum
   request volume
 - alert on any source ingestion or memory extraction worker failure in 5 minutes

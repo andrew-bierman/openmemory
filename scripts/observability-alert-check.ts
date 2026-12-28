@@ -133,6 +133,7 @@ FORMAT JSON`,
     sql: (dataset) => `
 SELECT
   blob3 AS path,
+  SUM(_sample_interval) AS requests,
   quantileExactWeighted(0.95)(double2, _sample_interval) AS p95_duration_ms
 FROM ${dataset}
 WHERE timestamp >= NOW() - INTERVAL '10' MINUTE
@@ -147,18 +148,25 @@ WHERE timestamp >= NOW() - INTERVAL '10' MINUTE
   )
 GROUP BY path
 ORDER BY p95_duration_ms DESC
-LIMIT 1
 FORMAT JSON`,
-    evaluate: (rows) => {
-      const p95 = metric(rows, "p95_duration_ms");
-      const path = stringMetric(rows, "path") || "no route data";
+    evaluate: (rows, config) => {
+      const sorted = [...rows].sort(
+        (a, b) => rowMetric(b, "p95_duration_ms") - rowMetric(a, "p95_duration_ms"),
+      );
+      const eligible = sorted.find(
+        (row) => rowMetric(row, "requests") >= config.minRequests,
+      );
+      const selected = eligible ?? sorted[0];
+      const p95 = selected ? rowMetric(selected, "p95_duration_ms") : 0;
+      const requests = selected ? rowMetric(selected, "requests") : 0;
+      const path = (selected && rowString(selected, "path")) || "no route data";
       return thresholdResult({
         name: "graph_rag_p95_latency",
         severity: "warning",
         value: p95,
         threshold: 2000,
-        breached: p95 > 2000,
-        details: `${path} p95 latency is ${p95}ms in the last 10 minutes`,
+        breached: requests >= config.minRequests && p95 > 2000,
+        details: `${path} p95 latency is ${p95}ms over ${requests} requests in the last 10 minutes`,
       });
     },
   },
@@ -262,8 +270,8 @@ function thresholdResult(input: {
   };
 }
 
-function metric(rows: QueryRow[], key: string) {
-  const value = rows.length > 0 ? rows[0]?.[key] : 0;
+function rowMetric(row: QueryRow, key: string) {
+  const value = row[key];
   if (typeof value === "number" && Number.isFinite(value)) {
     return value;
   }
@@ -274,9 +282,13 @@ function metric(rows: QueryRow[], key: string) {
   return 0;
 }
 
-function stringMetric(rows: QueryRow[], key: string) {
-  const value = rows.length > 0 ? rows[0]?.[key] : undefined;
+function rowString(row: QueryRow, key: string) {
+  const value = row[key];
   return typeof value === "string" ? value : undefined;
+}
+
+function metric(rows: QueryRow[], key: string) {
+  return rows.length > 0 && rows[0] ? rowMetric(rows[0], key) : 0;
 }
 
 function printResults(results: AlertResult[]) {
@@ -364,12 +376,25 @@ function runSelfTest() {
     },
     {
       name: "graph_rag_p95_latency",
-      rows: [{ path: "/mcp", p95_duration_ms: 2100 }],
+      rows: [{ path: "/mcp", requests: 25, p95_duration_ms: 2100 }],
       expected: "breach",
     },
     {
       name: "graph_rag_p95_latency",
-      rows: [{ path: "/mcp", p95_duration_ms: 500 }],
+      rows: [{ path: "/mcp", requests: 15, p95_duration_ms: 2100 }],
+      expected: "pass",
+    },
+    {
+      name: "graph_rag_p95_latency",
+      rows: [
+        { path: "/v1/sources", requests: 2, p95_duration_ms: 4000 },
+        { path: "/mcp", requests: 25, p95_duration_ms: 2100 },
+      ],
+      expected: "breach",
+    },
+    {
+      name: "graph_rag_p95_latency",
+      rows: [{ path: "/mcp", requests: 25, p95_duration_ms: 500 }],
       expected: "pass",
     },
   ];
