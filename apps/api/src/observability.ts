@@ -1,29 +1,66 @@
 import type { Env } from "./env";
 import type { RequestLogFields } from "./operational-controls";
+import { loggableErrorMessage } from "./service-errors";
+
+/**
+ * Analytics Engine takes one index of at most 96 bytes per data point and
+ * throws on a point that breaks its limits. A request path is whatever the
+ * caller sent, so it is cut to the index size before it is written.
+ */
+const MAX_PATH_LENGTH = 96;
+
+type DataPoint = {
+  blobs: string[];
+  doubles: number[];
+  indexes: string[];
+};
+
+/**
+ * Telemetry never fails what it describes: a rejected data point is logged
+ * and dropped, so the request, queue message or cron run still completes.
+ */
+function writeDataPoint(
+  analytics: NonNullable<Env["OPENMEMORY_ANALYTICS"]>,
+  point: DataPoint,
+) {
+  try {
+    analytics.writeDataPoint(point);
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: "openmemory.analytics_write_failed",
+        message: loggableErrorMessage(error),
+      }),
+    );
+  }
+}
 
 export function writeRequestAnalytics(
   env: Env,
   { durationMs, rateLimited, request, response }: RequestLogFields,
 ) {
-  if (!env.OPENMEMORY_ANALYTICS) {
+  const analytics = env.OPENMEMORY_ANALYTICS;
+  if (!analytics) {
     return;
   }
 
   const url = new URL(request.url);
+  // A URL pathname is percent-encoded ASCII, so one character is one byte.
+  const path = url.pathname.slice(0, MAX_PATH_LENGTH);
   const cf = request as Request & { cf?: { colo?: string } };
   const statusClass = `${Math.floor(response.status / 100)}xx`;
-  env.OPENMEMORY_ANALYTICS.writeDataPoint({
+  writeDataPoint(analytics, {
     blobs: [
       "openmemory.request",
       request.method,
-      url.pathname,
+      path,
       statusClass,
       String(response.status),
       rateLimited ? "true" : "false",
       cf.cf?.colo ?? "unknown",
     ],
     doubles: [response.status, durationMs, rateLimited ? 1 : 0],
-    indexes: [url.pathname],
+    indexes: [path],
   });
 }
 
@@ -35,12 +72,15 @@ export function writeErrorAnalytics(
     request?: Request;
   },
 ) {
-  if (!env.OPENMEMORY_ANALYTICS) {
+  const analytics = env.OPENMEMORY_ANALYTICS;
+  if (!analytics) {
     return;
   }
 
-  const path = input.request ? new URL(input.request.url).pathname : "worker";
-  env.OPENMEMORY_ANALYTICS.writeDataPoint({
+  const path = input.request
+    ? new URL(input.request.url).pathname.slice(0, MAX_PATH_LENGTH)
+    : "worker";
+  writeDataPoint(analytics, {
     blobs: [input.event, path, input.message.slice(0, 160)],
     doubles: [1],
     indexes: [input.event],
@@ -56,11 +96,12 @@ export function writeScheduledHealthAnalytics(
     status: "healthy" | "unhealthy";
   },
 ) {
-  if (!env.OPENMEMORY_ANALYTICS) {
+  const analytics = env.OPENMEMORY_ANALYTICS;
+  if (!analytics) {
     return;
   }
 
-  env.OPENMEMORY_ANALYTICS.writeDataPoint({
+  writeDataPoint(analytics, {
     blobs: [
       "openmemory.scheduled_health",
       input.status,
