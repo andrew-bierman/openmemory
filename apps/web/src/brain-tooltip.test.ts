@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { buildLoginHref, safeAvatarUrl } from "./lib/urls";
+import { buildLoginHref, safeAvatarUrl, safeGitHubIssueUrl } from "./lib/urls";
 import { escapeTooltipHtml } from "./brain-tooltip";
 
 describe("escapeTooltipHtml", () => {
@@ -52,6 +52,64 @@ describe("buildLoginHref", () => {
     expect(buildLoginHref("https://openmemory.example/api/?q=1#frag")).toBe(
       "https://openmemory.example/api/login",
     );
+  });
+});
+
+describe("safeGitHubIssueUrl", () => {
+  test("allows only an https github.com new-issue URL", () => {
+    expect(
+      safeGitHubIssueUrl("https://github.com/openmemory/openmemory/issues/new"),
+    ).toBe("https://github.com/openmemory/openmemory/issues/new");
+    expect(
+      safeGitHubIssueUrl(
+        "https://github.com/openmemory/openmemory/issues/new?title=Request+higher+usage+%2F+Pro+tier&body=Use+case%3A+",
+      ),
+    ).toBe(
+      "https://github.com/openmemory/openmemory/issues/new?title=Request+higher+usage+%2F+Pro+tier&body=Use+case%3A+",
+    );
+  });
+
+  test("rejects other hosts, schemes and credentials", () => {
+    expect(
+      safeGitHubIssueUrl("http://github.com/openmemory/openmemory/issues/new"),
+    ).toBeUndefined();
+    expect(
+      safeGitHubIssueUrl(
+        "https://github.com.example.com/openmemory/openmemory/issues/new",
+      ),
+    ).toBeUndefined();
+    expect(
+      safeGitHubIssueUrl(
+        "https://user@github.com/openmemory/openmemory/issues/new",
+      ),
+    ).toBeUndefined();
+    expect(
+      safeGitHubIssueUrl(
+        "https://user:pass@github.com/openmemory/openmemory/issues/new",
+      ),
+    ).toBeUndefined();
+    expect(
+      safeGitHubIssueUrl(["javascript", "alert(1)"].join(":")),
+    ).toBeUndefined();
+    expect(safeGitHubIssueUrl("not a url")).toBeUndefined();
+    expect(safeGitHubIssueUrl(undefined)).toBeUndefined();
+    expect(safeGitHubIssueUrl("")).toBeUndefined();
+  });
+
+  test("rejects any other github.com path", () => {
+    for (const url of [
+      "https://github.com/openmemory",
+      "https://github.com/openmemory/openmemory",
+      "https://github.com/openmemory/openmemory/issues",
+      "https://github.com/openmemory/openmemory/issues/12",
+      "https://github.com/openmemory/openmemory/pulls/new",
+      "https://github.com/openmemory/openmemory/issues/new/extra",
+      "https://github.com/openmemory/openmemory/issues/new/",
+      "https://github.com/openmemory/.hidden/issues/new",
+      "https://github.com/openmemory/openmemory/issues/new/../../login",
+    ]) {
+      expect(safeGitHubIssueUrl(url)).toBeUndefined();
+    }
   });
 });
 

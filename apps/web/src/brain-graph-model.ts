@@ -64,7 +64,11 @@ export function getBrainNodeColor(
     return LIFECYCLE_COLORS.superseded;
   }
 
-  return TYPE_COLORS[memory.type] ?? "#2563eb";
+  // Own keys only: a type named like an Object.prototype member must take
+  // the fallback color, not resolve to an inherited function.
+  return Object.hasOwn(TYPE_COLORS, memory.type)
+    ? TYPE_COLORS[memory.type]
+    : "#2563eb";
 }
 
 export function getBrainColorLegend(colorBy: BrainColorBy): Array<{

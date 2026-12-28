@@ -113,9 +113,7 @@ describe("tag normalization", () => {
       content: "Graph indexing uses #graph and RAG.",
       tags: ["Graph", "RAG"],
     });
-    expect(enriched.tags).toEqual(
-      expect.arrayContaining(["Graph", "RAG"]),
-    );
+    expect(enriched.tags).toEqual(expect.arrayContaining(["Graph", "RAG"]));
     expect(enriched.tags).not.toContain("graph");
     expect(enriched.tags).not.toContain("rag");
     expect(new Set(enriched.tags?.map((tag) => tag.toLowerCase())).size).toBe(

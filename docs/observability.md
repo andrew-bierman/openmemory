@@ -15,6 +15,12 @@ write after the binding is defined in Wrangler. See
 - 429/rate-limit pressure
 - async source ingestion and memory extraction failures
 
+Request and error datapoints carry the request path as their index, cut to
+Analytics Engine's 96-byte index limit, so a long path cannot reject the point.
+A datapoint the dataset rejects is logged as
+`openmemory.analytics_write_failed` and dropped: telemetry never fails the
+request, queue message or cron run it describes.
+
 ## Alerting
 
 GitHub Actions runs the `Live Smoke` workflow hourly against the deployed

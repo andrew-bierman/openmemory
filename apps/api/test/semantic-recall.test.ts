@@ -16,9 +16,8 @@ vi.mock("cloudflare:workers", () => ({
 }));
 
 const { MemoryGraph } = await import("../src/memory-graph");
-const { createAndIndexMemory, syncDreamVectorChanges } = await import(
-  "../src/memory-lifecycle"
-);
+const { createAndIndexMemory, syncDreamVectorChanges } =
+  await import("../src/memory-lifecycle");
 const { searchMemories } = await import("../src/recall");
 const { indexMemory } = await import("../src/semantic-index");
 
@@ -219,7 +218,6 @@ describe("semantic recall", () => {
     expect(await h.search(SEMANTIC_QUERY)).toMatchObject([{ id: live.id }]);
   });
 });
-
 
 test("the vector query is as wide as allowed, because filters apply after it", async () => {
   const { env, graph, providers } = await createHarness();
