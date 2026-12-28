@@ -21,12 +21,14 @@ export async function runRemember(
   };
 }
 
+/** Optional fields are printed as the server sent them, whatever their type. */
 const detail = (memory: RecalledMemory) =>
   [
-    memory.type && printable(memory.type, 40),
+    memory.type && printable(String(memory.type), 40),
     typeof memory.score === "number" && `score ${memory.score.toFixed(2)}`,
-    memory.tags?.length &&
-      `tags ${memory.tags.map((tag) => printable(tag, 80)).join(",")}`,
+    Array.isArray(memory.tags) &&
+      memory.tags.length &&
+      `tags ${memory.tags.map((tag) => printable(String(tag), 80)).join(",")}`,
   ]
     .filter(Boolean)
     .join(", ");

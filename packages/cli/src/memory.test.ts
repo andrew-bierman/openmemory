@@ -251,6 +251,25 @@ describe("recall", () => {
     expect(err[0]).toContain("Unexpected reply");
   });
 
+  test("a result whose optional fields are of another type is still printed", async () => {
+    const code = await runCli(
+      ["recall", "bun"],
+      server(() =>
+        Response.json([
+          {
+            id: "mem_1",
+            content: "Uses bun",
+            type: 5,
+            score: "high",
+            tags: "tools",
+          },
+        ]),
+      ),
+    );
+    expect(code).toBe(0);
+    expect(out).toEqual(["[mem_1] Uses bun\n  (5)"]);
+  });
+
   test.each([
     [["recall"], /needs a query/],
     [["recall", "x", "--limit", "51"], /--limit must be a whole number/],
