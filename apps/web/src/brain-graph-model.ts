@@ -11,10 +11,12 @@ import {
 import { type ComponentType, type Ref, useCallback, useMemo } from "react";
 import type { Brain3DLink, Brain3DNode } from "./brain-graph-3d";
 import {
+  filterNeighborhoodGraph,
   getKnowledgeMap,
   getRelationshipDistribution,
   getSelectedNodeRelationships,
   type KnowledgeNode,
+  type NeighborhoodHops,
   sortMemoriesByDate,
 } from "./dashboard-model";
 
@@ -374,6 +376,7 @@ export function useBrainGraphModel({
   maxNodes,
   memories,
   memoryLabConfig,
+  neighborhoodHops,
   neighbors,
   nodeSizing,
   relationshipCatalog,
@@ -389,6 +392,7 @@ export function useBrainGraphModel({
   maxNodes?: number;
   memories: Memory[];
   memoryLabConfig: MemoryLabConfig;
+  neighborhoodHops: NeighborhoodHops;
   neighbors: GraphEdge[];
   nodeSizing: VisualizationSettings["nodeSizing"];
   relationshipCatalog: GraphRelationshipDefinition[];
@@ -498,22 +502,27 @@ export function useBrainGraphModel({
   );
 
   const graph = useMemo(() => {
-    if (showOrphans || rawGraph.links.length === 0) {
-      return rawGraph;
+    let filtered = rawGraph;
+    if (!showOrphans && rawGraph.links.length > 0) {
+      const connectedNodes = rawGraph.nodes.filter(
+        (node) => (degreeById.get(node.id) ?? 0) > 0,
+      );
+      const visibleIds = new Set(connectedNodes.map((node) => node.id));
+      filtered = {
+        nodes: connectedNodes,
+        links: rawGraph.links.filter(
+          (link) =>
+            visibleIds.has(link.source.id) && visibleIds.has(link.target.id),
+        ),
+      };
     }
 
-    const connectedNodes = rawGraph.nodes.filter(
-      (node) => (degreeById.get(node.id) ?? 0) > 0,
+    return filterNeighborhoodGraph(
+      filtered,
+      selectedMemoryId,
+      neighborhoodHops,
     );
-    const visibleIds = new Set(connectedNodes.map((node) => node.id));
-    return {
-      nodes: connectedNodes,
-      links: rawGraph.links.filter(
-        (link) =>
-          visibleIds.has(link.source.id) && visibleIds.has(link.target.id),
-      ),
-    };
-  }, [degreeById, rawGraph, showOrphans]);
+  }, [degreeById, neighborhoodHops, rawGraph, selectedMemoryId, showOrphans]);
 
   const { highlightedNodeIds, highlightedLinkKeys } = useMemo(
     () => computeHighlightSets(focusNodeId, graph.links),

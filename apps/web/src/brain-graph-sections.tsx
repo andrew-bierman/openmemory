@@ -33,6 +33,7 @@ import {
 import type {
   DistributionPoint,
   KnowledgeNode,
+  NeighborhoodHops,
   SelectedNodeRelationship,
 } from "./dashboard-model";
 
@@ -83,8 +84,12 @@ export const GraphExplorerControls = memo(function GraphExplorerControls({
   graphRelationship,
   graphSearch,
   graphType,
+  hasSelectedNode,
   memoryTypes,
+  neighborhoodHops,
+  onClearFilters,
   onFit,
+  onNeighborhoodChange,
   onRelationshipChange,
   onSearchChange,
   onTypeChange,
@@ -94,24 +99,37 @@ export const GraphExplorerControls = memo(function GraphExplorerControls({
   graphRelationship: string;
   graphSearch: string;
   graphType: string;
+  hasSelectedNode: boolean;
   memoryTypes: string[];
+  neighborhoodHops: NeighborhoodHops;
+  onClearFilters: () => void;
   onFit: () => void;
+  onNeighborhoodChange: (hops: NeighborhoodHops) => void;
   onRelationshipChange: (value: string) => void;
   onSearchChange: (value: string) => void;
   onTypeChange: (value: string) => void;
   relationshipLabelById: Map<string, string>;
   relationshipTypes: string[];
 }>) {
+  const hasActiveFilter = Boolean(
+    graphSearch.trim() ||
+      graphType !== "all" ||
+      graphRelationship !== "all" ||
+      neighborhoodHops !== 0,
+  );
+
   return (
-    <div className="graph-controls mb-3 grid min-w-0 grid-cols-1 gap-2 md:grid-cols-[minmax(0,1fr)_140px_170px_auto]">
+    <div className="graph-controls mb-3 flex min-w-0 flex-wrap items-center gap-2">
       <Input
         aria-label="Filter graph memories"
+        className="min-w-[180px] flex-1"
         onChange={(event) => onSearchChange(event.target.value)}
         placeholder="Filter memories, tags, or entities"
         value={graphSearch}
       />
       <NativeSelect
         aria-label="Filter graph by memory type"
+        className="w-full sm:w-[140px]"
         onChange={(event) => onTypeChange(event.target.value)}
         value={graphType}
       >
@@ -124,6 +142,7 @@ export const GraphExplorerControls = memo(function GraphExplorerControls({
       </NativeSelect>
       <NativeSelect
         aria-label="Filter graph by relationship"
+        className="w-full sm:w-[165px]"
         onChange={(event) => onRelationshipChange(event.target.value)}
         value={graphRelationship}
       >
@@ -134,6 +153,24 @@ export const GraphExplorerControls = memo(function GraphExplorerControls({
           </option>
         ))}
       </NativeSelect>
+      <NativeSelect
+        aria-label="Filter graph neighborhood"
+        className="w-full sm:w-[160px]"
+        disabled={!hasSelectedNode}
+        onChange={(event) =>
+          onNeighborhoodChange(Number(event.target.value) as NeighborhoodHops)
+        }
+        value={String(neighborhoodHops)}
+      >
+        <option value="0">All nodes</option>
+        <option value="1">1-hop neighborhood</option>
+        <option value="2">2-hop neighborhood</option>
+      </NativeSelect>
+      {hasActiveFilter ? (
+        <Button onClick={onClearFilters} type="button" variant="ghost">
+          Clear filters
+        </Button>
+      ) : null}
       <Button onClick={onFit} type="button" variant="outline">
         Fit graph
       </Button>
@@ -712,6 +749,35 @@ export const BrainNodeCardGrid = memo(function BrainNodeCardGrid({
           </Button>
         </div>
       ) : null}
+    </>
+  );
+});
+
+export const BrainEmptyGraphBody = memo(function BrainEmptyGraphBody({
+  effectiveTimelineStep,
+  isTimeTravelActive,
+  onResetLive,
+  totalCount,
+}: Readonly<{
+  effectiveTimelineStep: number;
+  isTimeTravelActive: boolean;
+  onResetLive: () => void;
+  totalCount: number;
+}>) {
+  return (
+    <>
+      {isTimeTravelActive ? (
+        <BrainEmptyTimeTravelBanner
+          effectiveTimelineStep={effectiveTimelineStep}
+          onResetLive={onResetLive}
+          totalCount={totalCount}
+        />
+      ) : null}
+      <div className="grid min-h-[180px] place-items-center text-center">
+        <p className="m-0 text-sm text-muted-foreground">
+          No memories match this filter.
+        </p>
+      </div>
     </>
   );
 });
