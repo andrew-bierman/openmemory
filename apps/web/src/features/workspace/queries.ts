@@ -388,6 +388,7 @@ export function useContextQuery(
     queryFn: async ({ signal }) => {
       const result = await api.getContext(recallQuery ?? "", {
         ...(asOf ? { asOf } : {}),
+        explain: true,
         includeHistorical,
         includeProfile: true,
         lens: lensId ?? undefined,
