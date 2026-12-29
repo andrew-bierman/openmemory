@@ -286,36 +286,49 @@ export async function autoLinkSemanticNeighbors(
       })),
     );
 
-    const createdEdges: Awaited<ReturnType<MemoryGraph["addEdge"]>>[] = [];
-    for (const item of resolvedCandidates) {
-      if (createdEdges.length >= maxLinks) {
-        break;
-      }
-      const candidate = item.memory;
-      if (!candidate || candidate.status !== "active" || !candidate.isLatest) {
-        continue;
-      }
+    const selectedCandidates = resolvedCandidates
+      .filter(
+        (
+          item,
+        ): item is typeof item & {
+          memory: NonNullable<typeof item.memory>;
+        } =>
+          Boolean(
+            item.memory &&
+              item.memory.status === "active" &&
+              item.memory.isLatest,
+          ),
+      )
+      .slice(0, maxLinks);
 
-      const weight = Math.min(
-        0.95,
-        Math.max(0.5, Number(item.score.toFixed(3))),
-      );
-      const edge = await graph.addEdge(
-        {
-          sourceId: memory.id,
-          targetId: item.candidateId,
-          relationship: "relates_to",
-          weight,
-          metadata: {
-            origin: "semantic_autolink",
-            cosineScore: item.score,
-          },
-        },
-        generation,
-      );
-      createdEdges.push(edge);
-      linkedMemoryIds.add(item.candidateId);
+    const addEdge = graph.addEdge?.bind(graph);
+    if (!addEdge) {
+      return [];
     }
+
+    const createdEdges = await Promise.all(
+      selectedCandidates.map(async (item) => {
+        const weight = Math.min(
+          0.95,
+          Math.max(0.5, Number(item.score.toFixed(3))),
+        );
+        const edge = await addEdge(
+          {
+            sourceId: memory.id,
+            targetId: item.candidateId,
+            relationship: "relates_to",
+            weight,
+            metadata: {
+              origin: "semantic_autolink",
+              cosineScore: item.score,
+            },
+          },
+          generation,
+        );
+        linkedMemoryIds.add(item.candidateId);
+        return edge;
+      }),
+    );
 
     return createdEdges;
   } catch (error) {

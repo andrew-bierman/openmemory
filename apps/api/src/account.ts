@@ -4,7 +4,18 @@ import {
   type PlanLimits,
   type PlanUsageSnapshot,
 } from "@openmemory/core";
-import { and, asc, count, eq, gt, isNull, notExists, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  notExists,
+  or,
+  sql,
+} from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { getGraph } from "./auth";
@@ -274,59 +285,63 @@ export async function deleteAccountControlPlane(
     .from(workspace)
     .where(eq(workspace.ownerUserId, context.user.id));
 
-  await context.db
-    .delete(deviceCode)
-    .where(eq(deviceCode.userId, context.user.id));
-  const oauthAccessTokensDeleted = (
-    await context.db
+  const ownedWorkspaceIds = ownedWorkspaceRows.map((row) => row.id);
+  const membershipCondition =
+    ownedWorkspaceIds.length > 0
+      ? or(
+          eq(workspaceMember.userId, context.user.id),
+          inArray(workspaceMember.workspaceId, ownedWorkspaceIds),
+        )
+      : eq(workspaceMember.userId, context.user.id);
+
+  const [
+    ,
+    oauthAccessTokensRows,
+    oauthRefreshTokensRows,
+    oauthConsentsRows,
+    oauthClientsRows,
+    sessionsRows,
+    authAccountsRows,
+    workspaceMembershipsRows,
+  ] = await Promise.all([
+    context.db.delete(deviceCode).where(eq(deviceCode.userId, context.user.id)),
+    context.db
       .delete(oauthAccessToken)
       .where(eq(oauthAccessToken.userId, context.user.id))
-      .returning({ id: oauthAccessToken.id })
-  ).length;
-  const oauthRefreshTokensDeleted = (
-    await context.db
+      .returning({ id: oauthAccessToken.id }),
+    context.db
       .delete(oauthRefreshToken)
       .where(eq(oauthRefreshToken.userId, context.user.id))
-      .returning({ id: oauthRefreshToken.id })
-  ).length;
-  const oauthConsentsDeleted = (
-    await context.db
+      .returning({ id: oauthRefreshToken.id }),
+    context.db
       .delete(oauthConsent)
       .where(eq(oauthConsent.userId, context.user.id))
-      .returning({ id: oauthConsent.id })
-  ).length;
-  const oauthClientsDeleted = (
-    await context.db
+      .returning({ id: oauthConsent.id }),
+    context.db
       .delete(oauthClient)
       .where(eq(oauthClient.userId, context.user.id))
-      .returning({ id: oauthClient.id })
-  ).length;
-  const sessionsDeleted = (
-    await context.db
+      .returning({ id: oauthClient.id }),
+    context.db
       .delete(authSession)
       .where(eq(authSession.userId, context.user.id))
-      .returning({ id: authSession.id })
-  ).length;
-  const authAccountsDeleted = (
-    await context.db
+      .returning({ id: authSession.id }),
+    context.db
       .delete(authAccount)
       .where(eq(authAccount.userId, context.user.id))
-      .returning({ id: authAccount.id })
-  ).length;
-  let workspaceMembershipsDeleted = (
-    await context.db
+      .returning({ id: authAccount.id }),
+    context.db
       .delete(workspaceMember)
-      .where(eq(workspaceMember.userId, context.user.id))
-      .returning({ id: workspaceMember.id })
-  ).length;
-  for (const ownedWorkspace of ownedWorkspaceRows) {
-    workspaceMembershipsDeleted += (
-      await context.db
-        .delete(workspaceMember)
-        .where(eq(workspaceMember.workspaceId, ownedWorkspace.id))
-        .returning({ id: workspaceMember.id })
-    ).length;
-  }
+      .where(membershipCondition)
+      .returning({ id: workspaceMember.id }),
+  ]);
+
+  const oauthAccessTokensDeleted = oauthAccessTokensRows.length;
+  const oauthRefreshTokensDeleted = oauthRefreshTokensRows.length;
+  const oauthConsentsDeleted = oauthConsentsRows.length;
+  const oauthClientsDeleted = oauthClientsRows.length;
+  const sessionsDeleted = sessionsRows.length;
+  const authAccountsDeleted = authAccountsRows.length;
+  const workspaceMembershipsDeleted = workspaceMembershipsRows.length;
   const ownedWorkspacesDeleted = (
     await context.db
       .delete(workspace)
