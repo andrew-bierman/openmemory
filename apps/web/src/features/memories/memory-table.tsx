@@ -24,6 +24,7 @@ import {
 import {
   type CellContext,
   type ColumnDef,
+  type HeaderContext,
   flexRender,
   getCoreRowModel,
   type SortDirection,
@@ -35,6 +36,7 @@ import { ArrowDown, ArrowUp, Eye, Loader2, Trash2 } from "lucide-react";
 import {
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -51,6 +53,9 @@ import {
   type MemoryTableSorting,
 } from "./memories-search";
 import { usePrefetchMemory } from "../workspace/queries";
+import { BulkActionBar, SelectCheckbox } from "./memory-bulk";
+import { selectionState } from "./memory-selection";
+import { useMemorySelection } from "./use-memory-selection";
 import { useMemoryTableKeyboard } from "./use-memory-table-keyboard";
 
 const ROW_ESTIMATE_PX = 56;
@@ -146,6 +151,10 @@ function RowAction({
 }
 
 type MemoryTableMeta = {
+  memories: readonly Memory[];
+  onToggleAll: () => void;
+  onToggleSelect: (id: string, shiftKey: boolean) => void;
+  selected: ReadonlySet<string>;
   onForget: (id: string) => Promise<void>;
   onInspect: (id: string) => Promise<void>;
   onPrefetch: (id: string) => void;
@@ -155,6 +164,35 @@ type MemoryCellProps = CellContext<Memory, unknown>;
 
 const tableMeta = (context: MemoryCellProps) =>
   context.table.options.meta as MemoryTableMeta;
+
+function SelectCell(context: MemoryCellProps) {
+  const { onToggleSelect, selected } = tableMeta(context);
+  const { content, id, status } = context.row.original;
+  if (status === "forgotten") {
+    return null;
+  }
+  return (
+    <SelectCheckbox
+      checked={selected.has(id)}
+      label={`Select memory: ${content.slice(0, 60)}`}
+      onToggle={(shiftKey) => onToggleSelect(id, shiftKey)}
+    />
+  );
+}
+
+function SelectHeader(context: HeaderContext<Memory, unknown>) {
+  const { memories, onToggleAll, selected } = context.table.options
+    .meta as MemoryTableMeta;
+  const state = selectionState(selected, memories);
+  return (
+    <SelectCheckbox
+      checked={state === "all"}
+      indeterminate={state === "some"}
+      label="Select all loaded memories"
+      onToggle={onToggleAll}
+    />
+  );
+}
 
 function ContentCell(context: MemoryCellProps) {
   const memory = context.row.original;
@@ -238,6 +276,12 @@ function ActionsHeader() {
 // Sorting happens on the server: only columns it can order by are sortable
 // (see `SORTABLE_MEMORY_COLUMNS`).
 const MEMORY_COLUMNS: ColumnDef<Memory>[] = [
+  {
+    cell: SelectCell,
+    enableSorting: false,
+    header: SelectHeader,
+    id: "select",
+  },
   { accessorKey: "type", cell: TypeCell, header: "Type" },
   {
     accessorKey: "content",
@@ -357,6 +401,7 @@ export function MemoryDataTable({
   memories,
   onFilterChange,
   onForget,
+  onForgetMany,
   onInspect,
   onSortingChange,
   onStatusFilterChange,
@@ -372,6 +417,8 @@ export function MemoryDataTable({
   memories: Memory[];
   onFilterChange: (value: string) => void;
   onForget: (id: string) => Promise<void>;
+  /** Forgets many memories; resolves with the ids that were forgotten. */
+  onForgetMany: (ids: readonly string[]) => Promise<string[]>;
   onInspect: (id: string) => Promise<void>;
   onSortingChange: (updater: Updater<MemoryTableSorting>) => void;
   onStatusFilterChange: (value: string) => void;
@@ -382,9 +429,32 @@ export function MemoryDataTable({
   typeFilter: string;
 }>) {
   const onPrefetch = usePrefetchMemory();
+  const { clearSelection, onToggleAll, onToggleSelect, selected } =
+    useMemorySelection(memories);
+  const forgetSelected = useCallback(async () => {
+    // Failed ids stay loaded and selected so they can be retried; forgotten
+    // ones drop out when the refreshed page prunes them.
+    await onForgetMany([...selected]);
+  }, [onForgetMany, selected]);
   const meta = useMemo<MemoryTableMeta>(
-    () => ({ onForget, onInspect, onPrefetch }),
-    [onForget, onInspect, onPrefetch],
+    () => ({
+      memories,
+      onForget,
+      onInspect,
+      onPrefetch,
+      onToggleAll,
+      onToggleSelect,
+      selected,
+    }),
+    [
+      memories,
+      onForget,
+      onInspect,
+      onPrefetch,
+      onToggleAll,
+      onToggleSelect,
+      selected,
+    ],
   );
   const table = useReactTable({
     columns: MEMORY_COLUMNS,
@@ -408,6 +478,7 @@ export function MemoryDataTable({
   const { activeIndex, activeLabel } = useMemoryTableKeyboard({
     memories,
     onInspect,
+    onToggleSelect,
     searchInputRef,
   });
   // The active row scrolls into view, so the keyboard can walk the list.
@@ -495,6 +566,11 @@ export function MemoryDataTable({
           </Select>
         </div>
       </div>
+      <BulkActionBar
+        count={selected.size}
+        onClear={clearSelection}
+        onForget={forgetSelected}
+      />
       <Table className="table-fixed text-[13px]">
         <TableHeader>
           {table.getHeaderGroups().map((headerGroup) => (
@@ -547,9 +623,17 @@ export function MemoryDataTable({
               return null;
             }
             const isActive = item.index === activeIndex;
+            const isSelected = selected.has(row.original.id);
             return (
               <TableRow
-                className={isActive ? "bg-accent/60" : undefined}
+                aria-selected={isSelected || undefined}
+                className={
+                  isActive
+                    ? "bg-accent/60"
+                    : isSelected
+                      ? "bg-accent/30"
+                      : undefined
+                }
                 data-active={isActive ? "true" : undefined}
                 data-index={item.index}
                 key={row.id}
@@ -583,6 +667,7 @@ export function MemoryDataTable({
           <kbd className="rounded border border-border px-1">↑</kbd>{" "}
           <kbd className="rounded border border-border px-1">↓</kbd> move ·{" "}
           <kbd className="rounded border border-border px-1">↵</kbd> open ·{" "}
+          <kbd className="rounded border border-border px-1">x</kbd> select ·{" "}
           <kbd className="rounded border border-border px-1">/</kbd> search
         </p>
       ) : null}
@@ -655,6 +740,8 @@ function MemoryTableFooter({
 
 function getColumnWidthClass(columnId: string) {
   switch (columnId) {
+    case "select":
+      return "w-10";
     case "type":
       return "w-[92px]";
     case "status":

@@ -71,6 +71,7 @@ export const SHORTCUT_GROUPS: readonly ShortcutGroup[] = [
       { keys: ["J", "↓"], label: "Next row" },
       { keys: ["K", "↑"], label: "Previous row" },
       { keys: ["Enter"], label: "Open the active row" },
+      { keys: ["X"], label: "Select the active row for bulk actions" },
     ],
     title: "Memory table",
   },

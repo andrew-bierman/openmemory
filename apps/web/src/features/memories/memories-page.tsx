@@ -35,7 +35,7 @@ import {
 import { AnalyticsPanel } from "./analytics-panel";
 import { MissingLensNotice } from "../lenses/lens-controls";
 import { useActiveLens } from "../lenses/lens-queries";
-import { useForgetMemory } from "./memory-actions";
+import { useForgetMemories, useForgetMemory } from "./memory-actions";
 import { MemoryDetail } from "./memory-detail";
 import {
   adjacentMemoryId,
@@ -207,6 +207,7 @@ function MemoriesTableCard({
   const tableState = useTenantLoadState()(query);
   const { lensId, missing } = useActiveLens();
   const forget = useForgetMemory();
+  const forgetMany = useForgetMemories();
   const sorting = useMemo(
     () => parseMemorySort(search.memorySort),
     [search.memorySort],
@@ -311,6 +312,7 @@ function MemoriesTableCard({
           memories={memories}
           onFilterChange={updateFilter}
           onForget={forget}
+          onForgetMany={forgetMany}
           onInspect={inspect}
           onSortingChange={updateSorting}
           onStatusFilterChange={updateStatus}
