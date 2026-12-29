@@ -12,9 +12,11 @@ import {
 import {
   Component,
   type ComponentType,
+  type Dispatch,
   type ErrorInfo,
   type ReactNode,
   type RefObject,
+  type SetStateAction,
   useCallback,
   useEffect,
   useRef,
@@ -28,6 +30,7 @@ import type {
   BrainLayoutMode,
 } from "./brain-graph-3d";
 import {
+  advanceTimelineStep,
   type ForceGraph2DComponent,
   type ForceGraph2DMethods,
   get2DLinkKey,
@@ -84,12 +87,22 @@ class WebGLErrorBoundary extends Component<
   }
 }
 
+const LINK_CANVAS_OBJECT_MODE_AFTER = () => "after" as const;
+const EMPTY_LINK_LABEL = () => "";
+const TIMELINE_PLAYBACK_INTERVAL_MS = 650;
+
+function get2DNodeLabel(rawNode: object): string {
+  return escapeTooltipHtml((rawNode as KnowledgeNode).title);
+}
+
 function useBrainRenderers({
   hasVisibleNodes,
   linkDistance,
   nodeCount,
   renderer,
   repulsionStrength,
+  runtimeFallbackReason,
+  setRuntimeFallbackReason,
   webglSupported,
 }: Readonly<{
   hasVisibleNodes: boolean;
@@ -97,6 +110,8 @@ function useBrainRenderers({
   nodeCount: number;
   renderer: BrainRenderer;
   repulsionStrength: number;
+  runtimeFallbackReason: string | null;
+  setRuntimeFallbackReason: (reason: string | null) => void;
   webglSupported: boolean;
 }>) {
   const [ForceGraph2D, setForceGraph2D] =
@@ -104,10 +119,8 @@ function useBrainRenderers({
   const [graph2DError, setGraph2DError] = useState<string | null>(null);
   const [ForceGraph3DView, setForceGraph3DView] =
     useState<ComponentType<BrainGraph3DProps> | null>(null);
-  const [runtimeFallbackReason, setRuntimeFallbackReason] = useState<
-    string | null
-  >(null);
   const [fitSignal, setFitSignal] = useState(0);
+  const [focusSelectedSignal, setFocusSelectedSignal] = useState(0);
   const [graphWidth, setGraphWidth] = useState(680);
   const graph2DRef = useRef<ForceGraph2DMethods | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
@@ -183,7 +196,7 @@ function useBrainRenderers({
     return () => {
       mounted = false;
     };
-  }, [ForceGraph3DView, renderer, webglSupported]);
+  }, [ForceGraph3DView, renderer, setRuntimeFallbackReason, webglSupported]);
 
   // Apply live physics forces to 2D graph (including after 3D -> 2D or 0 -> N remounts)
   useEffect(() => {
@@ -244,26 +257,39 @@ function useBrainRenderers({
     return () => window.clearTimeout(timeout);
   }, [ForceGraph2D, fitGraph, graphWidth, nodeCount, shouldRender3D]);
 
-  const handleWebGLError = useCallback((reason: string) => {
-    setRuntimeFallbackReason(
-      reason && !reason.toLowerCase().includes("webgl")
-        ? `3D Brain renderer error (${reason}) — showing 2D Brain fallback.`
-        : "WebGL context failed in this browser — showing 2D Brain fallback.",
-    );
+  const handleWebGLError = useCallback(
+    (reason: string) => {
+      setRuntimeFallbackReason(
+        reason && !reason.toLowerCase().includes("webgl")
+          ? `3D Brain renderer error (${reason}) — showing 2D Brain fallback.`
+          : "WebGL context failed in this browser — showing 2D Brain fallback.",
+      );
+    },
+    [setRuntimeFallbackReason],
+  );
+
+  const clearRuntimeFallback = useCallback(() => {
+    setRuntimeFallbackReason(null);
+  }, [setRuntimeFallbackReason]);
+
+  const triggerFocusSelected = useCallback(() => {
+    setFocusSelectedSignal((count) => count + 1);
   }, []);
 
   return {
     ForceGraph2D,
     ForceGraph3DView,
-    clearRuntimeFallback: () => setRuntimeFallbackReason(null),
+    clearRuntimeFallback,
     fitGraph,
     fitSignal,
+    focusSelectedSignal,
     frameRef,
     graph2DError,
     graph2DRef,
     graphWidth,
     handleWebGLError,
     shouldRender3D,
+    triggerFocusSelected,
     webglFallbackReason,
   };
 }
@@ -422,6 +448,7 @@ function BrainGraphCanvas({
   fitGraph,
   fitSignal,
   focusNodeId,
+  focusSelectedSignal,
   frameRef,
   graph2DData,
   graph2DError,
@@ -454,6 +481,7 @@ function BrainGraphCanvas({
   fitGraph: () => void;
   fitSignal: number;
   focusNodeId: string | null;
+  focusSelectedSignal: number;
   frameRef: RefObject<HTMLDivElement | null>;
   graph2DData: {
     nodes: KnowledgeNode[];
@@ -535,6 +563,12 @@ function BrainGraphCanvas({
     ],
   );
 
+  const handle2DNodeColor = useCallback(
+    (rawNode: object) =>
+      nodeStyleById.get((rawNode as KnowledgeNode).id)?.color ?? "#2563eb",
+    [nodeStyleById],
+  );
+
   const handle2DNodeVal = useCallback(
     (rawNode: object) => {
       const node = rawNode as KnowledgeNode;
@@ -565,6 +599,7 @@ function BrainGraphCanvas({
       <WebGLErrorBoundary onError={onWebGLError}>
         <ForceGraph3DView
           fitSignal={fitSignal}
+          focusSelectedSignal={focusSelectedSignal}
           hasHighlightFocus={Boolean(focusNodeId)}
           height={420}
           highlightedLinkKeys={highlightedLinkKeys}
@@ -600,19 +635,17 @@ function BrainGraphCanvas({
         graphData={graph2DData}
         height={420}
         linkCanvasObject={showEdgeLabels ? handle2DLinkCanvasObject : undefined}
-        linkCanvasObjectMode={showEdgeLabels ? () => "after" : undefined}
+        linkCanvasObjectMode={
+          showEdgeLabels ? LINK_CANVAS_OBJECT_MODE_AFTER : undefined
+        }
         linkColor={handle2DLinkColor}
         linkDirectionalParticleSpeed={0.004}
         linkDirectionalParticles={handle2DLinkParticles}
-        linkLabel={() => ""}
+        linkLabel={EMPTY_LINK_LABEL}
         nodeCanvasObject={handle2DNodeCanvasObject}
-        nodeColor={(rawNode) =>
-          nodeStyleById.get((rawNode as KnowledgeNode).id)?.color ?? "#2563eb"
-        }
+        nodeColor={handle2DNodeColor}
         nodeId="id"
-        nodeLabel={(rawNode) =>
-          escapeTooltipHtml((rawNode as KnowledgeNode).title)
-        }
+        nodeLabel={get2DNodeLabel}
         nodeVal={handle2DNodeVal}
         onEngineStop={fitGraph}
         onNodeClick={handle2DNodeClick}
@@ -630,66 +663,16 @@ function BrainGraphCanvas({
   );
 }
 
-export function BrainKnowledgeMap({
-  graphRelationship,
-  graphSearch,
-  graphType,
-  maxNodes,
-  memories,
-  memoryLabConfig = DEFAULT_MEMORY_LAB_CONFIG,
-  neighbors,
-  onGraphRelationshipChange,
-  onGraphSearchChange,
-  onGraphTypeChange,
-  onInspect,
-  onUpdateMemoryLabConfig,
-  relationshipCatalog,
-  selectedMemoryId,
-}: Readonly<{
-  graphRelationship: string;
-  graphSearch: string;
-  graphType: string;
-  /** Render cap; the header reports how many matching nodes it hides. */
-  maxNodes?: number;
-  memories: Memory[];
-  memoryLabConfig?: MemoryLabConfig;
-  neighbors: GraphEdge[];
-  onGraphRelationshipChange: (value: string) => void;
-  onGraphSearchChange: (value: string) => void;
-  onGraphTypeChange: (value: string) => void;
-  onInspect: (id: string) => Promise<void>;
-  onUpdateMemoryLabConfig?: (
-    updater: (previous: MemoryLabConfig) => MemoryLabConfig,
-  ) => void;
-  relationshipCatalog: GraphRelationshipDefinition[];
-  selectedMemoryId: string | null;
-}>) {
-  const { resolvedTheme } = useTheme();
-  const isDark = resolvedTheme === "dark";
+/** Lab visualization settings plus this view's temporary overrides. */
+function useBrainVisualization(
+  configVisualization: MemoryLabConfig["visualization"],
+) {
   const [visualizationOverrides, setVisualizationOverrides] =
     useState<VisualizationOverrides>({});
-  const [layoutMode, setLayoutMode] = useState<BrainLayoutMode>("atlas");
-  const [controlsOpen, setControlsOpen] = useState(false);
-  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [cardLimit, setCardLimit] = useState(NODE_CARD_PAGE_SIZE);
-  const [timelineStep, setTimelineStep] = useState<number | null>(null);
-  const [neighborhoodHops, setNeighborhoodHops] = useState<NeighborhoodHops>(0);
-
-  const {
-    colorBy,
-    defaultRenderer: renderer,
-    linkDistance,
-    linkParticles,
-    nodeSizing,
-    repulsionStrength,
-    showEdgeLabels,
-    showOrphans,
-  } = resolveVisualization(
-    memoryLabConfig.visualization,
+  const visualization = resolveVisualization(
+    configVisualization,
     visualizationOverrides,
   );
-
-  const configVisualization = memoryLabConfig.visualization;
   const overrideVisualization = useCallback(
     <Key extends keyof VisualizationSettings>(
       key: Key,
@@ -702,42 +685,33 @@ export function BrainKnowledgeMap({
     },
     [configVisualization],
   );
+  return { overrideVisualization, visualization };
+}
 
-  const webglSupported = useSyncExternalStore(
-    subscribeNever,
-    renderer === "3d" ? getWebGLSupportSnapshot : getAssumedWebGLSupport,
-    getAssumedWebGLSupport,
-  );
-
-  const focusNodeId = hoveredNodeId ?? selectedMemoryId;
-  const model = useBrainGraphModel({
-    colorBy,
-    focusNodeId,
-    graphRelationship,
-    graphSearch,
-    graphType,
-    maxNodes,
-    memories,
-    memoryLabConfig,
-    neighborhoodHops,
-    neighbors,
-    nodeSizing,
-    relationshipCatalog,
-    selectedMemoryId,
-    showOrphans,
-    timelineStep,
-  });
-
-  const renderers = useBrainRenderers({
-    hasVisibleNodes: model.graph.nodes.length > 0,
-    linkDistance,
-    nodeCount: model.graph.nodes.length,
-    renderer,
-    repulsionStrength,
-    webglSupported,
-  });
-
-  const { clearRuntimeFallback } = renderers;
+/** Renderer, color and focus actions of the visualizer toolbar. */
+function useVisualizerHandlers({
+  nodes,
+  onUpdateMemoryLabConfig,
+  overrideVisualization,
+  renderers,
+  selectedMemoryId,
+}: Readonly<{
+  nodes: ReturnType<typeof useBrainGraphModel>["graph2DData"]["nodes"];
+  onUpdateMemoryLabConfig?: (
+    updater: (previous: MemoryLabConfig) => MemoryLabConfig,
+  ) => void;
+  overrideVisualization: ReturnType<
+    typeof useBrainVisualization
+  >["overrideVisualization"];
+  renderers: ReturnType<typeof useBrainRenderers>;
+  selectedMemoryId: string | null;
+}>) {
+  const {
+    clearRuntimeFallback,
+    graph2DRef,
+    shouldRender3D,
+    triggerFocusSelected,
+  } = renderers;
   const handleRendererChange = useCallback(
     (nextRenderer: BrainRenderer) => {
       overrideVisualization("defaultRenderer", nextRenderer);
@@ -762,13 +736,259 @@ export function BrainKnowledgeMap({
     [onUpdateMemoryLabConfig, overrideVisualization],
   );
 
+  const handleFocusSelected = useCallback(() => {
+    if (!selectedMemoryId) {
+      return;
+    }
+    if (shouldRender3D) {
+      triggerFocusSelected();
+      return;
+    }
+    const target = nodes.find((node) => node.id === selectedMemoryId);
+    if (
+      target &&
+      typeof target.x === "number" &&
+      typeof target.y === "number"
+    ) {
+      graph2DRef.current?.centerAt(target.x, target.y, 400);
+      graph2DRef.current?.zoom(2.2, 400);
+    }
+  }, [
+    graph2DRef,
+    nodes,
+    selectedMemoryId,
+    shouldRender3D,
+    triggerFocusSelected,
+  ]);
+
+  return { handleColorByChange, handleFocusSelected, handleRendererChange };
+}
+
+function WebGLFallbackNotice({ reason }: Readonly<{ reason: string }>) {
+  return (
+    <div
+      aria-live="polite"
+      className="brain-webgl-fallback mb-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+      role="status"
+    >
+      <span>{reason}</span>
+    </div>
+  );
+}
+
+/** Tracks the hovered node and warms its detail query. */
+function useHoverWithPrefetch(
+  setHoveredNodeId: (nodeId: string | null) => void,
+  onPrefetch: ((id: string) => void) | undefined,
+) {
+  return useCallback(
+    (nodeId: string | null) => {
+      setHoveredNodeId(nodeId);
+      if (nodeId) {
+        onPrefetch?.(nodeId);
+      }
+    },
+    [onPrefetch, setHoveredNodeId],
+  );
+}
+
+type TimelineState = { playing: boolean; step: number | null };
+
+/** Playback timer and scrubber handlers for the time-travel timeline. */
+function useTimelinePlayback({
+  canPlayTimeline,
+  isPlayingTimeline,
+  setTimelineState,
+  totalTimelineCount,
+}: Readonly<{
+  canPlayTimeline: boolean;
+  isPlayingTimeline: boolean;
+  setTimelineState: Dispatch<SetStateAction<TimelineState>>;
+  totalTimelineCount: number;
+}>) {
+  useEffect(() => {
+    if (!isPlayingTimeline) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setTimelineState((current) =>
+        current.playing
+          ? advanceTimelineStep(current.step, totalTimelineCount)
+          : current,
+      );
+    }, TIMELINE_PLAYBACK_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [isPlayingTimeline, setTimelineState, totalTimelineCount]);
+
+  const handleResetTimeline = useCallback(() => {
+    setTimelineState({ playing: false, step: null });
+  }, [setTimelineState]);
+
+  const handleTimelineStepChange = useCallback(
+    (nextStep: number | null) => {
+      setTimelineState({ playing: false, step: nextStep });
+    },
+    [setTimelineState],
+  );
+
+  const handleToggleTimelinePlay = useCallback(() => {
+    if (!canPlayTimeline) {
+      return;
+    }
+    setTimelineState((current) => {
+      if (current.playing) {
+        return { ...current, playing: false };
+      }
+      const startStep =
+        current.step === null || current.step >= totalTimelineCount
+          ? 1
+          : current.step;
+      return { playing: true, step: startStep };
+    });
+  }, [canPlayTimeline, setTimelineState, totalTimelineCount]);
+
+  return {
+    handleResetTimeline,
+    handleTimelineStepChange,
+    handleToggleTimelinePlay,
+  };
+}
+
+export function BrainKnowledgeMap({
+  graphRelationship,
+  graphSearch,
+  graphType,
+  maxNodes,
+  memories,
+  memoryLabConfig = DEFAULT_MEMORY_LAB_CONFIG,
+  neighbors,
+  onGraphRelationshipChange,
+  onGraphSearchChange,
+  onGraphTypeChange,
+  onInspect,
+  onPrefetch,
+  onUpdateMemoryLabConfig,
+  relationshipCatalog,
+  selectedMemoryId,
+}: Readonly<{
+  graphRelationship: string;
+  graphSearch: string;
+  graphType: string;
+  /** Render cap; the header reports how many matching nodes it hides. */
+  maxNodes?: number;
+  memories: Memory[];
+  memoryLabConfig?: MemoryLabConfig;
+  neighbors: GraphEdge[];
+  onGraphRelationshipChange: (value: string) => void;
+  onGraphSearchChange: (value: string) => void;
+  onGraphTypeChange: (value: string) => void;
+  onInspect: (id: string) => Promise<void>;
+  onPrefetch?: (id: string) => void;
+  onUpdateMemoryLabConfig?: (
+    updater: (previous: MemoryLabConfig) => MemoryLabConfig,
+  ) => void;
+  relationshipCatalog: GraphRelationshipDefinition[];
+  selectedMemoryId: string | null;
+}>) {
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === "dark";
+  const [layoutMode, setLayoutMode] = useState<BrainLayoutMode>("atlas");
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [cardLimit, setCardLimit] = useState(NODE_CARD_PAGE_SIZE);
+  const [timelineState, setTimelineState] = useState<TimelineState>({
+    playing: false,
+    step: null,
+  });
+  const [neighborhoodHops, setNeighborhoodHops] = useState<NeighborhoodHops>(0);
+  const [runtimeFallbackReason, setRuntimeFallbackReason] = useState<
+    string | null
+  >(null);
+
+  const {
+    overrideVisualization,
+    visualization: {
+      colorBy,
+      defaultRenderer: renderer,
+      linkDistance,
+      linkParticles,
+      nodeSizing,
+      repulsionStrength,
+      showEdgeLabels,
+      showOrphans,
+    },
+  } = useBrainVisualization(memoryLabConfig.visualization);
+
+  const webglSupported = useSyncExternalStore(
+    subscribeNever,
+    renderer === "3d" ? getWebGLSupportSnapshot : getAssumedWebGLSupport,
+    getAssumedWebGLSupport,
+  );
+
+  const want3D = renderer === "3d" && webglSupported && !runtimeFallbackReason;
+  const want2D = !want3D;
+
+  const focusNodeId = hoveredNodeId ?? selectedMemoryId;
+  const model = useBrainGraphModel({
+    colorBy,
+    focusNodeId,
+    graphRelationship,
+    graphSearch,
+    graphType,
+    maxNodes,
+    memories,
+    memoryLabConfig,
+    neighborhoodHops,
+    neighbors,
+    nodeSizing,
+    relationshipCatalog,
+    selectedMemoryId,
+    showOrphans,
+    timelineStep: timelineState.step,
+    want2D,
+    want3D,
+  });
+
+  const renderers = useBrainRenderers({
+    hasVisibleNodes: model.graph.nodes.length > 0,
+    linkDistance,
+    nodeCount: model.graph.nodes.length,
+    renderer,
+    repulsionStrength,
+    runtimeFallbackReason,
+    setRuntimeFallbackReason,
+    webglSupported,
+  });
+
+  const totalTimelineCount = model.activeTimelineMemories.length;
+  const canPlayTimeline =
+    memoryLabConfig.evolution.timeTravelEnabled && totalTimelineCount > 1;
+  const isPlayingTimeline = timelineState.playing && canPlayTimeline;
+
+  const {
+    handleResetTimeline,
+    handleTimelineStepChange,
+    handleToggleTimelinePlay,
+  } = useTimelinePlayback({
+    canPlayTimeline,
+    isPlayingTimeline,
+    setTimelineState,
+    totalTimelineCount,
+  });
+
+  const { handleColorByChange, handleFocusSelected, handleRendererChange } =
+    useVisualizerHandlers({
+      nodes: model.graph2DData.nodes,
+      onUpdateMemoryLabConfig,
+      overrideVisualization,
+      renderers,
+      selectedMemoryId,
+    });
   const handleToggleControls = useCallback(() => {
     setControlsOpen((open) => !open);
   }, []);
 
-  const handleResetTimeline = useCallback(() => {
-    setTimelineStep(null);
-  }, []);
+  const handleHoverNode = useHoverWithPrefetch(setHoveredNodeId, onPrefetch);
 
   const handleShowMoreCards = useCallback(() => {
     setCardLimit((limit) => limit + NODE_CARD_PAGE_SIZE);
@@ -830,14 +1050,18 @@ export function BrainKnowledgeMap({
       />
       {explorerControls}
       <BrainVisualizerControls
+        activeTypeFilter={graphType}
         colorBy={colorBy}
         controlsOpen={controlsOpen}
+        hasSelectedNode={Boolean(model.selectedNode)}
         layoutMode={layoutMode}
         legend={model.legend}
         onColorByChange={handleColorByChange}
         onFit={renderers.fitGraph}
+        onFocusSelected={handleFocusSelected}
         onLayoutModeChange={setLayoutMode}
         onRendererChange={handleRendererChange}
+        onSelectTypeFilter={onGraphTypeChange}
         onToggleControls={handleToggleControls}
         renderer={renderer}
       />
@@ -858,20 +1082,16 @@ export function BrainKnowledgeMap({
           asOfTimestamp={model.asOfTimestamp}
           effectiveTimelineStep={model.effectiveTimelineStep}
           filteredCount={model.timeFilteredMemories.length}
+          isPlaying={isPlayingTimeline}
           isTimeTravelActive={model.isTimeTravelActive}
           onResetLive={handleResetTimeline}
-          onStepChange={setTimelineStep}
+          onStepChange={handleTimelineStepChange}
+          onTogglePlay={handleToggleTimelinePlay}
           totalCount={model.activeTimelineMemories.length}
         />
       ) : null}
       {renderer === "3d" && renderers.webglFallbackReason ? (
-        <div
-          aria-live="polite"
-          className="brain-webgl-fallback mb-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
-          role="status"
-        >
-          <span>{renderers.webglFallbackReason}</span>
-        </div>
+        <WebGLFallbackNotice reason={renderers.webglFallbackReason} />
       ) : null}
       <div className="grid min-w-0 grid-cols-1 items-stretch gap-3 xl:grid-cols-[minmax(0,1fr)_300px]">
         <BrainGraphCanvas
@@ -880,6 +1100,7 @@ export function BrainKnowledgeMap({
           fitGraph={renderers.fitGraph}
           fitSignal={renderers.fitSignal}
           focusNodeId={focusNodeId}
+          focusSelectedSignal={renderers.focusSelectedSignal}
           frameRef={renderers.frameRef}
           graph2DData={model.graph2DData}
           graph2DError={renderers.graph2DError}
@@ -897,7 +1118,7 @@ export function BrainKnowledgeMap({
           linkDistance={linkDistance}
           linkParticles={linkParticles}
           nodeStyleById={model.nodeStyleById}
-          onHoverNode={setHoveredNodeId}
+          onHoverNode={handleHoverNode}
           onInspect={onInspect}
           onWebGLError={renderers.handleWebGLError}
           renderer={renderer}
@@ -908,8 +1129,12 @@ export function BrainKnowledgeMap({
           webglFallbackReason={renderers.webglFallbackReason}
         />
         <BrainGraphSidebar
+          activeRelationshipFilter={graphRelationship}
           linkCount={model.graph.links.length}
           nodeCount={model.graph.nodes.length}
+          onInspect={onInspect}
+          onPrefetch={onPrefetch}
+          onToggleRelationshipFilter={onGraphRelationshipChange}
           relationshipDistribution={model.relationshipDistribution}
           relationshipLabelById={model.relationshipLabelById}
           selectedNode={model.selectedNode}
@@ -922,6 +1147,7 @@ export function BrainKnowledgeMap({
         cardLimit={cardLimit}
         nodes={model.graph.nodes}
         onInspect={onInspect}
+        onPrefetch={onPrefetch}
         onShowMore={handleShowMoreCards}
         selectedMemoryId={selectedMemoryId}
       />

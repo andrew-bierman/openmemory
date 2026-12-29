@@ -69,6 +69,7 @@ export type Brain3DLink = {
 
 export type BrainGraph3DProps = {
   fitSignal: number;
+  focusSelectedSignal?: number;
   hasHighlightFocus: boolean;
   height: number;
   highlightedLinkKeys: ReadonlySet<string>;
@@ -95,6 +96,32 @@ type SimLink = {
   target: string | SimNode;
   weight: number;
 };
+
+function focusCameraOnSimNode(
+  graph: ForceGraphMethods,
+  node: SimNode,
+  durationMs: number,
+): void {
+  if (
+    typeof node.x !== "number" ||
+    typeof node.y !== "number" ||
+    typeof node.z !== "number"
+  ) {
+    return;
+  }
+  const distance = 120;
+  const hypot = Math.hypot(node.x, node.y, node.z) || 1;
+  const distRatio = 1 + distance / hypot;
+  graph.cameraPosition(
+    {
+      x: node.x * distRatio,
+      y: node.y * distRatio,
+      z: node.z * distRatio,
+    },
+    { x: node.x, y: node.y, z: node.z },
+    durationMs,
+  );
+}
 
 /** Above this many links the renderer drops tubes and ambient particles. */
 const DENSE_LINKS = 1500;
@@ -300,6 +327,20 @@ function useAtlasModel(nodes: Brain3DNode[], links: Brain3DLink[]) {
     return newest;
   }, [nodes]);
 
+  const vitalityById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const node of nodes) {
+      map.set(
+        node.id,
+        computeNodeVitality({
+          freshness: computeFreshness(node.updatedAt, referenceMs),
+          utilityQ: node.utilityQ,
+        }),
+      );
+    }
+    return map;
+  }, [nodes, referenceMs]);
+
   return {
     activeLobesKey: BRAIN_LOBES.filter((lobe) => lobeCounts.has(lobe)).join(
       ",",
@@ -310,7 +351,7 @@ function useAtlasModel(nodes: Brain3DNode[], links: Brain3DLink[]) {
     lobeById,
     lobeCounts,
     nodeById,
-    referenceMs,
+    vitalityById,
   };
 }
 
@@ -476,8 +517,8 @@ type NodeAccessorInput = {
   isAtlas: boolean;
   lobeById: ReadonlyMap<string, BrainLobe>;
   nodeById: ReadonlyMap<string, Brain3DNode>;
-  referenceMs: number;
   selectedMemoryId: string | null;
+  vitalityById: ReadonlyMap<string, number>;
 };
 
 /**
@@ -493,8 +534,8 @@ function useNodeAccessors({
   isAtlas,
   lobeById,
   nodeById,
-  referenceMs,
   selectedMemoryId,
+  vitalityById,
 }: NodeAccessorInput) {
   const nodeColor = useCallback(
     (rawNode: object) => {
@@ -513,11 +554,7 @@ function useNodeAccessors({
       if (!isAtlas) {
         return node.color;
       }
-      const vitality = computeNodeVitality({
-        freshness: computeFreshness(node.updatedAt, referenceMs),
-        utilityQ: node.utilityQ,
-      });
-      return mixHexColor(node.color, background, vitality);
+      return mixHexColor(node.color, background, vitalityById.get(id) ?? 0.5);
     },
     [
       activeFocusedLobe,
@@ -528,8 +565,8 @@ function useNodeAccessors({
       isAtlas,
       lobeById,
       nodeById,
-      referenceMs,
       selectedMemoryId,
+      vitalityById,
     ],
   );
 
@@ -743,6 +780,7 @@ function AtlasRegionPills({
 
 export function BrainGraph3D({
   fitSignal,
+  focusSelectedSignal = 0,
   hasHighlightFocus,
   height,
   highlightedLinkKeys,
@@ -761,6 +799,7 @@ export function BrainGraph3D({
   width,
 }: Readonly<BrainGraph3DProps>) {
   const fgRef = useRef<ForceGraphMethods | undefined>(undefined);
+  const lastFocusSignalRef = useRef(0);
   const [focusedLobe, setFocusedLobe] = useState<BrainLobe | null>(null);
   const isAtlas = layoutMode === "atlas";
   const background = isDark ? "#09090b" : "#fafafa";
@@ -787,6 +826,24 @@ export function BrainGraph3D({
     isAtlas,
     isDark,
   });
+  useEffect(() => {
+    if (
+      focusSelectedSignal === 0 ||
+      focusSelectedSignal === lastFocusSignalRef.current ||
+      !selectedMemoryId
+    ) {
+      return;
+    }
+    lastFocusSignalRef.current = focusSelectedSignal;
+    const graph = fgRef.current;
+    if (!graph) {
+      return;
+    }
+    const target = graphData.nodes.find((node) => node.id === selectedMemoryId);
+    if (target) {
+      focusCameraOnSimNode(graph, target, 600);
+    }
+  }, [focusSelectedSignal, graphData.nodes, selectedMemoryId]);
   const nodeAccessors = useNodeAccessors({
     activeFocusedLobe,
     background,
@@ -796,8 +853,8 @@ export function BrainGraph3D({
     isAtlas,
     lobeById: model.lobeById,
     nodeById: model.nodeById,
-    referenceMs: model.referenceMs,
     selectedMemoryId,
+    vitalityById: model.vitalityById,
   });
   const linkAccessors = useLinkAccessors({
     activeFocusedLobe,
@@ -814,24 +871,8 @@ export function BrainGraph3D({
     (rawNode: object) => {
       const node = rawNode as SimNode;
       const graph = fgRef.current;
-      if (
-        graph &&
-        typeof node.x === "number" &&
-        typeof node.y === "number" &&
-        typeof node.z === "number"
-      ) {
-        const distance = 120;
-        const hypot = Math.hypot(node.x, node.y, node.z) || 1;
-        const distRatio = 1 + distance / hypot;
-        graph.cameraPosition(
-          {
-            x: node.x * distRatio,
-            y: node.y * distRatio,
-            z: node.z * distRatio,
-          },
-          { x: node.x, y: node.y, z: node.z },
-          750,
-        );
+      if (graph) {
+        focusCameraOnSimNode(graph, node, 750);
       }
 
       void onInspect(node.id);
