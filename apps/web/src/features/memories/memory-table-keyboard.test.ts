@@ -116,3 +116,24 @@ describe("inspector shortcuts", () => {
     expect(adjacentMemoryId([], "a", "next")).toBeNull();
   });
 });
+
+describe("selection shortcut", () => {
+  test("x toggles selection outside text fields", () => {
+    expect(resolveTableShortcut({ key: "x" })).toBe("toggle-select");
+    expect(
+      resolveTableShortcut({ key: "x", target: { tagName: "INPUT" } }),
+    ).toBeNull();
+    expect(resolveTableShortcut({ key: "x", ctrlKey: true })).toBeNull();
+  });
+
+  test("a focused row checkbox keeps the table keys but not Enter", () => {
+    const checkbox = { tagName: "INPUT", type: "checkbox" };
+    expect(resolveTableShortcut({ key: "j", target: checkbox })).toBe(
+      "move-down",
+    );
+    expect(resolveTableShortcut({ key: "x", target: checkbox })).toBe(
+      "toggle-select",
+    );
+    expect(resolveTableShortcut({ key: "Enter", target: checkbox })).toBeNull();
+  });
+});

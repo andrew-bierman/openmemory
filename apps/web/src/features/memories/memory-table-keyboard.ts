@@ -8,7 +8,8 @@ import { isTypingTarget } from "../workspace/global-shortcuts";
  * the active row and `Enter` opens it in the inspector.
  */
 
-export type TableShortcut = "focus-search" | "move-down" | "move-up" | "open";
+export type TableShortcut =
+  "focus-search" | "move-down" | "move-up" | "open" | "toggle-select";
 
 export type ShortcutEvent = {
   altKey?: boolean;
@@ -44,9 +45,14 @@ export function resolveTableShortcut(
     return null;
   }
   const tag = tagNameOf(event.target);
+  // A row checkbox is not a text field: the table keys keep working after a
+  // click on it (Space still toggles it natively).
+  const isCheckbox =
+    tag === "INPUT" &&
+    (event.target as { type?: unknown } | undefined)?.type === "checkbox";
   // Typing in a field never moves the table.
   if (
-    tag === "INPUT" ||
+    (tag === "INPUT" && !isCheckbox) ||
     tag === "TEXTAREA" ||
     tag === "SELECT" ||
     isContentEditable(event.target)
@@ -62,9 +68,12 @@ export function resolveTableShortcut(
   if (event.key === "ArrowUp" || event.key === "k") {
     return "move-up";
   }
+  if (event.key === "x") {
+    return "toggle-select";
+  }
   if (event.key === "Enter") {
     // A focused row action keeps its own Enter behaviour.
-    if (tag === "BUTTON" || tag === "A") {
+    if (tag === "BUTTON" || tag === "A" || isCheckbox) {
       return null;
     }
     return "open";
