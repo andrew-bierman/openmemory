@@ -14,7 +14,7 @@ export function useForgetMemory() {
   const { invalidateMemoryGraph } = useWorkspaceInvalidation();
   const inFlight = useRef(new Set<string>());
   const { mutateAsync } = useMutation({
-    mutationFn: api.forgetMemory,
+    mutationFn: (id: string) => api.forgetMemory(id),
     onError: reportError,
     onMutate: () => setError(null),
     onSuccess: invalidateMemoryGraph,
