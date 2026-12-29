@@ -7,7 +7,9 @@ export function assertWriteQuotaLimits(quota: {
 }) {
   if (
     !Number.isFinite(quota.maxMemories) ||
-    !Number.isFinite(quota.dailyWrites)
+    !Number.isFinite(quota.dailyWrites) ||
+    quota.maxMemories < 0 ||
+    quota.dailyWrites < 0
   ) {
     throw new TypeError("A quota needs maxMemories and dailyWrites");
   }
