@@ -280,6 +280,25 @@ describe("recall", () => {
     );
   });
 
+  test("ignores malformed breakdown payloads without throwing", async () => {
+    const code = await runCli(
+      ["recall", "bun", "--explain"],
+      server(() =>
+        Response.json([
+          {
+            id: "mem_1",
+            content: "Uses bun",
+            type: "preference",
+            score: 0.81,
+            breakdown: { vector: "invalid" },
+          },
+        ]),
+      ),
+    );
+    expect(code).toBe(0);
+    expect(out).toEqual(["[mem_1] Uses bun\n  (preference, score 0.81)"]);
+  });
+
   test("no results is success", async () => {
     const code = await runCli(
       ["recall", "bun"],
