@@ -21,7 +21,7 @@ const WRITE_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp]> = [
   ["PATCH", /^\/v1\/memories\/[^/]+$/],
   ["DELETE", /^\/v1\/memories\/[^/]+$/],
   ["POST", /^\/v1\/memories\/[^/]+\/feedback$/],
-  ["POST", /^\/v1\/graph\/edges$/],
+  ["POST", /^\/v1\/graph\/edges(?:\/bulk)?$/],
   ["POST", /^\/v1\/snapshots$/],
   ["POST", /^\/v1\/exports$/],
   ["POST", /^\/v1\/dream\/analyze$/],

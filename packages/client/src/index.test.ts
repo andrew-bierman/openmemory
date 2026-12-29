@@ -1184,3 +1184,63 @@ test("memory ids are encoded in every path", async () => {
     expect(pathname.split("/")[3]).toBe(encodeURIComponent(id));
   }
 });
+
+test("addGraphEdgesBulk posts bulk edge array to /v1/graph/edges/bulk", async () => {
+  const requests: Array<{ url: string; method: string; body?: unknown }> = [];
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "colab-user",
+    fetch: fakeFetch(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const body =
+        typeof init?.body === "string" && init.body.length > 0
+          ? JSON.parse(init.body)
+          : undefined;
+      requests.push({ url, method: init?.method ?? "GET", body });
+      return Response.json(
+        {
+          added: [
+            {
+              sourceId: "mem_1",
+              targetId: "mem_2",
+              relationship: "relates_to",
+              weight: 0.88,
+              metadata: { origin: "colab_ml_latent" },
+            },
+          ],
+          skippedMissing: 0,
+        },
+        { status: 201 },
+      );
+    }),
+  });
+
+  const result = await api.addGraphEdgesBulk([
+    {
+      sourceId: "mem_1",
+      targetId: "mem_2",
+      relationship: "relates_to",
+      weight: 0.88,
+      metadata: { origin: "colab_ml_latent" },
+    },
+  ]);
+
+  expect(result.added).toHaveLength(1);
+  expect(result.skippedMissing).toBe(0);
+  expect(requests).toEqual([
+    {
+      url: "https://api.openmemory.test/v1/graph/edges/bulk",
+      method: "POST",
+      body: {
+        edges: [
+          {
+            sourceId: "mem_1",
+            targetId: "mem_2",
+            relationship: "relates_to",
+            weight: 0.88,
+            metadata: { origin: "colab_ml_latent" },
+          },
+        ],
+      },
+    },
+  ]);
+});

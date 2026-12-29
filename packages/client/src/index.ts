@@ -72,6 +72,11 @@ export type GraphEdge = {
   updatedAt?: string;
 };
 
+export type BulkGraphEdgesResult = {
+  added: GraphEdge[];
+  skippedMissing: number;
+};
+
 export type GraphRelationshipDefinition = {
   relationship: string;
   category: string;
@@ -2131,6 +2136,19 @@ export function createOpenMemoryClient(
           edenOptions(contextOptions),
         ),
       ),
+    addGraphEdgesBulk: (
+      edges: Array<{
+        sourceId: string;
+        targetId: string;
+        relationship: string;
+        weight?: number;
+        metadata?: Record<string, unknown>;
+      }>,
+      requestOptions?: RequestOptions,
+    ) =>
+      unwrap<BulkGraphEdgesResult>(
+        client.v1.graph.edges.bulk.post({ edges }, edenOptions(requestOptions)),
+      ),
     getProfile: (requestOptions?: RequestOptions & { lens?: string }) =>
       unwrap<Profile>(
         client.v1.profile.get(
@@ -2377,6 +2395,20 @@ type EdenClient = {
       edges: {
         get(input?: EdenRequestOptions): EdenResult;
         post(input: GraphEdge): EdenResult;
+        bulk: {
+          post(
+            input: {
+              edges: Array<{
+                sourceId: string;
+                targetId: string;
+                relationship: string;
+                weight?: number;
+                metadata?: Record<string, unknown>;
+              }>;
+            },
+            options?: EdenRequestOptions,
+          ): EdenResult;
+        };
       };
     };
     dream: {

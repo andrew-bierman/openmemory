@@ -434,3 +434,40 @@ def auto_tune_memory_lab_config(
             },
         },
     }
+
+
+def export_colab_patch(
+    export_payload: dict[str, Any],
+    *,
+    embeddings: dict[str, Sequence[float]] | None = None,
+    eval_cases: Sequence[EvalCase] = (),
+    max_edges: int = 100,
+) -> dict[str, Any]:
+    """Build a ready-to-apply OpenMemory bulk-edges payload + review queue."""
+    clusters = discover_clusters_and_contradictions(export_payload, embeddings)
+    latent = discover_latent_edges_and_communities(export_payload, embeddings)
+    edges = [
+        {
+            "sourceId": edge["sourceId"],
+            "targetId": edge["targetId"],
+            "relationship": edge["relationship"],
+            "weight": edge["weight"],
+            "metadata": {"origin": "colab_ml_latent"},
+        }
+        for edge in latent["suggestedEdges"][: max(1, min(100, max_edges))]
+    ]
+    tuned = (
+        auto_tune_memory_lab_config(export_payload, eval_cases, embeddings=embeddings)
+        if eval_cases
+        else None
+    )
+    return {
+        "version": 1,
+        "bulkEdgesPayload": {"edges": edges},
+        "reviewQueue": {
+            "mergeCandidates": clusters["mergeCandidates"],
+            "contradictionCandidates": clusters["contradictionCandidates"],
+        },
+        "communities": latent["communities"],
+        **({"tunedConfig": tuned["config"], "bestMrr": tuned["bestMrr"]} if tuned else {}),
+    }

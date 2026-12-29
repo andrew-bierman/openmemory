@@ -6,6 +6,7 @@ from openmemory_ml import (
     auto_tune_memory_lab_config,
     discover_clusters_and_contradictions,
     discover_latent_edges_and_communities,
+    export_colab_patch,
 )
 
 
@@ -106,6 +107,24 @@ class OpenMemoryMlTest(unittest.TestCase):
         self.assertEqual(result["config"]["version"], 1)
         self.assertIn("retrieval", result["config"])
         self.assertIn("evolution", result["config"])
+
+    def test_export_colab_patch(self) -> None:
+        patch = export_colab_patch(
+            self.export,
+            embeddings={
+                "mem_1": [1.0, 0.0],
+                "mem_2": [0.98, 0.05],
+                "mem_3": [0.0, 1.0],
+                "mem_4": [0.1, 0.99],
+            },
+            eval_cases=[
+                EvalCase(query="bun typescript monorepo", expected_ids=("mem_1",)),
+            ],
+        )
+        self.assertEqual(patch["version"], 1)
+        self.assertIn("edges", patch["bulkEdgesPayload"])
+        self.assertIn("mergeCandidates", patch["reviewQueue"])
+        self.assertIn("tunedConfig", patch)
 
 
 if __name__ == "__main__":

@@ -743,6 +743,7 @@ describe("the route table", () => {
     "POST /v1/sandboxes/:sandboxId/promote": "session_only",
     "POST /v1/index/repair": "session_only",
     "POST /v1/graph/edges": "write",
+    "POST /v1/graph/edges/bulk": "write",
     "POST /v1/dream/analyze": "write",
     "POST /v1/dream/runs/:runId/apply": "write",
     "POST /v1/dream/runs/:runId/revert": "write",
