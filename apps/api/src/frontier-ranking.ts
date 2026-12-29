@@ -401,17 +401,23 @@ export function runBoundedPpr(
     return new Map();
   }
 
-  const damping = options.damping ?? DEFAULT_PPR_DAMPING;
-  const iterations = Math.max(
-    1,
-    Math.min(options.iterations ?? DEFAULT_PPR_ITERATIONS, 6),
-  );
-  const selfLoop = options.selfLoopWeight ?? DEFAULT_PPR_SELF_LOOP;
+  const rawDamping = options.damping ?? DEFAULT_PPR_DAMPING;
+  const damping = Number.isFinite(rawDamping)
+    ? clamp01(rawDamping)
+    : DEFAULT_PPR_DAMPING;
+  const rawIterations = options.iterations ?? DEFAULT_PPR_ITERATIONS;
+  const iterations = Number.isFinite(rawIterations)
+    ? Math.max(1, Math.min(Math.trunc(rawIterations), 6))
+    : DEFAULT_PPR_ITERATIONS;
+  const rawSelfLoop = options.selfLoopWeight ?? DEFAULT_PPR_SELF_LOOP;
+  const selfLoop = Number.isFinite(rawSelfLoop)
+    ? Math.max(0, rawSelfLoop)
+    : DEFAULT_PPR_SELF_LOOP;
 
   const personalization = new Map<string, number>();
   let seedTotal = 0;
   for (const [id, weight] of seedWeights) {
-    if (weight > 0) {
+    if (Number.isFinite(weight) && weight > 0) {
       personalization.set(id, weight);
       seedTotal += weight;
     }
@@ -437,7 +443,9 @@ export function runBoundedPpr(
   };
 
   for (const edge of edges) {
-    const baseWeight = Math.max(0.05, Math.min(1, edge.weight));
+    const baseWeight = Number.isFinite(edge.weight)
+      ? Math.max(0.05, Math.min(1, edge.weight))
+      : 0.05;
     const isBidirectional =
       edge.relationship === "shares_entity" ||
       edge.relationship === "relates_to";
@@ -506,9 +514,13 @@ export function getFadeMemDecayRate(type: MemoryType): number {
 }
 
 function resolveHalfLifeScale(decayHalfLifeDays: number | undefined): number {
-  return Number.isFinite(decayHalfLifeDays)
-    ? DEFAULT_HALF_LIFE_DAYS / Math.max(7, decayHalfLifeDays as number)
-    : 1;
+  if (
+    !Number.isFinite(decayHalfLifeDays) ||
+    (decayHalfLifeDays as number) <= 0
+  ) {
+    return 1;
+  }
+  return DEFAULT_HALF_LIFE_DAYS / Math.max(7, decayHalfLifeDays as number);
 }
 
 /** Age of the content itself. Access feeds activation only, not freshness. */
@@ -543,7 +555,9 @@ export function computeActrActivation(
     tuning?.decayModel === "act_r" ? 0.5 : getFadeMemDecayRate(memory.type);
   const scale = resolveHalfLifeScale(tuning?.decayHalfLifeDays);
   const encodingAgeDays = computeAgeDays(memory.createdAt, now) * scale;
-  const accessCount = Math.max(0, memory.accessCount ?? 0);
+  const accessCount = Number.isFinite(memory.accessCount)
+    ? Math.max(0, memory.accessCount as number)
+    : 0;
 
   let activationSum = (1 + encodingAgeDays) ** -decay;
   if (accessCount > 0) {
@@ -639,8 +653,8 @@ export function computeRelevance(signals: {
   graphWeight?: number;
 }): number {
   const graphScale =
-    signals.graphWeight !== undefined
-      ? clamp01((signals.graphWeight / 0.3) * GRAPH_RELEVANCE_CAP)
+    signals.graphWeight !== undefined && Number.isFinite(signals.graphWeight)
+      ? Math.max(0, (signals.graphWeight / 0.3) * GRAPH_RELEVANCE_CAP)
       : GRAPH_RELEVANCE_CAP;
   const boundedCap = Math.min(GRAPH_RELEVANCE_CAP, graphScale);
   const graphRelevance =
