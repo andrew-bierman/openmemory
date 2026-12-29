@@ -1250,6 +1250,7 @@ export class OpenMemoryApiError extends Error {
     details?: { code?: string; limitRequestUrl?: string },
   ) {
     super(message);
+    this.name = "OpenMemoryApiError";
     this.code = details?.code;
     this.limitRequestUrl = details?.limitRequestUrl;
   }
@@ -2491,6 +2492,10 @@ function isAsyncIterable(value: unknown) {
   );
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
 function extractApiErrorDetails(error: unknown): {
   code?: string;
   limitRequestUrl?: string;
@@ -2505,12 +2510,9 @@ function extractApiErrorDetails(error: unknown): {
       ? (record.value as Record<string, unknown>)
       : record;
   return {
-    code: typeof payload.error === "string" ? payload.error : undefined,
-    limitRequestUrl:
-      typeof payload.limitRequestUrl === "string"
-        ? payload.limitRequestUrl
-        : undefined,
-    message: typeof payload.message === "string" ? payload.message : undefined,
+    code: nonEmptyString(payload.error),
+    limitRequestUrl: nonEmptyString(payload.limitRequestUrl),
+    message: nonEmptyString(payload.message),
   };
 }
 
