@@ -125,7 +125,7 @@ export function RecallForm({
           />
           {draft ? (
             <button
-              aria-label="Clear recall query"
+              aria-label="Clear search text"
               className="absolute right-1.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => setDraft("")}
               type="button"
