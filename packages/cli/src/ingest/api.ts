@@ -77,6 +77,11 @@ export type RecallInput = {
   includeHistorical?: boolean;
   asOf?: string;
   lens?: string;
+  explain?: boolean;
+  tuning?: {
+    hopDepth?: number;
+    decayModel?: "fademem" | "act_r" | "none";
+  };
 };
 
 /** The parts of a stored memory the CLI reads. */
@@ -98,6 +103,12 @@ export type RecalledMemory = StoredMemory & {
   reason?: string;
   validFrom?: string;
   validUntil?: string;
+  breakdown?: {
+    vector: number;
+    bm25: number;
+    ppr: number;
+    utilityQ: number;
+  };
 };
 
 export type DreamAnalyzeInput = {

@@ -225,6 +225,61 @@ describe("recall", () => {
     expect(JSON.parse(out[0])).toEqual(hits);
   });
 
+  test("forwards --hop-depth, --decay, and --explain and formats breakdown", async () => {
+    const code = await runCli(
+      [
+        "recall",
+        "bun",
+        "--hop-depth",
+        "2",
+        "--decay",
+        "act_r",
+        "--explain",
+      ],
+      server(() =>
+        Response.json([
+          {
+            id: "mem_1",
+            content: "Uses bun",
+            type: "preference",
+            score: 0.81,
+            tags: ["tools"],
+            breakdown: {
+              vector: 0.72,
+              bm25: 0.45,
+              ppr: 0.31,
+              utilityQ: 0.65,
+            },
+          },
+        ]),
+      ),
+    );
+    expect(code).toBe(0);
+    expect(seen).toEqual([
+      {
+        method: "POST",
+        path: "/v1/recall",
+        body: {
+          q: "bun",
+          explain: true,
+          tuning: { hopDepth: 2, decayModel: "act_r" },
+        },
+      },
+    ]);
+    expect(out).toEqual([
+      "[mem_1] Uses bun\n  (preference, score 0.81, [vec=0.72 bm25=0.45 ppr=0.31 Q=0.65], tags tools)",
+    ]);
+  });
+
+  test("rejects invalid --hop-depth or --decay", async () => {
+    expect(await runCli(["recall", "bun", "--hop-depth", "4"], server())).toBe(
+      2,
+    );
+    expect(await runCli(["recall", "bun", "--decay", "bogus"], server())).toBe(
+      2,
+    );
+  });
+
   test("no results is success", async () => {
     const code = await runCli(
       ["recall", "bun"],
