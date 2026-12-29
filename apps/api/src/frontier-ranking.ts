@@ -90,7 +90,11 @@ export type TemporalVisibilityOptions = {
   includeHistorical: boolean;
   includeForgotten: boolean;
   now: string;
+  /** Pre-parsed `Date.parse(now)` to avoid repeating timestamp parsing per row. */
+  nowMs?: number;
   asOf?: string;
+  /** Pre-parsed `Date.parse(asOf)` to avoid repeating timestamp parsing per row. */
+  asOfMs?: number;
 };
 
 export type PprEdge = {
@@ -114,6 +118,8 @@ export type HybridScoreSignals = {
   /** From `computeRelevance`. */
   relevance: number;
   now: string;
+  /** Pre-parsed `Date.parse(now)` to avoid repeating timestamp parsing per candidate. */
+  nowMs?: number;
   isAsOfQuery: boolean;
   tuning?: SearchTuning;
 };
@@ -154,18 +160,39 @@ export function normalizeIsoTimestamp(
   return new Date(ms).toISOString();
 }
 
+function hasNonAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function tokenize(value: string): string[] {
-  return value
-    .normalize("NFKD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean)
-    .map((token) =>
+  const nonAscii = hasNonAscii(value);
+  const normalized = nonAscii
+    ? value
+        .normalize("NFKD")
+        .replace(/\p{Diacritic}/gu, "")
+        .toLowerCase()
+    : value.toLowerCase();
+  const rawTokens =
+    nonAscii && hasNonAscii(normalized)
+      ? normalized.split(/[^\p{L}\p{N}]+/u)
+      : normalized.split(/[^a-z0-9]+/);
+  const tokens: string[] = [];
+  for (const token of rawTokens) {
+    if (!token) {
+      continue;
+    }
+    tokens.push(
       token.length > MAX_TOKEN_LENGTH
         ? token.slice(0, MAX_TOKEN_LENGTH)
         : token,
     );
+  }
+  return tokens;
 }
 
 // FTS5 MATCH takes this many terms. Coverage is scored over the same terms,
@@ -187,10 +214,18 @@ export function extractQueryTerms(query: string): string[] {
   );
 }
 
-export function buildFts5MatchQuery(query: string): string | undefined {
-  const terms = new Set(extractQueryTerms(query));
+export function buildFts5MatchQuery(
+  query: string,
+  precomputedTerms?: readonly string[],
+): string | undefined {
+  const terms = new Set(precomputedTerms ?? extractQueryTerms(query));
   if (terms.size === 0) {
     return undefined;
+  }
+  // Pure ASCII queries shorter than MAX_TOKEN_LENGTH fold identically in SQLite
+  // unicode61 and `tokenize`, so no as-written fallback terms are needed.
+  if (!hasNonAscii(query) && query.length <= MAX_TOKEN_LENGTH) {
+    return [...terms].map((term) => `"${term}"`).join(" OR ");
   }
   // The index keeps the text as written, and its tokenizer folds fewer
   // characters than `tokenize` does (not Hangul, voiced kana or Vietnamese),
@@ -201,7 +236,9 @@ export function buildFts5MatchQuery(query: string): string | undefined {
     .split(/[^\p{L}\p{N}\p{M}]+/u)
     .filter(
       (word) =>
-        !terms.has(word) && tokenize(word).some((term) => terms.has(term)),
+        word.length > 0 &&
+        !terms.has(word) &&
+        tokenize(word).some((term) => terms.has(term)),
     );
   return [...new Set([...terms, ...asWritten])]
     .map((term) => `"${term}"`)
@@ -216,21 +253,27 @@ export function computeTermCoverage(
   if (queryTerms.length === 0) {
     return 0;
   }
-  const contentTerms = new Set(tokenize(content));
-  const tagTerms = new Set(tags.flatMap(tokenize));
+  const docTerms = new Set(tokenize(content));
+  for (const tag of tags) {
+    if (!tag) {
+      continue;
+    }
+    for (const token of tokenize(tag)) {
+      if (token) {
+        docTerms.add(token);
+      }
+    }
+  }
   let matched = 0;
   for (const term of queryTerms) {
-    if (contentTerms.has(term) || tagTerms.has(term)) {
+    if (docTerms.has(term)) {
       matched += 1;
       continue;
     }
     // Lightweight stem prefix fallback so FTS5 porter hits align with coverage
     if (term.length >= 4) {
       const stem = term.slice(0, Math.max(4, term.length - 2));
-      if (
-        hasPrefixMatch(contentTerms, stem) ||
-        hasPrefixMatch(tagTerms, stem)
-      ) {
+      if (hasPrefixMatch(docTerms, stem)) {
         matched += 1;
       }
     }
@@ -294,7 +337,8 @@ export function isVisibleAtTime(
   }
 
   if (options.asOf !== undefined) {
-    const asOfMs = parseIsoMs(options.asOf);
+    const asOfMs =
+      options.asOfMs !== undefined ? options.asOfMs : parseIsoMs(options.asOf);
     if (asOfMs === undefined) {
       return false;
     }
@@ -336,51 +380,60 @@ export function isVisibleAtTime(
   ) {
     return false;
   }
-  // A memory scheduled to take effect later is not current yet. `asOf` and
-  // `includeHistorical` queries can still reach it.
-  if (!options.includeHistorical && memory.validFrom !== undefined) {
-    const nowMs = parseIsoMs(options.now);
-    const validFromMs = parseIsoMs(memory.validFrom);
-    if (
-      nowMs !== undefined &&
-      validFromMs !== undefined &&
-      validFromMs > nowMs
-    ) {
-      return false;
+  if (
+    !options.includeHistorical &&
+    (memory.validFrom !== undefined || memory.validUntil !== undefined)
+  ) {
+    const nowMs =
+      options.nowMs !== undefined ? options.nowMs : parseIsoMs(options.now);
+    // A memory scheduled to take effect later is not current yet. `asOf` and
+    // `includeHistorical` queries can still reach it.
+    if (memory.validFrom !== undefined) {
+      const validFromMs = parseIsoMs(memory.validFrom);
+      if (
+        nowMs !== undefined &&
+        validFromMs !== undefined &&
+        validFromMs > nowMs
+      ) {
+        return false;
+      }
     }
-  }
-  if (!options.includeHistorical && memory.validUntil !== undefined) {
-    const nowMs = parseIsoMs(options.now);
-    const validUntilMs = parseIsoMs(memory.validUntil);
-    if (
-      nowMs === undefined ||
-      validUntilMs === undefined ||
-      validUntilMs <= nowMs
-    ) {
-      return false;
+    if (memory.validUntil !== undefined) {
+      const validUntilMs = parseIsoMs(memory.validUntil);
+      if (
+        nowMs === undefined ||
+        validUntilMs === undefined ||
+        validUntilMs <= nowMs
+      ) {
+        return false;
+      }
     }
   }
   return true;
 }
 
-export function isEdgeVisibleAtTime(edge: PprEdge, asOf?: string): boolean {
+export function isEdgeVisibleAtTime(
+  edge: PprEdge,
+  asOf?: string,
+  asOfMs?: number,
+): boolean {
   if (asOf === undefined) {
     return true;
   }
-  const asOfMs = parseIsoMs(asOf);
-  if (asOfMs === undefined) {
+  const resolvedAsOfMs = asOfMs !== undefined ? asOfMs : parseIsoMs(asOf);
+  if (resolvedAsOfMs === undefined) {
     return false;
   }
   const effectiveStartRaw = edge.validFrom ?? edge.createdAt;
   if (effectiveStartRaw !== undefined) {
     const effectiveStartMs = parseIsoMs(effectiveStartRaw);
-    if (effectiveStartMs === undefined || effectiveStartMs > asOfMs) {
+    if (effectiveStartMs === undefined || effectiveStartMs > resolvedAsOfMs) {
       return false;
     }
   }
   if (edge.validUntil !== undefined) {
     const validUntilMs = parseIsoMs(edge.validUntil);
-    if (validUntilMs === undefined || validUntilMs <= asOfMs) {
+    if (validUntilMs === undefined || validUntilMs <= resolvedAsOfMs) {
       return false;
     }
   }
@@ -388,9 +441,10 @@ export function isEdgeVisibleAtTime(edge: PprEdge, asOf?: string): boolean {
 }
 
 /**
- * Bounded 2-hop HippoRAG-style Personalized PageRank over a local subgraph.
- * Uses a lazy random walk self-loop so 2 iterations propagate cleanly from
- * seeds -> 1-hop -> 2-hop without bipartite parity oscillation.
+ * Bounded multi-hop HippoRAG-style Personalized PageRank over a local subgraph.
+ * Uses a lazy random walk self-loop so power iterations propagate cleanly
+ * across 1..N hops without bipartite parity oscillation. Backed by dense CSR
+ * typed arrays for allocation-free inner iterations.
  */
 export function runBoundedPpr(
   seedWeights: Map<string, number>,
@@ -414,86 +468,141 @@ export function runBoundedPpr(
     ? Math.max(0, rawSelfLoop)
     : DEFAULT_PPR_SELF_LOOP;
 
-  const personalization = new Map<string, number>();
+  const nodeIndex = new Map<string, number>();
+  const nodeIds: string[] = [];
+  const internNode = (id: string): number => {
+    const existing = nodeIndex.get(id);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const nextId = nodeIds.length;
+    nodeIndex.set(id, nextId);
+    nodeIds.push(id);
+    return nextId;
+  };
+
   let seedTotal = 0;
+  const positiveSeeds: Array<[number, number]> = [];
   for (const [id, weight] of seedWeights) {
     if (Number.isFinite(weight) && weight > 0) {
-      personalization.set(id, weight);
+      positiveSeeds.push([internNode(id), weight]);
       seedTotal += weight;
     }
   }
   if (seedTotal <= 0) {
     return new Map();
   }
-  for (const [id, weight] of personalization) {
-    personalization.set(id, weight / seedTotal);
-  }
 
-  const adjacency = new Map<string, Array<{ to: string; weight: number }>>();
-  const pushArc = (from: string, to: string, weight: number) => {
-    if (from === to || weight <= 0) {
-      return;
-    }
-    let list = adjacency.get(from);
-    if (!list) {
-      list = [];
-      adjacency.set(from, list);
-    }
-    list.push({ to, weight });
-  };
+  // Pass 1: filter valid edges, intern endpoints, and count directed out-degrees.
+  const validEdgeCount = edges.length;
+  const edgeSrc = new Int32Array(validEdgeCount);
+  const edgeDst = new Int32Array(validEdgeCount);
+  const edgeFwd = new Float64Array(validEdgeCount);
+  const edgeRev = new Float64Array(validEdgeCount);
+  let keptEdges = 0;
 
   for (const edge of edges) {
+    if (edge.sourceId === edge.targetId) {
+      continue;
+    }
     const baseWeight = Number.isFinite(edge.weight)
       ? Math.max(0.05, Math.min(1, edge.weight))
       : 0.05;
     const isBidirectional =
       edge.relationship === "shares_entity" ||
       edge.relationship === "relates_to";
-    pushArc(edge.sourceId, edge.targetId, baseWeight);
-    pushArc(
-      edge.targetId,
-      edge.sourceId,
-      isBidirectional ? baseWeight : baseWeight * 0.85,
-    );
+    edgeSrc[keptEdges] = internNode(edge.sourceId);
+    edgeDst[keptEdges] = internNode(edge.targetId);
+    edgeFwd[keptEdges] = baseWeight;
+    edgeRev[keptEdges] = isBidirectional ? baseWeight : baseWeight * 0.85;
+    keptEdges += 1;
   }
 
-  let ranks = new Map<string, number>(personalization);
-  for (let iter = 0; iter < iterations; iter += 1) {
-    const next = new Map<string, number>();
-    for (const [id, p] of personalization) {
-      next.set(id, (1 - damping) * p);
-    }
+  const nodeCount = nodeIds.length;
+  const outDegree = new Int32Array(nodeCount);
+  for (let i = 0; i < keptEdges; i += 1) {
+    outDegree[edgeSrc[i]!] += 1;
+    outDegree[edgeDst[i]!] += 1;
+  }
 
-    for (const [nodeId, mass] of ranks) {
+  // Build CSR adjacency and precompute outgoing total weight (including self-loop).
+  const rowOffsets = new Int32Array(nodeCount + 1);
+  for (let u = 0; u < nodeCount; u += 1) {
+    rowOffsets[u + 1] = rowOffsets[u]! + outDegree[u]!;
+  }
+  const totalArcs = rowOffsets[nodeCount]!;
+  const colTargets = new Int32Array(totalArcs);
+  const arcWeights = new Float64Array(totalArcs);
+  const outTotal = new Float64Array(nodeCount);
+  const writeCursor = new Int32Array(rowOffsets);
+
+  for (let i = 0; i < keptEdges; i += 1) {
+    const u = edgeSrc[i]!;
+    const v = edgeDst[i]!;
+    const fwd = edgeFwd[i]!;
+    const rev = edgeRev[i]!;
+
+    const posU = writeCursor[u]!;
+    writeCursor[u] = posU + 1;
+    colTargets[posU] = v;
+    arcWeights[posU] = fwd;
+    outTotal[u] = outTotal[u]! + fwd;
+
+    const posV = writeCursor[v]!;
+    writeCursor[v] = posV + 1;
+    colTargets[posV] = u;
+    arcWeights[posV] = rev;
+    outTotal[v] = outTotal[v]! + rev;
+  }
+  for (let u = 0; u < nodeCount; u += 1) {
+    if (outDegree[u]! > 0) {
+      outTotal[u] = outTotal[u]! + selfLoop;
+    }
+  }
+
+  const personalization = new Float64Array(nodeCount);
+  const baseRestart = new Float64Array(nodeCount);
+  const teleportFactor = 1 - damping;
+  for (const [idx, weight] of positiveSeeds) {
+    const p = weight / seedTotal;
+    personalization[idx] = p;
+    baseRestart[idx] = teleportFactor * p;
+  }
+
+  let ranks = new Float64Array(personalization);
+  let next = new Float64Array(nodeCount);
+
+  for (let iter = 0; iter < iterations; iter += 1) {
+    next.set(baseRestart);
+
+    for (let u = 0; u < nodeCount; u += 1) {
+      const mass = ranks[u]!;
       if (mass <= 0) {
         continue;
       }
-      const neighbors = adjacency.get(nodeId);
-      if (!neighbors || neighbors.length === 0) {
-        next.set(nodeId, (next.get(nodeId) ?? 0) + damping * mass);
+      const start = rowOffsets[u]!;
+      const end = rowOffsets[u + 1]!;
+      if (start === end) {
+        next[u] = next[u]! + damping * mass;
         continue;
       }
 
-      let outgoingTotal = selfLoop;
-      for (const neighbor of neighbors) {
-        outgoingTotal += neighbor.weight;
-      }
-
-      next.set(
-        nodeId,
-        (next.get(nodeId) ?? 0) + damping * mass * (selfLoop / outgoingTotal),
-      );
-      for (const neighbor of neighbors) {
-        const transferred = damping * mass * (neighbor.weight / outgoingTotal);
-        next.set(neighbor.to, (next.get(neighbor.to) ?? 0) + transferred);
+      const scaledMass = (damping * mass) / outTotal[u]!;
+      next[u] = next[u]! + scaledMass * selfLoop;
+      for (let e = start; e < end; e += 1) {
+        const target = colTargets[e]!;
+        next[target] = next[target]! + scaledMass * arcWeights[e]!;
       }
     }
 
+    const prev = ranks;
     ranks = next;
+    next = prev;
   }
 
   let maxRank = 0;
-  for (const score of ranks.values()) {
+  for (let u = 0; u < nodeCount; u += 1) {
+    const score = ranks[u]!;
     if (score > maxRank) {
       maxRank = score;
     }
@@ -503,8 +612,11 @@ export function runBoundedPpr(
   }
 
   const normalized = new Map<string, number>();
-  for (const [id, score] of ranks) {
-    normalized.set(id, clamp01(score / maxRank));
+  for (let u = 0; u < nodeCount; u += 1) {
+    const score = ranks[u]!;
+    if (score > 0 || personalization[u]! > 0) {
+      normalized.set(nodeIds[u]!, clamp01(score / maxRank));
+    }
   }
   return normalized;
 }
@@ -528,13 +640,16 @@ export function computeFadeMemFreshness(
   memory: Pick<MemoryRecord, "type" | "updatedAt" | "createdAt">,
   now: string,
   tuning?: Pick<SearchTuning, "decayModel" | "decayHalfLifeDays">,
+  nowMs?: number,
 ): number {
   if (tuning?.decayModel === "none") {
     return 1;
   }
   const anchor = memory.updatedAt ?? memory.createdAt;
+  const resolvedNowMs = nowMs !== undefined ? nowMs : parseIsoMs(now);
   const ageDays =
-    computeAgeDays(anchor, now) * resolveHalfLifeScale(tuning?.decayHalfLifeDays);
+    computeAgeDaysMs(anchor, resolvedNowMs) *
+    resolveHalfLifeScale(tuning?.decayHalfLifeDays);
   const decay =
     tuning?.decayModel === "act_r" ? 0.5 : getFadeMemDecayRate(memory.type);
   return clamp01((1 + ageDays) ** -decay);
@@ -547,6 +662,7 @@ export function computeActrActivation(
   >,
   now: string,
   tuning?: Pick<SearchTuning, "decayModel" | "decayHalfLifeDays">,
+  nowMs?: number,
 ): number {
   if (tuning?.decayModel === "none") {
     return 1;
@@ -554,7 +670,9 @@ export function computeActrActivation(
   const decay =
     tuning?.decayModel === "act_r" ? 0.5 : getFadeMemDecayRate(memory.type);
   const scale = resolveHalfLifeScale(tuning?.decayHalfLifeDays);
-  const encodingAgeDays = computeAgeDays(memory.createdAt, now) * scale;
+  const resolvedNowMs = nowMs !== undefined ? nowMs : parseIsoMs(now);
+  const encodingAgeDays =
+    computeAgeDaysMs(memory.createdAt, resolvedNowMs) * scale;
   const accessCount = Number.isFinite(memory.accessCount)
     ? Math.max(0, memory.accessCount as number)
     : 0;
@@ -562,7 +680,10 @@ export function computeActrActivation(
   let activationSum = (1 + encodingAgeDays) ** -decay;
   if (accessCount > 0) {
     const lastAgeDays =
-      computeAgeDays(memory.lastAccessedAt ?? memory.createdAt, now) * scale;
+      computeAgeDaysMs(
+        memory.lastAccessedAt ?? memory.createdAt,
+        resolvedNowMs,
+      ) * scale;
     const midAgeDays = (lastAgeDays + encodingAgeDays) / 2;
     activationSum += (1 + lastAgeDays) ** -decay;
     if (accessCount > 1) {
@@ -632,8 +753,8 @@ export function computeDirectRelevance(
   if (total <= 0) {
     return 0;
   }
-  const semScale = (semWeight / total) / (0.45 / 0.7);
-  const kwScale = (kwWeight / total) / (0.25 / 0.7);
+  const semScale = semWeight / total / (0.45 / 0.7);
+  const kwScale = kwWeight / total / (0.25 / 0.7);
   const vector = clamp01(rawVector * semScale);
   const bm25 = clamp01(rawBm25 * kwScale);
   const combined =
@@ -676,8 +797,9 @@ export function computeHybridScoreWithBreakdown(
   signals: HybridScoreSignals,
 ): HybridScoreWithBreakdown {
   const { memory, relevance, now, isAsOfQuery, tuning } = signals;
-  const freshness = computeFadeMemFreshness(memory, now, tuning);
-  const activation = computeActrActivation(memory, now, tuning);
+  const nowMs = signals.nowMs !== undefined ? signals.nowMs : parseIsoMs(now);
+  const freshness = computeFadeMemFreshness(memory, now, tuning, nowMs);
+  const activation = computeActrActivation(memory, now, tuning, nowMs);
   const utilityQ = clamp01(memory.utilityQ ?? clamp01(memory.importance));
   const prior = isCurrentForQuery(memory, isAsOfQuery)
     ? computePriorFromParts(memory, freshness, activation, utilityQ)
@@ -763,8 +885,10 @@ export function formatProceduresMarkdown(procedures: MemoryRecord[]): string {
   return lines.join("\n");
 }
 
-function computeAgeDays(timestamp: string, now: string): number {
-  const nowMs = parseIsoMs(now);
+function computeAgeDaysMs(
+  timestamp: string,
+  nowMs: number | undefined,
+): number {
   const tsMs = parseIsoMs(timestamp);
   if (nowMs === undefined || tsMs === undefined) {
     return 0;
