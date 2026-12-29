@@ -105,3 +105,33 @@ describe("CORS for an allowlisted browser origin", () => {
     expect(headers.get("access-control-allow-headers")).toBeNull();
   });
 });
+
+describe("CORS allowlist origin normalization", () => {
+  test("never admits opaque null origins from OPENMEMORY_CORS_ALLOWED_ORIGINS", () => {
+    const headers = corsHeaders(
+      new Request(`${PROD}/v1/memories`, {
+        method: "OPTIONS",
+        headers: { origin: "null" },
+      }),
+      {
+        OPENMEMORY_CORS_ALLOWED_ORIGINS:
+          "data:text/plain,hi, null, https://partner.example.com/path",
+      } as unknown as Parameters<typeof corsHeaders>[1],
+    );
+    expect(headers.get("access-control-allow-origin")).toBeNull();
+
+    const allowedHeaders = corsHeaders(
+      new Request(`${PROD}/v1/memories`, {
+        method: "OPTIONS",
+        headers: { origin: "https://partner.example.com" },
+      }),
+      {
+        OPENMEMORY_CORS_ALLOWED_ORIGINS:
+          "data:text/plain,hi, https://partner.example.com/path",
+      } as unknown as Parameters<typeof corsHeaders>[1],
+    );
+    expect(allowedHeaders.get("access-control-allow-origin")).toBe(
+      "https://partner.example.com",
+    );
+  });
+});

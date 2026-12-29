@@ -45,7 +45,14 @@ const CORS_EXPOSE_HEADERS = [
 function normalizeOrigin(value: string | undefined): string | null {
   if (!value) return null;
   try {
-    return new URL(value.trim()).origin;
+    const parsed = new URL(value.trim());
+    if (
+      (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      parsed.origin === "null"
+    ) {
+      return null;
+    }
+    return parsed.origin;
   } catch {
     return null;
   }
