@@ -505,6 +505,12 @@ export function getFadeMemDecayRate(type: MemoryType): number {
   return FADEMEM_DECAY_RATES[type] ?? FADEMEM_DECAY_RATES.fact;
 }
 
+function resolveHalfLifeScale(decayHalfLifeDays: number | undefined): number {
+  return Number.isFinite(decayHalfLifeDays)
+    ? DEFAULT_HALF_LIFE_DAYS / Math.max(7, decayHalfLifeDays as number)
+    : 1;
+}
+
 /** Age of the content itself. Access feeds activation only, not freshness. */
 export function computeFadeMemFreshness(
   memory: Pick<MemoryRecord, "type" | "updatedAt" | "createdAt">,
@@ -515,11 +521,8 @@ export function computeFadeMemFreshness(
     return 1;
   }
   const anchor = memory.updatedAt ?? memory.createdAt;
-  const halfLifeScale =
-    tuning?.decayHalfLifeDays !== undefined
-      ? DEFAULT_HALF_LIFE_DAYS / Math.max(7, tuning.decayHalfLifeDays)
-      : 1;
-  const ageDays = computeAgeDays(anchor, now) * halfLifeScale;
+  const ageDays =
+    computeAgeDays(anchor, now) * resolveHalfLifeScale(tuning?.decayHalfLifeDays);
   const decay =
     tuning?.decayModel === "act_r" ? 0.5 : getFadeMemDecayRate(memory.type);
   return clamp01((1 + ageDays) ** -decay);
@@ -538,18 +541,14 @@ export function computeActrActivation(
   }
   const decay =
     tuning?.decayModel === "act_r" ? 0.5 : getFadeMemDecayRate(memory.type);
-  const halfLifeScale =
-    tuning?.decayHalfLifeDays !== undefined
-      ? DEFAULT_HALF_LIFE_DAYS / Math.max(7, tuning.decayHalfLifeDays)
-      : 1;
-  const encodingAgeDays = computeAgeDays(memory.createdAt, now) * halfLifeScale;
+  const scale = resolveHalfLifeScale(tuning?.decayHalfLifeDays);
+  const encodingAgeDays = computeAgeDays(memory.createdAt, now) * scale;
   const accessCount = Math.max(0, memory.accessCount ?? 0);
 
   let activationSum = (1 + encodingAgeDays) ** -decay;
   if (accessCount > 0) {
     const lastAgeDays =
-      computeAgeDays(memory.lastAccessedAt ?? memory.createdAt, now) *
-      halfLifeScale;
+      computeAgeDays(memory.lastAccessedAt ?? memory.createdAt, now) * scale;
     const midAgeDays = (lastAgeDays + encodingAgeDays) / 2;
     activationSum += (1 + lastAgeDays) ** -decay;
     if (accessCount > 1) {
@@ -565,7 +564,8 @@ export function updateUtilityQ(
   helpful: boolean,
   alpha = DEFAULT_MEMRL_ALPHA,
 ): number {
-  const safeAlpha = Math.max(0.05, Math.min(1, alpha));
+  const finiteAlpha = Number.isFinite(alpha) ? alpha : DEFAULT_MEMRL_ALPHA;
+  const safeAlpha = Math.max(0.05, Math.min(1, finiteAlpha));
   const safeCurrent = clamp01(currentQ);
   const reward = helpful ? 1 : 0;
   return Number(
@@ -608,8 +608,12 @@ export function computeDirectRelevance(
     return clamp01(Math.max(combined, rawVector * 0.85, rawBm25 * 0.78));
   }
 
-  const semWeight = tuning.semanticWeight ?? 0.45;
-  const kwWeight = tuning.keywordWeight ?? 0.25;
+  const semWeight = Number.isFinite(tuning.semanticWeight)
+    ? Math.max(0, tuning.semanticWeight as number)
+    : 0.45;
+  const kwWeight = Number.isFinite(tuning.keywordWeight)
+    ? Math.max(0, tuning.keywordWeight as number)
+    : 0.25;
   const total = semWeight + kwWeight;
   if (total <= 0) {
     return 0;
