@@ -709,7 +709,14 @@ export async function verifyPluginSignature(
   const tolerance =
     options.toleranceSeconds ?? PLUGIN_LIMITS.signatureToleranceSeconds;
   const nowSeconds = Math.floor((options.now ?? Date.now()) / 1000);
-  if (Math.abs(nowSeconds - Number(timestamp)) > tolerance) return false;
+  if (
+    !Number.isFinite(tolerance) ||
+    tolerance < 0 ||
+    !Number.isFinite(nowSeconds) ||
+    Math.abs(nowSeconds - Number(timestamp)) > tolerance
+  ) {
+    return false;
+  }
   const expected = await signPluginPayload(payload, timestamp, secret);
   return timingSafeEqualString(expected, signatureHeader.trim().toLowerCase());
 }
