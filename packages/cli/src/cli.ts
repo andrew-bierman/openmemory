@@ -690,7 +690,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       const { data, text } = await runContext(apiFor(runtimeFor(values.url)), {
         q: query,
         limit: integer("limit", values.limit, 30),
-        includeProfile: values["no-profile"] ? false : true,
+        includeProfile: !values["no-profile"],
         includeHistorical: values["include-historical"],
         asOf: parseDate("as-of", values["as-of"]),
         lens,
@@ -709,7 +709,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       noPaths(positionals);
       const lens = parseLensFlag(values.lens);
       const { data, text } = await runProfile(apiFor(runtimeFor(values.url)), {
-        ...(lens !== undefined ? { lens } : {}),
+        lens,
       });
       print(values.json, data, text);
       return 0;
