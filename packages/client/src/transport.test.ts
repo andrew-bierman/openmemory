@@ -35,6 +35,7 @@ describe("parseRetryAfterMs", () => {
     expect(parseRetryAfterMs("")).toBeUndefined();
     expect(parseRetryAfterMs("   ")).toBeUndefined();
     expect(parseRetryAfterMs("-1")).toBeUndefined();
+    expect(parseRetryAfterMs("+5")).toBeUndefined();
     expect(parseRetryAfterMs("not-a-date")).toBeUndefined();
   });
 
@@ -246,12 +247,11 @@ describe("createRetryingFetch", () => {
   });
 
   test("aborts retry backoff immediately when AbortSignal fires", async () => {
-    const controller = new AbortController();
+    const signal = AbortSignal.timeout(50);
     let attempts = 0;
     const wrapped = createRetryingFetch(
       fakeFetch(async () => {
         attempts += 1;
-        setTimeout(() => controller.abort(), 5);
         return new Response("unavailable", {
           status: 503,
           headers: { "retry-after": "10" },
@@ -261,8 +261,8 @@ describe("createRetryingFetch", () => {
     );
 
     await expect(
-      wrapped("https://api.openmemory.test/abort", { signal: controller.signal }),
-    ).rejects.toMatchObject({ name: "AbortError" });
+      wrapped("https://api.openmemory.test/abort", { signal }),
+    ).rejects.toMatchObject({ name: "TimeoutError" });
     expect(attempts).toBe(1);
   });
 

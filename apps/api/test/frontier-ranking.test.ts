@@ -655,6 +655,15 @@ describe("SearchTuning, decay, PPR, and asOf edge cases", () => {
         includeForgotten: true,
         asOf: NOW,
       }),
+    ).toBe(false);
+    // Like any non-active memory, a forgotten one also needs history.
+    expect(
+      isVisibleAtTime(forgottenMem, {
+        ...base,
+        includeForgotten: true,
+        includeHistorical: true,
+        asOf: NOW,
+      }),
     ).toBe(true);
 
     const edge = {
