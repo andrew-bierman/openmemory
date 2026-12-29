@@ -249,6 +249,38 @@ describe("recall", () => {
     );
     expect(code).toBe(1);
     expect(err[0]).toContain("Unexpected reply");
+    expect(out).toEqual([]);
+  });
+
+  test.each([
+    [[null]],
+    [[{ content: "Uses bun" }]],
+    [[{ id: 5, content: "Uses bun" }]],
+    [[{ id: "", content: "Uses bun" }]],
+    [[{ id: "../mem_1", content: "Uses bun" }]],
+    [[{ id: "mem/1", content: "Uses bun" }]],
+    [[{ id: "mem_1" }]],
+    [[{ id: "mem_1", content: 5 }]],
+  ])("a malformed result row %j is an error", async (rows) => {
+    const code = await runCli(
+      ["recall", "bun"],
+      server(() => Response.json(rows)),
+    );
+    expect(code).toBe(1);
+    expect(err[0]).toContain(
+      "Unexpected reply from https://memory.example.test/v1/recall (HTTP 200)",
+    );
+    expect(out).toEqual([]);
+  });
+
+  test("a valid result row is still returned", async () => {
+    const row = { id: "mem_1", content: "Uses bun", extra: 5 };
+    const code = await runCli(
+      ["recall", "bun", "--json"],
+      server(() => Response.json([row])),
+    );
+    expect(code).toBe(0);
+    expect(JSON.parse(out[0])).toEqual([row]);
   });
 
   test("a result whose optional fields are of another type is still printed", async () => {
