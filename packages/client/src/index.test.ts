@@ -1375,3 +1375,44 @@ test("getContext, search, and recall forward explain and tuning options", async 
     },
   ]);
 });
+
+test("OpenMemoryApiError sets name and falls back when error message is blank", async () => {
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "sdk-user",
+    fetch: fakeFetch(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/mem_blank_msg")) {
+        return Response.json(
+          { error: "rate_limited", message: "   " },
+          { status: 429 },
+        );
+      }
+      if (url.endsWith("/mem_text")) {
+        return new Response("<html>proxy error</html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+      return Response.json({ error: "  ", message: "" }, { status: 502 });
+    }),
+  });
+
+  await expect(api.getMemory("mem_blank_msg")).rejects.toMatchObject({
+    name: "OpenMemoryApiError",
+    status: 429,
+    code: "rate_limited",
+    message: "rate_limited",
+  });
+
+  await expect(api.getMemory("mem_text")).rejects.toMatchObject({
+    name: "OpenMemoryApiError",
+    status: 200,
+    message: "OpenMemory API returned a response that is not JSON.",
+  });
+
+  await expect(api.getMemory("mem_empty")).rejects.toMatchObject({
+    name: "OpenMemoryApiError",
+    status: 502,
+    code: undefined,
+  });
+});
