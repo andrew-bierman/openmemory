@@ -361,6 +361,30 @@ describe("recall reranking", () => {
     );
     expect(result.context).toContain("[vec=0.82 bm25=0.60 ppr=0.40 Q=0.75]");
   });
+
+  test("cross-encoder reranker ignores NaN scores, non-integer ids, and duplicates", async () => {
+    const env = {
+      ...makeEnv({
+        response: {
+          response: [
+            { id: 0, score: Number.NaN },
+            { id: 1.5, score: 0.99 },
+            { id: 2, score: 0.9 },
+            { id: 2, score: 0.1 },
+            { id: 1, score: 0.5 },
+          ],
+        },
+      }),
+      OPENMEMORY_RERANK_MODEL: "@cf/baai/bge-reranker-base",
+    } as unknown as Env;
+
+    const reranked = await rerankSearchResults(
+      env,
+      "deploy",
+      makeResults(["m0", "m1", "m2"]),
+    );
+    expect(reranked.map((item) => item.id)).toEqual(["m2", "m1", "m0"]);
+  });
 });
 
 function makeEnv(options: {

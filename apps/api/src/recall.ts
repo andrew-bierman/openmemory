@@ -219,12 +219,20 @@ function parseCrossEncoderRerankIds(
     throw new RerankFailure("invalid_output");
   }
   const scored: Array<{ id: string; score: number }> = [];
+  const seen = new Set<string>();
   for (const row of rows) {
-    if (!isRecord(row) || typeof row.id !== "number" || typeof row.score !== "number") {
+    if (
+      !isRecord(row) ||
+      typeof row.id !== "number" ||
+      !Number.isInteger(row.id) ||
+      typeof row.score !== "number" ||
+      !Number.isFinite(row.score)
+    ) {
       continue;
     }
     const candidate = candidates[row.id];
-    if (candidate) {
+    if (candidate && !seen.has(candidate.id)) {
+      seen.add(candidate.id);
       scored.push({ id: candidate.id, score: row.score });
     }
   }
