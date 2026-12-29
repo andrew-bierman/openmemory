@@ -262,7 +262,9 @@ describe("config-driven SearchTuning and SearchBreakdown", () => {
       keywordWeight: 0.9,
     });
     expect(semHeavy).toBeGreaterThan(kwHeavy);
-    expect(computeDirectRelevance(0.8, 0.2, { semanticWeight: 0, keywordWeight: 0 })).toBe(0);
+    expect(
+      computeDirectRelevance(0.8, 0.2, { semanticWeight: 0, keywordWeight: 0 }),
+    ).toBe(0);
   });
 
   test("graphWeight scales graph relevance without breaching GRAPH_RELEVANCE_CAP", () => {
@@ -291,9 +293,9 @@ describe("config-driven SearchTuning and SearchBreakdown", () => {
     expect(
       computeFadeMemFreshness(oldEpisode, NOW, { decayModel: "none" }),
     ).toBe(1);
-    expect(
-      computeActrActivation(oldEpisode, NOW, { decayModel: "none" }),
-    ).toBe(1);
+    expect(computeActrActivation(oldEpisode, NOW, { decayModel: "none" })).toBe(
+      1,
+    );
     const shortHalfLife = computeFadeMemFreshness(oldEpisode, NOW, {
       decayModel: "fademem",
       decayHalfLifeDays: 14,
@@ -427,6 +429,151 @@ describe("config-driven SearchTuning and SearchBreakdown", () => {
       }),
     ).toBeGreaterThan(0);
   });
+
+  test("runBoundedPpr handles 3-hop chains, directional weights, dangling seeds, and disconnected edges", () => {
+    const seeds = new Map([
+      ["seed", 1],
+      ["isolated_seed", 0.5],
+      ["ignored_seed", Number.NaN],
+    ]);
+    const edges = [
+      {
+        sourceId: "seed",
+        targetId: "seed",
+        relationship: "relates_to",
+        weight: 1,
+      },
+      {
+        sourceId: "seed",
+        targetId: "h1",
+        relationship: "depends_on",
+        weight: 0.9,
+      },
+      {
+        sourceId: "h1",
+        targetId: "h2",
+        relationship: "relates_to",
+        weight: 0.9,
+      },
+      {
+        sourceId: "h2",
+        targetId: "h3",
+        relationship: "relates_to",
+        weight: 0.9,
+      },
+      {
+        sourceId: "orphan_a",
+        targetId: "orphan_b",
+        relationship: "relates_to",
+        weight: 1,
+      },
+      {
+        sourceId: "seed",
+        targetId: "nan_node",
+        relationship: "relates_to",
+        weight: Number.NaN,
+      },
+    ];
+
+    const twoHop = runBoundedPpr(seeds, edges, { iterations: 2 });
+    expect(twoHop.get("h2")).toBeGreaterThan(0);
+    expect(twoHop.get("h3")).toBeUndefined();
+    expect(twoHop.get("isolated_seed")).toBeGreaterThan(0);
+    expect(twoHop.get("orphan_a")).toBeUndefined();
+    // A non-finite weight falls back to the 0.05 floor.
+    expect(twoHop.get("nan_node")).toBeGreaterThan(0);
+
+    const threeHop = runBoundedPpr(seeds, edges, { iterations: 3 });
+    expect(threeHop.get("h3")).toBeGreaterThan(0);
+    expect(threeHop.get("h2")!).toBeGreaterThan(threeHop.get("h3")!);
+    expect(threeHop.get("h1")!).toBeGreaterThan(threeHop.get("h2")!);
+
+    // Directional reverse weight is 0.85x of forward weight when crossing in reverse.
+    const forward = runBoundedPpr(
+      new Map([["a", 1]]),
+      [{ sourceId: "a", targetId: "b", relationship: "depends_on", weight: 1 }],
+      { iterations: 1 },
+    );
+    const reverse = runBoundedPpr(
+      new Map([["b", 1]]),
+      [{ sourceId: "a", targetId: "b", relationship: "depends_on", weight: 1 }],
+      { iterations: 1 },
+    );
+    expect(forward.get("b")! / forward.get("a")!).toBeGreaterThan(
+      reverse.get("a")! / reverse.get("b")!,
+    );
+  });
+
+  test("pre-parsed timestamps and precomputed query terms match default behavior", () => {
+    const nowMs = Date.parse(NOW);
+    const asOf = "2026-06-01T00:00:00.000Z";
+    const asOfMs = Date.parse(asOf);
+    const mem = memory({
+      type: "decision",
+      createdAt: YEAR_AGO,
+      updatedAt: YEAR_AGO,
+      accessCount: 4,
+      lastAccessedAt: asOf,
+      validFrom: YEAR_AGO,
+      validUntil: "2027-01-01T00:00:00.000Z",
+    });
+
+    expect(
+      isVisibleAtTime(mem, {
+        includeHistorical: false,
+        includeForgotten: false,
+        now: NOW,
+        nowMs,
+      }),
+    ).toBe(
+      isVisibleAtTime(mem, {
+        includeHistorical: false,
+        includeForgotten: false,
+        now: NOW,
+      }),
+    );
+    expect(
+      isVisibleAtTime(mem, {
+        includeHistorical: false,
+        includeForgotten: false,
+        now: NOW,
+        asOf,
+        asOfMs,
+      }),
+    ).toBe(
+      isVisibleAtTime(mem, {
+        includeHistorical: false,
+        includeForgotten: false,
+        now: NOW,
+        asOf,
+      }),
+    );
+    expect(
+      computeHybridScoreWithBreakdown({
+        memory: mem,
+        relevance: 0.72,
+        now: NOW,
+        nowMs,
+        isAsOfQuery: false,
+      }),
+    ).toEqual(
+      computeHybridScoreWithBreakdown({
+        memory: mem,
+        relevance: 0.72,
+        now: NOW,
+        isAsOfQuery: false,
+      }),
+    );
+
+    const asciiQuery = "project helios durable objects";
+    expect(buildFts5MatchQuery(asciiQuery, extractQueryTerms(asciiQuery))).toBe(
+      buildFts5MatchQuery(asciiQuery),
+    );
+    const unicodeQuery = "Andrew's Café deployment résumé";
+    expect(
+      buildFts5MatchQuery(unicodeQuery, extractQueryTerms(unicodeQuery)),
+    ).toBe(buildFts5MatchQuery(unicodeQuery));
+  });
 });
 
 describe("SearchTuning, decay, PPR, and asOf edge cases", () => {
@@ -506,9 +653,9 @@ describe("SearchTuning, decay, PPR, and asOf edge cases", () => {
     expect(
       computeFadeMemFreshness(oldProfile, NOW, { decayModel: "none" }),
     ).toBe(1);
-    expect(
-      computeActrActivation(oldEpisode, NOW, { decayModel: "none" }),
-    ).toBe(1);
+    expect(computeActrActivation(oldEpisode, NOW, { decayModel: "none" })).toBe(
+      1,
+    );
 
     // profile has FadeMem rate 0.15 (< ACT-R 0.5), so FadeMem stays fresher.
     expect(
@@ -608,7 +755,11 @@ describe("SearchTuning, decay, PPR, and asOf edge cases", () => {
   });
 
   test("asOf temporal filtering enforces validFrom, validUntil, supersededAt, and edge windows", () => {
-    const base = { includeHistorical: false, includeForgotten: false, now: NOW };
+    const base = {
+      includeHistorical: false,
+      includeForgotten: false,
+      now: NOW,
+    };
     const windowed = memory({
       createdAt: "2026-01-01T00:00:00.000Z",
       validFrom: "2026-03-01T00:00:00.000Z",
