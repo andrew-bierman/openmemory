@@ -15,6 +15,7 @@ import {
   isVisibleAtTime,
   PRIOR_INFLUENCE,
   runBoundedPpr,
+  updateUtilityQ,
 } from "../src/frontier-ranking";
 
 const NOW = "2026-12-24T00:00:00.000Z";
@@ -405,5 +406,24 @@ describe("config-driven SearchTuning and SearchBreakdown", () => {
     expect(noneBreakdown.freshness).toBe(1);
     expect(noneBreakdown.activation).toBe(1);
     expect(noneBreakdown.score).toBeGreaterThan(actrBreakdown.score);
+  });
+
+  test("guards NaN and negative tuning/alpha values", () => {
+    expect(updateUtilityQ(0.8, true, Number.NaN)).toBe(0.85);
+    expect(updateUtilityQ(0.8, false, -1)).toBe(0.76);
+
+    const oldFact = memory({ createdAt: YEAR_AGO, updatedAt: YEAR_AGO });
+    expect(
+      computeFadeMemFreshness(oldFact, NOW, { decayHalfLifeDays: Number.NaN }),
+    ).toBe(computeFadeMemFreshness(oldFact, NOW));
+    expect(
+      computeActrActivation(oldFact, NOW, { decayHalfLifeDays: Number.NaN }),
+    ).toBe(computeActrActivation(oldFact, NOW));
+    expect(
+      computeDirectRelevance(0.8, 0.5, {
+        semanticWeight: Number.NaN,
+        keywordWeight: -0.5,
+      }),
+    ).toBeGreaterThan(0);
   });
 });
