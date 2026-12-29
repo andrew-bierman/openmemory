@@ -1977,3 +1977,122 @@ describe("undoing dream runs", () => {
     ).toBe(1);
   });
 });
+
+describe("dreaming quota and parameter guards", () => {
+  test("computeDreamRevertQuota clamps NaN and negative removedCount", () => {
+    const destructiveRun = {
+      nonDestructive: false,
+      proposals: [
+        {
+          id: "p1",
+          runId: "r1",
+          kind: "merge_duplicate" as const,
+          origin: "deterministic" as const,
+          status: "applied" as const,
+          confidence: 0.9,
+          summary: "Merge",
+          createdAt: "2026-12-20T00:00:00.000Z",
+          payload: {
+            keepId: "m1",
+            duplicateId: "m2",
+            mergedTags: [],
+            mergedEntityIds: [],
+            rationale: "dup",
+          },
+        },
+      ],
+    };
+    expect(computeDreamRevertQuota(destructiveRun, Number.NaN)).toEqual({
+      appliedCount: 1,
+      restoreCount: 1,
+      memoryDelta: 1,
+      writeCost: 1,
+    });
+    expect(computeDreamRevertQuota(destructiveRun, -3)).toEqual({
+      appliedCount: 1,
+      restoreCount: 1,
+      memoryDelta: 1,
+      writeCost: 1,
+    });
+    expect(
+      computeDreamRevertQuota({ ...destructiveRun, nonDestructive: true }, 0),
+    ).toEqual({
+      appliedCount: 1,
+      restoreCount: 0,
+      memoryDelta: 0,
+      writeCost: 1,
+    });
+  });
+
+  test("computeDreamApplyQuota returns zero for reverted runs and summarizeDreamProposals counts statuses", () => {
+    expect(
+      computeDreamApplyQuota({
+        status: "reverted",
+        proposals: [
+          {
+            id: "p1",
+            runId: "r1",
+            kind: "distill_procedure",
+            origin: "deterministic",
+            status: "pending",
+            confidence: 0.9,
+            summary: "Distill",
+            createdAt: "2026-12-20T00:00:00.000Z",
+            payload: {
+              sourceIds: ["m1", "m2"],
+              content: "Procedure",
+              tags: [],
+              importance: 0.8,
+              confidence: 0.9,
+              rationale: "repeated",
+            },
+          },
+        ],
+      }),
+    ).toEqual({ targetProposals: [], memoryDelta: 0, writeCost: 0 });
+
+    expect(
+      summarizeDreamProposals([
+        { status: "pending" },
+        { status: "applied" },
+        { status: "rejected" },
+        { status: "reverted" },
+      ] as Parameters<typeof summarizeDreamProposals>[0]),
+    ).toEqual({
+      total: 4,
+      pending: 1,
+      applied: 1,
+      rejected: 1,
+      reverted: 1,
+    });
+  });
+
+  test("runDeterministicDreamPass falls back safely when maxProposals is NaN", () => {
+    const baseMemory = (id: string, content: string): MemoryRecord => ({
+      id,
+      content,
+      source: "test",
+      tags: ["deploy"],
+      metadata: {},
+      type: "fact",
+      status: "active",
+      isLatest: true,
+      confidence: 0.9,
+      importance: 0.8,
+      entityIds: ["openmemory"],
+      accessCount: 0,
+      createdAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    });
+
+    const proposals = runDeterministicDreamPass(
+      [
+        baseMemory("m1", "Deploy openmemory worker with wrangler"),
+        baseMemory("m2", "Deploy openmemory worker with wrangler"),
+      ],
+      [],
+      { runId: "drm_nan", maxProposals: Number.NaN },
+    );
+    expect(proposals.length).toBeGreaterThan(0);
+  });
+});

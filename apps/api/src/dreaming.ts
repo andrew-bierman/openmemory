@@ -349,10 +349,14 @@ export function computeDreamRevertQuota(
           proposal.kind === "merge_duplicate" ||
           proposal.kind === "supersede_outdated",
       ).length;
+  const safeRemoved =
+    Number.isFinite(removedCount) && removedCount > 0
+      ? Math.trunc(removedCount)
+      : 0;
   return {
     appliedCount: appliedProposals.length,
     restoreCount,
-    memoryDelta: Math.max(0, restoreCount - removedCount),
+    memoryDelta: Math.max(0, restoreCount - safeRemoved),
     writeCost: 1,
   };
 }
@@ -470,7 +474,10 @@ export function runDeterministicDreamPass(
   options: DeterministicDreamOptions,
 ): DreamProposal[] {
   const now = options.now ?? new Date().toISOString();
-  const maxProposals = Math.max(1, Math.min(options.maxProposals ?? 25, 50));
+  const rawMaxProposals = Number.isFinite(options.maxProposals)
+    ? Math.trunc(options.maxProposals as number)
+    : 25;
+  const maxProposals = Math.max(1, Math.min(rawMaxProposals, 50));
   const active = memories
     .filter((memory) => memory.status === "active" && memory.isLatest)
     .sort((a, b) => compareMemoriesNewestFirst(a, b));
