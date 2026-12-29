@@ -57,3 +57,24 @@ describe("memoryActionLabel", () => {
     expect(memoryActionLabel("Inspect", "a\nb")).not.toContain("\n");
   });
 });
+
+describe("memoryLabelSnippet limit guards and Reinforce action", () => {
+  test("falls back to default limit for non-positive or non-finite limits", () => {
+    const longText = "a".repeat(60);
+    const expected = `${"a".repeat(48)}…`;
+    expect(memoryLabelSnippet(longText, 0)).toBe(expected);
+    expect(memoryLabelSnippet(longText, -5)).toBe(expected);
+    expect(memoryLabelSnippet(longText, Number.NaN)).toBe(expected);
+    expect(memoryLabelSnippet(longText, Number.POSITIVE_INFINITY)).toBe(expected);
+  });
+
+  test("floors fractional positive limits", () => {
+    expect(memoryLabelSnippet("hello world", 5.9)).toBe("hello…");
+  });
+
+  test("formats Reinforce action labels", () => {
+    expect(memoryActionLabel("Reinforce", "  Important   fact  ")).toBe(
+      "Reinforce memory: Important fact",
+    );
+  });
+});
