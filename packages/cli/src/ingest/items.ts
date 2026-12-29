@@ -9,6 +9,13 @@ import {
   type MemoryType,
   type SourceItem,
 } from "../types";
+import {
+  CHAT_EXPORT_FILE,
+  CHAT_PROVIDER_NAMES,
+  chatExportItems,
+  detectChatExport,
+  MAX_CHAT_CONVERSATIONS,
+} from "./chat-exports";
 import { printable } from "./errors";
 
 /** Schema limits of the API. A plan may allow less; the server then says so. */
@@ -23,8 +30,9 @@ const WALKED_EXTENSIONS = new Set([".md", ".markdown", ".txt", ".jsonl"]);
 
 const extension = (path: string) => extname(path).toLowerCase();
 export const isJsonl = (path: string) => extension(path) === ".jsonl";
+const isJson = (path: string) => extension(path) === ".json";
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
+export const isObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 /** The API trims each tag, needs 1 to 80 characters, then drops repeats. */
@@ -196,7 +204,11 @@ function* walk(directory: string): Generator<string> {
       if (!entry.name.startsWith(".") && entry.name !== "node_modules") {
         yield* walk(path);
       }
-    } else if (type.isFile() && WALKED_EXTENSIONS.has(extension(path))) {
+    } else if (
+      type.isFile() &&
+      (WALKED_EXTENSIONS.has(extension(path)) ||
+        entry.name === CHAT_EXPORT_FILE)
+    ) {
       yield path;
     }
   }
@@ -211,6 +223,39 @@ function parseFile(name: string, text: string) {
   }
 }
 
+const counted = (count: number, noun: string) =>
+  `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/** Undefined when the text is not a chat export this CLI can read. */
+function parseChatExport(
+  path: string,
+  text: string,
+  log: (line: string) => void,
+): SourceItem[] | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const provider = detectChatExport(value);
+  if (!provider) return undefined;
+  const { items, imported, skipped, overLimit, redacted } = chatExportItems(
+    value,
+    provider,
+  );
+  const notes = [
+    counted(imported, `${CHAT_PROVIDER_NAMES[provider]} conversation`),
+    skipped && `${skipped} skipped (malformed or without text from you)`,
+    overLimit &&
+      `${overLimit} skipped (over the limit of ${MAX_CHAT_CONVERSATIONS} per file)`,
+    redacted &&
+      `${counted(redacted, "passage")} removed because of a possible secret`,
+  ];
+  log(`${printable(path)}: ${notes.filter(Boolean).join(", ")}`);
+  return items;
+}
+
 /**
  * Reads files, directories and "-" (JSONL on stdin). A document's title is part
  * of its ledger key, so it does not depend on the working directory: the path
@@ -223,11 +268,14 @@ export async function loadItems(
     stdin?: () => Promise<string>;
     /** Files already loaded. Share it between calls to load each file once. */
     seen?: Set<string>;
+    /** Notes about chat exports. Never mixed with results on stdout. */
+    log?: (line: string) => void;
   } = {},
 ): Promise<IngestItem[]> {
   const extraTags = options.tags ?? [];
   const items: IngestItem[] = [];
   const seen = options.seen ?? new Set<string>();
+  const log = options.log ?? ((line: string) => console.error(line));
   let repeated = false;
 
   const add = (name: string, loaded: IngestItem[]) => {
@@ -240,7 +288,7 @@ export async function loadItems(
       items.push(item);
     }
   };
-  const addFile = (path: string, title: string) => {
+  const addFile = (path: string, title: string, walked = false) => {
     // The same file can be named directly and again through its directory.
     if (seen.has(resolve(path))) {
       repeated = true;
@@ -248,6 +296,22 @@ export async function loadItems(
     }
     seen.add(resolve(path));
     const text = readText(path);
+    if (isJson(path)) {
+      const exported = parseChatExport(path, text, log);
+      if (exported) {
+        add(path, exported);
+        return;
+      }
+      const problem = `${printable(path)}: not a ChatGPT or Claude ${CHAT_EXPORT_FILE} export`;
+      // Any project can hold a file of this name, so a walk goes on without it.
+      if (!walked) {
+        throw new CliError(
+          `${problem}, the only .json files ingest reads. Use .jsonl for records.`,
+        );
+      }
+      log(`${problem}, skipped`);
+      return;
+    }
     add(
       path,
       isJsonl(path) ? parseFile(path, text) : documentItems(title, text),
@@ -265,7 +329,7 @@ export async function loadItems(
     const stats = reading(path, () => statSync(path));
     if (stats.isDirectory()) {
       for (const file of walk(path)) {
-        addFile(file, relative(path, file).split(sep).join("/"));
+        addFile(file, relative(path, file).split(sep).join("/"), true);
       }
     } else if (stats.isFile()) {
       addFile(path, basename(path));
@@ -275,7 +339,7 @@ export async function loadItems(
   }
   if (!items.length && !repeated) {
     throw new CliError(
-      "Nothing to ingest: no .jsonl records or .md, .markdown or .txt documents found.",
+      `Nothing to ingest: no .jsonl records, .md, .markdown or .txt documents, or conversations in a ChatGPT or Claude ${CHAT_EXPORT_FILE} export found.`,
     );
   }
   return items;
