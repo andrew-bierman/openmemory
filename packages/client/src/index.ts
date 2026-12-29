@@ -43,6 +43,7 @@ import {
   type AccountDeletionResult,
   type ReadinessSnapshot,
   type CreateMemoryInput,
+  type UpdateMemoryInput,
   type BulkForgetInput,
   type BulkForgetResult,
   type MemoryFeedbackInput,
@@ -629,6 +630,20 @@ export function createOpenMemoryClient(
           ),
         batchOptions?.signal,
       ),
+    /**
+     * Stores a new version and resolves with it. The result has a new id; the
+     * memory `id` names stays readable, as `superseded` when it was replaced.
+     */
+    updateMemory: (
+      id: string,
+      input: UpdateMemoryInput,
+      requestOptions?: RequestOptions,
+    ) =>
+      unwrap<Memory>(
+        client.v1
+          .memories(idParam(id))
+          .patch(input, edenOptions(requestOptions)),
+      ),
     forgetMemory: (id: string, requestOptions?: RequestOptions) =>
       unwrap<Memory>(
         client.v1
@@ -1156,6 +1171,7 @@ type EdenClient = {
       };
     } & ((params: { id: string }) => {
       get(options?: EdenRequestOptions): EdenResult;
+      patch(input: UpdateMemoryInput, options?: EdenRequestOptions): EdenResult;
       delete(
         input?: { reason?: string },
         options?: EdenRequestOptions,

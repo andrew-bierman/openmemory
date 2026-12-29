@@ -1176,17 +1176,84 @@ test("memory ids are encoded in every path", async () => {
   });
   const id = "m1?x#y/%z w";
   await api.forgetMemory(id);
+  await api.updateMemory(id, { content: "new" });
+  await api.getMemoryHistory(id);
   await api.getMemory(id);
   await api.feedbackMemory(id, { helpful: true });
   await api.getNeighbors(id);
   await api.getNeighborsPage(id);
   await api.getGraphNeighbors(id);
-  expect(urls).toHaveLength(6);
+  expect(urls).toHaveLength(8);
   for (const url of urls) {
     const { pathname, hash } = new URL(url);
     expect(hash).toBe("");
     expect(pathname.split("/")[3]).toBe(encodeURIComponent(id));
   }
+});
+
+test("updateMemory patches the memory and resolves with the new version", async () => {
+  const requests: Array<{
+    url: string;
+    method: string;
+    body: unknown;
+    hasSignal: boolean;
+  }> = [];
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    fetch: fakeFetch(async (input, init) => {
+      const hasSignal = Boolean(init?.signal);
+      const request = new Request(input, init);
+      requests.push({
+        url: request.url,
+        method: request.method,
+        body: await request.json(),
+        hasSignal,
+      });
+      return Response.json({
+        id: "mem_2",
+        content: "Ship on Mondays",
+        supersedesId: "mem_1",
+      });
+    }),
+  });
+
+  const updated = await api.updateMemory(
+    "mem_1",
+    {
+      content: "Ship on Mondays",
+      importance: 0.9,
+      relationship: "updates",
+      tags: ["release"],
+    },
+    { signal: new AbortController().signal },
+  );
+
+  expect(updated.id).toBe("mem_2");
+  expect(updated.supersedesId).toBe("mem_1");
+  expect(requests).toEqual([
+    {
+      url: "https://api.openmemory.test/v1/memories/mem_1",
+      method: "PATCH",
+      body: {
+        content: "Ship on Mondays",
+        importance: 0.9,
+        relationship: "updates",
+        tags: ["release"],
+      },
+      hasSignal: true,
+    },
+  ]);
+});
+
+test("updateMemory keeps the status and message of a refused write", async () => {
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    fetch: fakeFetch(async () =>
+      Response.json({ error: "not_found" }, { status: 404 }),
+    ),
+  });
+
+  await expect(
+    api.updateMemory("mem_gone", { content: "new" }),
+  ).rejects.toMatchObject({ status: 404 });
 });
 
 test("addGraphEdgesBulk posts bulk edge array to /v1/graph/edges/bulk", async () => {
