@@ -4,6 +4,7 @@ import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { getMemoryNeighborDetails } from "../../dashboard-model";
 import { LensAssignment } from "../lenses/lens-assignment";
 import { AllMemoriesNote } from "../lenses/lens-controls";
+import { CopyTextButton } from "../workspace/copy-text-button";
 import type { LoadState } from "../workspace/load-state";
 import { PendingBlock } from "../workspace/pending-value";
 
@@ -134,9 +135,12 @@ export function MemoryDetail({
   }
   return (
     <div className="flex min-w-0 flex-col gap-3.5">
-      <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
-        Memory Detail
-      </h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
+          Memory Detail
+        </h2>
+        <CopyTextButton label="Copy memory content" text={memory.content} />
+      </div>
       <article className="memory flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5 shadow-xs">
         <p className="m-0 break-words text-sm leading-relaxed text-foreground">
           {memory.content}
