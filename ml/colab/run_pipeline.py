@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""Offline CLI runner for the OpenMemory Colab ML pipeline.
+
+Examples:
+    python3 ml/colab/run_pipeline.py --demo --out patch.json
+    python3 ml/colab/run_pipeline.py --export openmemory-export.json --auto-eval --out openmemory-colab-patch.json --report report.md
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+from openmemory_ml import (
+    EvalCase,
+    encode_memories,
+    export_colab_patch,
+    format_patch_markdown_report,
+)
+
+
+def build_demo_export() -> dict[str, Any]:
+    """Return a realistic multi-topic engineering memory graph for local demos."""
+    return {
+        "version": 1,
+        "memories": [
+            {
+                "id": "mem_bun_pref_1",
+                "content": "Prefer Bun over Node for all TypeScript monorepo scripts and tests",
+                "tags": ["tooling", "bun", "typescript"],
+                "type": "preference",
+                "status": "active",
+                "isLatest": True,
+                "createdAt": "2026-11-10T10:00:00Z",
+                "updatedAt": "2026-11-10T10:00:00Z",
+            },
+            {
+                "id": "mem_bun_pref_2",
+                "content": "Prefer Bun over Node for TypeScript monorepo scripts and test runs",
+                "tags": ["tooling", "bun", "typescript"],
+                "type": "preference",
+                "status": "active",
+                "isLatest": True,
+                "createdAt": "2026-12-12T10:00:00Z",
+                "updatedAt": "2026-12-12T10:00:00Z",
+            },
+            {
+                "id": "mem_bun_conflict",
+                "content": "Do not use Bun for legacy Python worker scripts; keep Node disabled there too",
+                "tags": ["tooling", "bun", "python"],
+                "type": "decision",
+                "status": "active",
+                "isLatest": True,
+                "createdAt": "2026-12-15T10:00:00Z",
+                "updatedAt": "2026-12-15T10:00:00Z",
+            },
+            {
+                "id": "mem_cf_do",
+                "content": "OpenMemory stores each tenant memory graph inside a Cloudflare Durable Object SQLite database",
+                "tags": ["cloudflare", "durable-objects", "architecture"],
+                "type": "fact",
+                "status": "active",
+                "isLatest": True,
+                "createdAt": "2026-11-01T10:00:00Z",
+                "updatedAt": "2026-11-01T10:00:00Z",
+            },
+            {
+                "id": "mem_cf_d1",
+                "content": "Cloudflare D1 holds authentication grants and workspace memberships queried strictly through Drizzle ORM",
+                "tags": ["cloudflare", "d1", "drizzle", "architecture"],
+                "type": "fact",
+                "status": "active",
+                "isLatest": True,
+                "createdAt": "2026-11-20T10:00:00Z",
+                "updatedAt": "2026-11-20T10:00:00Z",
+            },
+            {
+                "id": "mem_cf_vectorize",
+                "content": "Semantic recall combines Cloudflare Vectorize dense vectors with Durable Object Personalized PageRank",
+                "tags": ["cloudflare", "vectorize", "retrieval"],
+                "type": "insight",
+                "status": "active",
+                "isLatest": True,
+                "createdAt": "2026-12-18T10:00:00Z",
+                "updatedAt": "2026-12-18T10:00:00Z",
+            },
+            {
+                "id": "mem_db_old",
+                "content": "Use PostgreSQL for local API authentication integration tests",
+                "tags": ["database", "testing", "auth"],
+                "type": "decision",
+                "status": "active",
+                "isLatest": True,
+                "createdAt": "2026-08-05T10:00:00Z",
+                "updatedAt": "2026-08-05T10:00:00Z",
+            },
+            {
+                "id": "mem_db_new",
+                "content": "Migrated local API authentication integration tests from PostgreSQL to SQLite inside Miniflare",
+                "tags": ["database", "testing", "auth"],
+                "type": "decision",
+                "status": "active",
+                "isLatest": True,
+                "createdAt": "2026-12-20T10:00:00Z",
+                "updatedAt": "2026-12-20T10:00:00Z",
+            },
+            {
+                "id": "mem_decay_episode_old",
+                "content": "Investigated temporary staging latency spike on vectorize index rebuild",
+                "tags": ["incident", "vectorize"],
+                "type": "episode",
+                "status": "active",
+                "isLatest": True,
+                "createdAt": "2026-07-01T10:00:00Z",
+                "updatedAt": "2026-07-01T10:00:00Z",
+            },
+            {
+                "id": "mem_decay_episode_new",
+                "content": "Verified vectorize index rebuild completed cleanly with zero dropped recall queries",
+                "tags": ["incident", "vectorize"],
+                "type": "episode",
+                "status": "active",
+                "isLatest": True,
+                "createdAt": "2026-12-27T10:00:00Z",
+                "updatedAt": "2026-12-27T10:00:00Z",
+            },
+        ],
+        "edges": [
+            {
+                "sourceId": "mem_cf_do",
+                "targetId": "mem_cf_d1",
+                "relationship": "relates_to",
+                "weight": 0.82,
+            },
+            {
+                "sourceId": "mem_cf_do",
+                "targetId": "mem_cf_vectorize",
+                "relationship": "supports",
+                "weight": 0.88,
+            },
+        ],
+    }
+
+
+def load_eval_cases(path: Path) -> list[EvalCase]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    items = raw.get("cases", raw) if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        raise ValueError("Eval file must be a JSON array or an object with a 'cases' array.")
+    cases: list[EvalCase] = []
+    for idx, entry in enumerate(items):
+        if not isinstance(entry, dict):
+            raise ValueError(f"Eval case #{idx} must be a JSON object.")
+        query = str(entry.get("query", "")).strip()
+        expected = entry.get("expectedIds") or entry.get("expected_ids") or []
+        if not query or not isinstance(expected, list) or not expected:
+            raise ValueError(
+                f"Eval case #{idx} requires non-empty 'query' and 'expectedIds'."
+            )
+        cases.append(
+            EvalCase(
+                query=query,
+                expected_ids=tuple(str(x) for x in expected),
+                category=str(entry.get("category", "general")),
+            )
+        )
+    return cases
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Run the OpenMemory offline Colab ML pipeline and export a validated v1 patch."
+    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "--export",
+        type=Path,
+        help="Path to an OpenMemory GraphExportPayload JSON file (`openmemory export`).",
+    )
+    source.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run against a built-in synthetic OpenMemory graph.",
+    )
+    parser.add_argument(
+        "--eval",
+        type=Path,
+        default=None,
+        help="Optional JSON file of eval cases: [{query, expectedIds, category?}].",
+    )
+    parser.add_argument(
+        "--auto-eval",
+        action="store_true",
+        help="Generate self-supervised eval cases from the graph when --eval is not provided.",
+    )
+    parser.add_argument(
+        "--encoder",
+        choices=("auto", "tfidf", "bow", "sentence-transformer"),
+        default="auto",
+        help="Embedding strategy (default: auto).",
+    )
+    parser.add_argument(
+        "--model-name",
+        default="BAAI/bge-small-en-v1.5",
+        help="SentenceTransformer model name when --encoder=sentence-transformer.",
+    )
+    parser.add_argument(
+        "--metric",
+        choices=("composite", "mrr", "ndcg"),
+        default="composite",
+        help="Retrieval metric to optimize during MemoryLabConfig auto-tuning.",
+    )
+    parser.add_argument(
+        "--cluster-threshold",
+        type=float,
+        default=0.55,
+        help="Cosine similarity threshold for semantic clustering (default: 0.55).",
+    )
+    parser.add_argument(
+        "--duplicate-threshold",
+        type=float,
+        default=0.84,
+        help="Cosine similarity threshold for near-duplicate merge candidates (default: 0.84).",
+    )
+    parser.add_argument(
+        "--contradiction-threshold",
+        type=float,
+        default=0.45,
+        help="Cosine similarity threshold for contradiction candidates (default: 0.45).",
+    )
+    parser.add_argument(
+        "--min-edge-similarity",
+        type=float,
+        default=0.45,
+        help="Minimum cosine similarity for mutual-kNN latent edges (default: 0.45).",
+    )
+    parser.add_argument(
+        "--max-edges",
+        type=int,
+        default=100,
+        help="Maximum latent edges to include in bulkEdgesPayload (1..100).",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path("openmemory-colab-patch.json"),
+        help="Destination path for the validated v1 Colab patch JSON.",
+    )
+    parser.add_argument(
+        "--report",
+        type=Path,
+        default=None,
+        help="Optional path to write a Markdown summary report.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.demo:
+        export_payload = build_demo_export()
+    else:
+        export_payload = json.loads(args.export.read_text(encoding="utf-8"))
+
+    eval_cases = load_eval_cases(args.eval) if args.eval else []
+    embeddings = encode_memories(
+        export_payload, encoder=args.encoder, model_name=args.model_name
+    )
+    patch = export_colab_patch(
+        export_payload,
+        embeddings=embeddings,
+        eval_cases=eval_cases,
+        max_edges=args.max_edges,
+        cluster_threshold=args.cluster_threshold,
+        duplicate_threshold=args.duplicate_threshold,
+        contradiction_threshold=args.contradiction_threshold,
+        min_edge_similarity=args.min_edge_similarity,
+        auto_eval=args.auto_eval or args.demo,
+        metric=args.metric,
+        now=datetime.now(timezone.utc),
+    )
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(patch, indent=2) + "\n", encoding="utf-8")
+
+    if args.report:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(
+            format_patch_markdown_report(patch, export_payload), encoding="utf-8"
+        )
+
+    summary = patch["summary"]
+    print(
+        f"Wrote validated Colab patch v1 to {args.out} "
+        f"({summary['suggestedEdges']} latent edges, {summary['clusterCount']} clusters, "
+        f"{summary['mergeCandidateCount']} merges, {summary['contradictionCandidateCount']} contradictions)."
+    )
+    if "evalReport" in patch:
+        er = patch["evalReport"]
+        print(
+            f"Tuned MemoryLabConfig: MRR={er['bestMrr']:.4f} (delta {er['mrrDelta']:+.4f}), "
+            f"NDCG@10={er['bestNdcgAt10']:.4f}, Recall@5={er['bestRecallAt5']:.4f}."
+        )
+    print(f"Next: openmemory colab import-patch {args.out} --dry-run")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
