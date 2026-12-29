@@ -34,6 +34,7 @@ import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, Eye, Loader2, Trash2 } from "lucide-react";
 import {
   type ReactNode,
+  type RefObject,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -49,6 +50,7 @@ import {
   MEMORY_STATUS_OPTIONS,
   type MemoryTableSorting,
 } from "./memories-search";
+import { useMemoryTableKeyboard } from "./use-memory-table-keyboard";
 
 const ROW_ESTIMATE_PX = 56;
 /** Start the next page when the virtual window is this close to the end. */
@@ -265,10 +267,14 @@ const MEMORY_COLUMNS: ColumnDef<Memory>[] = [
  * router; it commits to the URL after {@link MEMORY_FILTER_DEBOUNCE_MS}.
  */
 function DebouncedFilterInput({
+  inputRef,
   onCommit,
   value,
-}: Readonly<{ onCommit: (value: string) => void; value: string }>) {
-  const inputRef = useRef<HTMLInputElement | null>(null);
+}: Readonly<{
+  inputRef: RefObject<HTMLInputElement | null>;
+  onCommit: (value: string) => void;
+  value: string;
+}>) {
   const timerRef = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
   // URL changes from elsewhere (back/forward, links) replace the text unless
@@ -278,7 +284,7 @@ function DebouncedFilterInput({
     if (input && document.activeElement !== input && input.value !== value) {
       input.value = value;
     }
-  }, [value]);
+  }, [inputRef, value]);
   return (
     <Input
       aria-label="Search memory records"
@@ -386,6 +392,19 @@ export function MemoryDataTable({
   const columnIds = table.getVisibleLeafColumns().map((column) => column.id);
   const { hasNextPage, isFetchingNextPage, onLoadMore } = paging;
   const lastVisibleIndex = items.at(-1)?.index ?? -1;
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  // Keyboard-first: the table is usable without the mouse.
+  const { activeIndex, activeLabel } = useMemoryTableKeyboard({
+    memories,
+    onInspect,
+    searchInputRef,
+  });
+  // The active row scrolls into view, so the keyboard can walk the list.
+  useEffect(() => {
+    if (activeIndex !== null) {
+      virtualizer.scrollToIndex(activeIndex, { align: "auto" });
+    }
+  }, [activeIndex, virtualizer]);
   // Infinite scroll: ask for the next page once the window nears the end.
   useEffect(() => {
     if (
@@ -426,7 +445,11 @@ export function MemoryDataTable({
         </span>
         <div className="grid w-full min-w-0 grid-cols-2 gap-2 sm:grid-cols-[minmax(0,1fr)_128px_150px] lg:w-auto lg:min-w-[460px]">
           <div className="col-span-2 min-w-0 sm:col-span-1">
-            <DebouncedFilterInput onCommit={onFilterChange} value={filter} />
+            <DebouncedFilterInput
+              inputRef={searchInputRef}
+              onCommit={onFilterChange}
+              value={filter}
+            />
           </div>
           <Select onValueChange={onTypeFilterChange} value={typeFilter}>
             <SelectTrigger
@@ -512,8 +535,11 @@ export function MemoryDataTable({
             if (!row) {
               return null;
             }
+            const isActive = item.index === activeIndex;
             return (
               <TableRow
+                className={isActive ? "bg-accent/60" : undefined}
+                data-active={isActive ? "true" : undefined}
                 data-index={item.index}
                 key={row.id}
                 ref={virtualizer.measureElement}
@@ -541,6 +567,17 @@ export function MemoryDataTable({
         paging={paging}
         rowCount={rows.length}
       />
+      {rows.length > 0 ? (
+        <p className="px-4 py-2 text-center text-[11px] text-muted-foreground">
+          <kbd className="rounded border border-border px-1">↑</kbd>{" "}
+          <kbd className="rounded border border-border px-1">↓</kbd> move ·{" "}
+          <kbd className="rounded border border-border px-1">↵</kbd> open ·{" "}
+          <kbd className="rounded border border-border px-1">/</kbd> search
+        </p>
+      ) : null}
+      <span aria-live="polite" className="sr-only" data-testid="memory-active-row">
+        {activeLabel}
+      </span>
     </div>
   );
 }
