@@ -72,16 +72,22 @@ export function toAsOfIsoTimestamp(dateParam: string | undefined) {
 }
 
 export function parseFilterParam(value: unknown) {
-  return typeof value === "string" && value.trim() && value !== "all"
-    ? value
-    : undefined;
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed && trimmed !== "all" ? trimmed : undefined;
 }
 
 export function parseMemorySortParam(value: unknown) {
   if (typeof value !== "string") {
     return undefined;
   }
-  const [columnId, direction] = value.split(".");
+  const parts = value.split(".");
+  if (parts.length !== 2) {
+    return undefined;
+  }
+  const [columnId, direction] = parts;
   if (
     columnId &&
     SORTABLE_MEMORY_COLUMNS.has(columnId) &&
