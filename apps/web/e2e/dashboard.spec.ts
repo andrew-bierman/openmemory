@@ -145,7 +145,8 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await expect(page.getByLabel("Graph operations dashboard")).toContainText(
     "Benchmark status",
   );
-  await expect(page.locator(".graph-controls select")).toHaveCount(2);
+  await expect(page.locator(".graph-controls select")).toHaveCount(3);
+  await expect(page.getByLabel("Filter graph neighborhood")).toBeVisible();
   await expect(page.locator(".force-graph-frame canvas")).toHaveCount(1);
   await expect(page.getByLabel("Graph relationship summary")).toBeVisible();
   await expect(page.getByLabel("Visible relationship types")).toContainText(
