@@ -296,6 +296,32 @@ export function useNeighborsQuery(memoryId: string | undefined) {
   });
 }
 
+/** Prefetches both memory detail and neighbor edges on hover/focus. */
+export function usePrefetchMemory() {
+  const { api, canQueryTenant, queryScope } = useWorkspace();
+  const queryClient = useQueryClient();
+  return useCallback(
+    (memoryId: string | undefined) => {
+      if (!canQueryTenant || !memoryId) {
+        return;
+      }
+      void Promise.all([
+        queryClient.prefetchQuery({
+          ...LIVE_QUERY,
+          queryKey: workspaceKeys.memory(queryScope, memoryId),
+          queryFn: ({ signal }) => api.getMemory(memoryId, { signal }),
+        }),
+        queryClient.prefetchQuery({
+          ...LIVE_QUERY,
+          queryKey: workspaceKeys.neighbors(queryScope, memoryId),
+          queryFn: ({ signal }) => api.getNeighbors(memoryId, { signal }),
+        }),
+      ]);
+    },
+    [api, canQueryTenant, queryClient, queryScope],
+  );
+}
+
 export function useOAuthConnectionsQuery() {
   const { api, hasLoadedConnection, queryScope, sessionUser } = useWorkspace();
   return useQuery({
