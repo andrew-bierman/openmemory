@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { createOpenMemoryClient } from ".";
+import {
+  createOpenMemoryClient,
+  isOpenMemoryApiError,
+  OpenMemoryApiError,
+} from ".";
 
 describe("OpenMemory client", () => {
   test("legacy invitation client exposes the one-time acceptance capability", async () => {
@@ -1415,4 +1419,134 @@ test("OpenMemoryApiError sets name and falls back when error message is blank", 
     status: 502,
     code: undefined,
   });
+
+  expect(isOpenMemoryApiError(new OpenMemoryApiError("err", 500))).toBe(true);
+  expect(isOpenMemoryApiError(new Error("err"))).toBe(false);
+});
+
+test("batchGetMemories and batchCreateMemories preserve order and bound concurrency", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "sdk-user",
+    fetch: fakeFetch(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        if (init?.method === "POST" && url.endsWith("/v1/memories")) {
+          const parsed = JSON.parse(String(init.body)) as { content: string };
+          return Response.json({
+            id: `created_${parsed.content}`,
+            content: parsed.content,
+            tags: [],
+            entityIds: [],
+            type: "fact",
+            status: "active",
+            isLatest: true,
+            createdAt: "2026-06-30T00:00:00Z",
+            updatedAt: "2026-06-30T00:00:00Z",
+          });
+        }
+        const id = url.split("/").pop() ?? "";
+        return Response.json({
+          id,
+          content: `content:${id}`,
+          tags: [],
+          entityIds: [],
+          type: "fact",
+          status: "active",
+          isLatest: true,
+          createdAt: "2026-06-30T00:00:00Z",
+          updatedAt: "2026-06-30T00:00:00Z",
+        });
+      } finally {
+        inFlight -= 1;
+      }
+    }),
+  });
+
+  const fetched = await api.batchGetMemories(
+    ["m1", "m2", "m3", "m4", "m5", "m6"],
+    { concurrency: 2 },
+  );
+  expect(fetched.map((m) => m.id)).toEqual([
+    "m1",
+    "m2",
+    "m3",
+    "m4",
+    "m5",
+    "m6",
+  ]);
+  expect(maxInFlight).toBeLessThanOrEqual(2);
+
+  maxInFlight = 0;
+  const created = await api.batchCreateMemories(
+    [{ content: "a" }, { content: "b" }, { content: "c" }, { content: "d" }],
+    { concurrency: 2 },
+  );
+  expect(created.map((m) => m.id)).toEqual([
+    "created_a",
+    "created_b",
+    "created_c",
+    "created_d",
+  ]);
+  expect(maxInFlight).toBeLessThanOrEqual(2);
+});
+
+test("opt-in retry retries transient GET failures with Retry-After and skips POST", async () => {
+  let getAttempts = 0;
+  let postAttempts = 0;
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "sdk-user",
+    retry: { maxRetries: 2, baseDelayMs: 5, maxDelayMs: 25 },
+    fetch: fakeFetch(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (init?.method === "POST") {
+        postAttempts += 1;
+        return Response.json(
+          { error: "unavailable", message: "try later" },
+          { status: 503 },
+        );
+      }
+      if (url.endsWith("/mem_flaky")) {
+        getAttempts += 1;
+        if (getAttempts === 1) {
+          return new Response(JSON.stringify({ error: "rate_limited" }), {
+            status: 429,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": "0",
+            },
+          });
+        }
+        if (getAttempts === 2) {
+          return Response.json({ error: "bad_gateway" }, { status: 502 });
+        }
+        return Response.json({
+          id: "mem_flaky",
+          content: "recovered",
+          tags: [],
+          entityIds: [],
+          type: "fact",
+          status: "active",
+          isLatest: true,
+          createdAt: "2026-06-30T00:00:00Z",
+          updatedAt: "2026-06-30T00:00:00Z",
+        });
+      }
+      return Response.json({ error: "not_found" }, { status: 404 });
+    }),
+  });
+
+  const memory = await api.getMemory("mem_flaky");
+  expect(memory.content).toBe("recovered");
+  expect(getAttempts).toBe(3);
+
+  // Non-idempotent POST must never be retried automatically.
+  await expect(api.createMemory({ content: "once" })).rejects.toMatchObject({
+    status: 503,
+  });
+  expect(postAttempts).toBe(1);
 });
