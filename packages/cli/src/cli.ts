@@ -30,6 +30,7 @@ import {
 } from "./ingest/index";
 import { printable } from "./ingest/errors";
 import { MAX_TAG_CHARS, MAX_TAGS } from "./ingest/items";
+import { runImportColabPatch } from "./colab-patch";
 import { runForget, runRecall, runReinforce, runRemember } from "./memory";
 import {
   SKILL_ACTIONS,
@@ -78,6 +79,9 @@ Usage: openmemory <command> [options]
     --helpful             Mark as helpful (default)
     --unhelpful           Mark as unhelpful/noisy
     --weight <0.05-1>     Optional EMA learning rate alpha
+  import-colab-patch <file>  Apply latent edges and inspect review queue from Colab ML
+    --dry-run             Preview without writing edges
+    --out-config <file>   Save tuned MemoryLabConfig JSON for /lab import
   ingest <path...|->      Upload .jsonl memories, .md/.txt documents or directories
     --tag <tag>           Add a tag to every item (repeatable)
   backfill                Upload memories made from this machine's own history
@@ -582,6 +586,26 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         {
           helpful,
           ...(weight !== undefined ? { weight } : {}),
+        },
+      );
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "import-colab-patch": {
+      const { values, positionals } = parse(args, {
+        "dry-run": { type: "boolean" },
+        "out-config": { type: "string" },
+      });
+      if (values.help) break;
+      if (positionals.length !== 1)
+        throw usageError("import-colab-patch needs exactly one patch file");
+      const { data, text } = await runImportColabPatch(
+        apiFor(runtimeFor(values.url)),
+        positionals[0],
+        {
+          dryRun: values["dry-run"],
+          outConfig: values["out-config"],
         },
       );
       print(values.json, data, text);
