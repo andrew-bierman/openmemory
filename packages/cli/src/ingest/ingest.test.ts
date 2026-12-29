@@ -270,7 +270,41 @@ describe("loadItems", () => {
       }),
     ).toMatchObject([{ ...chatItem, tags: ["claude-export", "history"] }]);
     expect(notes).toEqual([
-      `${path}: 1 Claude conversations, 1 skipped (malformed or without text from you)`,
+      `${path}: 1 Claude conversation, 1 skipped (malformed or without text from you)`,
+    ]);
+  });
+
+  test("reads a ChatGPT export and says what it left out", async () => {
+    const turn = (role: string, text: string, parent: string | null) => ({
+      parent,
+      message: {
+        author: { role },
+        content: { content_type: "text", parts: [text] },
+      },
+    });
+    const conversation = (id: string) => ({
+      conversation_id: id,
+      title: "Deploy",
+      current_node: "b",
+      mapping: {
+        a: turn("user", `How do I deploy ${id}?\npassword: hunter2`, null),
+        b: turn("assistant", "Run the script.", "a"),
+      },
+    });
+    const path = join(directory(), "conversations.json");
+    writeFileSync(
+      path,
+      JSON.stringify([conversation("c1"), conversation("c2")]),
+    );
+    const notes: string[] = [];
+    const items = await loadItems([path], { log: (line) => notes.push(line) });
+    expect(items).toMatchObject([
+      { title: "Deploy", tags: ["chatgpt-export"], identity: "chatgpt:c1:1" },
+      { title: "Deploy", tags: ["chatgpt-export"], identity: "chatgpt:c2:1" },
+    ]);
+    expect(items.map((item) => item.content).join()).not.toContain("hunter2");
+    expect(notes).toEqual([
+      `${path}: 2 ChatGPT conversations, 2 passages removed because of a possible secret`,
     ]);
   });
 
