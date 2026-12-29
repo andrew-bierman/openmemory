@@ -120,4 +120,9 @@ describe("tag normalization", () => {
       enriched.tags?.length,
     );
   });
+
+  test("handles empty content and punctuation-only entityId gracefully", () => {
+    expect(entityId(" --- /// !!! ")).toBe("");
+    expect(enrichMemoryInput({ content: "" })).toEqual({ content: "" });
+  });
 });
