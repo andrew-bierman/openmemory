@@ -185,7 +185,7 @@ import {
   loggableErrorMessage,
   ServiceUnavailableError,
 } from "./service-errors";
-import { isRecord, mapBoundedConcurrency } from "./utils";
+import { mapBoundedConcurrency } from "./utils";
 import {
   classifyV1BearerAccess,
   requiredV1BearerScopes,
