@@ -170,7 +170,9 @@ describe("buildHistoryTimeline", () => {
     );
     expect(notes).toHaveLength(2);
     expect(notes[0]).toBe("Showing the newest 2 changes.");
-    expect(notes[1]).toStartWith("Showing the newest 1 earlier versions.");
+    expect(
+      notes[1]?.startsWith("Showing the newest 1 earlier versions."),
+    ).toBe(true);
   });
 
   test("does not reorder the cached response", () => {
@@ -189,7 +191,7 @@ describe("loadEarlierVersions", () => {
       memory("v3", { supersedesId: "v2" }),
       memory("v2", { supersedesId: "v1" }),
       memory("v1"),
-    ].map((item) => [item.id, item]),
+    ].map((item) => [item.id, item] as const),
   );
   const load = async (id: string) => {
     const found = stored.get(id);
