@@ -49,7 +49,7 @@ const skill = readFileSync(
 async function rpc(
   method: string,
   params: unknown,
-  sharedGraph?: MemoryGraph,
+  sharedGraph?: InstanceType<typeof MemoryGraph>,
 ) {
   const graph =
     sharedGraph ?? (await createLocalMemoryGraph(MemoryGraph)).graph;
