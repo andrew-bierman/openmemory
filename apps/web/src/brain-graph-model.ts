@@ -11,6 +11,10 @@ import {
 import { type ComponentType, type Ref, useCallback, useMemo } from "react";
 import type { Brain3DLink, Brain3DNode } from "./brain-graph-3d";
 import {
+  computeBrainGraphClusters,
+  filterGraphByCluster,
+} from "./brain-graph-clusters";
+import {
   filterNeighborhoodGraph,
   getKnowledgeMap,
   getRelationshipDistribution,
@@ -470,6 +474,7 @@ export function useBrainGraphModel({
   neighbors,
   nodeSizing,
   relationshipCatalog,
+  selectedClusterId = null,
   selectedMemoryId,
   showOrphans,
   timelineStep,
@@ -488,6 +493,7 @@ export function useBrainGraphModel({
   neighbors: GraphEdge[];
   nodeSizing: VisualizationSettings["nodeSizing"];
   relationshipCatalog: GraphRelationshipDefinition[];
+  selectedClusterId?: string | null;
   selectedMemoryId: string | null;
   showOrphans: boolean;
   timelineStep: number | null;
@@ -595,6 +601,17 @@ export function useBrainGraphModel({
     [rawGraph.links],
   );
 
+  const clusterSummary = useMemo(
+    () => computeBrainGraphClusters(rawGraph.nodes, rawGraph.links),
+    [rawGraph.links, rawGraph.nodes],
+  );
+
+  const activeClusterId =
+    selectedClusterId &&
+    clusterSummary.clusters.some((cluster) => cluster.id === selectedClusterId)
+      ? selectedClusterId
+      : null;
+
   const graph = useMemo(() => {
     let filtered = rawGraph;
     if (!showOrphans && rawGraph.links.length > 0) {
@@ -611,12 +628,26 @@ export function useBrainGraphModel({
       };
     }
 
+    filtered = filterGraphByCluster(
+      filtered,
+      activeClusterId,
+      clusterSummary.clusters,
+    );
+
     return filterNeighborhoodGraph(
       filtered,
       selectedMemoryId,
       neighborhoodHops,
     );
-  }, [degreeById, neighborhoodHops, rawGraph, selectedMemoryId, showOrphans]);
+  }, [
+    activeClusterId,
+    clusterSummary.clusters,
+    degreeById,
+    neighborhoodHops,
+    rawGraph,
+    selectedMemoryId,
+    showOrphans,
+  ]);
 
   const adjacencyByNodeId = useMemo(
     () => buildLinkAdjacencyIndex(graph.links),
@@ -779,8 +810,10 @@ export function useBrainGraphModel({
   const legend = useMemo(() => getBrainColorLegend(colorBy), [colorBy]);
 
   return {
+    activeClusterId,
     activeTimelineMemories,
     asOfTimestamp,
+    clusters: clusterSummary.clusters,
     effectiveTimelineStep,
     graph,
     graph2DData,
@@ -796,6 +829,7 @@ export function useBrainGraphModel({
     matchingNodes,
     memoryTypes,
     nodeStyleById,
+    orphanCount: clusterSummary.orphanCount,
     relationshipDistribution,
     relationshipLabelById,
     relationshipTypes,

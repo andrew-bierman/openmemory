@@ -29,6 +29,7 @@ import type {
   BrainGraph3DProps,
   BrainLayoutMode,
 } from "./brain-graph-3d";
+import type { BrainGraphCluster } from "./brain-graph-clusters";
 import {
   advanceTimelineStep,
   type ForceGraph2DComponent,
@@ -45,6 +46,7 @@ import {
   type VisualizationSettings,
 } from "./brain-graph-model";
 import {
+  BrainClusterStrip,
   BrainDisplayControlsPanel,
   BrainEmptyGraphBody,
   BrainGraphSidebar,
@@ -792,6 +794,90 @@ function useHoverWithPrefetch(
   );
 }
 
+/** Which community cluster the map is narrowed to. */
+function useClusterSelection(
+  selectedMemoryId: string | null,
+  onInspect: (id: string) => Promise<void>,
+) {
+  const [selectedClusterId, setSelectedClusterId] = useState<string | null>(
+    null,
+  );
+  const selectCluster = useCallback(
+    (cluster: BrainGraphCluster | null) => {
+      setSelectedClusterId(cluster?.id ?? null);
+      // Move the selection into the cluster so its detail matches the map.
+      if (
+        cluster &&
+        (!selectedMemoryId || !cluster.memberIds.has(selectedMemoryId))
+      ) {
+        void onInspect(cluster.hubId);
+      }
+    },
+    [onInspect, selectedMemoryId],
+  );
+  return { selectCluster, selectedClusterId };
+}
+
+/** Resets every way the map can be narrowed. */
+function useClearFilters({
+  onGraphRelationshipChange,
+  onGraphSearchChange,
+  onGraphTypeChange,
+  selectCluster,
+  setNeighborhoodHops,
+}: Readonly<{
+  onGraphRelationshipChange: (value: string) => void;
+  onGraphSearchChange: (value: string) => void;
+  onGraphTypeChange: (value: string) => void;
+  selectCluster: (cluster: BrainGraphCluster | null) => void;
+  setNeighborhoodHops: (hops: NeighborhoodHops) => void;
+}>) {
+  return useCallback(() => {
+    onGraphSearchChange("");
+    onGraphTypeChange("all");
+    onGraphRelationshipChange("all");
+    setNeighborhoodHops(0);
+    selectCluster(null);
+  }, [
+    onGraphRelationshipChange,
+    onGraphSearchChange,
+    onGraphTypeChange,
+    selectCluster,
+    setNeighborhoodHops,
+  ]);
+}
+
+function useControlsDisclosure() {
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const handleToggleControls = useCallback(() => {
+    setControlsOpen((open) => !open);
+  }, []);
+  return { controlsOpen, handleToggleControls };
+}
+
+function useCardPaging() {
+  const [cardLimit, setCardLimit] = useState(NODE_CARD_PAGE_SIZE);
+  const handleShowMoreCards = useCallback(() => {
+    setCardLimit((limit) => limit + NODE_CARD_PAGE_SIZE);
+  }, []);
+  return { cardLimit, handleShowMoreCards };
+}
+
+const MAP_SECTION_CLASS =
+  "relative min-w-0 max-w-full overflow-hidden rounded-lg border border-border bg-card p-3.5 shadow-xs sm:p-4";
+
+function EmptyKnowledgeMap({
+  children,
+  controls,
+}: Readonly<{ children: ReactNode; controls: ReactNode }>) {
+  return (
+    <section aria-label="Knowledge map" className={MAP_SECTION_CLASS}>
+      {controls}
+      {children}
+    </section>
+  );
+}
+
 type TimelineState = { playing: boolean; step: number | null };
 
 /** Playback timer and scrubber handlers for the time-travel timeline. */
@@ -890,12 +976,11 @@ export function BrainKnowledgeMap({
   relationshipCatalog: GraphRelationshipDefinition[];
   selectedMemoryId: string | null;
 }>) {
-  const { resolvedTheme } = useTheme();
-  const isDark = resolvedTheme === "dark";
+  const isDark = useTheme().resolvedTheme === "dark";
   const [layoutMode, setLayoutMode] = useState<BrainLayoutMode>("atlas");
-  const [controlsOpen, setControlsOpen] = useState(false);
+  const { controlsOpen, handleToggleControls } = useControlsDisclosure();
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [cardLimit, setCardLimit] = useState(NODE_CARD_PAGE_SIZE);
+  const { cardLimit, handleShowMoreCards } = useCardPaging();
   const [timelineState, setTimelineState] = useState<TimelineState>({
     playing: false,
     step: null,
@@ -929,6 +1014,10 @@ export function BrainKnowledgeMap({
   const want2D = !want3D;
 
   const focusNodeId = hoveredNodeId ?? selectedMemoryId;
+  const { selectCluster, selectedClusterId } = useClusterSelection(
+    selectedMemoryId,
+    onInspect,
+  );
   const model = useBrainGraphModel({
     colorBy,
     focusNodeId,
@@ -942,6 +1031,7 @@ export function BrainKnowledgeMap({
     neighbors,
     nodeSizing,
     relationshipCatalog,
+    selectedClusterId,
     selectedMemoryId,
     showOrphans,
     timelineStep: timelineState.step,
@@ -984,28 +1074,22 @@ export function BrainKnowledgeMap({
       renderers,
       selectedMemoryId,
     });
-  const handleToggleControls = useCallback(() => {
-    setControlsOpen((open) => !open);
-  }, []);
-
   const handleHoverNode = useHoverWithPrefetch(setHoveredNodeId, onPrefetch);
 
-  const handleShowMoreCards = useCallback(() => {
-    setCardLimit((limit) => limit + NODE_CARD_PAGE_SIZE);
-  }, []);
-
-  const handleClearFilters = useCallback(() => {
-    onGraphSearchChange("");
-    onGraphTypeChange("all");
-    onGraphRelationshipChange("all");
-    setNeighborhoodHops(0);
-  }, [onGraphRelationshipChange, onGraphSearchChange, onGraphTypeChange]);
+  const handleClearFilters = useClearFilters({
+    onGraphRelationshipChange,
+    onGraphSearchChange,
+    onGraphTypeChange,
+    selectCluster,
+    setNeighborhoodHops,
+  });
 
   const explorerControls = (
     <GraphExplorerControls
       graphRelationship={graphRelationship}
       graphSearch={graphSearch}
       graphType={graphType}
+      hasActiveCluster={Boolean(model.activeClusterId)}
       hasSelectedNode={Boolean(selectedMemoryId)}
       memoryTypes={model.memoryTypes}
       neighborhoodHops={neighborhoodHops}
@@ -1022,26 +1106,19 @@ export function BrainKnowledgeMap({
 
   if (model.graph.nodes.length === 0) {
     return (
-      <section
-        aria-label="Knowledge map"
-        className="relative min-w-0 max-w-full overflow-hidden rounded-lg border border-border bg-card p-3.5 shadow-xs sm:p-4"
-      >
-        {explorerControls}
+      <EmptyKnowledgeMap controls={explorerControls}>
         <BrainEmptyGraphBody
           effectiveTimelineStep={model.effectiveTimelineStep}
           isTimeTravelActive={model.isTimeTravelActive}
           onResetLive={handleResetTimeline}
           totalCount={model.activeTimelineMemories.length}
         />
-      </section>
+      </EmptyKnowledgeMap>
     );
   }
 
   return (
-    <section
-      aria-label="Knowledge map"
-      className="relative min-w-0 max-w-full overflow-hidden rounded-lg border border-border bg-card p-3.5 shadow-xs sm:p-4"
-    >
+    <section aria-label="Knowledge map" className={MAP_SECTION_CLASS}>
       <BrainMapHeader
         hiddenByCap={model.hiddenByCap}
         matchingNodes={model.matchingNodes}
@@ -1064,6 +1141,13 @@ export function BrainKnowledgeMap({
         onSelectTypeFilter={onGraphTypeChange}
         onToggleControls={handleToggleControls}
         renderer={renderer}
+      />
+      <BrainClusterStrip
+        activeClusterId={model.activeClusterId}
+        clusters={model.clusters}
+        onSelectCluster={selectCluster}
+        orphanCount={model.orphanCount}
+        totalNodes={model.matchingNodes}
       />
       {controlsOpen ? (
         <BrainDisplayControlsPanel
@@ -1131,8 +1215,10 @@ export function BrainKnowledgeMap({
         <BrainGraphSidebar
           activeRelationshipFilter={graphRelationship}
           linkCount={model.graph.links.length}
+          neighborhoodHops={neighborhoodHops}
           nodeCount={model.graph.nodes.length}
           onInspect={onInspect}
+          onNeighborhoodChange={setNeighborhoodHops}
           onPrefetch={onPrefetch}
           onToggleRelationshipFilter={onGraphRelationshipChange}
           relationshipDistribution={model.relationshipDistribution}
