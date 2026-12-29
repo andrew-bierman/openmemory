@@ -91,4 +91,35 @@ describe("colab patch import", () => {
       samplePatch.tunedConfig,
     );
   });
+
+  test("chunks edges into 100-item batches and rejects missing files", async () => {
+    mkdirSync(TEST_CACHE_DIR, { recursive: true });
+    const patchPath = path.join(TEST_CACHE_DIR, "large-patch.json");
+    const edges = Array.from({ length: 150 }, (_, index) => ({
+      sourceId: `mem_${index}`,
+      targetId: `mem_${index + 1}`,
+      relationship: "relates_to",
+    }));
+    writeFileSync(
+      patchPath,
+      JSON.stringify({ version: 1, bulkEdgesPayload: { edges } }),
+      "utf8",
+    );
+
+    const batchSizes: number[] = [];
+    const api = {
+      async addGraphEdgesBulk(batch: unknown[]) {
+        batchSizes.push(batch.length);
+        return { added: batch.length, skippedMissing: 0 };
+      },
+    };
+
+    const res = await runImportColabPatch(api, patchPath);
+    expect(batchSizes).toEqual([100, 50]);
+    expect(res.data.added).toBe(150);
+
+    await expect(
+      runImportColabPatch(api, path.join(TEST_CACHE_DIR, "missing.json")),
+    ).rejects.toThrow(/Cannot read Colab patch/);
+  });
 });
