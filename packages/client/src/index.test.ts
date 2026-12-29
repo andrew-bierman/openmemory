@@ -1244,16 +1244,34 @@ test("updateMemory patches the memory and resolves with the new version", async 
   ]);
 });
 
-test("updateMemory keeps the status and message of a refused write", async () => {
+test("updateMemory keeps the status, code and message of a refused write", async () => {
+  const message = "Daily write limit (100) reached for free plan.";
+  let calls = 0;
   const api = createOpenMemoryClient("https://api.openmemory.test", {
-    fetch: fakeFetch(async () =>
-      Response.json({ error: "not_found" }, { status: 404 }),
-    ),
+    retry: { maxRetries: 2, baseDelayMs: 0, maxDelayMs: 0 },
+    fetch: fakeFetch(async () => {
+      calls += 1;
+      return calls === 1
+        ? Response.json({ error: "not_found" }, { status: 404 })
+        : Response.json(
+            { error: "daily_write_limit_exceeded", message },
+            { status: 429 },
+          );
+    }),
   });
 
   await expect(
     api.updateMemory("mem_gone", { content: "new" }),
-  ).rejects.toMatchObject({ status: 404 });
+  ).rejects.toMatchObject({ status: 404, code: "not_found" });
+  await expect(
+    api.updateMemory("mem_1", { content: "new" }),
+  ).rejects.toMatchObject({
+    status: 429,
+    code: "daily_write_limit_exceeded",
+    message,
+  });
+  // Retries are for reads: a refused write is never sent again.
+  expect(calls).toBe(2);
 });
 
 test("addGraphEdgesBulk posts bulk edge array to /v1/graph/edges/bulk", async () => {

@@ -85,23 +85,29 @@ describe("isEditDirty", () => {
 describe("validation", () => {
   test("content must not be blank", () => {
     expect(validateEditContent("  \n")).toBe("Write something to remember.");
-    expect(validateEditContent("x".repeat(200_001))).toBeString();
+    expect(typeof validateEditContent("x".repeat(200_001))).toBe("string");
     expect(validateEditContent("fine")).toBeUndefined();
   });
 
   test("tags are bounded", () => {
     expect(validateEditTags("a, b")).toBeUndefined();
-    expect(validateEditTags("x".repeat(81))).toBeString();
-    const many = Array.from({ length: 51 }, (_, index) => `t${index}`);
-    expect(validateEditTags(many.join(","))).toBeString();
+    const bounds = "Use up to 50 comma-separated tags, 80 characters each.";
+    expect(validateEditTags("x".repeat(80))).toBeUndefined();
+    expect(validateEditTags("x".repeat(81))).toBe(bounds);
+    const tags = Array.from({ length: 51 }, (_, index) => `t${index}`);
+    expect(validateEditTags(tags.slice(0, 50).join(","))).toBeUndefined();
+    expect(validateEditTags(tags.join(","))).toBe(bounds);
+    // A repeated tag is sent once, so it does not count twice.
+    const repeated = [...tags.slice(0, 50), "t0"].join(",");
+    expect(validateEditTags(repeated)).toBeUndefined();
   });
 
   test("importance is a number from 0 to 1, or left alone", () => {
     for (const value of ["", "0", "0.75", "1"]) {
       expect(validateEditImportance(value)).toBeUndefined();
     }
-    for (const value of ["-0.1", "1.1", "high"]) {
-      expect(validateEditImportance(value)).toBeString();
+    for (const value of ["-0.1", "1.1", "high", "0,5"]) {
+      expect(validateEditImportance(value)).toBe("Use a number from 0 to 1.");
     }
   });
 });
@@ -128,11 +134,13 @@ describe("buildUpdateInput", () => {
   });
 
   test("keeps an expiry or a start that is still ahead", () => {
-    const window = {
+    const validity = {
       validFrom: "2027-01-01T00:00:00.000Z",
       validUntil: "2027-02-01T00:00:00.000Z",
     };
-    expect(buildUpdateInput(memory(window), draft, now)).toMatchObject(window);
+    expect(buildUpdateInput(memory(validity), draft, now)).toMatchObject(
+      validity,
+    );
   });
 
   test("leaves out a window that is already past", () => {
