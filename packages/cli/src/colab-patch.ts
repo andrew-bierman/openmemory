@@ -62,7 +62,9 @@ export function parseColabPatch(rawJson: string): ColabPatchPayload {
       sourceId: item.sourceId,
       targetId: item.targetId,
       relationship: item.relationship,
-      ...(typeof item.weight === "number" ? { weight: item.weight } : {}),
+      ...(typeof item.weight === "number" && Number.isFinite(item.weight)
+        ? { weight: item.weight }
+        : {}),
       ...(isObject(item.metadata) ? { metadata: item.metadata } : {}),
     });
   }
@@ -80,7 +82,9 @@ export function parseColabPatch(rawJson: string): ColabPatchPayload {
     ...(isObject(parsed.tunedConfig)
       ? { tunedConfig: parsed.tunedConfig }
       : {}),
-    ...(typeof parsed.bestMrr === "number" ? { bestMrr: parsed.bestMrr } : {}),
+    ...(typeof parsed.bestMrr === "number" && Number.isFinite(parsed.bestMrr)
+      ? { bestMrr: parsed.bestMrr }
+      : {}),
   };
 }
 
