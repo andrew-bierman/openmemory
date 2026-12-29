@@ -127,4 +127,29 @@ describe("toMemoryPageQuery", () => {
       sort: "type",
     });
   });
+
+  test("normalizes trimmed filter params and rejects malformed sort strings", () => {
+    expect(
+      validateMemoriesSearch({
+        memorySort: "signals.desc.extra",
+        memoryType: "  all  ",
+        recallAsOf: "2024-02-29",
+      }),
+    ).toEqual({
+      memorySearch: undefined,
+      memorySort: undefined,
+      memoryStatus: undefined,
+      memoryType: undefined,
+      recallAsOf: "2024-02-29",
+      recallQuery: undefined,
+    });
+
+    expect(
+      validateMemoriesSearch({
+        memoryType: "  fact  ",
+      }).memoryType,
+    ).toBe("fact");
+
+    expect(serializeMemorySort([])).toBeUndefined();
+  });
 });
