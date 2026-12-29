@@ -16,8 +16,8 @@ export const MAX_MEMORY_CHARS = 200_000;
 /** Kept under the smallest plan's source cap (32,000), so every plan takes it. */
 export const MAX_SOURCE_CHARS = 30_000;
 const MAX_TITLE_CHARS = 200;
-const MAX_TAGS = 50;
-const MAX_TAG_CHARS = 80;
+export const MAX_TAGS = 50;
+export const MAX_TAG_CHARS = 80;
 
 const WALKED_EXTENSIONS = new Set([".md", ".markdown", ".txt", ".jsonl"]);
 
@@ -28,7 +28,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 /** The API trims each tag, needs 1 to 80 characters, then drops repeats. */
-function tagsProblem(tags: unknown): string | undefined {
+export function tagsProblem(tags: unknown): string | undefined {
   if (!Array.isArray(tags)) return "tags must be an array";
   if (tags.length > MAX_TAGS) return `more than ${MAX_TAGS} tags`;
   return tags.every(
@@ -41,7 +41,7 @@ function tagsProblem(tags: unknown): string | undefined {
     : `each tag must be a string of 1 to ${MAX_TAG_CHARS} characters`;
 }
 
-const normalizeTags = (tags: string[]) => [
+export const normalizeTags = (tags: string[]) => [
   ...new Set(tags.map((tag) => (typeof tag === "string" ? tag.trim() : tag))),
 ];
 

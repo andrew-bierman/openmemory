@@ -23,10 +23,13 @@ import {
   createApi,
   defaultLedgerPath,
   loadItems,
+  normalizeTags,
   runIngest,
+  tagsProblem,
   undoIngest,
 } from "./ingest/index";
 import { printable } from "./ingest/errors";
+import { MAX_TAG_CHARS, MAX_TAGS } from "./ingest/items";
 import { runForget, runRecall, runRemember } from "./memory";
 import {
   SKILL_ACTIONS,
@@ -189,10 +192,11 @@ function parseUnit(name: string, value: string | undefined) {
 
 function parseTags(tags: string[] | undefined) {
   if (!tags) return undefined;
-  for (const tag of tags)
-    if (!tag.trim() || tag.length > 80)
-      throw usageError("--tag must be 1 to 80 characters");
-  return tags;
+  if (tags.length > MAX_TAGS)
+    throw usageError(`--tag accepts at most ${MAX_TAGS} tags`);
+  if (tagsProblem(tags))
+    throw usageError(`--tag must be 1 to ${MAX_TAG_CHARS} characters`);
+  return normalizeTags(tags);
 }
 
 function parseSources(value: string | undefined) {
@@ -268,11 +272,8 @@ export function parsePlan(text: string): IngestItem[] {
       !(MEMORY_TYPES as readonly unknown[]).includes(type)
     )
       return fail(`unknown type ${printable(String(type), 80)}`);
-    if (
-      tags !== undefined &&
-      !(Array.isArray(tags) && tags.every((tag) => typeof tag === "string"))
-    )
-      return fail("tags must be an array of strings");
+    const tagProblem = tags === undefined ? undefined : tagsProblem(tags);
+    if (tagProblem) return fail(tagProblem);
     if (
       metadata !== undefined &&
       (typeof metadata !== "object" ||
@@ -287,7 +288,9 @@ export function parsePlan(text: string): IngestItem[] {
       (typeof identity !== "string" || !identity.trim())
     )
       return fail("identity must be a non-empty string");
-    return [value as IngestItem];
+    const item = value as IngestItem;
+    if (tags !== undefined) item.tags = normalizeTags(tags as string[]);
+    return [item];
   });
 }
 
