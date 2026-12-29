@@ -145,7 +145,11 @@ export function MemoryDetail({
         {memory.status !== "forgotten" && (
           <div className="flex flex-wrap items-center gap-2">
             {onReinforce ? (
-              <>
+              <div
+                aria-label="Reinforce memory usefulness"
+                className="inline-flex flex-wrap items-center gap-2"
+                role="group"
+              >
                 <Button
                   aria-label="Mark memory helpful"
                   onClick={() => void onReinforce(memory.id, true)}
@@ -166,7 +170,7 @@ export function MemoryDetail({
                   <ThumbsDown aria-hidden="true" className="h-3.5 w-3.5" />
                   Noisy
                 </Button>
-              </>
+              </div>
             ) : null}
             <Button
               onClick={() => void onForget(memory.id)}
