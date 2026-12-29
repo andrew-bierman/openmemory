@@ -82,4 +82,26 @@
   textarea {
     min-width: 0;
   }
+  /* Links carry no focus ring of their own, so the browser default is the
+     only indicator. Give it the app's theme colour instead. */
+  a:focus-visible,
+  summary:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+/*
+ * The OS "reduce motion" setting wins over every transition and animation in
+ * the app, so nothing moves for people who asked for stillness.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
 }

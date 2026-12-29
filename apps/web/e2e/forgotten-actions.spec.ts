@@ -38,7 +38,7 @@ test("forgotten memories no longer offer Forget in the table or detail view", as
   // Active rows still offer Forget.
   await page.goto("/", { waitUntil: "networkidle" });
   await expect(
-    page.getByRole("button", { name: "Forget", exact: true }),
+    page.getByRole("button", { name: /^Forget memory:/ }),
   ).toHaveCount(1);
 
   await page.goto("/?memoryStatus=forgotten", { waitUntil: "networkidle" });

@@ -19,6 +19,10 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 - MCP `remember` accepts `confidence`, `importance`, `validFrom`, `validUntil`
   and `conversationId`, with the same bounds as the REST API.
+- The dashboard has a "Skip to main content" link, the row actions in the
+  memory table name the memory they act on, the switch control meets the 24px
+  minimum target size, links get a themed focus outline, and every transition
+  and animation stops when the OS asks for reduced motion.
 
 ### Fixed
 
