@@ -21,7 +21,7 @@ export function enrichMemoryInput<
   entityIds?: string[];
   metadata?: Record<string, unknown>;
 } {
-  if (!input.content) {
+  if (!input.content?.trim()) {
     return input;
   }
 
