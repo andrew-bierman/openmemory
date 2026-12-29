@@ -26,10 +26,10 @@ const isNumericBreakdown = (
 ): breakdown is NonNullable<RecalledMemory["breakdown"]> =>
   typeof breakdown === "object" &&
   breakdown !== null &&
-  typeof (breakdown as { vector?: unknown }).vector === "number" &&
-  typeof (breakdown as { bm25?: unknown }).bm25 === "number" &&
-  typeof (breakdown as { ppr?: unknown }).ppr === "number" &&
-  typeof (breakdown as { utilityQ?: unknown }).utilityQ === "number";
+  Number.isFinite((breakdown as { vector?: unknown }).vector) &&
+  Number.isFinite((breakdown as { bm25?: unknown }).bm25) &&
+  Number.isFinite((breakdown as { ppr?: unknown }).ppr) &&
+  Number.isFinite((breakdown as { utilityQ?: unknown }).utilityQ);
 
 /** Optional fields are printed as the server sent them, whatever their type. */
 const detail = (memory: RecalledMemory) =>
