@@ -287,3 +287,39 @@ describe("queueing a source job", () => {
     );
   });
 });
+
+describe("chunking edge cases", () => {
+  test("rejects non-positive or NaN chunkSize", () => {
+    expect(() =>
+      chunkSourceContent("hello world", { chunkSize: 0, overlap: 0 }),
+    ).toThrow("invalid_chunk_size");
+    expect(() =>
+      chunkSourceContent("hello world", { chunkSize: Number.NaN, overlap: 0 }),
+    ).toThrow("invalid_chunk_size");
+  });
+
+  test("never splits UTF-16 surrogate pairs at chunk boundaries", () => {
+    const emojis = "😀".repeat(20);
+    const chunks = chunkSourceContent(emojis, { chunkSize: 15, overlap: 4 });
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      expect(chunk.content.length % 2).toBe(0);
+      expect(chunk.content).toMatch(/^(?:😀)+$/u);
+    }
+  });
+
+  test("chunkConversationMessages drops whitespace-only turns and carries overlap", () => {
+    const chunks = chunkConversationMessages(
+      [
+        { role: "user", content: "   " },
+        { role: "user", content: "First message here" },
+        { role: "assistant", content: "Second message here" },
+        { role: "user", content: "Third message here" },
+      ],
+      { chunkSize: 55, overlap: 30 },
+    );
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks[0]?.content).not.toContain("1. user:");
+    expect(chunks.at(-1)?.content).toContain("4. user: Third message here");
+  });
+});
