@@ -1,9 +1,12 @@
 import type { MemoryRecord } from "@openmemory/core";
 import { describe, expect, test } from "vitest";
 import {
+  buildSearchBreakdown,
+  computeActrActivation,
   computeDirectRelevance,
   computeFadeMemFreshness,
   computeHybridScore,
+  computeHybridScoreWithBreakdown,
   computeRelevance,
   computeTermCoverage,
   extractQueryTerms,
@@ -241,5 +244,102 @@ describe("validFrom in live queries", () => {
       isVisibleAtTime(scheduled, { ...live, asOf: "2027-06-01T00:00:00.000Z" }),
     ).toBe(true);
     expect(isVisibleAtTime(scheduled, { ...live, asOf: NOW })).toBe(false);
+  });
+});
+
+describe("config-driven SearchTuning and SearchBreakdown", () => {
+  test("semanticWeight and keywordWeight shift direct relevance cleanly", () => {
+    const semHeavy = computeDirectRelevance(0.8, 0.2, {
+      semanticWeight: 0.9,
+      keywordWeight: 0.1,
+    });
+    const kwHeavy = computeDirectRelevance(0.8, 0.2, {
+      semanticWeight: 0.1,
+      keywordWeight: 0.9,
+    });
+    expect(semHeavy).toBeGreaterThan(kwHeavy);
+    expect(computeDirectRelevance(0.8, 0.2, { semanticWeight: 0, keywordWeight: 0 })).toBe(0);
+  });
+
+  test("graphWeight scales graph relevance without breaching GRAPH_RELEVANCE_CAP", () => {
+    const lowGraph = computeRelevance({
+      directRelevance: 0.2,
+      pprScore: 0.9,
+      topDirectRelevance: 0.9,
+      graphWeight: 0.1,
+    });
+    const highGraph = computeRelevance({
+      directRelevance: 0.2,
+      pprScore: 0.9,
+      topDirectRelevance: 0.9,
+      graphWeight: 0.8,
+    });
+    expect(highGraph).toBeGreaterThan(lowGraph);
+    expect(highGraph).toBeLessThanOrEqual(GRAPH_RELEVANCE_CAP);
+  });
+
+  test("decayModel none disables decay and longer half-life preserves freshness", () => {
+    const oldEpisode = memory({
+      type: "episode",
+      createdAt: YEAR_AGO,
+      updatedAt: YEAR_AGO,
+    });
+    expect(
+      computeFadeMemFreshness(oldEpisode, NOW, { decayModel: "none" }),
+    ).toBe(1);
+    expect(
+      computeActrActivation(oldEpisode, NOW, { decayModel: "none" }),
+    ).toBe(1);
+    const shortHalfLife = computeFadeMemFreshness(oldEpisode, NOW, {
+      decayModel: "fademem",
+      decayHalfLifeDays: 14,
+    });
+    const longHalfLife = computeFadeMemFreshness(oldEpisode, NOW, {
+      decayModel: "fademem",
+      decayHalfLifeDays: 180,
+    });
+    expect(longHalfLife).toBeGreaterThan(shortHalfLife);
+  });
+
+  test("computeHybridScoreWithBreakdown and buildSearchBreakdown produce bounded parts", () => {
+    const mem = memory({
+      importance: 0.8,
+      confidence: 0.9,
+      utilityQ: 0.75,
+      accessCount: 3,
+      lastAccessedAt: NOW,
+    });
+    const hybrid = computeHybridScoreWithBreakdown({
+      memory: mem,
+      relevance: 0.85,
+      now: NOW,
+      isAsOfQuery: false,
+    });
+    const breakdown = buildSearchBreakdown({
+      vectorScore: 0.8,
+      bm25Score: 0.6,
+      pprScore: 0.4,
+      directRelevance: 0.85,
+      relevance: 0.85,
+      freshness: hybrid.freshness,
+      activation: hybrid.activation,
+      utilityQ: hybrid.utilityQ,
+      prior: hybrid.prior,
+    });
+    expect(hybrid.score).toBeCloseTo(
+      computeHybridScore({
+        memory: mem,
+        relevance: 0.85,
+        now: NOW,
+        isAsOfQuery: false,
+      }),
+      6,
+    );
+    expect(breakdown.vector).toBe(0.8);
+    expect(breakdown.bm25).toBe(0.6);
+    expect(breakdown.ppr).toBe(0.4);
+    expect(breakdown.utilityQ).toBe(0.75);
+    expect(breakdown.prior).toBeGreaterThan(0);
+    expect(breakdown.prior).toBeLessThanOrEqual(1);
   });
 });

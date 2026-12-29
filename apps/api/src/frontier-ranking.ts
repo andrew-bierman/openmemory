@@ -1,4 +1,10 @@
-import type { MemoryRecord, MemoryType, SearchResult } from "@openmemory/core";
+import type {
+  MemoryRecord,
+  MemoryType,
+  SearchBreakdown,
+  SearchResult,
+  SearchTuning,
+} from "@openmemory/core";
 
 export const FADEMEM_DECAY_RATES: Record<MemoryType, number> = {
   profile: 0.15,
@@ -14,6 +20,7 @@ export const DEFAULT_PPR_DAMPING = 0.85;
 export const DEFAULT_PPR_ITERATIONS = 2;
 export const DEFAULT_PPR_SELF_LOOP = 0.35;
 export const DEFAULT_MEMRL_ALPHA = 0.25;
+export const DEFAULT_HALF_LIFE_DAYS = 45;
 export const MIN_SEMANTIC_SCORE = 0.35;
 
 /**
@@ -108,6 +115,15 @@ export type HybridScoreSignals = {
   relevance: number;
   now: string;
   isAsOfQuery: boolean;
+  tuning?: SearchTuning;
+};
+
+export type HybridScoreWithBreakdown = {
+  score: number;
+  prior: number;
+  freshness: number;
+  activation: number;
+  utilityQ: number;
 };
 
 const MAX_TOKEN_LENGTH = 64;
@@ -493,10 +509,19 @@ export function getFadeMemDecayRate(type: MemoryType): number {
 export function computeFadeMemFreshness(
   memory: Pick<MemoryRecord, "type" | "updatedAt" | "createdAt">,
   now: string,
+  tuning?: Pick<SearchTuning, "decayModel" | "decayHalfLifeDays">,
 ): number {
+  if (tuning?.decayModel === "none") {
+    return 1;
+  }
   const anchor = memory.updatedAt ?? memory.createdAt;
-  const ageDays = computeAgeDays(anchor, now);
-  const decay = getFadeMemDecayRate(memory.type);
+  const halfLifeScale =
+    tuning?.decayHalfLifeDays !== undefined
+      ? DEFAULT_HALF_LIFE_DAYS / Math.max(7, tuning.decayHalfLifeDays)
+      : 1;
+  const ageDays = computeAgeDays(anchor, now) * halfLifeScale;
+  const decay =
+    tuning?.decayModel === "act_r" ? 0.5 : getFadeMemDecayRate(memory.type);
   return clamp01((1 + ageDays) ** -decay);
 }
 
@@ -506,17 +531,25 @@ export function computeActrActivation(
     "type" | "accessCount" | "lastAccessedAt" | "createdAt"
   >,
   now: string,
+  tuning?: Pick<SearchTuning, "decayModel" | "decayHalfLifeDays">,
 ): number {
-  const decay = getFadeMemDecayRate(memory.type);
-  const encodingAgeDays = computeAgeDays(memory.createdAt, now);
+  if (tuning?.decayModel === "none") {
+    return 1;
+  }
+  const decay =
+    tuning?.decayModel === "act_r" ? 0.5 : getFadeMemDecayRate(memory.type);
+  const halfLifeScale =
+    tuning?.decayHalfLifeDays !== undefined
+      ? DEFAULT_HALF_LIFE_DAYS / Math.max(7, tuning.decayHalfLifeDays)
+      : 1;
+  const encodingAgeDays = computeAgeDays(memory.createdAt, now) * halfLifeScale;
   const accessCount = Math.max(0, memory.accessCount ?? 0);
 
   let activationSum = (1 + encodingAgeDays) ** -decay;
   if (accessCount > 0) {
-    const lastAgeDays = computeAgeDays(
-      memory.lastAccessedAt ?? memory.createdAt,
-      now,
-    );
+    const lastAgeDays =
+      computeAgeDays(memory.lastAccessedAt ?? memory.createdAt, now) *
+      halfLifeScale;
     const midAgeDays = (lastAgeDays + encodingAgeDays) / 2;
     activationSum += (1 + lastAgeDays) ** -decay;
     if (accessCount > 1) {
@@ -560,9 +593,31 @@ export function classifySearchReason(
 export function computeDirectRelevance(
   vectorScore: number,
   bm25Score: number,
+  tuning?: Pick<SearchTuning, "semanticWeight" | "keywordWeight">,
 ): number {
-  const vector = clamp01(vectorScore);
-  const bm25 = clamp01(bm25Score);
+  const rawVector = clamp01(vectorScore);
+  const rawBm25 = clamp01(bm25Score);
+  if (
+    tuning?.semanticWeight === undefined &&
+    tuning?.keywordWeight === undefined
+  ) {
+    const combined =
+      rawVector > 0 && rawBm25 > 0
+        ? rawVector * 0.55 + rawBm25 * 0.55 + 0.12
+        : 0;
+    return clamp01(Math.max(combined, rawVector * 0.85, rawBm25 * 0.78));
+  }
+
+  const semWeight = tuning.semanticWeight ?? 0.45;
+  const kwWeight = tuning.keywordWeight ?? 0.25;
+  const total = semWeight + kwWeight;
+  if (total <= 0) {
+    return 0;
+  }
+  const semScale = (semWeight / total) / (0.45 / 0.7);
+  const kwScale = (kwWeight / total) / (0.25 / 0.7);
+  const vector = clamp01(rawVector * semScale);
+  const bm25 = clamp01(rawBm25 * kwScale);
   const combined =
     vector > 0 && bm25 > 0 ? vector * 0.55 + bm25 * 0.55 + 0.12 : 0;
   return clamp01(Math.max(combined, vector * 0.85, bm25 * 0.78));
@@ -577,9 +632,15 @@ export function computeRelevance(signals: {
   directRelevance: number;
   pprScore: number;
   topDirectRelevance: number;
+  graphWeight?: number;
 }): number {
+  const graphScale =
+    signals.graphWeight !== undefined
+      ? clamp01((signals.graphWeight / 0.3) * GRAPH_RELEVANCE_CAP)
+      : GRAPH_RELEVANCE_CAP;
+  const boundedCap = Math.min(GRAPH_RELEVANCE_CAP, graphScale);
   const graphRelevance =
-    GRAPH_RELEVANCE_CAP *
+    boundedCap *
     clamp01(signals.pprScore) ** 0.65 *
     clamp01(signals.topDirectRelevance);
   return Math.max(clamp01(signals.directRelevance), graphRelevance);
@@ -590,22 +651,67 @@ export function computeRelevance(signals: {
  * rounding could tie two memories on either side of the bound.
  */
 export function computeHybridScore(signals: HybridScoreSignals): number {
-  const { memory, relevance, now, isAsOfQuery } = signals;
-  const prior = isCurrentForQuery(memory, isAsOfQuery)
-    ? computePrior(memory, now)
-    : 0;
-  return clamp01(relevance) * (1 - PRIOR_INFLUENCE * (1 - prior));
+  return computeHybridScoreWithBreakdown(signals).score;
 }
 
-function computePrior(memory: MemoryRecord, now: string): number {
+export function computeHybridScoreWithBreakdown(
+  signals: HybridScoreSignals,
+): HybridScoreWithBreakdown {
+  const { memory, relevance, now, isAsOfQuery, tuning } = signals;
+  const freshness = computeFadeMemFreshness(memory, now, tuning);
+  const activation = computeActrActivation(memory, now, tuning);
+  const utilityQ = clamp01(memory.utilityQ ?? clamp01(memory.importance));
+  const prior = isCurrentForQuery(memory, isAsOfQuery)
+    ? computePriorFromParts(memory, freshness, activation, utilityQ)
+    : 0;
+  return {
+    score: clamp01(relevance) * (1 - PRIOR_INFLUENCE * (1 - prior)),
+    prior,
+    freshness,
+    activation,
+    utilityQ,
+  };
+}
+
+function computePriorFromParts(
+  memory: MemoryRecord,
+  freshness: number,
+  activation: number,
+  utilityQ: number,
+): number {
   const importance = clamp01(memory.importance);
   return clamp01(
-    PRIOR_WEIGHTS.utilityQ * clamp01(memory.utilityQ ?? importance) +
-      PRIOR_WEIGHTS.freshness * computeFadeMemFreshness(memory, now) +
+    PRIOR_WEIGHTS.utilityQ * utilityQ +
+      PRIOR_WEIGHTS.freshness * freshness +
       PRIOR_WEIGHTS.importance * importance +
       PRIOR_WEIGHTS.confidence * clamp01(memory.confidence) +
-      PRIOR_WEIGHTS.activation * computeActrActivation(memory, now),
+      PRIOR_WEIGHTS.activation * activation,
   );
+}
+
+export function buildSearchBreakdown(parts: {
+  vectorScore: number;
+  bm25Score: number;
+  pprScore: number;
+  directRelevance: number;
+  relevance: number;
+  freshness: number;
+  activation: number;
+  utilityQ: number;
+  prior: number;
+}): SearchBreakdown {
+  const round = (v: number) => Number(clamp01(v).toFixed(4));
+  return {
+    vector: round(parts.vectorScore),
+    bm25: round(parts.bm25Score),
+    ppr: round(parts.pprScore),
+    directRelevance: round(parts.directRelevance),
+    relevance: round(parts.relevance),
+    freshness: round(parts.freshness),
+    activation: round(parts.activation),
+    utilityQ: round(parts.utilityQ),
+    prior: round(parts.prior),
+  };
 }
 
 /** An `asOf` query treats a version that was current back then as current. */

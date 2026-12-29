@@ -92,6 +92,35 @@ describe("core contracts", () => {
       includeHistorical: false,
       includeForgotten: false,
     });
+    expect(
+      SearchSchema.parse({
+        q: "typescript",
+        explain: true,
+        tuning: {
+          semanticWeight: 0.5,
+          keywordWeight: 0.3,
+          graphWeight: 0.2,
+          hopDepth: 3,
+          decayModel: "act_r",
+          decayHalfLifeDays: 60,
+        },
+      }),
+    ).toEqual({
+      q: "typescript",
+      limit: 10,
+      tags: [],
+      includeHistorical: false,
+      includeForgotten: false,
+      explain: true,
+      tuning: {
+        semanticWeight: 0.5,
+        keywordWeight: 0.3,
+        graphWeight: 0.2,
+        hopDepth: 3,
+        decayModel: "act_r",
+        decayHalfLifeDays: 60,
+      },
+    });
   });
 
   test("rejects whitespace-only search queries on search and context", () => {

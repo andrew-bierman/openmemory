@@ -50,9 +50,10 @@ import {
 } from "@openmemory/core";
 import {
   buildFts5MatchQuery,
+  buildSearchBreakdown,
   classifySearchReason,
   computeDirectRelevance,
-  computeHybridScore,
+  computeHybridScoreWithBreakdown,
   computeRelevance,
   computeTermCoverage,
   extractQueryTerms,
@@ -1742,6 +1743,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       memoryById,
       visibilityOptions,
       view,
+      data.tuning?.hopDepth,
     );
 
     const allCandidateIds = new Set<string>(qualifiedDirect.keys());
@@ -1751,7 +1753,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       }
     }
 
-    const candidates: RankCandidate[] = [];
+    const candidates: Array<
+      RankCandidate & { vectorScore: number; bm25Score: number }
+    > = [];
     for (const id of allCandidateIds) {
       const memory = memoryById.get(id) ?? this.readMemoryRecord(id);
       if (
@@ -1776,7 +1780,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       }
       candidates.push({
         memory,
-        directRelevance: computeDirectRelevance(vectorScore, bm25Score),
+        vectorScore,
+        bm25Score,
+        directRelevance: computeDirectRelevance(
+          vectorScore,
+          bm25Score,
+          data.tuning,
+        ),
         pprScore,
         reason: classifySearchReason(vectorScore, bm25Score),
         relevance: 0,
@@ -1794,7 +1804,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       for (const { vectorScore, bm25Score } of qualifiedDirect.values()) {
         topDirectRelevance = Math.max(
           topDirectRelevance,
-          computeDirectRelevance(vectorScore, bm25Score),
+          computeDirectRelevance(vectorScore, bm25Score, data.tuning),
         );
       }
     }
@@ -1803,21 +1813,27 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         directRelevance: candidate.directRelevance,
         pprScore: candidate.pprScore,
         topDirectRelevance,
+        graphWeight: data.tuning?.graphWeight,
       });
     }
     if (data.includeHistorical && !isAsOfQuery) {
       this.liftCurrentVersions(candidates);
     }
 
-    const ranked = candidates.map((candidate) => ({
-      ...candidate,
-      score: computeHybridScore({
+    const ranked = candidates.map((candidate) => {
+      const hybrid = computeHybridScoreWithBreakdown({
         memory: candidate.memory,
         relevance: candidate.relevance,
         now,
         isAsOfQuery,
-      }),
-    }));
+        tuning: data.tuning,
+      });
+      return {
+        ...candidate,
+        score: hybrid.score,
+        hybrid,
+      };
+    });
     ranked.sort((a, b) => {
       if (b.score !== a.score) {
         return b.score - a.score;
@@ -1846,11 +1862,38 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     // rank. Only positive feedback counts (`applyMemoryReinforcement`).
     return ranked
       .slice(0, data.limit)
-      .map(({ memory, score, reason }): SearchResult => ({
-        ...memory,
-        score: Number(score.toFixed(6)),
-        reason,
-      }));
+      .map(
+        ({
+          memory,
+          score,
+          reason,
+          vectorScore,
+          bm25Score,
+          pprScore,
+          directRelevance,
+          relevance,
+          hybrid,
+        }): SearchResult => ({
+          ...memory,
+          score: Number(score.toFixed(6)),
+          reason,
+          ...(data.explain
+            ? {
+                breakdown: buildSearchBreakdown({
+                  vectorScore,
+                  bm25Score,
+                  pprScore,
+                  directRelevance,
+                  relevance,
+                  freshness: hybrid.freshness,
+                  activation: hybrid.activation,
+                  utilityQ: hybrid.utilityQ,
+                  prior: hybrid.prior,
+                }),
+              }
+            : {}),
+        }),
+      );
   }
 
   /**
@@ -4723,6 +4766,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       asOf?: string;
     },
     view: LensView,
+    hopDepth?: number,
   ): Map<string, number> {
     if (seedWeights.size === 0) {
       return new Map();
@@ -4849,7 +4893,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
     return runBoundedPpr(seedWeights, [...edgeByKey.values()], {
       damping: 0.85,
-      iterations: 2,
+      iterations: hopDepth ?? 2,
     });
   }
 

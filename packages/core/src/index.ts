@@ -255,6 +255,31 @@ export const LensIdSchema = z
     "use 1 to 64 lowercase letters, digits, - or _",
   );
 
+export const SearchTuningSchema = z.object({
+  semanticWeight: z.number().min(0).max(1).optional(),
+  keywordWeight: z.number().min(0).max(1).optional(),
+  graphWeight: z.number().min(0).max(1).optional(),
+  hopDepth: z.number().int().min(1).max(3).optional(),
+  decayModel: z.enum(["fademem", "act_r", "none"]).optional(),
+  decayHalfLifeDays: z.number().int().min(7).max(365).optional(),
+});
+
+export type SearchTuning = z.infer<typeof SearchTuningSchema>;
+
+export const SearchBreakdownSchema = z.object({
+  vector: z.number().min(0).max(1),
+  bm25: z.number().min(0).max(1),
+  ppr: z.number().min(0).max(1),
+  directRelevance: z.number().min(0).max(1),
+  relevance: z.number().min(0).max(1),
+  freshness: z.number().min(0).max(1),
+  activation: z.number().min(0).max(1),
+  utilityQ: z.number().min(0).max(1),
+  prior: z.number().min(0).max(1),
+});
+
+export type SearchBreakdown = z.infer<typeof SearchBreakdownSchema>;
+
 export const SearchSchema = z.object({
   q: SearchQuerySchema,
   limit: z.number().int().min(1).max(50).default(10),
@@ -264,6 +289,8 @@ export const SearchSchema = z.object({
   asOf: z.string().datetime().optional(),
   now: z.string().datetime().optional(),
   lens: LensIdSchema.optional(),
+  explain: z.boolean().optional(),
+  tuning: SearchTuningSchema.optional(),
 });
 
 /** The fields of `GraphEdgeSchema`, for stored edges and `.shape` callers. */
@@ -460,6 +487,8 @@ export const ContextSchema = z.object({
   includeHistorical: z.boolean().default(false),
   asOf: z.string().datetime().optional(),
   lens: LensIdSchema.optional(),
+  explain: z.boolean().optional(),
+  tuning: SearchTuningSchema.optional(),
 });
 
 const chunkOverlapWithinHalfChunkSize = (value: {
@@ -738,6 +767,7 @@ export type GraphExportPayload = z.infer<typeof GraphExportPayloadSchema>;
 export type SearchResult = MemoryRecord & {
   score: number;
   reason: "semantic" | "keyword" | "graph";
+  breakdown?: SearchBreakdown;
 };
 
 export const createMemoryId = () => `mem_${crypto.randomUUID()}`;
