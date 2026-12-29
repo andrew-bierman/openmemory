@@ -13,6 +13,7 @@ const MCP_SHARED_TOOLS = new Set([
 const MCP_WRITE_TOOLS = new Set([
   "remember",
   "forget",
+  "reinforce",
   "snapshot_create",
   "dream",
 ]);
