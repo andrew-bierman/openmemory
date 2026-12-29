@@ -1,6 +1,6 @@
 # 001 — Escape Brain Graph tooltip HTML (XSS) and harden web shell CSP
 
-- **Status**: PARTIAL (tooltip HTML escaping shipped; CSP header hardening incomplete)
+- **Status**: DONE (tooltip HTML escaping + hash-based SSR CSP & `_headers` CSP hardening complete)
 - **Commit**: fb0f060
 - **Severity**: HIGH
 - **Category**: Security

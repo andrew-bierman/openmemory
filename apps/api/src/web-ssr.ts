@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { buildWebPageCsp } from "./web-csp";
 
 /**
  * Real per-request TanStack Start SSR for the dashboard's HTML routes.
@@ -17,9 +18,7 @@ const API_PATH =
 const STATIC_FILE_PATH =
   /^\/(?:assets\/|favicon|_headers$)|\.(?:avif|css|gif|ico|jpe?g|js|json|map|mjs|png|svg|txt|webmanifest|webp|woff2?|xml)$/i;
 
-const PAGE_SECURITY_HEADERS: Record<string, string> = {
-  "content-security-policy":
-    "frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+const BASE_PAGE_SECURITY_HEADERS: Record<string, string> = {
   "referrer-policy": "strict-origin-when-cross-origin",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
@@ -46,7 +45,7 @@ export async function renderWebPage(
       ? await env.ASSETS.fetch(request)
       : new Response("Not found", { status: 404 });
   const headers = new Headers(response.headers);
-  for (const [key, value] of Object.entries(PAGE_SECURITY_HEADERS)) {
+  for (const [key, value] of Object.entries(BASE_PAGE_SECURITY_HEADERS)) {
     headers.set(key, value);
   }
   if (!headers.has("cache-control")) {
@@ -54,12 +53,34 @@ export async function renderWebPage(
   }
   if (request.method === "HEAD") {
     await response.body?.cancel();
+    headers.set(
+      "content-security-policy",
+      await buildWebPageCsp("", request.url),
+    );
     return new Response(null, {
       headers,
       status: response.status,
       statusText: response.statusText,
     });
   }
+  const contentType = (headers.get("content-type") ?? "").toLowerCase();
+  if (contentType.includes("text/html")) {
+    const html = await response.text();
+    headers.set(
+      "content-security-policy",
+      await buildWebPageCsp(html, request.url),
+    );
+    headers.delete("content-length");
+    return new Response(html, {
+      headers,
+      status: response.status,
+      statusText: response.statusText,
+    });
+  }
+  headers.set(
+    "content-security-policy",
+    await buildWebPageCsp("", request.url),
+  );
   return new Response(response.body, {
     headers,
     status: response.status,

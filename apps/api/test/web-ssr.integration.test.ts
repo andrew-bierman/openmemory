@@ -43,9 +43,15 @@ test("workerd server-renders web routes with security headers and no loopback le
       expect(response.headers.get("content-type"), route.path).toContain(
         "text/html",
       );
-      expect(response.headers.get("content-security-policy")).toContain(
-        "frame-ancestors 'none'",
-      );
+      const csp = response.headers.get("content-security-policy") ?? "";
+      expect(csp, route.path).toContain("default-src 'self'");
+      expect(csp, route.path).toContain("script-src 'self'");
+      expect(csp, route.path).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+      expect(csp, route.path).not.toMatch(/script-src[^;]*'unsafe-eval'/);
+      expect(csp, route.path).toContain("object-src 'none'");
+      expect(csp, route.path).toContain("base-uri 'self'");
+      expect(csp, route.path).toContain("form-action 'self'");
+      expect(csp, route.path).toContain("frame-ancestors 'none'");
       expect(response.headers.get("x-frame-options")).toBe("DENY");
       const html = await response.text();
       const heading = new RegExp(
