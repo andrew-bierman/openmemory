@@ -17,6 +17,15 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- The dashboard has a command palette (`⌘K` on macOS, `Ctrl+K` elsewhere, or
+  the "Search" button in the sidebar). It searches the loaded memories as you
+  type with a fuzzy matcher that ranks content, tags and types, highlights the
+  matched text, shows a preview of the active memory and refines the list
+  with the server once the query is long enough. It also jumps to every
+  section of the workspace and captures a memory.
+- The memory table is navigable from the keyboard: `/` focuses the search
+  field, `↑`/`↓` (or `j`/`k`) move the active row, `Enter` opens it in the
+  inspector, and the active row is announced to screen readers.
 - MCP `remember` accepts `confidence`, `importance`, `validFrom`, `validUntil`
   and `conversationId`, with the same bounds as the REST API.
 - The dashboard has a "Skip to main content" link, the row actions in the

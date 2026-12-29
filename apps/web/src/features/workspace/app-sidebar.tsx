@@ -22,6 +22,7 @@ import {
   History,
   Network,
   Plug,
+  Search,
   ServerCog,
   Settings,
   ShieldCheck,
@@ -29,6 +30,7 @@ import {
 import type { ComponentType } from "react";
 import { operatorKeys } from "../operator/operator-keys";
 import { SandboxSwitcher } from "../sandboxes/sandbox-controls";
+import { useCommandPalette } from "./command-palette";
 import { NavUser } from "./nav-user";
 
 type NavTarget =
@@ -139,6 +141,22 @@ function NavGroup({
   );
 }
 
+/** Opens the command palette, the fastest way into the memories. */
+function PaletteTrigger() {
+  const { openPalette } = useCommandPalette();
+  return (
+    <SidebarMenuButton
+      className="w-full"
+      onClick={openPalette}
+      tooltip="Search memories (⌘K / Ctrl+K)"
+      type="button"
+    >
+      <Search aria-hidden />
+      <span>Search</span>
+    </SidebarMenuButton>
+  );
+}
+
 /** shadcn sidebar-07 style workspace navigation, collapsible to icons. */
 export function AppSidebar() {
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -149,6 +167,7 @@ export function AppSidebar() {
   return (
     <Sidebar aria-label="Workspace sidebar" collapsible="icon">
       <SidebarHeader>
+        <PaletteTrigger />
         <SandboxSwitcher />
       </SidebarHeader>
       <SidebarContent>
