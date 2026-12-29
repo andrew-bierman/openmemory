@@ -204,9 +204,9 @@ async function seedChain(tenant: string) {
       method: "POST",
       body: JSON.stringify({
         type: "preference",
-        tags: ["ui", "shadcn", "graph"],
+        tags: ["ui", "shadcn"],
         content:
-          "The control plane should use shadcn primitives, TanStack data flows, charts, and a graph explorer.",
+          "The control plane should use shadcn primitives, TanStack data flows, charts, and an explorer view.",
       }),
     }),
     apiJson<{ id: string }>(tenant, "/v1/memories", {
@@ -214,8 +214,9 @@ async function seedChain(tenant: string) {
       body: JSON.stringify({
         type: "fact",
         tags: ["mcp"],
-        content:
-          "MCP clients call the Cloudflare-hosted OpenMemory API through the native MCP endpoint.",
+        // Shared names or tags draw extra links (stored and inferred), which
+        // would shortcut the chain the neighborhood test counts hops along.
+        content: "assistants reach the service through its native endpoint.",
       }),
     }),
   ]);
