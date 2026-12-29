@@ -38,6 +38,7 @@ import {
   workspaceKeys,
 } from "./query-keys";
 import { useActiveLens } from "../lenses/lens-queries";
+import { recallTuningFromConfig } from "../memories/recall-model";
 import { useWorkspace } from "./workspace-context";
 
 // Every `queryFn` forwards TanStack Query's `signal`, so leaving a route or
@@ -395,6 +396,7 @@ export function useContextQuery(
   const { api, canQueryTenant, lensId, readScope } = useWorkspace();
   const { config } = useMemoryLabConfig();
   const limit = config.retrieval.resultLimit;
+  const tuning = recallTuningFromConfig(config);
   const { isPending: isLensPending, lens, missing } = useActiveLens();
   // History brings back what a consolidated lens hides, so leave it out there.
   const includeHistorical =
@@ -409,6 +411,7 @@ export function useContextQuery(
       recallQuery,
       limit,
       includeHistorical,
+      tuning,
       asOf,
     ),
     queryFn: async ({ signal }) => {
@@ -420,9 +423,13 @@ export function useContextQuery(
         lens: lensId ?? undefined,
         limit,
         signal,
+        tuning,
       });
       // Kept with the answer, so the trace never shows a setting changed since.
-      return { ...result, asked: { asOf, includeHistorical, lensId, limit } };
+      return {
+        ...result,
+        asked: { asOf, includeHistorical, lensId, limit, tuning },
+      };
     },
   });
 }
