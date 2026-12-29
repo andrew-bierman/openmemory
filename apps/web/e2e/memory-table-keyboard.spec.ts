@@ -28,7 +28,9 @@ test("the memory table is navigable from the keyboard", async ({ page }) => {
   await expect(activeRow).toHaveAttribute("data-index", "0");
 
   // The active row is announced for screen readers.
-  await expect(page.getByTestId("memory-active-row")).toContainText("Row 1 of 3");
+  await expect(page.getByTestId("memory-active-row")).toContainText(
+    "Row 1 of 3",
+  );
 
   // Enter opens the active memory in the inspector.
   await page.keyboard.press("Enter");

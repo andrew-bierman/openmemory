@@ -33,9 +33,7 @@ test("the command palette finds memories and runs commands from the keyboard", a
   // The keyboard chooses the result: the memory opens in the inspector.
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/memories\/mem_/);
-  await expect(page.getByTestId("memory-inspector")).toContainText(
-    "needle",
-  );
+  await expect(page.getByTestId("memory-inspector")).toContainText("needle");
 
   // The sidebar opens the same palette.
   await page.getByRole("button", { name: "Search" }).click();

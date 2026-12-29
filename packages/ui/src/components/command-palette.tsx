@@ -132,8 +132,10 @@ export function CommandPalette({
   );
 
   const groups = useMemo(() => {
-    const grouped: { group: string | undefined; items: CommandPaletteItem[] }[] =
-      [];
+    const grouped: {
+      group: string | undefined;
+      items: CommandPaletteItem[];
+    }[] = [];
     for (const item of items) {
       const last = grouped.at(-1);
       if (last && last.group === item.group) {
@@ -153,7 +155,9 @@ export function CommandPalette({
     if (!activeItem) {
       return;
     }
-    const element = listRef.current?.ownerDocument.getElementById(activeItem.id);
+    const element = listRef.current?.ownerDocument.getElementById(
+      activeItem.id,
+    );
     element?.scrollIntoView({ block: "nearest" });
   }, [activeItem]);
 
@@ -197,7 +201,9 @@ export function CommandPalette({
               value={searchValue}
             />
           </div>
-          {children ? <div className="border-b border-border">{children}</div> : null}
+          {children ? (
+            <div className="border-b border-border">{children}</div>
+          ) : null}
           <div className="flex min-h-0 items-stretch">
             <div
               aria-label="Results"
@@ -270,7 +276,8 @@ export function CommandPalette({
           <div className="flex items-center gap-3 border-t border-border px-3 py-2 text-[11px] text-muted-foreground">
             <span>
               <kbd className="rounded border border-border px-1">↑</kbd>{" "}
-              <kbd className="rounded border border-border px-1">↓</kbd> navigate
+              <kbd className="rounded border border-border px-1">↓</kbd>{" "}
+              navigate
             </span>
             <span>
               <kbd className="rounded border border-border px-1">↵</kbd> open

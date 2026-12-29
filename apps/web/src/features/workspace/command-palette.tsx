@@ -164,7 +164,10 @@ function CommandPaletteDialog({
   const navigate = useNavigate();
   const { openCapture } = useWorkspaceUi();
   const recent = useMemoryPages(RECENT_QUERY, { enabled: open });
-  const debouncedQuery = useDebouncedValue(query, PALETTE_SERVER_SEARCH_DELAY_MS);
+  const debouncedQuery = useDebouncedValue(
+    query,
+    PALETTE_SERVER_SEARCH_DELAY_MS,
+  );
   const searchQuery = useMemo(
     () => ({
       limit: PALETTE_RESULT_LIMIT * 2,
@@ -312,7 +315,9 @@ function CommandPaletteDialog({
           label: truncate(memory.content),
           memory,
           onSelect: () => openMemory(memory.id),
-          render: () => <HighlightedContent content={memory.content} ranges={[]} />,
+          render: () => (
+            <HighlightedContent content={memory.content} ranges={[]} />
+          ),
         }));
     const commandItems: PaletteItem[] = commands.map((command) => ({
       group: command.group,

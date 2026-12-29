@@ -24,10 +24,7 @@ function memory(overrides: Partial<Memory> = {}): Memory {
 
 describe("parseSearchTerms", () => {
   test("splits on whitespace and lowercases", () => {
-    expect(parseSearchTerms("  Needle Signal ")).toEqual([
-      "needle",
-      "signal",
-    ]);
+    expect(parseSearchTerms("  Needle Signal ")).toEqual(["needle", "signal"]);
   });
 
   test("an empty query has no terms", () => {
@@ -101,8 +98,16 @@ describe("searchMemoryIndex", () => {
 
   test("equal scores are broken by the fresher memory", () => {
     const sameScore = buildMemorySearchIndex([
-      memory({ content: "same words", id: "mem_old", updatedAt: "2026-01-01T00:00:00.000Z" }),
-      memory({ content: "same words", id: "mem_new", updatedAt: "2026-02-01T00:00:00.000Z" }),
+      memory({
+        content: "same words",
+        id: "mem_old",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      }),
+      memory({
+        content: "same words",
+        id: "mem_new",
+        updatedAt: "2026-02-01T00:00:00.000Z",
+      }),
     ]);
     const results = searchMemoryIndex(sameScore, "same");
     expect(results.map((result) => result.memory.id)).toEqual([
@@ -117,9 +122,9 @@ describe("searchMemoryIndex", () => {
     expect(ranges).toHaveLength(1);
     const [range] = ranges;
     expect(range).toBeDefined();
-    expect(
-      memories[0]?.content.slice(range![0], range![1]),
-    ).toBe("needle-signal");
+    expect(memories[0]?.content.slice(range![0], range![1])).toBe(
+      "needle-signal",
+    );
   });
 });
 

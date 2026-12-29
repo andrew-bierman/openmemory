@@ -575,7 +575,11 @@ export function MemoryDataTable({
           <kbd className="rounded border border-border px-1">/</kbd> search
         </p>
       ) : null}
-      <span aria-live="polite" className="sr-only" data-testid="memory-active-row">
+      <span
+        aria-live="polite"
+        className="sr-only"
+        data-testid="memory-active-row"
+      >
         {activeLabel}
       </span>
     </div>

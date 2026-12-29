@@ -35,7 +35,9 @@ function isContentEditable(target: unknown) {
  * The shortcut a key press asks for, or `null` when the key belongs to
  * something else (a text field, a row action, a browser shortcut).
  */
-export function resolveTableShortcut(event: ShortcutEvent): TableShortcut | null {
+export function resolveTableShortcut(
+  event: ShortcutEvent,
+): TableShortcut | null {
   if (event.metaKey || event.ctrlKey || event.altKey) {
     return null;
   }

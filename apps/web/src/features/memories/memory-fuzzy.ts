@@ -129,7 +129,10 @@ type TermScore = {
   score: number;
 };
 
-function scoreContent(entry: MemorySearchEntry, term: string): TermScore | null {
+function scoreContent(
+  entry: MemorySearchEntry,
+  term: string,
+): TermScore | null {
   const index = entry.contentLower.indexOf(term);
   if (index >= 0) {
     let score = CONTENT_EXACT_SCORE - Math.min(index, MAX_POSITION_PENALTY);
@@ -289,7 +292,11 @@ export function highlightSegments(
     const from = Math.max(cursor, Math.min(start, text.length));
     const to = Math.max(from, Math.min(end, text.length));
     if (from > cursor) {
-      segments.push({ match: false, start: cursor, text: text.slice(cursor, from) });
+      segments.push({
+        match: false,
+        start: cursor,
+        text: text.slice(cursor, from),
+      });
     }
     if (to > from) {
       segments.push({ match: true, start: from, text: text.slice(from, to) });
