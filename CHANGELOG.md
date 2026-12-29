@@ -17,6 +17,12 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- `openmemory ingest` reads the `conversations.json` of a ChatGPT or Claude data
+  export, given directly or found in a directory. Each conversation becomes a
+  transcript tagged `chatgpt-export` or `claude-export`; lines that may hold a
+  secret are removed and email addresses masked before upload. Reruns skip
+  conversations already imported, and `openmemory undo` forgets them. Any other
+  `.json` file given directly is now refused instead of uploaded as a document.
 - The dashboard has a command palette (`⌘K` on macOS, `Ctrl+K` elsewhere, or
   the "Search" button in the sidebar). It searches the loaded memories as you
   type with a fuzzy matcher that ranks content, tags and types, highlights the
