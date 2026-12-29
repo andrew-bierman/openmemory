@@ -192,7 +192,7 @@ import {
   loggableErrorMessage,
   ServiceUnavailableError,
 } from "./service-errors";
-import { isRecord } from "./utils";
+import { isRecord, mapBoundedConcurrency } from "./utils";
 import {
   classifyV1BearerAccess,
   requiredV1BearerScopes,
@@ -2450,23 +2450,28 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       }
 
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "unknown";
-      const repairGeneration = await graph.getIngestionGeneration();
-      const before = await graph.getIndexInventory();
+      const [repairGeneration, before] = await Promise.all([
+        graph.getIngestionGeneration(),
+        graph.getIndexInventory(),
+      ]);
       await enforceWriteQuota(graph, plan, limits, {
         memoryDelta: 0,
         writeCost: Math.max(1, before.indexableMemories),
       });
-      const staleVectors = await deleteTenantVectors(
-        requestEnv,
-        tenantId,
-        before.purgeableMemoryIds,
-        repairGeneration,
+      const [staleVectors, memories] = await Promise.all([
+        deleteTenantVectors(
+          requestEnv,
+          tenantId,
+          before.purgeableMemoryIds,
+          repairGeneration,
+        ),
+        graph.listIndexableMemories(),
+      ]);
+      const indexResults = await mapBoundedConcurrency(
+        memories,
+        6,
+        (memory) => indexMemory(requestEnv, tenantId, memory),
       );
-      const memories = await graph.listIndexableMemories();
-      const indexResults = [];
-      for (const memory of memories) {
-        indexResults.push(await indexMemory(requestEnv, tenantId, memory));
-      }
       const after = await getSemanticIndexDiagnostic(
         requestEnv,
         tenantId,
@@ -2949,7 +2954,7 @@ export async function handleMemoryExtractionQueue(
   batch: MessageBatch<unknown>,
   requestEnv: Env,
 ) {
-  for (const message of batch.messages) {
+  await mapBoundedConcurrency(batch.messages, 4, async (message) => {
     try {
       const body = parseMemoryExtractionMessage(message.body);
       if (requestEnv.MEMORY_EXTRACTION_WORKFLOW) {
@@ -2972,14 +2977,14 @@ export async function handleMemoryExtractionQueue(
       });
       message.retry({ delaySeconds: Math.min(300, 10 * message.attempts) });
     }
-  }
+  });
 }
 
 export async function handleSourceIngestionQueue(
   batch: MessageBatch<unknown>,
   requestEnv: Env,
 ) {
-  for (const message of batch.messages) {
+  await mapBoundedConcurrency(batch.messages, 4, async (message) => {
     try {
       const body = parseSourceIngestionMessage(message.body);
       if (requestEnv.SOURCE_INGESTION_WORKFLOW) {
@@ -3002,7 +3007,7 @@ export async function handleSourceIngestionQueue(
       });
       message.retry({ delaySeconds: Math.min(300, 10 * message.attempts) });
     }
-  }
+  });
 }
 
 async function startMemoryExtractionWorkflow(

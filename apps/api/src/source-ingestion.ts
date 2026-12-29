@@ -111,6 +111,72 @@ function extractionEnqueuer({ retried }: { retried?: boolean }) {
   return retried ? enqueueMemoryExtraction : enqueueSavedMemoryExtraction;
 }
 
+/**
+ * Parallelizes post-create indexing, extraction enqueueing, and chunk/related
+ * graph edge creation for a single ingested chunk.
+ */
+async function finalizeIngestedChunk(options: {
+  env: Env;
+  graph: MemoryGraph;
+  tenantId: string;
+  generation: number;
+  extractionReason: MemoryExtractionMessage["reason"];
+  enqueueExtraction: ReturnType<typeof extractionEnqueuer>;
+  memory: SourceIngestionResult["memories"][number];
+  previousMemoryId?: string;
+  chunkEdgeWeight: number;
+  chunkEdgeMetadata: Record<string, unknown>;
+}): Promise<SourceIngestionResult["edges"]> {
+  const edgePromises: Array<Promise<SourceIngestionResult["edges"]>> = [
+    options.graph.linkRelatedMemories(options.memory.id, options.generation),
+  ];
+  if (options.previousMemoryId) {
+    edgePromises.push(
+      options.graph
+        .addEdge(
+          {
+            sourceId: options.previousMemoryId,
+            targetId: options.memory.id,
+            relationship: "next_chunk",
+            weight: options.chunkEdgeWeight,
+            metadata: options.chunkEdgeMetadata,
+          },
+          options.generation,
+        )
+        .then((edge) => [edge]),
+      options.graph
+        .addEdge(
+          {
+            sourceId: options.memory.id,
+            targetId: options.previousMemoryId,
+            relationship: "previous_chunk",
+            weight: options.chunkEdgeWeight,
+            metadata: options.chunkEdgeMetadata,
+          },
+          options.generation,
+        )
+        .then((edge) => [edge]),
+    );
+  }
+  const [, , ...edgeGroups] = await Promise.all([
+    indexMemoryWithGeneration(
+      options.env,
+      options.tenantId,
+      options.graph,
+      options.memory,
+      options.generation,
+    ),
+    options.enqueueExtraction(options.env, {
+      generation: options.generation,
+      memoryId: options.memory.id,
+      reason: options.extractionReason,
+      tenantId: options.tenantId,
+    }),
+    ...edgePromises,
+  ]);
+  return edgeGroups.flat();
+}
+
 export async function ingestSourceDocument(options: {
   env: Env;
   graph: MemoryGraph;
@@ -162,57 +228,25 @@ export async function ingestSourceDocument(options: {
       generation,
       await chunkMemoryId(options.sourceId, generation, chunk.index),
     );
-    await indexMemoryWithGeneration(
-      options.env,
-      options.tenantId,
-      options.graph,
-      memory,
-      generation,
-    );
-    await enqueueExtraction(options.env, {
-      generation,
-      memoryId: memory.id,
-      reason: options.extractionReason ?? "source",
-      tenantId: options.tenantId,
-    });
     memories.push(memory);
-    edges.push(
-      ...(await options.graph.linkRelatedMemories(memory.id, generation)),
-    );
-
     const previous = memories.at(-2);
-    if (previous) {
-      edges.push(
-        await options.graph.addEdge(
-          {
-            sourceId: previous.id,
-            targetId: memory.id,
-            relationship: "next_chunk",
-            weight: 0.9,
-            metadata: {
-              sourceId: options.sourceId,
-              createdBy: "ingestSource",
-            },
-          },
-          generation,
-        ),
-      );
-      edges.push(
-        await options.graph.addEdge(
-          {
-            sourceId: memory.id,
-            targetId: previous.id,
-            relationship: "previous_chunk",
-            weight: 0.9,
-            metadata: {
-              sourceId: options.sourceId,
-              createdBy: "ingestSource",
-            },
-          },
-          generation,
-        ),
-      );
-    }
+    edges.push(
+      ...(await finalizeIngestedChunk({
+        env: options.env,
+        graph: options.graph,
+        tenantId: options.tenantId,
+        generation,
+        extractionReason: options.extractionReason ?? "source",
+        enqueueExtraction,
+        memory,
+        previousMemoryId: previous?.id,
+        chunkEdgeWeight: 0.9,
+        chunkEdgeMetadata: {
+          sourceId: options.sourceId,
+          createdBy: "ingestSource",
+        },
+      })),
+    );
   }
 
   return {
@@ -279,59 +313,26 @@ export async function ingestConversationTranscript(options: {
       generation,
       await chunkMemoryId(options.sourceId, generation, chunkIndex),
     );
-    await indexMemoryWithGeneration(
-      options.env,
-      options.tenantId,
-      options.graph,
-      memory,
-      generation,
-    );
-    await enqueueExtraction(options.env, {
-      generation,
-      memoryId: memory.id,
-      reason: options.extractionReason ?? "source",
-      tenantId: options.tenantId,
-    });
     memories.push(memory);
-    edges.push(
-      ...(await options.graph.linkRelatedMemories(memory.id, generation)),
-    );
-
     const previous = memories.at(-2);
-    if (previous) {
-      edges.push(
-        await options.graph.addEdge(
-          {
-            sourceId: previous.id,
-            targetId: memory.id,
-            relationship: "next_chunk",
-            weight: 0.92,
-            metadata: {
-              sourceId: options.sourceId,
-              conversationId: input.conversationId,
-              createdBy: "ingestConversation",
-            },
-          },
-          generation,
-        ),
-      );
-      edges.push(
-        await options.graph.addEdge(
-          {
-            sourceId: memory.id,
-            targetId: previous.id,
-            relationship: "previous_chunk",
-            weight: 0.92,
-            metadata: {
-              sourceId: options.sourceId,
-              conversationId: input.conversationId,
-              createdBy: "ingestConversation",
-            },
-          },
-          generation,
-        ),
-      );
-    }
+    edges.push(
+      ...(await finalizeIngestedChunk({
+        env: options.env,
+        graph: options.graph,
+        tenantId: options.tenantId,
+        generation,
+        extractionReason: options.extractionReason ?? "source",
+        enqueueExtraction,
+        memory,
+        previousMemoryId: previous?.id,
+        chunkEdgeWeight: 0.92,
+        chunkEdgeMetadata: {
+          sourceId: options.sourceId,
+          conversationId: input.conversationId,
+          createdBy: "ingestConversation",
+        },
+      })),
+    );
   }
 
   return {
