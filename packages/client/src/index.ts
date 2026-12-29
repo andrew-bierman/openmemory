@@ -2206,65 +2206,39 @@ export function createOpenMemoryClient(
     search: (q: string, searchOptions?: SearchOptions & RequestOptions) =>
       unwrap<SearchResult[]>(
         client.v1.search.post(
-          {
-            q,
-            limit: searchOptions?.limit ?? 8,
-            ...(searchOptions?.tags !== undefined
-              ? { tags: searchOptions.tags }
-              : {}),
-            ...(searchOptions?.includeHistorical !== undefined
-              ? { includeHistorical: searchOptions.includeHistorical }
-              : {}),
-            ...(searchOptions?.includeForgotten !== undefined
-              ? { includeForgotten: searchOptions.includeForgotten }
-              : {}),
-            ...(searchOptions?.asOf !== undefined
-              ? { asOf: searchOptions.asOf }
-              : {}),
-            ...(searchOptions?.lens !== undefined
-              ? { lens: searchOptions.lens }
-              : {}),
-            ...(searchOptions?.explain !== undefined
-              ? { explain: searchOptions.explain }
-              : {}),
-            ...(searchOptions?.tuning !== undefined
-              ? { tuning: searchOptions.tuning }
-              : {}),
-          },
+          buildSearchBody(q, searchOptions),
           edenOptions(searchOptions),
         ),
       ),
     recall: (q: string, searchOptions?: SearchOptions & RequestOptions) =>
       unwrap<SearchResult[]>(
         client.v1.recall.post(
-          {
-            q,
-            limit: searchOptions?.limit ?? 8,
-            ...(searchOptions?.tags !== undefined
-              ? { tags: searchOptions.tags }
-              : {}),
-            ...(searchOptions?.includeHistorical !== undefined
-              ? { includeHistorical: searchOptions.includeHistorical }
-              : {}),
-            ...(searchOptions?.includeForgotten !== undefined
-              ? { includeForgotten: searchOptions.includeForgotten }
-              : {}),
-            ...(searchOptions?.asOf !== undefined
-              ? { asOf: searchOptions.asOf }
-              : {}),
-            ...(searchOptions?.lens !== undefined
-              ? { lens: searchOptions.lens }
-              : {}),
-            ...(searchOptions?.explain !== undefined
-              ? { explain: searchOptions.explain }
-              : {}),
-            ...(searchOptions?.tuning !== undefined
-              ? { tuning: searchOptions.tuning }
-              : {}),
-          },
+          buildSearchBody(q, searchOptions),
           edenOptions(searchOptions),
         ),
       ),
+  };
+}
+
+function buildSearchBody(q: string, searchOptions?: SearchOptions) {
+  return {
+    q,
+    limit: searchOptions?.limit ?? 8,
+    ...(searchOptions?.tags !== undefined ? { tags: searchOptions.tags } : {}),
+    ...(searchOptions?.includeHistorical !== undefined
+      ? { includeHistorical: searchOptions.includeHistorical }
+      : {}),
+    ...(searchOptions?.includeForgotten !== undefined
+      ? { includeForgotten: searchOptions.includeForgotten }
+      : {}),
+    ...(searchOptions?.asOf !== undefined ? { asOf: searchOptions.asOf } : {}),
+    ...(searchOptions?.lens !== undefined ? { lens: searchOptions.lens } : {}),
+    ...(searchOptions?.explain !== undefined
+      ? { explain: searchOptions.explain }
+      : {}),
+    ...(searchOptions?.tuning !== undefined
+      ? { tuning: searchOptions.tuning }
+      : {}),
   };
 }
 
