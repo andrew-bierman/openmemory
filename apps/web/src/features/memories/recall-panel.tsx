@@ -260,7 +260,11 @@ function FeedbackButtons({
     { helpful: false, Icon: ThumbsDown, label: "Not helpful" },
   ] as const;
   return (
-    <span className="inline-flex shrink-0 items-center">
+    <span
+      aria-label="Memory feedback"
+      className="inline-flex shrink-0 items-center"
+      role="group"
+    >
       {options.map(({ helpful, Icon, label }) => (
         <Button
           aria-label={label}
