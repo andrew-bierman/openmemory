@@ -1244,3 +1244,81 @@ test("addGraphEdgesBulk posts bulk edge array to /v1/graph/edges/bulk", async ()
     },
   ]);
 });
+
+test("reinforceMemory, createMemory, forgetMemory, and lens mutations forward AbortSignal", async () => {
+  const requests: Array<{
+    url: string;
+    method: string;
+    hasSignal: boolean;
+  }> = [];
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "sdk-user",
+    fetch: fakeFetch(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      requests.push({
+        url,
+        method: init?.method ?? "GET",
+        hasSignal: Boolean(init?.signal),
+      });
+      if (url.endsWith("/memories") && init?.method === "POST") {
+        return Response.json({ id: "mem_1", content: "hello" }, { status: 201 });
+      }
+      if (url.endsWith("/feedback")) {
+        return Response.json({ id: "mem_1", utilityQ: 0.72 });
+      }
+      if (url.endsWith("/lenses/work") && init?.method === "PUT") {
+        return Response.json({ id: "work", name: "Work" });
+      }
+      if (url.endsWith("/lenses/work/memories")) {
+        return Response.json({ lensId: "work", notFound: [] });
+      }
+      if (url.endsWith("/lenses/work") && init?.method === "DELETE") {
+        return Response.json({ deleted: "work" });
+      }
+      return Response.json({ id: "mem_1", status: "forgotten" });
+    }),
+  });
+
+  const controller = new AbortController();
+  const opts = { signal: controller.signal };
+
+  await api.createMemory({ content: "hello" }, opts);
+  await api.reinforceMemory("mem_1", { helpful: true, weight: 0.25 }, opts);
+  await api.saveLens("work", { name: "Work" }, opts);
+  await api.assignLensMemories("work", { include: ["mem_1"] }, opts);
+  await api.deleteLens("work", opts);
+  await api.forgetMemory("mem_1", opts);
+
+  expect(requests).toEqual([
+    {
+      url: "https://api.openmemory.test/v1/memories",
+      method: "POST",
+      hasSignal: true,
+    },
+    {
+      url: "https://api.openmemory.test/v1/memories/mem_1/feedback",
+      method: "POST",
+      hasSignal: true,
+    },
+    {
+      url: "https://api.openmemory.test/v1/lenses/work",
+      method: "PUT",
+      hasSignal: true,
+    },
+    {
+      url: "https://api.openmemory.test/v1/lenses/work/memories",
+      method: "POST",
+      hasSignal: true,
+    },
+    {
+      url: "https://api.openmemory.test/v1/lenses/work",
+      method: "DELETE",
+      hasSignal: true,
+    },
+    {
+      url: "https://api.openmemory.test/v1/memories/mem_1",
+      method: "DELETE",
+      hasSignal: true,
+    },
+  ]);
+});
