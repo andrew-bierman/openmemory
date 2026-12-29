@@ -10,8 +10,8 @@ import {
   Suggestions,
 } from "@openmemory/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Send, ThumbsDown, ThumbsUp } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { Check, Copy, Send, ThumbsDown, ThumbsUp } from "lucide-react";
+import { type FormEvent, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { formatError } from "../../lib/format";
 import { lensLabel } from "../lenses/lens-model";
@@ -355,6 +355,59 @@ const PROFILE_MESSAGES: Record<LoadState, string> = {
   ready: "No profile yet.",
 };
 
+function CopyTextButton({
+  label,
+  text,
+}: Readonly<{
+  label: string;
+  text: string | undefined;
+}>) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) {
+      return;
+    }
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  if (!text?.trim()) {
+    return null;
+  }
+
+  async function handleCopy() {
+    if (!text) {
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      toast.success("Copied to clipboard");
+    } catch {
+      toast.error("Couldn’t copy to clipboard");
+    }
+  }
+
+  return (
+    <Button
+      aria-label={label}
+      className="h-7 gap-1 px-2 text-xs text-muted-foreground"
+      onClick={handleCopy}
+      size="sm"
+      type="button"
+      variant="ghost"
+    >
+      {copied ? (
+        <Check aria-hidden="true" className="h-3.5 w-3.5 text-primary" />
+      ) : (
+        <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+      )}
+      {copied ? "Copied" : "Copy"}
+    </Button>
+  );
+}
+
 export function ContextAndProfile({
   onInspect,
   recallAsOf,
@@ -384,9 +437,15 @@ export function ContextAndProfile({
   return (
     <>
       <Card className="flex min-w-0 flex-col gap-2.5 overflow-hidden p-4">
-        <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
-          Context
-        </h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
+            Context
+          </h2>
+          <CopyTextButton
+            label="Copy context"
+            text={contextQuery.data?.context}
+          />
+        </div>
         <pre className={CONTEXT_PRE_CLASS}>
           {contextQuery.data?.context || contextMessage}
         </pre>
@@ -403,9 +462,15 @@ export function ContextAndProfile({
         ) : null}
       </Card>
       <Card className="min-w-0 overflow-hidden p-4">
-        <h2 className="mb-2.5 text-sm font-semibold tracking-tight text-foreground">
-          Profile
-        </h2>
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
+            Profile
+          </h2>
+          <CopyTextButton
+            label="Copy profile"
+            text={profileQuery.data?.summary}
+          />
+        </div>
         <pre className={CONTEXT_PRE_CLASS}>
           {profileQuery.data?.summary ||
             (lensMissing
