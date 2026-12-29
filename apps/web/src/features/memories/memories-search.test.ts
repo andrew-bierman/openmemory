@@ -1,10 +1,12 @@
 import { describe, expect, test } from "vitest";
 import {
   MEMORY_TABLE_PAGE_SIZE,
+  parseDateParam,
   parseMemorySort,
   parseMemoryStatusParam,
   pickMemoriesSearch,
   serializeMemorySort,
+  toAsOfIsoTimestamp,
   toMemoryPageQuery,
   validateMemoriesSearch,
 } from "./memories-search";
@@ -17,6 +19,7 @@ describe("validateMemoriesSearch", () => {
         memorySort: "signals.desc",
         memoryStatus: "superseded",
         memoryType: "decision",
+        recallAsOf: "2026-03-10",
         recallQuery: "  ",
         stray: "value",
       }),
@@ -25,8 +28,17 @@ describe("validateMemoriesSearch", () => {
       memorySort: "signals.desc",
       memoryStatus: "superseded",
       memoryType: "decision",
+      recallAsOf: "2026-03-10",
       recallQuery: undefined,
     });
+  });
+
+  test("validates recallAsOf dates and formats asOf timestamps", () => {
+    expect(parseDateParam("2026-02-29")).toBeUndefined();
+    expect(parseDateParam("not-a-date")).toBeUndefined();
+    expect(parseDateParam("2026-03-10")).toBe("2026-03-10");
+    expect(toAsOfIsoTimestamp("2026-03-10")).toBe("2026-03-10T23:59:59.999Z");
+    expect(toAsOfIsoTimestamp(undefined)).toBeUndefined();
   });
 
   test("rejects columns the server cannot sort by", () => {

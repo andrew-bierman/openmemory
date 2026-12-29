@@ -362,7 +362,10 @@ export function useAccountQuery() {
   });
 }
 
-export function useContextQuery(recallQuery: string | undefined) {
+export function useContextQuery(
+  recallQuery: string | undefined,
+  asOf?: string,
+) {
   const { api, canQueryTenant, lensId, readScope } = useWorkspace();
   const { config } = useMemoryLabConfig();
   const limit = config.retrieval.resultLimit;
@@ -380,9 +383,11 @@ export function useContextQuery(recallQuery: string | undefined) {
       recallQuery,
       limit,
       includeHistorical,
+      asOf,
     ),
     queryFn: async ({ signal }) => {
       const result = await api.getContext(recallQuery ?? "", {
+        ...(asOf ? { asOf } : {}),
         includeHistorical,
         includeProfile: true,
         lens: lensId ?? undefined,
@@ -390,7 +395,7 @@ export function useContextQuery(recallQuery: string | undefined) {
         signal,
       });
       // Kept with the answer, so the trace never shows a setting changed since.
-      return { ...result, asked: { includeHistorical, lensId, limit } };
+      return { ...result, asked: { asOf, includeHistorical, lensId, limit } };
     },
   });
 }
