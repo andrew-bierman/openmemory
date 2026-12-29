@@ -2,23 +2,73 @@
 
 Zero-bloat, offline ML toolkit for analyzing exported OpenMemory graphs (`GraphExportPayload` v1) in Google Colab or any Python 3.10+ environment. **Nothing in `ml/colab/` is imported by or bundled into the Cloudflare Workers / Durable Object runtime.**
 
-## Capabilities
+## End-to-End Patch Pipeline
 
-1. **Semantic Clustering & Contradiction Detection** (`discover_clusters_and_contradictions`):
-   - Groups active memories by cosine similarity (and optional UMAP 2D projection when `umap-learn` is installed).
-   - Flags high-similarity pairs (`>= 0.86`) as `merge_duplicate` candidates and opposing-polarity high-similarity pairs (negation/replacement cues) as `contradiction_flag` candidates.
-2. **Latent Graph Edge & Community Discovery** (`discover_latent_edges_and_communities`):
-   - Discovers mutual-$k$NN semantic bridges missing from the explicit edge table (`suggested_edges` for 2-hop Personalized PageRank).
-   - Partitions the combined graph into connected/modular communities.
-3. **`MemoryLabConfig` Auto-Tuner** (`auto_tune_memory_lab_config`):
-   - Searches over `semanticWeight`, `keywordWeight`, `graphWeight`, `hopDepth`, `decayModel`, and `decayHalfLifeDays` against an exported corpus + eval slice `(query, expected_ids)`.
-   - Outputs a valid `MemoryLabConfig` v1 JSON ready to import into the Memory Lab UI (`/lab`) or pass as `tuning` to `POST /v1/search`.
+```text
+openmemory export > openmemory-export.json
+        │
+        ▼
+ml/colab/ (Colab notebooks or run_pipeline.py)
+  ├─ Shared TF-IDF or SentenceTransformers dense embeddings
+  ├─ UMAP / PCA 2D semantic map + medoid cluster topic extraction
+  ├─ Near-duplicate merge & negation/antonym/supersession contradiction audit
+  ├─ Mutual-kNN latent edge discovery + label propagation & modularity Q
+  └─ Temporal-decay sweep (FadeMem vs ACT-R vs None) + MemoryLabConfig auto-tuning
+        │
+        ▼
+openmemory-colab-patch.json (validated v1 schema)
+        │
+        ├─► CLI: openmemory colab import-patch openmemory-colab-patch.json --dry-run
+        └─► Web: /lab → "Colab ML Patch" card (apply edges, review queue, load tuned config)
+```
+
+## Notebooks
+
+| Notebook | Focus |
+| --- | --- |
+| [`openmemory_colab.ipynb`](./openmemory_colab.ipynb) | End-to-end pipeline: upload export (or built-in demo), compute embeddings, cluster & audit contradictions, discover latent edges, auto-tune `MemoryLabConfig`, and export `openmemory-colab-patch.json`. |
+| [`01_clustering_and_dedup.ipynb`](./01_clustering_and_dedup.ipynb) | Deep dive into semantic clustering, 2D UMAP/PCA scatter maps, medoid topic labels, near-duplicate deduplication, and negation/antonym/supersession contradiction triage. |
+| [`02_temporal_decay_and_retrieval_eval.ipynb`](./02_temporal_decay_and_retrieval_eval.ipynb) | Deep dive into FadeMem vs ACT-R vs None retention curves by memory type, MRR / NDCG@10 / Recall@5 retrieval evaluation, per-query failure analysis, and `MemoryLabConfig` grid search. |
+
+## Core Capabilities (`openmemory_ml.py`)
+
+1. **Embeddings & 2D Projection** (`encode_memories`, `build_tfidf_embeddings`, `compute_embedding_projection`):
+   - Automatically reuses exported numeric vectors when present, supports `sentence-transformers` in Colab (`encoder="sentence-transformer"`), and falls back to a shared L2-normalized sublinear TF-IDF vector space in pure Python.
+   - Projects memories to 2D via `umap-learn` when installed, or deterministic centered power-iteration PCA offline.
+2. **Semantic Clustering, Deduplication & Contradiction Detection** (`discover_clusters_and_contradictions`, `summarize_clusters`):
+   - Groups active latest memories into semantic clusters with TF-IDF topic labels, medoid representatives, cohesion scores, and 2D centroids.
+   - Surfaces `merge_duplicate` pairs (cosine + token Jaccard + recency recommendation `merge_keep_newer`) and `contradiction_flag` pairs across negation polarity flips, temporal supersession/migration cues (`migrated`, `replaced`, `deprecated`), and opposing directive antonyms (`postgres`/`sqlite`, `enable`/`disable`, `prefer`/`avoid`).
+3. **Latent Graph Edge & Community Discovery** (`discover_latent_edges_and_communities`, `detect_communities_label_propagation`, `compute_graph_modularity`):
+   - Discovers missing mutual-$k$NN semantic bridges (`suggestedEdges`) for 2-hop Personalized PageRank.
+   - Partitions the combined graph via connected components and weighted label propagation, reporting Newman-Girvan modularity $Q$.
+4. **Temporal-Decay & Retrieval Evaluation + Auto-Tuning** (`evaluate_retrieval`, `evaluate_temporal_decay`, `simulate_decay_curves`, `generate_eval_cases_from_graph`, `auto_tune_memory_lab_config`):
+   - Evaluates MRR, NDCG@10, Recall@5, Recall@10, Precision@5, HitRate@10, and per-query rankings.
+   - Sweeps `fademem`, `act_r`, and `none` across half-lives (`14..365` days) and searches a multi-dimensional retrieval/decay grid for the highest composite score (or MRR / NDCG@10), reporting the delta over the Balanced default.
+5. **Validated Patch Export & Markdown Audit** (`export_colab_patch`, `validate_colab_patch`, `format_patch_markdown_report`):
+   - Emits a schema-validated `version: 1` `ColabPatchPayload` JSON compatible with both `packages/cli` (`openmemory colab import-patch`) and `apps/web` (`/lab`).
 
 ## Quick Start
 
+Run locally with pure Python 3.10+ (no external packages required):
+
 ```bash
-pip install -r ml/colab/requirements.txt
-python3 -m unittest ml/colab/test_openmemory_ml.py
+# Run unit tests (including CLI and notebook validation)
+python3 -m unittest discover -s ml/colab -p "test_*.py" -v
+
+# Smoke-test the full pipeline on the built-in synthetic graph
+python3 ml/colab/run_pipeline.py --demo --out openmemory-colab-patch.json --report colab-report.md
+
+# Run on your own exported graph with self-supervised eval auto-tuning
+openmemory export > openmemory-export.json
+python3 ml/colab/run_pipeline.py \
+  --export openmemory-export.json \
+  --auto-eval \
+  --out openmemory-colab-patch.json \
+  --report colab-report.md
+
+# Preview and import the patch back into OpenMemory
+openmemory colab import-patch openmemory-colab-patch.json --dry-run
+openmemory colab import-patch openmemory-colab-patch.json --out-config tuned-lab-config.json
 ```
 
-Or open `ml/colab/openmemory_colab.ipynb` in Google Colab, upload your `openmemory-export.json`, and run all cells.
+In Google Colab, install optional accelerators (`pip install -r ml/colab/requirements.txt`) to unlock `sentence-transformers`, `umap-learn`, and `matplotlib` plots, then open any of the notebooks above.
