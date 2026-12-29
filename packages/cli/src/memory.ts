@@ -21,12 +21,22 @@ export async function runRemember(
   };
 }
 
+const isNumericBreakdown = (
+  breakdown: RecalledMemory["breakdown"] | unknown,
+): breakdown is NonNullable<RecalledMemory["breakdown"]> =>
+  typeof breakdown === "object" &&
+  breakdown !== null &&
+  typeof (breakdown as { vector?: unknown }).vector === "number" &&
+  typeof (breakdown as { bm25?: unknown }).bm25 === "number" &&
+  typeof (breakdown as { ppr?: unknown }).ppr === "number" &&
+  typeof (breakdown as { utilityQ?: unknown }).utilityQ === "number";
+
 /** Optional fields are printed as the server sent them, whatever their type. */
 const detail = (memory: RecalledMemory) =>
   [
     memory.type && printable(String(memory.type), 40),
     typeof memory.score === "number" && `score ${memory.score.toFixed(2)}`,
-    memory.breakdown &&
+    isNumericBreakdown(memory.breakdown) &&
       `[vec=${memory.breakdown.vector.toFixed(2)} bm25=${memory.breakdown.bm25.toFixed(2)} ppr=${memory.breakdown.ppr.toFixed(2)} Q=${memory.breakdown.utilityQ.toFixed(2)}]`,
     Array.isArray(memory.tags) &&
       memory.tags.length &&
