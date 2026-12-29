@@ -41,6 +41,10 @@ export type Api = {
     id: string,
     input: { helpful: boolean; weight?: number },
   ): Promise<ReinforcedMemory | "missing">;
+  /** POST /v1/graph/edges/bulk. Adds up to 100 edges in one transaction. */
+  addGraphEdgesBulk(
+    edges: BulkGraphEdgeInput[],
+  ): Promise<{ added: number; skippedMissing: number }>;
   /** POST /v1/memories. Returns the stored memory. */
   remember(input: RememberInput): Promise<StoredMemory>;
   /** POST /v1/recall. Returns the ranked results. */
@@ -77,6 +81,13 @@ export type RecallInput = {
 
 /** The parts of a stored memory the CLI reads. */
 export type StoredMemory = { id: string; content: string; type?: string };
+export type BulkGraphEdgeInput = {
+  sourceId: string;
+  targetId: string;
+  relationship: string;
+  weight?: number;
+  metadata?: Record<string, unknown>;
+};
 export type ReinforcedMemory = StoredMemory & {
   utilityQ?: number;
   accessCount?: number;
@@ -538,6 +549,14 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
         return "missing";
       }
       return reply.data as ReinforcedMemory;
+    },
+    async addGraphEdgesBulk(edges) {
+      const reply = await request("POST", "/v1/graph/edges/bulk", { edges });
+      const body = asObject(reply.body);
+      const added = Array.isArray(body?.added) ? body.added.length : 0;
+      const skippedMissing =
+        typeof body?.skippedMissing === "number" ? body.skippedMissing : 0;
+      return { added, skippedMissing };
     },
     async readiness() {
       const reply = await request("GET", "/v1/readiness");
