@@ -366,6 +366,15 @@ export function useContextQuery(recallQuery: string | undefined) {
   const { api, canQueryTenant, lensId, readScope } = useWorkspace();
   const { config } = useMemoryLabConfig();
   const limit = config.retrieval.resultLimit;
+  const tuning = {
+    semanticWeight: config.retrieval.semanticWeight,
+    keywordWeight: config.retrieval.keywordWeight,
+    graphWeight: config.retrieval.graphWeight,
+    hopDepth: config.retrieval.hopDepth,
+    decayModel: config.evolution.decayModel,
+    decayHalfLifeDays: config.evolution.decayHalfLifeDays,
+  };
+  const tuningKey = `${tuning.semanticWeight}:${tuning.keywordWeight}:${tuning.graphWeight}:${tuning.hopDepth}:${tuning.decayModel}:${tuning.decayHalfLifeDays}`;
   const { isPending: isLensPending, lens, missing } = useActiveLens();
   // History brings back what a consolidated lens hides, so leave it out there.
   const includeHistorical =
@@ -380,14 +389,17 @@ export function useContextQuery(recallQuery: string | undefined) {
       recallQuery,
       limit,
       includeHistorical,
+      tuningKey,
     ),
     queryFn: async ({ signal }) => {
       const result = await api.getContext(recallQuery ?? "", {
+        explain: true,
         includeHistorical,
         includeProfile: true,
         lens: lensId ?? undefined,
         limit,
         signal,
+        tuning,
       });
       // Kept with the answer, so the trace never shows a setting changed since.
       return { ...result, asked: { includeHistorical, lensId, limit } };

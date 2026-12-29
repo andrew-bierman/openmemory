@@ -70,6 +70,7 @@ export const workspaceKeys = {
     recallQuery: string | undefined,
     limit: number,
     includeHistorical: boolean,
+    tuningKey?: string,
   ) =>
     [
       "openmemory",
@@ -77,6 +78,7 @@ export const workspaceKeys = {
       recallQuery,
       limit,
       includeHistorical,
+      tuningKey ?? "",
       ...scope,
     ] as const,
   /** The newest `limit` runs, all of them or those made inside `lens`. */
