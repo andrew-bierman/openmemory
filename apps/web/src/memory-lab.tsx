@@ -37,7 +37,7 @@ import {
   RotateCcw,
   Upload,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 const ALL_LAB_MEMORY_TYPES: Array<{
   id: LabMemoryType;
@@ -660,10 +660,24 @@ function JsonConfig({
     tone: "good" | "error";
     message: string;
   } | null>(null);
-  const saved = serializeMemoryLabConfig(config);
+  const copyTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    },
+    [],
+  );
+  // Serializing on every slider drag is wasted work while the JSON panel is
+  // collapsed, so only do it when the panel can actually show it.
+  const saved = useMemo(
+    () => (open ? serializeMemoryLabConfig(config) : ""),
+    [config, open],
+  );
   // An edit belongs to the settings it started from; new ones replace it for
   // good, so returning to the old settings does not bring it back.
-  if (draft && draft.from !== saved) {
+  if (open && draft && draft.from !== saved) {
     setDraft(null);
   }
   const text = draft?.from === saved ? draft.text : saved;
@@ -673,7 +687,13 @@ function JsonConfig({
       await navigator.clipboard.writeText(saved);
       setCopied(true);
       setStatus({ tone: "good", message: "Copied JSON config." });
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
       setDraft(null);
       setStatus({ tone: "good", message: "JSON refreshed below." });
