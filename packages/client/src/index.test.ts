@@ -1322,3 +1322,56 @@ test("reinforceMemory, createMemory, forgetMemory, and lens mutations forward Ab
     },
   ]);
 });
+
+test("getContext, search, and recall forward explain and tuning options", async () => {
+  const bodies: Array<{ url: string; body: unknown }> = [];
+  const api = createOpenMemoryClient("https://api.openmemory.test", {
+    tenantId: "sdk-user",
+    fetch: fakeFetch(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      bodies.push({
+        url,
+        body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      });
+      if (url.endsWith("/context")) {
+        return Response.json({
+          context: "ctx",
+          memories: [],
+          profile: { stable: [], current: [], summary: "", generatedAt: "" },
+          asked: { limit: 5, includeProfile: true, includeHistorical: false },
+        });
+      }
+      return Response.json([]);
+    }),
+  });
+
+  const tuning = {
+    hopDepth: 3,
+    decayModel: "act_r" as const,
+    semanticWeight: 0.6,
+  };
+  await api.getContext("q1", { limit: 5, explain: true, tuning });
+  await api.search("q2", { limit: 4, explain: true, tuning });
+  await api.recall("q3", { limit: 6, explain: true, tuning });
+
+  expect(bodies).toEqual([
+    {
+      url: "https://api.openmemory.test/v1/context",
+      body: {
+        q: "q1",
+        limit: 5,
+        includeProfile: true,
+        explain: true,
+        tuning,
+      },
+    },
+    {
+      url: "https://api.openmemory.test/v1/search",
+      body: { q: "q2", limit: 4, explain: true, tuning },
+    },
+    {
+      url: "https://api.openmemory.test/v1/recall",
+      body: { q: "q3", limit: 6, explain: true, tuning },
+    },
+  ]);
+});
