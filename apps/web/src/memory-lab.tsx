@@ -38,6 +38,7 @@ import {
   Upload,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { ColabPatchCard } from "./features/lab/colab-patch-card";
 
 const ALL_LAB_MEMORY_TYPES: Array<{
   id: LabMemoryType;
@@ -122,6 +123,7 @@ export function MemoryLabPanel({
         <RememberAndBrainSettings config={config} set={set} />
       </div>
       <UnusedSettings config={config} set={set} />
+      <ColabPatchCard onImportConfigJson={onImportJson} />
       <JsonConfig config={config} onImportJson={onImportJson} />
     </section>
   );
