@@ -301,7 +301,7 @@ export async function autoLinkSemanticNeighbors(
       )
       .slice(0, maxLinks);
 
-    const addEdge = graph.addEdge;
+    const addEdge = graph.addEdge?.bind(graph);
     if (!addEdge) {
       return [];
     }
