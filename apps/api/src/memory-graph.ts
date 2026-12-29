@@ -3982,6 +3982,35 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     return row ? rowToMemory(row) : undefined;
   }
 
+  private readMemoryRecordsBatch(
+    ids: readonly string[],
+    memoryById: Map<string, MemoryRecord>,
+  ): void {
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (!memoryById.has(id) && !seen.has(id)) {
+        seen.add(id);
+        missing.push(id);
+      }
+    }
+    const BATCH_SIZE = 90;
+    for (let i = 0; i < missing.length; i += BATCH_SIZE) {
+      const chunk = missing.slice(i, i + BATCH_SIZE);
+      const placeholders = chunk.map(() => "?").join(",");
+      const rows = this.sqlState.storage.sql
+        .exec<MemoryRow>(
+          `select * from memories where id in (${placeholders})`,
+          ...chunk,
+        )
+        .toArray();
+      for (const row of rows) {
+        const record = rowToMemory(row);
+        memoryById.set(record.id, record);
+      }
+    }
+  }
+
   private getMemoryById(id: string, score = 1): SearchResult | undefined {
     const memory = this.readMemoryRecord(id);
     if (!memory) {
@@ -4813,17 +4842,6 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       return new Map();
     }
 
-    const loadMemory = (id: string) => {
-      let memory = memoryById.get(id);
-      if (!memory) {
-        memory = this.readMemoryRecord(id);
-        if (memory) {
-          memoryById.set(id, memory);
-        }
-      }
-      return memory;
-    };
-
     const edgeByKey = new Map<string, PprEdge>();
     const hop1Frontier = new Map<string, number>();
     const isLiveQuery =
@@ -4834,98 +4852,126 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       (isLiveQuery ? visibilityOptions.now : undefined);
     const visible = temporalVisibilitySql("other", visibilityOptions);
 
-    const collectEdgesForNode = (
-      nodeId: string,
+    const collectEdgesForNodes = (
+      nodeIds: readonly string[],
       limit: number,
-      onNeighbor?: (neighborId: string, weight: number) => void,
+      onNeighbor?: (
+        sourceNodeId: string,
+        neighborId: string,
+        weight: number,
+      ) => void,
     ) => {
+      if (nodeIds.length === 0) {
+        return;
+      }
       const fetchLimit = Math.max(limit * 3, limit);
-      const rows = this.sqlState.storage.sql
-        .exec<EdgeRow>(
-          // Drop links and neighbours this query cannot see before the limit,
-          // or they use it up. Old versions keep their edges, for one.
-          `select e.* from edges e
-           cross join memories other on other.id =
-             case when e.source_id = ? then e.target_id else e.source_id end
-           where (e.source_id = ? or e.target_id = ?)
-             ${isLiveQuery ? "and e.relationship != 'updates'" : ""}
-             ${
-               edgesAt === undefined
-                 ? ""
-                 : `and coalesce(e.valid_from, e.created_at) <= ?
-                    and (e.valid_until is null or e.valid_until > ?)`
-             }
-             ${visible.sql}
-             ${view.sqlFor("other")}
-             ${view.lensId === undefined ? "" : LENS_EDGE_SQL}
-           order by e.weight desc, e.updated_at desc
-           limit ?`,
-          nodeId,
-          nodeId,
-          nodeId,
-          ...(edgesAt === undefined ? [] : [edgesAt, edgesAt]),
-          ...visible.bindings,
-          ...view.bindings,
-          ...(view.lensId === undefined ? [] : [view.lensId]),
-          fetchLimit,
-        )
-        .toArray();
+      const fetchedByNode: Array<{ nodeId: string; rows: EdgeRow[] }> = [];
+      const candidateOtherIds: string[] = [];
 
-      let collected = 0;
-      for (const row of rows) {
-        if (collected >= limit) {
-          break;
+      for (const nodeId of nodeIds) {
+        const rows = this.sqlState.storage.sql
+          .exec<EdgeRow>(
+            // Drop links and neighbours this query cannot see before the limit,
+            // or they use it up. Old versions keep their edges, for one.
+            `select e.* from edges e
+             cross join memories other on other.id =
+               case when e.source_id = ? then e.target_id else e.source_id end
+             where (e.source_id = ? or e.target_id = ?)
+               ${isLiveQuery ? "and e.relationship != 'updates'" : ""}
+               ${
+                 edgesAt === undefined
+                   ? ""
+                   : `and coalesce(e.valid_from, e.created_at) <= ?
+                      and (e.valid_until is null or e.valid_until > ?)`
+               }
+               ${visible.sql}
+               ${view.sqlFor("other")}
+               ${view.lensId === undefined ? "" : LENS_EDGE_SQL}
+             order by e.weight desc, e.updated_at desc
+             limit ?`,
+            nodeId,
+            nodeId,
+            nodeId,
+            ...(edgesAt === undefined ? [] : [edgesAt, edgesAt]),
+            ...visible.bindings,
+            ...view.bindings,
+            ...(view.lensId === undefined ? [] : [view.lensId]),
+            fetchLimit,
+          )
+          .toArray();
+        fetchedByNode.push({ nodeId, rows });
+        for (const row of rows) {
+          candidateOtherIds.push(
+            row.source_id === nodeId ? row.target_id : row.source_id,
+          );
         }
-        const edge: PprEdge = {
-          sourceId: row.source_id,
-          targetId: row.target_id,
-          relationship: row.relationship,
-          weight: row.weight,
-          createdAt: row.created_at,
-          validFrom: row.valid_from ?? undefined,
-          validUntil: row.valid_until ?? undefined,
-        };
-        if (!isEdgeVisibleAtTime(edge, edgesAt)) {
-          continue;
-        }
-        const otherId =
-          row.source_id === nodeId ? row.target_id : row.source_id;
-        const otherMemory = loadMemory(otherId);
-        if (
-          !otherMemory ||
-          !isVisibleAtTime(otherMemory, visibilityOptions) ||
-          !view.has(otherId)
-        ) {
-          continue;
-        }
-        const key = `${edge.sourceId}|${edge.relationship}|${edge.targetId}`;
-        edgeByKey.set(key, edge);
-        collected += 1;
-        if (onNeighbor) {
-          onNeighbor(otherId, edge.weight);
+      }
+
+      // Batch-load all missing neighbor memories once per hop instead of N+1 queries.
+      this.readMemoryRecordsBatch(candidateOtherIds, memoryById);
+
+      for (const { nodeId, rows } of fetchedByNode) {
+        let collected = 0;
+        for (const row of rows) {
+          if (collected >= limit) {
+            break;
+          }
+          const edge: PprEdge = {
+            sourceId: row.source_id,
+            targetId: row.target_id,
+            relationship: row.relationship,
+            weight: row.weight,
+            createdAt: row.created_at,
+            validFrom: row.valid_from ?? undefined,
+            validUntil: row.valid_until ?? undefined,
+          };
+          if (!isEdgeVisibleAtTime(edge, edgesAt)) {
+            continue;
+          }
+          const otherId =
+            row.source_id === nodeId ? row.target_id : row.source_id;
+          const otherMemory = memoryById.get(otherId);
+          if (
+            !otherMemory ||
+            !isVisibleAtTime(otherMemory, visibilityOptions) ||
+            !view.has(otherId)
+          ) {
+            continue;
+          }
+          const key = `${edge.sourceId}|${edge.relationship}|${edge.targetId}`;
+          edgeByKey.set(key, edge);
+          collected += 1;
+          if (onNeighbor) {
+            onNeighbor(nodeId, otherId, edge.weight);
+          }
         }
       }
     };
 
     // Hop 1: bounded fan-out from top seeds
-    for (const [seedId, seedWeight] of seedWeights) {
-      collectEdgesForNode(seedId, 12, (neighborId, edgeWeight) => {
-        if (!seedWeights.has(neighborId)) {
+    collectEdgesForNodes(
+      [...seedWeights.keys()],
+      12,
+      (seedId, neighborId, edgeWeight) => {
+        const seedWeight = seedWeights.get(seedId) ?? 0;
+        if (seedWeight > 0 && !seedWeights.has(neighborId)) {
           const prev = hop1Frontier.get(neighborId) ?? 0;
           const nextWeight = seedWeight * edgeWeight;
           if (nextWeight > prev) {
             hop1Frontier.set(neighborId, nextWeight);
           }
         }
-      });
-    }
+      },
+    );
 
-    // Hop 2: bounded fan-out from top hop-1 frontier neighbors
-    const topHop1 = [...hop1Frontier.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 24);
-    for (const [hop1Id] of topHop1) {
-      collectEdgesForNode(hop1Id, 10);
+    const effectiveIterations = Math.max(1, Math.min(hopDepth ?? 2, 3));
+    if (effectiveIterations > 1) {
+      // Hop 2: bounded fan-out from top hop-1 frontier neighbors
+      const topHop1 = [...hop1Frontier.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 24)
+        .map(([hop1Id]) => hop1Id);
+      collectEdgesForNodes(topHop1, 10);
     }
 
     if (edgeByKey.size === 0) {
@@ -4934,7 +4980,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
 
     return runBoundedPpr(seedWeights, [...edgeByKey.values()], {
       damping: 0.85,
-      iterations: hopDepth ?? 2,
+      iterations: effectiveIterations,
     });
   }
 
