@@ -24,6 +24,9 @@ export const REASON_LABELS: Record<SearchResult["reason"], string> = {
 
 export function sourceLabel(memory: Memory): string {
   const text = memory.content.replace(/\s+/g, " ").trim();
+  if (!text) {
+    return memory.id;
+  }
   return text.length > SOURCE_LABEL_MAX
     ? `${text.slice(0, SOURCE_LABEL_MAX - 1)}…`
     : text;
