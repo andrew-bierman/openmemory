@@ -1,5 +1,8 @@
 import { describe, expect, test } from "vitest";
 import {
+  advanceTimelineStep,
+  buildLinkAdjacencyIndex,
+  computeHighlightSetsFromIndex,
   formatShortDate,
   formatTimelineStamp,
   get2DLinkKey,
@@ -204,5 +207,87 @@ describe("resolveVisualization", () => {
 
   test("leaves the config alone without overrides", () => {
     expect(resolveVisualization(base, {})).toEqual(base);
+  });
+});
+
+describe("buildLinkAdjacencyIndex & computeHighlightSetsFromIndex", () => {
+  const links = [
+    { relationship: "supports", source: { id: "a" }, target: { id: "b" } },
+    { relationship: "derives", source: { id: "b" }, target: { id: "c" } },
+    { relationship: "self", source: { id: "c" }, target: { id: "c" } },
+  ];
+
+  test("indexes incident nodes and directed link keys for O(deg) hover lookup", () => {
+    const index = buildLinkAdjacencyIndex(links);
+    const focusB = computeHighlightSetsFromIndex("b", index);
+    expect(focusB.highlightedNodeIds).toEqual(new Set(["a", "b", "c"]));
+    expect(focusB.highlightedLinkKeys).toEqual(
+      new Set(["a:b:supports", "b:c:derives"]),
+    );
+
+    const focusC = computeHighlightSetsFromIndex("c", index);
+    expect(focusC.highlightedNodeIds).toEqual(new Set(["b", "c"]));
+    expect(focusC.highlightedLinkKeys).toEqual(
+      new Set(["b:c:derives", "c:c:self"]),
+    );
+  });
+
+  test("handles isolated nodes and null focus without allocations", () => {
+    const index = buildLinkAdjacencyIndex(links);
+    const isolated = computeHighlightSetsFromIndex("orphan", index);
+    expect(isolated.highlightedNodeIds).toEqual(new Set(["orphan"]));
+    expect(isolated.highlightedLinkKeys.size).toBe(0);
+
+    const emptyA = computeHighlightSetsFromIndex(null, index);
+    const emptyB = computeHighlightSetsFromIndex(null, index);
+    expect(emptyA).toBe(emptyB);
+    expect(emptyA.highlightedNodeIds.size).toBe(0);
+    expect(emptyA.highlightedLinkKeys.size).toBe(0);
+  });
+});
+
+describe("advanceTimelineStep", () => {
+  test("steps through short timelines one memory at a time and stops at Live", () => {
+    expect(advanceTimelineStep(1, 4)).toEqual({ playing: true, step: 2 });
+    expect(advanceTimelineStep(3, 4)).toEqual({ playing: false, step: null });
+    expect(advanceTimelineStep(null, 1)).toEqual({
+      playing: false,
+      step: null,
+    });
+  });
+
+  test("scales stride for large graphs so playback finishes in ~36 ticks", () => {
+    const first = advanceTimelineStep(1, 360);
+    expect(first).toEqual({ playing: true, step: 11 });
+    expect(advanceTimelineStep(355, 360)).toEqual({
+      playing: false,
+      step: null,
+    });
+  });
+});
+
+describe("legend filter values", () => {
+  test("exposes memory type filter values only in type color mode", () => {
+    expect(
+      getBrainColorLegend("type").map((entry) => entry.filterValue),
+    ).toEqual([
+      "fact",
+      "decision",
+      "insight",
+      "preference",
+      "episode",
+      "profile",
+      "procedure",
+    ]);
+    expect(
+      getBrainColorLegend("region").every(
+        (entry) => entry.filterValue === undefined,
+      ),
+    ).toBe(true);
+    expect(
+      getBrainColorLegend("lifecycle").every(
+        (entry) => entry.filterValue === undefined,
+      ),
+    ).toBe(true);
   });
 });

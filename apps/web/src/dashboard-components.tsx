@@ -37,6 +37,7 @@ export function KnowledgeMap(
     onGraphSearchChange: (value: string) => void;
     onGraphTypeChange: (value: string) => void;
     onInspect: (id: string) => Promise<void>;
+    onPrefetch?: (id: string) => void;
     onUpdateMemoryLabConfig?: (
       updater: (previous: MemoryLabConfig) => MemoryLabConfig,
     ) => void;
