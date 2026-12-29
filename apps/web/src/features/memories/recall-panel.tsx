@@ -56,11 +56,13 @@ export function RecallForm({
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <form
-        className="toolbar grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto_auto]"
+        aria-label="Recall memories"
+        className="toolbar flex min-w-0 flex-wrap items-center gap-2.5"
         onSubmit={submit}
       >
         <Input
           aria-label="Recall query"
+          className="min-w-[180px] flex-1"
           onChange={(event) => setDraft(event.target.value)}
           placeholder="Ask for context"
           value={draft}
@@ -73,6 +75,21 @@ export function RecallForm({
           type="date"
           value={asOfDate}
         />
+        {asOfDate ? (
+          <Button
+            aria-label="Clear as-of date"
+            onClick={() => {
+              setAsOfDate("");
+              if (initialQuery) {
+                onSubmit(draft, undefined);
+              }
+            }}
+            type="button"
+            variant="ghost"
+          >
+            Clear date
+          </Button>
+        ) : null}
         <Button disabled={!draft.trim()} type="submit">
           <Send aria-hidden="true" className="h-3.5 w-3.5" />
           Recall
