@@ -575,7 +575,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       const weight = parseUnit("weight", values.weight);
       if (weight !== undefined && weight < 0.05)
         throw usageError("--weight must be between 0.05 and 1");
-      const helpful = values.unhelpful ? false : true;
+      const helpful = !values.unhelpful;
       const { data, text } = await runReinforce(
         apiFor(runtimeFor(values.url)),
         positionals[0],
