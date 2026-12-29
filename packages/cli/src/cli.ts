@@ -31,7 +31,24 @@ import {
 import { printable } from "./ingest/errors";
 import { MAX_TAG_CHARS, MAX_TAGS } from "./ingest/items";
 import { runImportColabPatch } from "./colab-patch";
-import { runForget, runRecall, runReinforce, runRemember } from "./memory";
+import {
+  CLI_GRAPH_RELATIONSHIPS,
+  normalizeRelationship,
+  runHistory,
+  runLenses,
+  runLink,
+  runNeighbors,
+  runStats,
+} from "./graph";
+import {
+  runContext,
+  runForget,
+  runProfile,
+  runRecall,
+  runReinforce,
+  runRemember,
+  runShow,
+} from "./memory";
 import {
   SKILL_ACTIONS,
   defaultSkillsDir,
@@ -75,7 +92,31 @@ Usage: openmemory <command> [options]
     --include-historical  Also superseded and expired memories
     --hop-depth <1-3>     Graph traversal hop depth (1 to 3)
     --decay <model>       Temporal decay model: fademem, act_r, or none
+    --half-life <7-365>   Temporal decay half-life in days (7 to 365)
+    --semantic-weight <n> Vector relevance weight (0 to 1)
+    --keyword-weight <n>  Lexical BM25 relevance weight (0 to 1)
+    --graph-weight <n>    Graph PPR relevance weight (0 to 1)
     --explain             Include scoring breakdown in results
+  context <query...>      Assemble profile + recalled memories ready for prompt injection
+    --limit <n>           At most n memories, 1 to 30 (default 8)
+    --no-profile          Omit the profile section
+    --lens, --as-of, --include-historical, --hop-depth, --decay, --half-life,
+    --semantic-weight, --keyword-weight, --graph-weight, --explain
+  profile                 Show the stable and dynamic user profile summary
+    --lens <id>           Scope the profile to this lens
+  show <id>               Inspect one memory with metadata, signals and validity window
+  history <id>            Show temporal revision history for a memory
+    --limit <n>           At most n revisions, 1 to 200 (default 50)
+  neighbors <id>          List one-hop graph edges incident to a memory
+    --limit <n>           At most n edges, 1 to 100
+    --rel <relationship>  Filter by relationship (${CLI_GRAPH_RELATIONSHIPS.slice(0, 6).join(", ")}, ...)
+  link <src> <dst>        Create a typed graph edge between two memories
+    --rel <relationship>  Relationship type (required)
+    --weight <0-1>        Optional edge weight (0 to 1)
+    --valid-from <date>   When the link starts to hold
+    --valid-until <date>  When the link stops holding
+  lenses                  List configured memory lenses and their filter rules
+  stats                   Show knowledge-graph memory, edge and signal statistics
   forget <id>             Hide a memory from every later recall
     --reason <text>       Why, up to 500 characters
   reinforce <id>          Record helpful/unhelpful feedback on a memory
@@ -199,6 +240,78 @@ function parseUnit(name: string, value: string | undefined) {
   if (!value.trim() || !Number.isFinite(number) || number < 0 || number > 1)
     throw usageError(`--${name} must be a number from 0 to 1`);
   return number;
+}
+
+function integerInRange(
+  name: string,
+  value: string | undefined,
+  min: number,
+  max: number,
+) {
+  if (value === undefined) return undefined;
+  const number = Number(value);
+  if (!/^\d+$/.test(value) || number < min || number > max)
+    throw usageError(`--${name} must be a whole number from ${min} to ${max}`);
+  return number;
+}
+
+function parseLensFlag(lens: string | undefined) {
+  if (lens !== undefined && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(lens))
+    throw usageError(
+      "--lens must be 1 to 64 lowercase letters, digits, - or _",
+    );
+  return lens;
+}
+
+const SEARCH_TUNING_OPTIONS = {
+  "hop-depth": { type: "string" },
+  decay: { type: "string" },
+  "half-life": { type: "string" },
+  "semantic-weight": { type: "string" },
+  "keyword-weight": { type: "string" },
+  "graph-weight": { type: "string" },
+} as const;
+
+function parseSearchTuning(values: {
+  "hop-depth"?: string;
+  decay?: string;
+  "half-life"?: string;
+  "semantic-weight"?: string;
+  "keyword-weight"?: string;
+  "graph-weight"?: string;
+}) {
+  const hopDepth = integer("hop-depth", values["hop-depth"], 3);
+  const decayModel = parseDecayModel(values.decay);
+  const decayHalfLifeDays = integerInRange(
+    "half-life",
+    values["half-life"],
+    7,
+    365,
+  );
+  const semanticWeight = parseUnit(
+    "semantic-weight",
+    values["semantic-weight"],
+  );
+  const keywordWeight = parseUnit("keyword-weight", values["keyword-weight"]);
+  const graphWeight = parseUnit("graph-weight", values["graph-weight"]);
+  if (
+    hopDepth === undefined &&
+    decayModel === undefined &&
+    decayHalfLifeDays === undefined &&
+    semanticWeight === undefined &&
+    keywordWeight === undefined &&
+    graphWeight === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(hopDepth !== undefined ? { hopDepth } : {}),
+    ...(decayModel !== undefined ? { decayModel } : {}),
+    ...(decayHalfLifeDays !== undefined ? { decayHalfLifeDays } : {}),
+    ...(semanticWeight !== undefined ? { semanticWeight } : {}),
+    ...(keywordWeight !== undefined ? { keywordWeight } : {}),
+    ...(graphWeight !== undefined ? { graphWeight } : {}),
+  };
 }
 
 function parseDecayModel(
@@ -533,8 +646,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         lens: { type: "string" },
         "as-of": { type: "string" },
         "include-historical": { type: "boolean" },
-        "hop-depth": { type: "string" },
-        decay: { type: "string" },
+        ...SEARCH_TUNING_OPTIONS,
         explain: { type: "boolean" },
       });
       if (values.help) break;
@@ -542,32 +654,178 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       if (!query) throw usageError("recall needs a query");
       if (query.length > 4_000)
         throw usageError("The query is over 4000 characters");
-      if (
-        values.lens !== undefined &&
-        !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(values.lens)
-      )
-        throw usageError(
-          "--lens must be 1 to 64 lowercase letters, digits, - or _",
-        );
-      const hopDepth = integer("hop-depth", values["hop-depth"], 3);
-      const decayModel = parseDecayModel(values.decay);
-      const tuning =
-        hopDepth !== undefined || decayModel !== undefined
-          ? {
-              ...(hopDepth !== undefined ? { hopDepth } : {}),
-              ...(decayModel !== undefined ? { decayModel } : {}),
-            }
-          : undefined;
+      const lens = parseLensFlag(values.lens);
+      const tuning = parseSearchTuning(values);
       const { data, text } = await runRecall(apiFor(runtimeFor(values.url)), {
         q: query,
         limit: integer("limit", values.limit, 50),
         tags: parseTags(values.tag),
         includeHistorical: values["include-historical"],
         asOf: parseDate("as-of", values["as-of"]),
-        lens: values.lens,
+        lens,
         ...(values.explain ? { explain: true } : {}),
         ...(tuning ? { tuning } : {}),
       });
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "context": {
+      const { values, positionals } = parse(args, {
+        limit: { type: "string" },
+        lens: { type: "string" },
+        "as-of": { type: "string" },
+        "include-historical": { type: "boolean" },
+        "no-profile": { type: "boolean" },
+        ...SEARCH_TUNING_OPTIONS,
+        explain: { type: "boolean" },
+      });
+      if (values.help) break;
+      const query = positionals.join(" ").trim();
+      if (!query) throw usageError("context needs a query");
+      if (query.length > 4_000)
+        throw usageError("The query is over 4000 characters");
+      const lens = parseLensFlag(values.lens);
+      const tuning = parseSearchTuning(values);
+      const { data, text } = await runContext(apiFor(runtimeFor(values.url)), {
+        q: query,
+        limit: integer("limit", values.limit, 30),
+        includeProfile: values["no-profile"] ? false : true,
+        includeHistorical: values["include-historical"],
+        asOf: parseDate("as-of", values["as-of"]),
+        lens,
+        ...(values.explain ? { explain: true } : {}),
+        ...(tuning ? { tuning } : {}),
+      });
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "profile": {
+      const { values, positionals } = parse(args, {
+        lens: { type: "string" },
+      });
+      if (values.help) break;
+      noPaths(positionals);
+      const lens = parseLensFlag(values.lens);
+      const { data, text } = await runProfile(apiFor(runtimeFor(values.url)), {
+        ...(lens !== undefined ? { lens } : {}),
+      });
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "show": {
+      const { values, positionals } = parse(args, {});
+      if (values.help) break;
+      if (positionals.length !== 1)
+        throw usageError("show needs exactly one memory id");
+      const { data, text } = await runShow(
+        apiFor(runtimeFor(values.url)),
+        positionals[0],
+      );
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "history": {
+      const { values, positionals } = parse(args, {
+        limit: { type: "string" },
+      });
+      if (values.help) break;
+      if (positionals.length !== 1)
+        throw usageError("history needs exactly one memory id");
+      const { data, text } = await runHistory(
+        apiFor(runtimeFor(values.url)),
+        positionals[0],
+        integer("limit", values.limit, 200),
+      );
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "neighbors": {
+      const { values, positionals } = parse(args, {
+        limit: { type: "string" },
+        rel: { type: "string" },
+      });
+      if (values.help) break;
+      if (positionals.length !== 1)
+        throw usageError("neighbors needs exactly one memory id");
+      let relationship: ReturnType<typeof normalizeRelationship>;
+      if (values.rel !== undefined) {
+        relationship = normalizeRelationship(values.rel);
+        if (!relationship) {
+          throw usageError(
+            `--rel must be one of ${CLI_GRAPH_RELATIONSHIPS.join(", ")}`,
+          );
+        }
+      }
+      const { data, text } = await runNeighbors(
+        apiFor(runtimeFor(values.url)),
+        positionals[0],
+        {
+          limit: integer("limit", values.limit, 100),
+          relationship,
+        },
+      );
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "link": {
+      const { values, positionals } = parse(args, {
+        rel: { type: "string" },
+        weight: { type: "string" },
+        "valid-from": { type: "string" },
+        "valid-until": { type: "string" },
+      });
+      if (values.help) break;
+      if (positionals.length !== 2)
+        throw usageError("link needs exactly two memory ids: <src> <dst>");
+      const [sourceId, targetId] = positionals;
+      if (sourceId === targetId)
+        throw usageError("link requires two distinct memory ids");
+      if (!values.rel)
+        throw usageError(
+          `link requires --rel (${CLI_GRAPH_RELATIONSHIPS.join(", ")})`,
+        );
+      const relationship = normalizeRelationship(values.rel);
+      if (!relationship)
+        throw usageError(
+          `--rel must be one of ${CLI_GRAPH_RELATIONSHIPS.join(", ")}`,
+        );
+      const validFrom = parseDate("valid-from", values["valid-from"]);
+      const validUntil = parseDate("valid-until", values["valid-until"]);
+      if (validFrom && validUntil && validUntil <= validFrom)
+        throw usageError("--valid-until must be after --valid-from");
+      const weight = parseUnit("weight", values.weight);
+      const { data, text } = await runLink(apiFor(runtimeFor(values.url)), {
+        sourceId,
+        targetId,
+        relationship,
+        ...(weight !== undefined ? { weight } : {}),
+        ...(validFrom !== undefined ? { validFrom } : {}),
+        ...(validUntil !== undefined ? { validUntil } : {}),
+      });
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "lenses": {
+      const { values, positionals } = parse(args, {});
+      if (values.help) break;
+      noPaths(positionals);
+      const { data, text } = await runLenses(apiFor(runtimeFor(values.url)));
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "stats": {
+      const { values, positionals } = parse(args, {});
+      if (values.help) break;
+      noPaths(positionals);
+      const { data, text } = await runStats(apiFor(runtimeFor(values.url)));
       print(values.json, data, text);
       return 0;
     }

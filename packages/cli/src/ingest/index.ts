@@ -1,10 +1,22 @@
 export {
   type Api,
+  type ContextInput,
+  type ContextResponse,
+  type CreateEdgeInput,
   createApi,
   type DreamRun,
+  type GraphEdgeRecord,
+  type GraphRevisionRecord,
+  type GraphStatsResponse,
+  type LensRecord,
+  type MemoryDetail,
+  type MemoryHistoryResponse,
+  type NeighborsPage,
+  type ProfileResponse,
   type RecalledMemory,
   type RecallInput,
   type RememberInput,
+  type SearchTuningInput,
 } from "./api";
 export {
   itemKey,
