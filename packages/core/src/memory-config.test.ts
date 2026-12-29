@@ -8,6 +8,7 @@ import {
   MEMORY_LAB_PRESET_LIST,
   MEMORY_LAB_PRESETS,
   MemoryLabConfigSchema,
+  memoryLabConfigToSearchTuning,
   parseMemoryLabConfig,
   serializeMemoryLabConfig,
 } from "./memory-config";
@@ -94,5 +95,17 @@ describe("memory lab configuration", () => {
         },
       }),
     ).toThrow();
+  });
+
+  test("extracts SearchTuning fields via memoryLabConfigToSearchTuning", () => {
+    const research = getMemoryLabPreset("research");
+    expect(memoryLabConfigToSearchTuning(research)).toEqual({
+      semanticWeight: research.retrieval.semanticWeight,
+      keywordWeight: research.retrieval.keywordWeight,
+      graphWeight: research.retrieval.graphWeight,
+      hopDepth: 3,
+      decayModel: research.evolution.decayModel,
+      decayHalfLifeDays: research.evolution.decayHalfLifeDays,
+    });
   });
 });
