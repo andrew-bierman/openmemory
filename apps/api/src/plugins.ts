@@ -683,6 +683,7 @@ export function applyRecallOutputs<T extends RecallResultLike>(
   const notes = new Map<string, Array<{ pluginId: string; note: string }>>();
   for (const { pluginId, output } of successful) {
     for (const adjustment of output.scoreAdjustments) {
+      if (!Number.isFinite(adjustment.delta)) continue;
       deltas.set(
         adjustment.memoryId,
         (deltas.get(adjustment.memoryId) ?? 0) + adjustment.delta,
