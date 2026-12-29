@@ -16,20 +16,116 @@ import {
   NativeSelect,
   Separator,
 } from "@openmemory/ui";
+import { useForm } from "@tanstack/react-form";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRef, useState } from "react";
+import { formatTimelineStamp } from "./brain-graph-model";
 import {
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useRef,
-  useState,
-} from "react";
+  EMPTY_MEMBERS,
+  EMPTY_SHARED_PAGE,
+  EMPTY_TEAMS,
+  formatTeamError,
+  resolveSelectedTeamId,
+  teamKeys,
+} from "./team-query-keys";
 
 type Api = ReturnType<typeof createOpenMemoryClient>;
-type RequestToken = { cancelled: boolean };
 
-const emptyPage: SharedMemoryPage = { items: [], ranking: "page-local" };
-const message = (error: unknown) =>
-  error instanceof Error ? error.message : "Team request failed. Try again.";
+function AcceptInvitationForm({
+  busy,
+  onAccept,
+}: Readonly<{
+  busy: boolean;
+  onAccept: (invitationId: string, token: string) => Promise<void>;
+}>) {
+  const form = useForm({
+    defaultValues: { invitationId: "", token: "" },
+    onSubmit: async ({ formApi, value }) => {
+      const id = value.invitationId.trim();
+      const secret = value.token.trim();
+      if (!id || !secret || busy) return;
+      try {
+        await onAccept(id, secret);
+        formApi.reset();
+      } catch {
+        // Error surfaced by parent mutation state.
+      }
+    },
+  });
+
+  return (
+    <form
+      className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-muted/40 p-3.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void form.handleSubmit();
+      }}
+    >
+      <div className="flex items-center gap-1.5">
+        <h3 className="text-xs font-semibold text-foreground">
+          Accept an invitation
+        </h3>
+        <InfoTooltip
+          content="Enter the invitation ID and secret shared by your teammate."
+          label="How invitations work"
+        />
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <form.Field name="invitationId">
+          {(field) => (
+            <div className="grid gap-1">
+              <Label htmlFor="accept-invitation">Invitation ID</Label>
+              <Input
+                autoComplete="off"
+                id="accept-invitation"
+                name={field.name}
+                onBlur={field.handleBlur}
+                onChange={(event) => field.handleChange(event.target.value)}
+                value={field.state.value}
+              />
+            </div>
+          )}
+        </form.Field>
+        <form.Field name="token">
+          {(field) => (
+            <div className="grid gap-1">
+              <Label htmlFor="accept-token">Invitation secret</Label>
+              <Input
+                autoComplete="off"
+                id="accept-token"
+                name={field.name}
+                onBlur={field.handleBlur}
+                onChange={(event) => field.handleChange(event.target.value)}
+                type="password"
+                value={field.state.value}
+              />
+            </div>
+          )}
+        </form.Field>
+      </div>
+      <form.Subscribe
+        selector={(state) => ({
+          canSubmit:
+            Boolean(state.values.invitationId.trim()) &&
+            Boolean(state.values.token.trim()),
+          isSubmitting: state.isSubmitting,
+        })}
+      >
+        {({ canSubmit, isSubmitting }) => (
+          <Button
+            className="w-fit"
+            disabled={busy || isSubmitting || !canSubmit}
+            size="sm"
+            type="submit"
+            variant="outline"
+          >
+            Accept invitation
+          </Button>
+        )}
+      </form.Subscribe>
+    </form>
+  );
+}
 
 export function TeamPanel({
   api,
@@ -44,94 +140,38 @@ export function TeamPanel({
   /** Loads the next page of shareable memories; absent on the last page. */
   onLoadMoreMemories?: () => void;
 }) {
-  const [teams, setTeams] = useState<TeamWorkspace[]>([]);
-  const [selected, setSelected] = useState("");
-  const [invitationId, setInvitationId] = useState("");
-  const [token, setToken] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const activeRequest = useRef<RequestToken | null>(null);
+  const queryClient = useQueryClient();
+  const [selectedOverride, setSelectedOverride] = useState("");
+  const [acceptError, setAcceptError] = useState("");
 
-  const applyWorkspaces = useCallback(
-    (result: TeamWorkspace[], request: RequestToken) => {
-      if (request.cancelled) return;
-      setError("");
-      setLoadFailed(false);
-      setTeams(result);
-      setSelected((previous) =>
-        result.some((team) => team.id === previous)
-          ? previous
-          : (result[0]?.id ?? ""),
-      );
-    },
-    [],
-  );
-
-  const applyWorkspacesError = useCallback(
-    (err: unknown, request: RequestToken) => {
-      if (request.cancelled) return;
-      setTeams([]);
-      setError(message(err));
-      setLoadFailed(true);
-    },
-    [],
-  );
-
-  const refresh = useCallback(async () => {
-    if (activeRequest.current) {
-      activeRequest.current.cancelled = true;
-    }
-    const request: RequestToken = { cancelled: false };
-    activeRequest.current = request;
-    setError("");
-    setLoadFailed(false);
-    try {
-      const result = await api.listWorkspaces();
-      applyWorkspaces(result, request);
-    } catch (err) {
-      applyWorkspacesError(err, request);
-    }
-  }, [api, applyWorkspaces, applyWorkspacesError]);
-
-  const onFocus = useEffectEvent(() => {
-    void refresh();
+  const teamsQuery = useQuery({
+    queryFn: () => api.listWorkspaces(),
+    queryKey: teamKeys.workspaces(userId),
+    refetchOnWindowFocus: "always",
+    retry: false,
+    staleTime: 0,
   });
 
-  useEffect(() => {
-    if (activeRequest.current) {
-      activeRequest.current.cancelled = true;
-    }
-    const request: RequestToken = { cancelled: false };
-    activeRequest.current = request;
-    void api
-      .listWorkspaces()
-      .then((result) => applyWorkspaces(result, request))
-      .catch((err) => applyWorkspacesError(err, request));
-    const listener = () => onFocus();
-    window.addEventListener("focus", listener);
-    return () => {
-      request.cancelled = true;
-      window.removeEventListener("focus", listener);
-    };
-  }, [api, applyWorkspaces, applyWorkspacesError]);
+  const acceptInvitationMutation = useMutation({
+    mutationFn: ({ id, secret }: { id: string; secret: string }) =>
+      api.acceptTeamInvitation(id, secret),
+    onError: (err) => setAcceptError(formatTeamError(err)),
+    onMutate: () => setAcceptError(""),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: teamKeys.workspaces(userId),
+      });
+    },
+  });
 
-  const acceptInvitation = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      await api.acceptTeamInvitation(invitationId.trim(), token.trim());
-      setToken("");
-      setInvitationId("");
-      await refresh();
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
+  const teams = teamsQuery.isError
+    ? EMPTY_TEAMS
+    : (teamsQuery.data ?? EMPTY_TEAMS);
+  const selected = resolveSelectedTeamId(teams, selectedOverride);
+  const error =
+    acceptError || (teamsQuery.error ? formatTeamError(teamsQuery.error) : "");
   const team = teams.find((item) => item.id === selected);
+
   return (
     <Card
       aria-label="Team sharing"
@@ -159,10 +199,10 @@ export function TeamPanel({
         </p>
       ) : null}
       {/* Teams reload on focus and after every change; only a failure needs a hand. */}
-      {loadFailed ? (
+      {teamsQuery.isError ? (
         <Button
           className="w-fit"
-          onClick={() => void refresh()}
+          onClick={() => void teamsQuery.refetch()}
           size="sm"
           type="button"
           variant="outline"
@@ -176,7 +216,7 @@ export function TeamPanel({
           <Label htmlFor="team-selector">Team</Label>
           <NativeSelect
             id="team-selector"
-            onChange={(event) => setSelected(event.target.value)}
+            onChange={(event) => setSelectedOverride(event.target.value)}
             value={selected}
           >
             <option value="">Choose a team</option>
@@ -188,50 +228,12 @@ export function TeamPanel({
           </NativeSelect>
         </div>
 
-        <form
-          action={acceptInvitation}
-          className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-muted/40 p-3.5"
-        >
-          <div className="flex items-center gap-1.5">
-            <h3 className="text-xs font-semibold text-foreground">
-              Accept an invitation
-            </h3>
-            <InfoTooltip
-              content="Enter the invitation ID and secret shared by your teammate."
-              label="How invitations work"
-            />
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <div className="grid gap-1">
-              <Label htmlFor="accept-invitation">Invitation ID</Label>
-              <Input
-                autoComplete="off"
-                id="accept-invitation"
-                onChange={(event) => setInvitationId(event.target.value)}
-                value={invitationId}
-              />
-            </div>
-            <div className="grid gap-1">
-              <Label htmlFor="accept-token">Invitation secret</Label>
-              <Input
-                autoComplete="off"
-                id="accept-token"
-                onChange={(event) => setToken(event.target.value)}
-                type="password"
-                value={token}
-              />
-            </div>
-          </div>
-          <Button
-            className="w-fit"
-            disabled={busy || !invitationId.trim() || !token.trim()}
-            size="sm"
-            type="submit"
-            variant="outline"
-          >
-            Accept invitation
-          </Button>
-        </form>
+        <AcceptInvitationForm
+          busy={acceptInvitationMutation.isPending}
+          onAccept={async (id, secret) => {
+            await acceptInvitationMutation.mutateAsync({ id, secret });
+          }}
+        />
       </div>
 
       {team ? (
@@ -242,7 +244,6 @@ export function TeamPanel({
             key={`${team.id}:${team.memberId}:${team.role}`}
             memories={memories}
             onLoadMoreMemories={onLoadMoreMemories}
-            onMembershipChange={refresh}
             team={team}
             userId={userId}
           />
@@ -364,62 +365,94 @@ function TeamMembersSection({
 
 function TeamInviteForm({
   busy,
-  email,
-  onEmailChange,
-  onRoleChange,
-  onSubmit,
-  role,
+  onInvite,
   teamRole,
 }: Readonly<{
   busy: boolean;
-  email: string;
-  onEmailChange: (value: string) => void;
-  onRoleChange: (value: "admin" | "member") => void;
-  onSubmit: () => void;
-  role: "admin" | "member";
+  onInvite: (email: string, role: "admin" | "member") => Promise<void>;
   teamRole: TeamWorkspace["role"];
 }>) {
+  const form = useForm({
+    defaultValues: { email: "", role: "member" as "admin" | "member" },
+    onSubmit: async ({ formApi, value }) => {
+      const email = value.email.trim();
+      if (!email || busy) return;
+      try {
+        await onInvite(email, value.role);
+        formApi.setFieldValue("email", "");
+      } catch {
+        // Error surfaced by parent mutation state.
+      }
+    },
+  });
+
   return (
     <form
-      action={onSubmit}
       className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void form.handleSubmit();
+      }}
     >
       <h3 className="text-xs font-semibold text-foreground">
         Invite a teammate
       </h3>
-      <div className="grid gap-1.5">
-        <Label htmlFor="team-member-email">Member email</Label>
-        <Input
-          id="team-member-email"
-          onChange={(event) => onEmailChange(event.target.value)}
-          required
-          type="email"
-          value={email}
-        />
-      </div>
+      <form.Field name="email">
+        {(field) => (
+          <div className="grid gap-1.5">
+            <Label htmlFor="team-member-email">Member email</Label>
+            <Input
+              id="team-member-email"
+              name={field.name}
+              onBlur={field.handleBlur}
+              onChange={(event) => field.handleChange(event.target.value)}
+              required
+              type="email"
+              value={field.state.value}
+            />
+          </div>
+        )}
+      </form.Field>
       {teamRole === "owner" ? (
-        <div className="grid gap-1.5">
-          <Label htmlFor="team-member-role">Invitation role</Label>
-          <NativeSelect
-            id="team-member-role"
-            onChange={(event) =>
-              onRoleChange(event.target.value === "admin" ? "admin" : "member")
-            }
-            value={role}
-          >
-            <option value="member">Member</option>
-            <option value="admin">Admin</option>
-          </NativeSelect>
-        </div>
+        <form.Field name="role">
+          {(field) => (
+            <div className="grid gap-1.5">
+              <Label htmlFor="team-member-role">Invitation role</Label>
+              <NativeSelect
+                id="team-member-role"
+                name={field.name}
+                onBlur={field.handleBlur}
+                onChange={(event) =>
+                  field.handleChange(
+                    event.target.value === "admin" ? "admin" : "member",
+                  )
+                }
+                value={field.state.value}
+              >
+                <option value="member">Member</option>
+                <option value="admin">Admin</option>
+              </NativeSelect>
+            </div>
+          )}
+        </form.Field>
       ) : null}
-      <Button
-        className="w-fit"
-        disabled={busy || !email.trim()}
-        size="sm"
-        type="submit"
+      <form.Subscribe
+        selector={(state) => ({
+          canSubmit: Boolean(state.values.email.trim()),
+          isSubmitting: state.isSubmitting,
+        })}
       >
-        Create invitation
-      </Button>
+        {({ canSubmit, isSubmitting }) => (
+          <Button
+            className="w-fit"
+            disabled={busy || isSubmitting || !canSubmit}
+            size="sm"
+            type="submit"
+          >
+            Create invitation
+          </Button>
+        )}
+      </form.Subscribe>
     </form>
   );
 }
@@ -427,26 +460,45 @@ function TeamInviteForm({
 function ShareMemoryForm({
   busy,
   eligible,
-  memoryId,
   onLoadMoreMemories,
-  onMemoryChange,
-  onSubmit,
-  selectedMemory,
+  onShare,
   teamName,
 }: Readonly<{
   busy: boolean;
   eligible: Memory[];
-  memoryId: string;
   onLoadMoreMemories?: () => void;
-  onMemoryChange: (value: string) => void;
-  onSubmit: () => void;
-  selectedMemory: Memory | undefined;
+  onShare: (memoryId: string, requestId: string) => Promise<void>;
   teamName: string;
 }>) {
+  const intent = useRef<{ memoryId: string; requestId: string } | null>(null);
+  const form = useForm({
+    defaultValues: { memoryId: "" },
+    onSubmit: async ({ formApi, value }) => {
+      const selected = eligible.find((memory) => memory.id === value.memoryId);
+      if (!selected || busy) return;
+      if (!intent.current || intent.current.memoryId !== selected.id) {
+        intent.current = {
+          memoryId: selected.id,
+          requestId: crypto.randomUUID(),
+        };
+      }
+      try {
+        await onShare(intent.current.memoryId, intent.current.requestId);
+        intent.current = null;
+        formApi.reset();
+      } catch {
+        // Retain intent.current so retrying reuses the same requestId.
+      }
+    },
+  });
+
   return (
     <form
-      action={onSubmit}
       className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void form.handleSubmit();
+      }}
     >
       <div className="flex items-center gap-1.5">
         <h3 className="text-xs font-semibold text-foreground">
@@ -457,55 +509,71 @@ function ShareMemoryForm({
           label="Memory sharing scope"
         />
       </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor="share-memory">Your active memory version</Label>
-        <NativeSelect
-          disabled={busy}
-          id="share-memory"
-          onChange={(event) => onMemoryChange(event.target.value)}
-          value={memoryId}
-        >
-          <option value="">Choose a memory to share</option>
-          {eligible.map((memory) => (
-            <option key={memory.id} value={memory.id}>
-              {memory.content.slice(0, 80)} · {memory.id}
-            </option>
-          ))}
-        </NativeSelect>
-        {onLoadMoreMemories ? (
-          <Button
-            className="w-fit"
-            disabled={busy}
-            onClick={onLoadMoreMemories}
-            size="sm"
-            type="button"
-            variant="ghost"
-          >
-            Load more memories
-          </Button>
-        ) : null}
-      </div>
-      {selectedMemory ? (
-        <div className="rounded-md border border-border bg-muted/50 p-2.5 text-xs">
-          <p className="line-clamp-2 font-medium text-foreground">
-            {selectedMemory.content}
-          </p>
-          <p className="mt-1 text-muted-foreground">
-            {selectedMemory.type}
-            {selectedMemory.tags.length > 0
-              ? ` · ${selectedMemory.tags.join(", ")}`
-              : ""}
-          </p>
-        </div>
-      ) : null}
-      <Button
-        className="w-fit"
-        disabled={busy || !selectedMemory}
-        size="sm"
-        type="submit"
-      >
-        Share selected version read-only
-      </Button>
+      <form.Field name="memoryId">
+        {(field) => {
+          const selectedMemory = eligible.find(
+            (memory) => memory.id === field.state.value,
+          );
+          return (
+            <>
+              <div className="grid gap-1.5">
+                <Label htmlFor="share-memory">Your active memory version</Label>
+                <NativeSelect
+                  disabled={busy}
+                  id="share-memory"
+                  name={field.name}
+                  onBlur={field.handleBlur}
+                  onChange={(event) => {
+                    field.handleChange(event.target.value);
+                    intent.current = null;
+                  }}
+                  value={field.state.value}
+                >
+                  <option value="">Choose a memory to share</option>
+                  {eligible.map((memory) => (
+                    <option key={memory.id} value={memory.id}>
+                      {memory.content.slice(0, 80)} · {memory.id}
+                    </option>
+                  ))}
+                </NativeSelect>
+                {onLoadMoreMemories ? (
+                  <Button
+                    className="w-fit"
+                    disabled={busy}
+                    onClick={onLoadMoreMemories}
+                    size="sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    Load more memories
+                  </Button>
+                ) : null}
+              </div>
+              {selectedMemory ? (
+                <div className="rounded-md border border-border bg-muted/50 p-2.5 text-xs">
+                  <p className="line-clamp-2 font-medium text-foreground">
+                    {selectedMemory.content}
+                  </p>
+                  <p className="mt-1 text-muted-foreground">
+                    {selectedMemory.type}
+                    {selectedMemory.tags.length > 0
+                      ? ` · ${selectedMemory.tags.join(", ")}`
+                      : ""}
+                  </p>
+                </div>
+              ) : null}
+              <Button
+                className="w-fit"
+                disabled={busy || !selectedMemory}
+                size="sm"
+                type="submit"
+              >
+                Share selected version read-only
+              </Button>
+            </>
+          );
+        }}
+      </form.Field>
     </form>
   );
 }
@@ -531,7 +599,7 @@ function TeamInvitationBanner({
           Copy &amp; deliver privately (shown once)
         </span>
         <span className="text-[11px] text-muted-foreground">
-          Expires {new Date(invitation.expiresAt).toLocaleString()}
+          Expires {formatTimelineStamp(invitation.expiresAt)}
         </span>
       </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -571,42 +639,54 @@ function SharedMemoriesSection({
   error,
   loaded,
   onNextPage,
-  onQueryChange,
   onRevokeShare,
   onSearch,
   ownerLabel,
   page,
-  query,
   userId,
 }: Readonly<{
   busy: boolean;
   error: string;
   loaded: boolean;
   onNextPage: (cursor: string) => void;
-  onQueryChange: (value: string) => void;
   onRevokeShare: (shareId: string) => void;
-  onSearch: () => void;
+  onSearch: (query: string) => void;
   ownerLabel: (ownerUserId: string) => string;
   page: SharedMemoryPage;
-  query: string;
   userId: string;
 }>) {
+  const searchForm = useForm({
+    defaultValues: { query: "" },
+    onSubmit: ({ value }) => {
+      onSearch(value.query.trim());
+    },
+  });
+
   return (
     <>
       <form
-        action={onSearch}
         className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-end"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void searchForm.handleSubmit();
+        }}
       >
-        <div className="grid min-w-0 flex-1 gap-1.5">
-          <Label htmlFor="shared-search">Search shared memories</Label>
-          <Input
-            id="shared-search"
-            maxLength={500}
-            onChange={(event) => onQueryChange(event.target.value)}
-            placeholder="Filter shared snapshots on this page"
-            value={query}
-          />
-        </div>
+        <searchForm.Field name="query">
+          {(field) => (
+            <div className="grid min-w-0 flex-1 gap-1.5">
+              <Label htmlFor="shared-search">Search shared memories</Label>
+              <Input
+                id="shared-search"
+                maxLength={500}
+                name={field.name}
+                onBlur={field.handleBlur}
+                onChange={(event) => field.handleChange(event.target.value)}
+                placeholder="Filter shared snapshots on this page"
+                value={field.state.value}
+              />
+            </div>
+          )}
+        </searchForm.Field>
         <Button disabled={busy} size="sm" type="submit" variant="outline">
           Search shared
         </Button>
@@ -675,21 +755,32 @@ function SharedMemoriesSection({
 
 function DeleteTeamForm({
   busy,
-  confirmation,
-  onConfirmationChange,
   onDelete,
   teamName,
 }: Readonly<{
   busy: boolean;
-  confirmation: string;
-  onConfirmationChange: (value: string) => void;
-  onDelete: () => void;
+  onDelete: (confirmation: string) => Promise<void>;
   teamName: string;
 }>) {
+  const form = useForm({
+    defaultValues: { confirmation: "" },
+    onSubmit: async ({ value }) => {
+      if (busy || value.confirmation !== teamName) return;
+      try {
+        await onDelete(value.confirmation);
+      } catch {
+        // Error surfaced by parent mutation state.
+      }
+    },
+  });
+
   return (
     <form
-      action={onDelete}
       className="flex flex-col gap-2.5 rounded-lg border border-red-200 bg-red-50/40 p-3.5 dark:border-red-900/60 dark:bg-red-950/20"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void form.handleSubmit();
+      }}
     >
       <div className="flex items-center gap-1.5">
         <h3 className="text-xs font-semibold text-foreground">Delete team</h3>
@@ -698,148 +789,157 @@ function DeleteTeamForm({
           label="Delete team impact"
         />
       </div>
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-        <div className="grid min-w-0 flex-1 gap-1.5">
-          <Label htmlFor="delete-team-name">Confirm team name</Label>
-          <Input
-            id="delete-team-name"
-            onChange={(event) => onConfirmationChange(event.target.value)}
-            placeholder={teamName}
-            value={confirmation}
-          />
-        </div>
-        <Button
-          disabled={busy || confirmation !== teamName}
-          size="sm"
-          type="submit"
-          variant="destructive"
-        >
-          Delete team
-        </Button>
-      </div>
+      <form.Field name="confirmation">
+        {(field) => (
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+            <div className="grid min-w-0 flex-1 gap-1.5">
+              <Label htmlFor="delete-team-name">Confirm team name</Label>
+              <Input
+                id="delete-team-name"
+                name={field.name}
+                onBlur={field.handleBlur}
+                onChange={(event) => field.handleChange(event.target.value)}
+                placeholder={teamName}
+                value={field.state.value}
+              />
+            </div>
+            <Button
+              disabled={busy || field.state.value !== teamName}
+              size="sm"
+              type="submit"
+              variant="destructive"
+            >
+              Delete team
+            </Button>
+          </div>
+        )}
+      </form.Field>
     </form>
   );
 }
 
-function useTeamDetailsController(api: Api, teamId: string) {
-  const [members, setMembers] = useState<TeamMember[]>([]);
-  const [page, setPage] = useState(emptyPage);
-  /** False until members and shares resolve, so counts never flash `0`. */
-  const [loaded, setLoaded] = useState(false);
-  const activeCursor = useRef<string | undefined>(undefined);
-  const [activeQuery, setActiveQuery] = useState("");
+function useTeamDetailsController(api: Api, userId: string, teamId: string) {
+  const queryClient = useQueryClient();
+  const [searchState, setSearchState] = useState<{
+    cursor: string | undefined;
+    query: string;
+  }>({ cursor: undefined, query: "" });
   const [invitation, setInvitation] = useState<TeamInvitation | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const activeRequest = useRef<RequestToken | null>(null);
-  const mounted = useRef(true);
+  const [actionError, setActionError] = useState("");
 
-  const fetchTeamState = useCallback(
-    async (q: string, cursor: string | undefined, request: RequestToken) => {
-      const [nextMembers, result] = await Promise.all([
-        api.listTeamMembers(teamId),
-        q
-          ? api.searchSharedMemories(teamId, { q, cursor })
-          : api.listSharedMemories(teamId, { cursor }),
-      ]);
-      if (!mounted.current || request.cancelled) return;
-      setMembers(nextMembers);
-      setPage(result);
-      setActiveQuery(q);
-      activeCursor.current = cursor;
-      setLoaded(true);
-    },
-    [api, teamId],
-  );
-
-  const refresh = useCallback(
-    async (q = "", cursor?: string, options?: { background: boolean }) => {
-      if (activeRequest.current) {
-        activeRequest.current.cancelled = true;
-      }
-      const request: RequestToken = { cancelled: false };
-      activeRequest.current = request;
-      // Focus refetches keep the current rows on screen until new ones land.
-      if (!options?.background) {
-        setPage(emptyPage);
-        setMembers([]);
-        setLoaded(false);
-      }
-      await fetchTeamState(q, cursor, request);
-    },
-    [fetchTeamState],
-  );
-
-  const run = async (action: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await action();
-    } catch (err) {
-      if (mounted.current) {
-        if (activeRequest.current) {
-          activeRequest.current.cancelled = true;
-        }
-        setPage(emptyPage);
-        setMembers([]);
-        setLoaded(false);
-        setInvitation(null);
-        setError(message(err));
-      }
-    } finally {
-      if (mounted.current) setBusy(false);
-    }
-  };
-
-  useEffect(() => {
-    mounted.current = true;
-    if (activeRequest.current) {
-      activeRequest.current.cancelled = true;
-    }
-    const request: RequestToken = { cancelled: false };
-    activeRequest.current = request;
-    void fetchTeamState("", undefined, request).catch((err) => {
-      if (mounted.current && !request.cancelled) setError(message(err));
-    });
-    return () => {
-      mounted.current = false;
-      request.cancelled = true;
-    };
-  }, [fetchTeamState]);
-
-  const onFocus = useEffectEvent(() => {
-    void refresh(activeQuery, activeCursor.current, {
-      background: true,
-    }).catch((err) => {
-      if (!mounted.current) return;
-      setInvitation(null);
-      setPage(emptyPage);
-      setMembers([]);
-      setLoaded(false);
-      setError(message(err));
-    });
+  const membersQuery = useQuery({
+    gcTime: 0,
+    queryFn: () => api.listTeamMembers(teamId),
+    queryKey: teamKeys.members(userId, teamId),
+    refetchOnWindowFocus: "always",
+    retry: false,
+    staleTime: 0,
   });
 
-  useEffect(() => {
-    const listener = () => onFocus();
-    window.addEventListener("focus", listener);
-    return () => window.removeEventListener("focus", listener);
-  }, []);
+  const sharedQuery = useQuery({
+    gcTime: 0,
+    queryFn: () =>
+      searchState.query
+        ? api.searchSharedMemories(teamId, {
+            cursor: searchState.cursor,
+            q: searchState.query,
+          })
+        : api.listSharedMemories(teamId, { cursor: searchState.cursor }),
+    queryKey: teamKeys.shared(
+      userId,
+      teamId,
+      searchState.query,
+      searchState.cursor,
+    ),
+    refetchOnWindowFocus: "always",
+    retry: false,
+    staleTime: 0,
+  });
+
+  const actionMutation = useMutation({
+    mutationFn: (request: {
+      action: () => Promise<void>;
+      scope?: "team" | "workspaces";
+    }) => request.action(),
+    onError: (err) => {
+      setInvitation(null);
+      setActionError(formatTeamError(err));
+    },
+    onMutate: () => setActionError(""),
+    onSuccess: async (_data, request) => {
+      if (request.scope === "workspaces") {
+        await queryClient.invalidateQueries({
+          queryKey: teamKeys.workspaces(userId),
+        });
+        return;
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: teamKeys.members(userId, teamId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: teamKeys.sharedPrefix(userId, teamId),
+        }),
+      ]);
+    },
+  });
+
+  const run = async (
+    action: () => Promise<void>,
+    scope: "team" | "workspaces" = "team",
+  ) => {
+    if (actionMutation.isPending) return;
+    await actionMutation.mutateAsync({ action, scope });
+  };
+
+  const fire = (
+    action: () => Promise<void>,
+    scope: "team" | "workspaces" = "team",
+  ) => {
+    if (actionMutation.isPending) return;
+    actionMutation.mutate({ action, scope });
+  };
+
+  const hasQueryError = membersQuery.isError || sharedQuery.isError;
+  const loaded = membersQuery.isSuccess && sharedQuery.isSuccess;
+  const queryError = membersQuery.error ?? sharedQuery.error;
+
+  const retry = async () => {
+    setActionError("");
+    await Promise.all([membersQuery.refetch(), sharedQuery.refetch()]);
+  };
+
+  const search = (query: string) => {
+    setActionError("");
+    if (query === searchState.query && searchState.cursor === undefined) {
+      void sharedQuery.refetch();
+      return;
+    }
+    setSearchState({ cursor: undefined, query });
+  };
+
+  const nextPage = (cursor: string) => {
+    setActionError("");
+    setSearchState((previous) => ({ ...previous, cursor }));
+  };
 
   return {
-    activeQuery,
-    busy,
-    error,
-    invitation,
+    busy: actionMutation.isPending,
+    error: actionError || (queryError ? formatTeamError(queryError) : ""),
+    fire,
+    invitation: hasQueryError ? null : invitation,
     loaded,
-    members,
-    mounted,
-    page,
-    refresh,
+    members: hasQueryError
+      ? EMPTY_MEMBERS
+      : (membersQuery.data ?? EMPTY_MEMBERS),
+    nextPage,
+    page: hasQueryError
+      ? EMPTY_SHARED_PAGE
+      : (sharedQuery.data ?? EMPTY_SHARED_PAGE),
+    retry,
     run,
+    search,
     setInvitation,
-    setPage,
   };
 }
 
@@ -849,39 +949,31 @@ function TeamDetails({
   userId,
   memories,
   onLoadMoreMemories,
-  onMembershipChange,
 }: {
   api: Api;
   team: TeamWorkspace;
   userId: string;
   memories: Memory[];
   onLoadMoreMemories?: () => void;
-  onMembershipChange: () => Promise<void>;
 }) {
   const {
-    activeQuery,
     busy,
     error,
+    fire,
     invitation,
     loaded,
     members,
-    mounted,
+    nextPage,
     page,
-    refresh,
+    retry,
     run,
+    search,
     setInvitation,
-    setPage,
-  } = useTeamDetailsController(api, team.id);
-  const [query, setQuery] = useState("");
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState<"admin" | "member">("member");
-  const [memoryId, setMemoryId] = useState("");
-  const [confirmation, setConfirmation] = useState("");
-  const intent = useRef<{ memoryId: string; requestId: string } | null>(null);
+  } = useTeamDetailsController(api, userId, team.id);
+
   const eligible = memories.filter(
     (memory) => memory.status === "active" && memory.isLatest,
   );
-  const selectedMemory = eligible.find((memory) => memory.id === memoryId);
   // Uses only the member list this viewer already received; members without
   // the admin role get no email addresses from the API.
   const ownerLabel = (ownerUserId: string) => {
@@ -914,7 +1006,7 @@ function TeamDetails({
       ) : null}
       <RetryShares
         disabled={busy}
-        onRetry={() => void run(() => refresh(activeQuery))}
+        onRetry={() => void retry()}
         visible={Boolean(error) && !loaded}
       />
 
@@ -923,15 +1015,13 @@ function TeamDetails({
         loaded={loaded}
         members={members}
         onChangeRole={(memberId, nextRole) =>
-          void run(async () => {
+          fire(async () => {
             await api.setTeamMemberRole(team.id, memberId, nextRole);
-            await refresh(activeQuery);
           })
         }
         onRemoveMember={(memberId) =>
-          void run(async () => {
+          fire(async () => {
             await api.removeTeamMember(team.id, memberId);
-            await refresh(activeQuery);
           })
         }
         team={team}
@@ -941,24 +1031,16 @@ function TeamDetails({
         {team.role !== "member" ? (
           <TeamInviteForm
             busy={busy}
-            email={email}
-            onEmailChange={setEmail}
-            onRoleChange={setRole}
-            onSubmit={() => {
-              void run(async () => {
+            onInvite={async (email, role) => {
+              await run(async () => {
                 setInvitation(null);
                 const next = await api.inviteTeamMember(team.id, {
-                  email: email.trim(),
+                  email,
                   role,
                 });
-                if (mounted.current) {
-                  setInvitation(next);
-                  setEmail("");
-                }
-                await refresh(activeQuery);
+                setInvitation(next);
               });
             }}
-            role={role}
             teamRole={team.role}
           />
         ) : null}
@@ -966,25 +1048,12 @@ function TeamDetails({
         <ShareMemoryForm
           busy={busy}
           eligible={eligible}
-          memoryId={memoryId}
           onLoadMoreMemories={onLoadMoreMemories}
-          onMemoryChange={(value) => {
-            setMemoryId(value);
-            intent.current = null;
-          }}
-          onSubmit={() => {
-            if (!selectedMemory) return;
-            void run(async () => {
-              if (!intent.current || intent.current.memoryId !== memoryId) {
-                intent.current = { memoryId, requestId: crypto.randomUUID() };
-              }
-              await api.shareMemory(team.id, intent.current);
-              intent.current = null;
-              setMemoryId("");
-              await refresh(activeQuery);
+          onShare={async (memoryId, requestId) => {
+            await run(async () => {
+              await api.shareMemory(team.id, { memoryId, requestId });
             });
           }}
-          selectedMemory={selectedMemory}
           teamName={team.name}
         />
       </div>
@@ -995,10 +1064,9 @@ function TeamDetails({
           invitation={invitation}
           onDismiss={() => setInvitation(null)}
           onRevoke={() =>
-            void run(async () => {
+            fire(async () => {
               await api.revokeTeamInvitation(team.id, invitation.invitationId);
               setInvitation(null);
-              await refresh(activeQuery);
             })
           }
         />
@@ -1008,19 +1076,15 @@ function TeamDetails({
         busy={busy}
         error={error}
         loaded={loaded}
-        onNextPage={(cursor) => void run(() => refresh(activeQuery, cursor))}
-        onQueryChange={setQuery}
+        onNextPage={nextPage}
         onRevokeShare={(shareId) =>
-          void run(async () => {
-            setPage(emptyPage);
+          fire(async () => {
             await api.revokeSharedMemory(team.id, shareId);
-            await refresh(activeQuery);
           })
         }
-        onSearch={() => void run(() => refresh(query.trim()))}
+        onSearch={search}
         ownerLabel={ownerLabel}
         page={page}
-        query={query}
         userId={userId}
       />
 
@@ -1029,10 +1093,9 @@ function TeamDetails({
           className="w-fit"
           disabled={busy}
           onClick={() =>
-            void run(async () => {
+            fire(async () => {
               await api.removeTeamMember(team.id, team.memberId);
-              await onMembershipChange();
-            })
+            }, "workspaces")
           }
           size="sm"
           type="button"
@@ -1043,14 +1106,11 @@ function TeamDetails({
       ) : (
         <DeleteTeamForm
           busy={busy}
-          confirmation={confirmation}
-          onConfirmationChange={setConfirmation}
-          onDelete={() =>
-            void run(async () => {
+          onDelete={async (confirmation) => {
+            await run(async () => {
               await api.deleteWorkspace(team.id, confirmation);
-              await onMembershipChange();
-            })
-          }
+            }, "workspaces");
+          }}
           teamName={team.name}
         />
       )}
