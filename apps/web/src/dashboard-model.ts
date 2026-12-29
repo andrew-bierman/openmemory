@@ -884,3 +884,56 @@ export type GraphFilters = {
   search: string;
   type: string;
 };
+
+export type NeighborhoodHops = 0 | 1 | 2;
+
+export function filterNeighborhoodGraph(
+  graph: KnowledgeGraph,
+  centerId: string | null,
+  hops: NeighborhoodHops,
+): KnowledgeGraph {
+  if (hops === 0 || !centerId) {
+    return graph;
+  }
+  if (!graph.nodes.some((node) => node.id === centerId)) {
+    return graph;
+  }
+
+  const adjacency = new Map<string, string[]>();
+  for (const link of graph.links) {
+    const sourceNeighbors = adjacency.get(link.source.id) ?? [];
+    sourceNeighbors.push(link.target.id);
+    adjacency.set(link.source.id, sourceNeighbors);
+
+    const targetNeighbors = adjacency.get(link.target.id) ?? [];
+    targetNeighbors.push(link.source.id);
+    adjacency.set(link.target.id, targetNeighbors);
+  }
+
+  const visibleIds = new Set<string>([centerId]);
+  let frontier = [centerId];
+  for (let depth = 0; depth < hops; depth += 1) {
+    const nextFrontier: string[] = [];
+    for (const nodeId of frontier) {
+      for (const neighborId of adjacency.get(nodeId) ?? []) {
+        if (!visibleIds.has(neighborId)) {
+          visibleIds.add(neighborId);
+          nextFrontier.push(neighborId);
+        }
+      }
+    }
+    frontier = nextFrontier;
+    if (frontier.length === 0) {
+      break;
+    }
+  }
+
+  return {
+    ...graph,
+    nodes: graph.nodes.filter((node) => visibleIds.has(node.id)),
+    links: graph.links.filter(
+      (link) =>
+        visibleIds.has(link.source.id) && visibleIds.has(link.target.id),
+    ),
+  };
+}

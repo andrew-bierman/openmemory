@@ -6,6 +6,7 @@ import type {
 } from "@openmemory/client";
 import { describe, expect, test } from "vitest";
 import {
+  filterNeighborhoodGraph,
   getActivitySummary,
   getDashboardMetrics,
   getGraphHealthSummary,
@@ -1034,3 +1035,48 @@ function memory(
     ...input,
   };
 }
+
+describe("filterNeighborhoodGraph", () => {
+  const m1 = memory({ id: "m1", content: "Center" });
+  const m2 = memory({ id: "m2", content: "Hop 1" });
+  const m3 = memory({ id: "m3", content: "Hop 2" });
+  const m4 = memory({ id: "m4", content: "Unrelated" });
+  const baseGraph = getKnowledgeMap(
+    [m1, m2, m3, m4],
+    [
+      {
+        sourceId: "m1",
+        targetId: "m2",
+        relationship: "supports",
+        weight: 1,
+        metadata: {},
+      },
+      {
+        sourceId: "m2",
+        targetId: "m3",
+        relationship: "supports",
+        weight: 1,
+        metadata: {},
+      },
+    ],
+    "m1",
+  );
+
+  test("returns full graph when hops=0 or centerId is missing", () => {
+    expect(filterNeighborhoodGraph(baseGraph, "m1", 0).nodes).toHaveLength(4);
+    expect(filterNeighborhoodGraph(baseGraph, null, 1).nodes).toHaveLength(4);
+    expect(
+      filterNeighborhoodGraph(baseGraph, "missing", 1).nodes,
+    ).toHaveLength(4);
+  });
+
+  test("isolates 1-hop and 2-hop neighborhoods around centerId", () => {
+    const hop1 = filterNeighborhoodGraph(baseGraph, "m1", 1);
+    expect(hop1.nodes.map((node) => node.id)).toEqual(["m1", "m2"]);
+    expect(hop1.links).toHaveLength(1);
+
+    const hop2 = filterNeighborhoodGraph(baseGraph, "m1", 2);
+    expect(hop2.nodes.map((node) => node.id)).toEqual(["m1", "m2", "m3"]);
+    expect(hop2.links).toHaveLength(2);
+  });
+});

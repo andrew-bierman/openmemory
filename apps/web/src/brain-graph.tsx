@@ -43,7 +43,7 @@ import {
 } from "./brain-graph-model";
 import {
   BrainDisplayControlsPanel,
-  BrainEmptyTimeTravelBanner,
+  BrainEmptyGraphBody,
   BrainGraphSidebar,
   BrainMapHeader,
   BrainNodeCardGrid,
@@ -53,7 +53,7 @@ import {
 } from "./brain-graph-sections";
 import { shouldDrawBrainLabel } from "./brain-label";
 import { escapeTooltipHtml } from "./brain-tooltip";
-import type { KnowledgeNode } from "./dashboard-model";
+import type { KnowledgeNode, NeighborhoodHops } from "./dashboard-model";
 import { useTheme } from "./lib/theme";
 
 class WebGLErrorBoundary extends Component<
@@ -673,6 +673,7 @@ export function BrainKnowledgeMap({
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [cardLimit, setCardLimit] = useState(NODE_CARD_PAGE_SIZE);
   const [timelineStep, setTimelineStep] = useState<number | null>(null);
+  const [neighborhoodHops, setNeighborhoodHops] = useState<NeighborhoodHops>(0);
 
   const {
     colorBy,
@@ -718,6 +719,7 @@ export function BrainKnowledgeMap({
     maxNodes,
     memories,
     memoryLabConfig,
+    neighborhoodHops,
     neighbors,
     nodeSizing,
     relationshipCatalog,
@@ -772,36 +774,45 @@ export function BrainKnowledgeMap({
     setCardLimit((limit) => limit + NODE_CARD_PAGE_SIZE);
   }, []);
 
+  const handleClearFilters = useCallback(() => {
+    onGraphSearchChange("");
+    onGraphTypeChange("all");
+    onGraphRelationshipChange("all");
+    setNeighborhoodHops(0);
+  }, [onGraphRelationshipChange, onGraphSearchChange, onGraphTypeChange]);
+
+  const explorerControls = (
+    <GraphExplorerControls
+      graphRelationship={graphRelationship}
+      graphSearch={graphSearch}
+      graphType={graphType}
+      hasSelectedNode={Boolean(selectedMemoryId)}
+      memoryTypes={model.memoryTypes}
+      neighborhoodHops={neighborhoodHops}
+      onClearFilters={handleClearFilters}
+      onFit={renderers.fitGraph}
+      onNeighborhoodChange={setNeighborhoodHops}
+      onRelationshipChange={onGraphRelationshipChange}
+      onSearchChange={onGraphSearchChange}
+      onTypeChange={onGraphTypeChange}
+      relationshipLabelById={model.relationshipLabelById}
+      relationshipTypes={model.relationshipTypes}
+    />
+  );
+
   if (model.graph.nodes.length === 0) {
     return (
       <section
         aria-label="Knowledge map"
         className="relative min-w-0 max-w-full overflow-hidden rounded-lg border border-border bg-card p-3.5 shadow-xs sm:p-4"
       >
-        <GraphExplorerControls
-          graphRelationship={graphRelationship}
-          graphSearch={graphSearch}
-          graphType={graphType}
-          memoryTypes={model.memoryTypes}
-          onFit={renderers.fitGraph}
-          onRelationshipChange={onGraphRelationshipChange}
-          onSearchChange={onGraphSearchChange}
-          onTypeChange={onGraphTypeChange}
-          relationshipLabelById={model.relationshipLabelById}
-          relationshipTypes={model.relationshipTypes}
+        {explorerControls}
+        <BrainEmptyGraphBody
+          effectiveTimelineStep={model.effectiveTimelineStep}
+          isTimeTravelActive={model.isTimeTravelActive}
+          onResetLive={handleResetTimeline}
+          totalCount={model.activeTimelineMemories.length}
         />
-        {model.isTimeTravelActive ? (
-          <BrainEmptyTimeTravelBanner
-            effectiveTimelineStep={model.effectiveTimelineStep}
-            onResetLive={handleResetTimeline}
-            totalCount={model.activeTimelineMemories.length}
-          />
-        ) : null}
-        <div className="grid min-h-[180px] place-items-center text-center">
-          <p className="m-0 text-sm text-muted-foreground">
-            No memories match this filter.
-          </p>
-        </div>
       </section>
     );
   }
@@ -817,18 +828,7 @@ export function BrainKnowledgeMap({
         nodeCount={model.graph.nodes.length}
         visibleRelationshipCount={model.visibleRelationshipCount}
       />
-      <GraphExplorerControls
-        graphRelationship={graphRelationship}
-        graphSearch={graphSearch}
-        graphType={graphType}
-        memoryTypes={model.memoryTypes}
-        onFit={renderers.fitGraph}
-        onRelationshipChange={onGraphRelationshipChange}
-        onSearchChange={onGraphSearchChange}
-        onTypeChange={onGraphTypeChange}
-        relationshipLabelById={model.relationshipLabelById}
-        relationshipTypes={model.relationshipTypes}
-      />
+      {explorerControls}
       <BrainVisualizerControls
         colorBy={colorBy}
         controlsOpen={controlsOpen}
