@@ -318,6 +318,7 @@ export const BrainVisualizerControls = memo(function BrainVisualizerControls({
             key={entry.label}
           >
             <i
+              aria-hidden="true"
               className="inline-block h-2.5 w-2.5 rounded-full"
               style={{ backgroundColor: entry.color }}
             />
@@ -707,6 +708,7 @@ export const BrainNodeCardGrid = memo(function BrainNodeCardGrid({
       <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
         {nodes.slice(0, cardLimit).map((node) => (
           <button
+            aria-pressed={node.id === selectedMemoryId}
             className={
               node.id === selectedMemoryId
                 ? "graph-node-card flex min-h-[70px] min-w-0 cursor-pointer flex-col items-stretch justify-between gap-1.5 rounded-lg border border-primary bg-muted/70 p-2.5 text-left ring-1 ring-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
