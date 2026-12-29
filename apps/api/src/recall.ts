@@ -119,6 +119,8 @@ export async function buildRecallContext(
       includeHistorical: data.includeHistorical,
       asOf: data.asOf,
       lens: data.lens,
+      explain: data.explain,
+      tuning: data.tuning,
     },
     options,
   );
@@ -197,6 +199,42 @@ export async function rerankSearchResults(
   }
 }
 
+function isCrossEncoderRerankModel(model: string) {
+  return model.toLowerCase().includes("bge-reranker");
+}
+
+function parseCrossEncoderRerankIds(
+  value: unknown,
+  candidates: SearchResult[],
+): string[] {
+  if (!isRecord(value)) {
+    throw new RerankFailure("invalid_output");
+  }
+  const rows = Array.isArray(value.response)
+    ? value.response
+    : Array.isArray(value.result)
+      ? value.result
+      : undefined;
+  if (!rows) {
+    throw new RerankFailure("invalid_output");
+  }
+  const scored: Array<{ id: string; score: number }> = [];
+  for (const row of rows) {
+    if (!isRecord(row) || typeof row.id !== "number" || typeof row.score !== "number") {
+      continue;
+    }
+    const candidate = candidates[row.id];
+    if (candidate) {
+      scored.push({ id: candidate.id, score: row.score });
+    }
+  }
+  if (rows.length > 0 && scored.length === 0) {
+    throw new RerankFailure("invalid_output");
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.map((item) => item.id);
+}
+
 async function runWorkersAiRerank(
   env: Env,
   model: string,
@@ -204,6 +242,26 @@ async function runWorkersAiRerank(
   candidates: SearchResult[],
   timeoutMs: number,
 ) {
+  const ai = env.AI;
+  if (!ai) throw new RerankFailure("provider_error");
+
+  if (isCrossEncoderRerankModel(model)) {
+    const inference = Promise.resolve().then(async () => {
+      try {
+        return await ai.run(model, {
+          query,
+          contexts: candidates.map((candidate) => ({
+            text: truncate(candidate.content, 700),
+          })),
+        });
+      } catch {
+        throw new RerankFailure("provider_error");
+      }
+    });
+    const response = await raceTimeout(inference, timeoutMs);
+    return parseCrossEncoderRerankIds(response, candidates);
+  }
+
   const prompt = [
     "Rank OpenMemory candidates by usefulness for the query.",
     'Return JSON only with shape {"ids":["candidate-id"]}.',
@@ -220,8 +278,6 @@ async function runWorkersAiRerank(
 
   // Normalize both synchronous throws and async rejections before the timeout race.
   // Promise.race observes late rejections even after its timeout has settled.
-  const ai = env.AI;
-  if (!ai) throw new RerankFailure("provider_error");
   const inference = Promise.resolve().then(async () => {
     try {
       return await ai.run(model, { prompt, max_tokens: 256 });

@@ -254,6 +254,74 @@ describe("recall reranking", () => {
     expect(seenAsOf).toEqual([asOf]);
     expect(result.context).toContain("Historical profile fact");
   });
+
+  test("supports native cross-encoder bge-reranker response format", async () => {
+    const env = {
+      AI: {
+        run: async (_model: string, input: Record<string, unknown>) => {
+          expect(input.query).toBe("cross-encoder query");
+          expect(Array.isArray(input.contexts)).toBe(true);
+          return {
+            response: [
+              { id: 1, score: 0.94 },
+              { id: 0, score: 0.41 },
+            ],
+          };
+        },
+      },
+      EMBEDDING_MODEL: "@cf/test/embedding",
+      OPENMEMORY_RERANK_MODEL: "@cf/baai/bge-reranker-base",
+    } as unknown as Env;
+
+    const results = await rerankSearchResults(
+      env,
+      "cross-encoder query",
+      makeResults(["mem_a", "mem_b"]),
+    );
+    expect(results.map((result) => result.id)).toEqual(["mem_b", "mem_a"]);
+    expect(results[0]?.metadata.rerank).toEqual({
+      status: "applied",
+      model: "@cf/baai/bge-reranker-base",
+    });
+  });
+
+  test("forwards tuning and explain to graph.search", async () => {
+    const seenInputs: Array<Record<string, unknown>> = [];
+    const tuning = {
+      semanticWeight: 0.6,
+      keywordWeight: 0.2,
+      graphWeight: 0.2,
+      hopDepth: 3,
+      decayModel: "act_r" as const,
+      decayHalfLifeDays: 60,
+    };
+    await buildRecallContext(
+      {} as Env,
+      "tenant",
+      {
+        search: async (input) => {
+          seenInputs.push(input as unknown as Record<string, unknown>);
+          return makeResults(["mem_a"]);
+        },
+        getProfile: async () => ({
+          stable: [],
+          current: [],
+          summary: "- Profile",
+          generatedAt: "2026-03-10T00:00:00.000Z",
+        }),
+      },
+      {
+        q: "tuning query",
+        limit: 4,
+        includeProfile: false,
+        includeHistorical: false,
+        explain: true,
+        tuning,
+      },
+    );
+    expect(seenInputs[0]?.explain).toBe(true);
+    expect(seenInputs[0]?.tuning).toEqual(tuning);
+  });
 });
 
 function makeEnv(options: {
