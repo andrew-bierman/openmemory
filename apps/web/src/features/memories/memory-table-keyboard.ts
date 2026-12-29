@@ -1,3 +1,5 @@
+import { isTypingTarget } from "../workspace/global-shortcuts";
+
 /**
  * The keyboard shortcuts of the memory table.
  *
@@ -93,4 +95,51 @@ export function nextActiveRow(
     return 0;
   }
   return next;
+}
+
+export type InspectorShortcut = "close" | "next" | "previous";
+
+/** The inspector's keys: `]` next memory, `[` previous, `Escape` closes. */
+export function resolveInspectorShortcut(
+  event: ShortcutEvent,
+): InspectorShortcut | null {
+  if (
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    isTypingTarget(event.target)
+  ) {
+    return null;
+  }
+  if (event.key === "]") {
+    return "next";
+  }
+  if (event.key === "[") {
+    return "previous";
+  }
+  if (event.key === "Escape") {
+    return "close";
+  }
+  return null;
+}
+
+/**
+ * The memory the inspector moves to. It stops at both ends (unlike the
+ * table cursor) so a held key never silently loops a long list; a memory
+ * that is not in the loaded rows moves to the first or last row.
+ */
+export function adjacentMemoryId(
+  memories: ReadonlyArray<{ id: string }>,
+  currentId: string,
+  direction: "next" | "previous",
+) {
+  if (memories.length === 0) {
+    return null;
+  }
+  const index = memories.findIndex((memory) => memory.id === currentId);
+  if (index === -1) {
+    return (direction === "next" ? memories[0] : memories.at(-1))?.id ?? null;
+  }
+  const target = memories[direction === "next" ? index + 1 : index - 1];
+  return target?.id ?? null;
 }

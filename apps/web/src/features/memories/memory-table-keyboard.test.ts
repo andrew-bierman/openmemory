@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
+  adjacentMemoryId,
   nextActiveRow,
+  resolveInspectorShortcut,
   resolveTableShortcut,
   type ShortcutEvent,
 } from "./memory-table-keyboard";
@@ -79,5 +81,38 @@ describe("nextActiveRow", () => {
 
   test("an empty list has no active row", () => {
     expect(nextActiveRow(0, null, "move-down")).toBeNull();
+  });
+});
+
+describe("inspector shortcuts", () => {
+  const rows = [{ id: "a" }, { id: "b" }, { id: "c" }];
+
+  test("brackets move and Escape closes", () => {
+    expect(resolveInspectorShortcut({ key: "]" })).toBe("next");
+    expect(resolveInspectorShortcut({ key: "[" })).toBe("previous");
+    expect(resolveInspectorShortcut({ key: "Escape" })).toBe("close");
+    expect(resolveInspectorShortcut({ key: "x" })).toBeNull();
+  });
+
+  test("typing or modifiers disable them", () => {
+    expect(
+      resolveInspectorShortcut({ key: "]", target: { tagName: "TEXTAREA" } }),
+    ).toBeNull();
+    expect(
+      resolveInspectorShortcut({ key: "Escape", metaKey: true }),
+    ).toBeNull();
+  });
+
+  test("adjacent memory stops at both ends", () => {
+    expect(adjacentMemoryId(rows, "b", "next")).toBe("c");
+    expect(adjacentMemoryId(rows, "b", "previous")).toBe("a");
+    expect(adjacentMemoryId(rows, "c", "next")).toBeNull();
+    expect(adjacentMemoryId(rows, "a", "previous")).toBeNull();
+  });
+
+  test("an unloaded memory jumps to the first or last row", () => {
+    expect(adjacentMemoryId(rows, "zzz", "next")).toBe("a");
+    expect(adjacentMemoryId(rows, "zzz", "previous")).toBe("c");
+    expect(adjacentMemoryId([], "a", "next")).toBeNull();
   });
 });

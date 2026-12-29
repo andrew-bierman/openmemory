@@ -19,6 +19,7 @@ import {
   searchMemoryIndex,
 } from "../memories/memory-fuzzy";
 import { useMemoryPages } from "./queries";
+import { useShortcutsHelp } from "./shortcuts-provider";
 import { useWorkspaceUi } from "./workspace-context";
 
 /**
@@ -163,6 +164,7 @@ function CommandPaletteDialog({
 }>) {
   const navigate = useNavigate();
   const { openCapture } = useWorkspaceUi();
+  const { openShortcuts } = useShortcutsHelp();
   const recent = useMemoryPages(RECENT_QUERY, { enabled: open });
   const debouncedQuery = useDebouncedValue(
     query,
@@ -288,8 +290,17 @@ function CommandPaletteDialog({
           openCapture();
         },
       },
+      {
+        group: "Actions",
+        id: "keyboard-shortcuts",
+        label: "Keyboard shortcuts",
+        run: () => {
+          onClose();
+          openShortcuts();
+        },
+      },
     ],
-    [navigate, onClose, openCapture],
+    [navigate, onClose, openCapture, openShortcuts],
   );
 
   const items = useMemo<PaletteItem[]>(() => {

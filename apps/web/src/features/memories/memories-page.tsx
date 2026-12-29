@@ -2,7 +2,13 @@ import { Card } from "@openmemory/ui";
 import { Link, useNavigate } from "@tanstack/react-router";
 import type { Updater } from "@tanstack/react-table";
 import { Network, X } from "lucide-react";
-import { useCallback, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+} from "react";
 import { getDashboardMetrics } from "../../dashboard-model";
 import { formatError } from "../../lib/format";
 import { ErrorBanner } from "../workspace/error-banner";
@@ -31,6 +37,10 @@ import { MissingLensNotice } from "../lenses/lens-controls";
 import { useActiveLens } from "../lenses/lens-queries";
 import { useForgetMemory } from "./memory-actions";
 import { MemoryDetail } from "./memory-detail";
+import {
+  adjacentMemoryId,
+  resolveInspectorShortcut,
+} from "./memory-table-keyboard";
 import { MemoryMetricCards } from "./memory-metrics";
 import { MemoryDataTable, type MemoryTablePaging } from "./memory-table";
 import {
@@ -105,6 +115,33 @@ function MemoryInspector({
     },
     [navigate, search],
   );
+  const closeInspector = useCallback(() => {
+    void navigate({
+      resetScroll: false,
+      search: pickMemoriesSearch(search),
+      to: "/",
+    });
+  }, [navigate, search]);
+  const onInspectorKey = useEffectEvent((event: KeyboardEvent) => {
+    const shortcut = resolveInspectorShortcut(event);
+    if (!shortcut) {
+      return;
+    }
+    if (shortcut === "close") {
+      closeInspector();
+      return;
+    }
+    const nextId = adjacentMemoryId(loaded, memoryId, shortcut);
+    if (nextId) {
+      event.preventDefault();
+      inspect(nextId);
+    }
+  });
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => onInspectorKey(event);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
   return (
     <Card
       aria-label="Memory inspector"
