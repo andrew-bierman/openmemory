@@ -10,6 +10,7 @@ import {
   readVisitorHint,
   type VisitorHint,
 } from "../features/landing/visitor-hint";
+import { CommandPaletteProvider } from "../features/workspace/command-palette";
 import { SnapshotRestoreProvider } from "../features/history/snapshot-restore";
 import {
   LENS_SEARCH_KEY,
@@ -84,14 +85,16 @@ function WorkspaceLayout() {
   return (
     <MemoryLabProvider>
       <WorkspaceProvider openCapture={openCapture}>
-        <SnapshotRestoreProvider>
-          <HomeGate visitorHint={visitorHint}>
-            <WorkspaceShell>
-              <Outlet />
-            </WorkspaceShell>
-            <RememberDialog onOpenChange={setCaptureOpen} open={captureOpen} />
-          </HomeGate>
-        </SnapshotRestoreProvider>
+        <CommandPaletteProvider>
+          <SnapshotRestoreProvider>
+            <HomeGate visitorHint={visitorHint}>
+              <WorkspaceShell>
+                <Outlet />
+              </WorkspaceShell>
+              <RememberDialog onOpenChange={setCaptureOpen} open={captureOpen} />
+            </HomeGate>
+          </SnapshotRestoreProvider>
+        </CommandPaletteProvider>
       </WorkspaceProvider>
     </MemoryLabProvider>
   );
