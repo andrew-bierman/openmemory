@@ -51,5 +51,42 @@ describe("parseColabPatchJson", () => {
     expect(() => parseColabPatchJson('{"version":1}')).toThrow(
       /bulkEdgesPayload\.edges/,
     );
+    expect(() =>
+      parseColabPatchJson(
+        JSON.stringify({
+          version: 1,
+          bulkEdgesPayload: { edges: [{ sourceId: "m1" }] },
+        }),
+      ),
+    ).toThrow(/sourceId, targetId, and relationship/);
+  });
+
+  test("skips malformed review candidates and preserves edge metadata", () => {
+    const parsed = parseColabPatchJson(
+      JSON.stringify({
+        version: 1,
+        bulkEdgesPayload: {
+          edges: [
+            {
+              sourceId: "m1",
+              targetId: "m2",
+              relationship: "relates_to",
+              metadata: { origin: "colab_ml" },
+            },
+          ],
+        },
+        reviewQueue: {
+          mergeCandidates: [
+            { sourceId: "m1" },
+            { sourceId: "m1", targetId: "m2", similarity: "bad" },
+          ],
+        },
+      }),
+    );
+
+    expect(parsed.edges[0]?.metadata).toEqual({ origin: "colab_ml" });
+    expect(parsed.mergeCandidates).toEqual([
+      { sourceId: "m1", targetId: "m2", similarity: 0, kind: "review" },
+    ]);
   });
 });
