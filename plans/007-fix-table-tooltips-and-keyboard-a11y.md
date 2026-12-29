@@ -1,6 +1,6 @@
 # 007 — Fix table ARIA semantics, keyboard-accessible tooltips, focus rings, touch targets, and reduced motion
 
-- **Status**: PARTIAL (aria-sort, Radix tooltips/help icons, and partial live regions shipped; skip link, row-contextual action labels, 24px switch, global focus-visible CSS, and reduced-motion CSS remaining)
+- **Status**: DONE (aria-sort, Radix tooltips/help icons, polite live regions, the skip link, row-contextual action labels, the 24px switch target, themed focus outlines and reduced-motion support all shipped)
 - **Commit**: fb0f060
 - **Severity**: HIGH
 - **Category**: Accessibility

@@ -362,7 +362,7 @@ test("local dashboard renders TanStack table, charts, and graph explorer", async
   await expect(page.locator("tbody tr")).toHaveCount(4);
   await page
     .locator("tbody")
-    .getByRole("button", { name: "Inspect", exact: true })
+    .getByRole("button", { name: /^Inspect memory:/ })
     .first()
     .click();
   await expect(page).toHaveURL(/\/memories\/[^/?]+/);

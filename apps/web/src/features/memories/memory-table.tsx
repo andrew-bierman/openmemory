@@ -42,6 +42,10 @@ import {
 } from "react";
 import { formatMemoryCount } from "../../lib/format";
 import {
+  memoryActionLabel,
+  type MemoryRowAction,
+} from "./memory-action-labels";
+import {
   MEMORY_STATUS_OPTIONS,
   type MemoryTableSorting,
 } from "./memories-search";
@@ -105,15 +109,21 @@ function SortIcon({
 }
 
 function RowAction({
+  ariaLabel,
   icon,
   label,
   onClick,
-}: Readonly<{ icon: ReactNode; label: string; onClick: () => void }>) {
+}: Readonly<{
+  ariaLabel: string;
+  icon: ReactNode;
+  label: string;
+  onClick: () => void;
+}>) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
-          aria-label={label}
+          aria-label={ariaLabel}
           className="size-10 text-muted-foreground hover:text-foreground sm:size-8"
           onClick={onClick}
           size="icon"
@@ -181,16 +191,21 @@ function UpdatedCell({ row }: MemoryCellProps) {
 
 function ActionsCell(context: MemoryCellProps) {
   const { onForget, onInspect } = tableMeta(context);
-  const { id, status } = context.row.original;
+  const { content, id, status } = context.row.original;
+  // The buttons are icon-only, so the accessible name has to say which
+  // memory the row acts on.
+  const label = (action: MemoryRowAction) => memoryActionLabel(action, content);
   return (
     <div className="flex flex-nowrap items-center justify-end">
       <RowAction
+        ariaLabel={label("Inspect")}
         icon={<Eye aria-hidden="true" className="size-4" />}
         label="Inspect"
         onClick={() => void onInspect(id)}
       />
       {status !== "forgotten" && (
         <RowAction
+          ariaLabel={label("Forget")}
           icon={<Trash2 aria-hidden="true" className="size-4" />}
           label="Forget"
           onClick={() => void onForget(id)}

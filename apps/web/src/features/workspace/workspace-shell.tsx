@@ -220,6 +220,22 @@ function WorkspaceErrorBanner() {
 }
 
 /**
+ * Keyboard users must not have to tab through the whole sidebar to reach the
+ * content. The link is the first focusable thing on the page and stays hidden
+ * until it is focused.
+ */
+function SkipToContentLink() {
+  return (
+    <a
+      className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-foreground focus:shadow-md focus:outline-none focus:ring-2 focus:ring-ring"
+      href="#main-content"
+    >
+      Skip to main content
+    </a>
+  );
+}
+
+/**
  * shadcn sidebar shell: icon-collapsible sidebar (a Sheet on mobile), sticky
  * header, and routed content. The document is the only vertical scroller.
  */
@@ -230,12 +246,17 @@ export function WorkspaceShell({
   useGraphFreshness();
   return (
     <SidebarProvider onOpenChange={setOpen} open={open}>
+      <SkipToContentLink />
       <SandboxDialogsProvider>
         <LensDialogsProvider>
           <AppSidebar />
           <SidebarInset>
             <WorkspaceHeader />
-            <main className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-col gap-4 px-3 pt-4 pb-8 sm:px-6 sm:pt-5">
+            <main
+              className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-col gap-4 px-3 pt-4 pb-8 sm:px-6 sm:pt-5"
+              id="main-content"
+              tabIndex={-1}
+            >
               <HostedSignInBanner />
               <WorkspaceErrorBanner />
               {children}
