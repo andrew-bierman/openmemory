@@ -1636,7 +1636,7 @@ describe("Frontier Memory Phase 1 — 5-Slice Deterministic Benchmark vs Naïve 
     expect(procedural!.hybridMrr).toBe(1);
   });
 
-  test("search respects hopDepth=1 vs hopDepth=2 and returns explain breakdown", async () => {
+  test("search respects hopDepth=1, 2, and 3 with temporal edge validity and explain breakdown", async () => {
     const { graph } = await createLocalMemoryGraph();
 
     const seed = await graph.createMemory({
@@ -1654,6 +1654,16 @@ describe("Frontier Memory Phase 1 — 5-Slice Deterministic Benchmark vs Naïve 
       source: "test",
       type: "fact",
     });
+    const hop3 = await graph.createMemory({
+      content: "Virtual table tokenization drives deterministic BM25 scoring",
+      source: "test",
+      type: "fact",
+    });
+    const futureHop3 = await graph.createMemory({
+      content: "Scheduled next-quarter tokenizer rollout notes",
+      source: "test",
+      type: "fact",
+    });
     await graph.addEdge({
       sourceId: seed.id,
       targetId: hop1.id,
@@ -1666,6 +1676,19 @@ describe("Frontier Memory Phase 1 — 5-Slice Deterministic Benchmark vs Naïve 
       relationship: "relates_to",
       weight: 0.95,
     });
+    await graph.addEdge({
+      sourceId: hop2.id,
+      targetId: hop3.id,
+      relationship: "relates_to",
+      weight: 0.95,
+    });
+    await graph.addEdge({
+      sourceId: hop2.id,
+      targetId: futureHop3.id,
+      relationship: "relates_to",
+      weight: 0.95,
+      validFrom: "2099-01-01T00:00:00.000Z",
+    });
 
     const oneHop = await graph.search({
       q: "Project Helios",
@@ -1677,6 +1700,7 @@ describe("Frontier Memory Phase 1 — 5-Slice Deterministic Benchmark vs Naïve 
     expect(oneHopIds).toContain(seed.id);
     expect(oneHopIds).toContain(hop1.id);
     expect(oneHopIds).not.toContain(hop2.id);
+    expect(oneHopIds).not.toContain(hop3.id);
     expect(oneHop[0]?.breakdown).toBeDefined();
     expect(oneHop[0]?.breakdown?.bm25).toBeGreaterThan(0);
 
@@ -1688,7 +1712,113 @@ describe("Frontier Memory Phase 1 — 5-Slice Deterministic Benchmark vs Naïve 
     });
     const twoHopIds = twoHop.map((item) => item.id);
     expect(twoHopIds).toContain(hop2.id);
+    expect(twoHopIds).not.toContain(hop3.id);
     const hop2Result = twoHop.find((item) => item.id === hop2.id);
     expect(hop2Result?.breakdown?.ppr).toBeGreaterThan(0);
+
+    const threeHop = await graph.search({
+      q: "Project Helios",
+      limit: 10,
+      explain: true,
+      tuning: { hopDepth: 3 },
+    });
+    const threeHopIds = threeHop.map((item) => item.id);
+    expect(threeHopIds).toContain(hop3.id);
+    expect(threeHopIds).not.toContain(futureHop3.id);
+    const hop3Result = threeHop.find((item) => item.id === hop3.id);
+    expect(hop3Result?.breakdown?.ppr).toBeGreaterThan(0);
+
+    // Temporal asOf inside futureHop3's edge validity reaches futureHop3 at 3 hops.
+    const futureThreeHop = await graph.search({
+      q: "Project Helios",
+      limit: 10,
+      asOf: "2099-06-01T00:00:00.000Z",
+      tuning: { hopDepth: 3 },
+    });
+    expect(futureThreeHop.map((item) => item.id)).toContain(futureHop3.id);
+  });
+
+  test("search batches vector, lens, and multi-hop PPR SQLite queries in O(hops) round-trips", async () => {
+    const { graph, sql } = await createLocalMemoryGraph();
+    await graph.saveLens("work", {
+      name: "Work",
+      includeTags: ["work"],
+      excludeTags: [],
+      types: [],
+    });
+
+    const semanticIds: string[] = [];
+    const semanticScores: Record<string, number> = {};
+    const seeds: string[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const seed = await graph.createMemory({
+        content: `Nebula release train milestone ${i}`,
+        tags: ["work"],
+        type: "fact",
+      });
+      seeds.push(seed.id);
+      semanticIds.push(seed.id);
+      semanticScores[seed.id] = 0.9 - i * 0.02;
+    }
+    for (let i = 0; i < 24; i += 1) {
+      const candidate = await graph.createMemory({
+        content: `Background service note ${i}`,
+        tags: ["work"],
+        type: "fact",
+      });
+      semanticIds.push(candidate.id);
+      semanticScores[candidate.id] = 0.55 - i * 0.005;
+    }
+    for (let i = 0; i < 12; i += 1) {
+      const hop1 = await graph.createMemory({
+        content: `Dependency module alpha ${i}`,
+        tags: ["work"],
+        type: "fact",
+      });
+      const hop2 = await graph.createMemory({
+        content: `Downstream checklist beta ${i}`,
+        tags: ["work"],
+        type: "fact",
+      });
+      await graph.addEdge({
+        sourceId: seeds[i % seeds.length]!,
+        targetId: hop1.id,
+        relationship: "relates_to",
+        weight: 0.9,
+      });
+      await graph.addEdge({
+        sourceId: hop1.id,
+        targetId: hop2.id,
+        relationship: "relates_to",
+        weight: 0.85,
+      });
+    }
+
+    let queryCount = 0;
+    const origExec = sql.exec.bind(sql);
+    sql.exec = (<T = Record<string, unknown>>(
+      query: string,
+      ...bindings: unknown[]
+    ) => {
+      queryCount += 1;
+      return origExec<T>(query, ...bindings);
+    }) as typeof sql.exec;
+
+    try {
+      const results = await graph.search({
+        q: "Nebula release train",
+        lens: "work",
+        limit: 20,
+        semanticIds,
+        semanticScores,
+        tuning: { hopDepth: 2 },
+      });
+      expect(results.length).toBeGreaterThan(0);
+      // Previously: 30 semantic reads + 30 lens checks + 6 hop1 + 12 hop2 + 24 neighbor lens checks (>100 queries).
+      // With batched vector reads, lens preload, and per-hop UNION ALL CTEs, total queries stay <= 12.
+      expect(queryCount).toBeLessThanOrEqual(12);
+    } finally {
+      sql.exec = origExec;
+    }
   });
 });
