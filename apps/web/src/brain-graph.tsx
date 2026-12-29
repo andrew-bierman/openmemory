@@ -12,9 +12,11 @@ import {
 import {
   Component,
   type ComponentType,
+  type Dispatch,
   type ErrorInfo,
   type ReactNode,
   type RefObject,
+  type SetStateAction,
   useCallback,
   useEffect,
   useRef,
@@ -661,6 +663,65 @@ function BrainGraphCanvas({
   );
 }
 
+type TimelineState = { playing: boolean; step: number | null };
+
+/** Playback timer and scrubber handlers for the time-travel timeline. */
+function useTimelinePlayback({
+  canPlayTimeline,
+  isPlayingTimeline,
+  setTimelineState,
+  totalTimelineCount,
+}: Readonly<{
+  canPlayTimeline: boolean;
+  isPlayingTimeline: boolean;
+  setTimelineState: Dispatch<SetStateAction<TimelineState>>;
+  totalTimelineCount: number;
+}>) {
+  useEffect(() => {
+    if (!isPlayingTimeline) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setTimelineState((current) =>
+        current.playing
+          ? advanceTimelineStep(current.step, totalTimelineCount)
+          : current,
+      );
+    }, TIMELINE_PLAYBACK_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [isPlayingTimeline, setTimelineState, totalTimelineCount]);
+
+  const handleResetTimeline = useCallback(() => {
+    setTimelineState({ playing: false, step: null });
+  }, [setTimelineState]);
+
+  const handleTimelineStepChange = useCallback((nextStep: number | null) => {
+    setTimelineState({ playing: false, step: nextStep });
+  }, [setTimelineState]);
+
+  const handleToggleTimelinePlay = useCallback(() => {
+    if (!canPlayTimeline) {
+      return;
+    }
+    setTimelineState((current) => {
+      if (current.playing) {
+        return { ...current, playing: false };
+      }
+      const startStep =
+        current.step === null || current.step >= totalTimelineCount
+          ? 1
+          : current.step;
+      return { playing: true, step: startStep };
+    });
+  }, [canPlayTimeline, setTimelineState, totalTimelineCount]);
+
+  return {
+    handleResetTimeline,
+    handleTimelineStepChange,
+    handleToggleTimelinePlay,
+  };
+}
+
 export function BrainKnowledgeMap({
   graphRelationship,
   graphSearch,
@@ -705,10 +766,10 @@ export function BrainKnowledgeMap({
   const [controlsOpen, setControlsOpen] = useState(false);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [cardLimit, setCardLimit] = useState(NODE_CARD_PAGE_SIZE);
-  const [timelineState, setTimelineState] = useState<{
-    playing: boolean;
-    step: number | null;
-  }>({ playing: false, step: null });
+  const [timelineState, setTimelineState] = useState<TimelineState>({
+    playing: false,
+    step: null,
+  });
   const [neighborhoodHops, setNeighborhoodHops] = useState<NeighborhoodHops>(0);
   const [runtimeFallbackReason, setRuntimeFallbackReason] = useState<
     string | null
@@ -788,19 +849,16 @@ export function BrainKnowledgeMap({
     memoryLabConfig.evolution.timeTravelEnabled && totalTimelineCount > 1;
   const isPlayingTimeline = timelineState.playing && canPlayTimeline;
 
-  useEffect(() => {
-    if (!isPlayingTimeline) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setTimelineState((current) =>
-        current.playing
-          ? advanceTimelineStep(current.step, totalTimelineCount)
-          : current,
-      );
-    }, TIMELINE_PLAYBACK_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [isPlayingTimeline, totalTimelineCount]);
+  const {
+    handleResetTimeline,
+    handleTimelineStepChange,
+    handleToggleTimelinePlay,
+  } = useTimelinePlayback({
+    canPlayTimeline,
+    isPlayingTimeline,
+    setTimelineState,
+    totalTimelineCount,
+  });
 
   const {
     clearRuntimeFallback,
@@ -835,30 +893,6 @@ export function BrainKnowledgeMap({
   const handleToggleControls = useCallback(() => {
     setControlsOpen((open) => !open);
   }, []);
-
-  const handleResetTimeline = useCallback(() => {
-    setTimelineState({ playing: false, step: null });
-  }, []);
-
-  const handleTimelineStepChange = useCallback((nextStep: number | null) => {
-    setTimelineState({ playing: false, step: nextStep });
-  }, []);
-
-  const handleToggleTimelinePlay = useCallback(() => {
-    if (!canPlayTimeline) {
-      return;
-    }
-    setTimelineState((current) => {
-      if (current.playing) {
-        return { ...current, playing: false };
-      }
-      const startStep =
-        current.step === null || current.step >= totalTimelineCount
-          ? 1
-          : current.step;
-      return { playing: true, step: startStep };
-    });
-  }, [canPlayTimeline, totalTimelineCount]);
 
   const handleHoverNode = useCallback(
     (nodeId: string | null) => {
