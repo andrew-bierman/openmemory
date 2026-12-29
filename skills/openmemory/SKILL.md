@@ -66,6 +66,8 @@ There is no update tool. To replace a memory:
 
 Store before forgetting, so a failed write loses nothing. `forget` hides a memory from every recall, historical ones included, and no MCP tool restores it, so check the id. Forget only what is wrong, replaced, or what the user asks to remove.
 
+To record whether a recalled memory helped or misled the task, call `reinforce(id, helpful, weight)`.
+
 ## Asking about the past
 
 - `recall(query, includeHistorical)` with `includeHistorical: true` also returns superseded and expired versions. They aren't labelled as old, so don't present them as current.
@@ -74,7 +76,7 @@ Store before forgetting, so a failed write loses nothing. `forget` hides a memor
 ## Scopes
 
 - `memory:read`: `recall`, `profile`, `snapshot_list`, `dream_list`
-- `memory:write`: `remember`, `forget`, `snapshot_create`, `dream`
+- `memory:write`: `remember`, `forget`, `reinforce`, `snapshot_create`, `dream`
 - `memory:shared:read`: the shared workspace tools
 
 If a call fails with an `invalid_scope` error, tell the user to reconnect and approve that scope. Don't retry.

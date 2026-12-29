@@ -183,7 +183,7 @@ describe("MCP tools over the real transport", () => {
       .filter((tool) => tool.annotations?.destructiveHint)
       .map((tool) => tool.name);
     expect(destructive).toEqual(["forget"]);
-    expect(tools).toHaveLength(12);
+    expect(tools).toHaveLength(13);
   });
 
   test("input over the limits is refused before anything is charged or written", async () => {
