@@ -453,3 +453,48 @@ describe("normalizePluginOutput", () => {
     expect(snapshot.type).toBeUndefined();
   });
 });
+
+describe("plugin signature & helper edge cases", () => {
+  test("verifyPluginSignature rejects NaN or negative toleranceSeconds and NaN now", async () => {
+    const secret = "omps_test_secret_value_that_is_long_enough_1234";
+    const now = Date.UTC(2026, 5, 1, 12, 0, 0);
+    const timestamp = String(Math.floor(now / 1000));
+    const body = JSON.stringify({ hook: "on_remember" });
+    const sig = await signPluginPayload(body, timestamp, secret);
+
+    expect(
+      await verifyPluginSignature(body, timestamp, secret, sig, {
+        now,
+        toleranceSeconds: Number.NaN,
+      }),
+    ).toBe(false);
+    expect(
+      await verifyPluginSignature(body, timestamp, secret, sig, {
+        now,
+        toleranceSeconds: -1,
+      }),
+    ).toBe(false);
+    expect(
+      await verifyPluginSignature(body, timestamp, secret, sig, {
+        now: Number.NaN,
+      }),
+    ).toBe(false);
+    expect(
+      await verifyPluginSignature(body, timestamp, secret, sig, { now }),
+    ).toBe(true);
+  });
+
+  test("pluginSecretHint and pluginWorkerDispatchName handle short/invalid inputs", async () => {
+    expect(pluginSecretHint(undefined)).toBeUndefined();
+    expect(pluginSecretHint(null)).toBeUndefined();
+    expect(pluginSecretHint("short")).toBeUndefined();
+    expect(pluginSecretHint("12345678")).toBe("5678");
+
+    expect(await pluginWorkerDispatchName("", "my-plugin")).toBeUndefined();
+    expect(
+      await pluginWorkerDispatchName("tenant-1", "Invalid_Upper"),
+    ).toBeUndefined();
+    const dispatch = await pluginWorkerDispatchName("tenant-1", "my-plugin");
+    expect(dispatch).toMatch(/^omp-[0-9a-f]{16}-my-plugin$/);
+  });
+});
