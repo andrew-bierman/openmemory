@@ -73,6 +73,9 @@ Usage: openmemory <command> [options]
     --lens <id>           Stay inside this lens
     --as-of <date>        Memories that were valid then
     --include-historical  Also superseded and expired memories
+    --hop-depth <1-3>     Graph traversal hop depth (1 to 3)
+    --decay <model>       Temporal decay model: fademem, act_r, or none
+    --explain             Include scoring breakdown in results
   forget <id>             Hide a memory from every later recall
     --reason <text>       Why, up to 500 characters
   reinforce <id>          Record helpful/unhelpful feedback on a memory
@@ -196,6 +199,15 @@ function parseUnit(name: string, value: string | undefined) {
   if (!value.trim() || !Number.isFinite(number) || number < 0 || number > 1)
     throw usageError(`--${name} must be a number from 0 to 1`);
   return number;
+}
+
+function parseDecayModel(
+  value: string | undefined,
+): "fademem" | "act_r" | "none" | undefined {
+  if (value === undefined) return undefined;
+  if (value === "fademem" || value === "act_r" || value === "none")
+    return value;
+  throw usageError("--decay must be fademem, act_r, or none");
 }
 
 function parseTags(tags: string[] | undefined) {
@@ -521,6 +533,9 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         lens: { type: "string" },
         "as-of": { type: "string" },
         "include-historical": { type: "boolean" },
+        "hop-depth": { type: "string" },
+        decay: { type: "string" },
+        explain: { type: "boolean" },
       });
       if (values.help) break;
       const query = positionals.join(" ").trim();
@@ -534,6 +549,15 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         throw usageError(
           "--lens must be 1 to 64 lowercase letters, digits, - or _",
         );
+      const hopDepth = integer("hop-depth", values["hop-depth"], 3);
+      const decayModel = parseDecayModel(values.decay);
+      const tuning =
+        hopDepth !== undefined || decayModel !== undefined
+          ? {
+              ...(hopDepth !== undefined ? { hopDepth } : {}),
+              ...(decayModel !== undefined ? { decayModel } : {}),
+            }
+          : undefined;
       const { data, text } = await runRecall(apiFor(runtimeFor(values.url)), {
         q: query,
         limit: integer("limit", values.limit, 50),
@@ -541,6 +565,8 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         includeHistorical: values["include-historical"],
         asOf: parseDate("as-of", values["as-of"]),
         lens: values.lens,
+        ...(values.explain ? { explain: true } : {}),
+        ...(tuning ? { tuning } : {}),
       });
       print(values.json, data, text);
       return 0;

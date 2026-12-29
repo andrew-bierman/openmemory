@@ -26,6 +26,8 @@ const detail = (memory: RecalledMemory) =>
   [
     memory.type && printable(String(memory.type), 40),
     typeof memory.score === "number" && `score ${memory.score.toFixed(2)}`,
+    memory.breakdown &&
+      `[vec=${memory.breakdown.vector.toFixed(2)} bm25=${memory.breakdown.bm25.toFixed(2)} ppr=${memory.breakdown.ppr.toFixed(2)} Q=${memory.breakdown.utilityQ.toFixed(2)}]`,
     Array.isArray(memory.tags) &&
       memory.tags.length &&
       `tags ${memory.tags.map((tag) => printable(String(tag), 80)).join(",")}`,
