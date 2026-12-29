@@ -42,7 +42,11 @@ function parseCandidates(raw: unknown): ColabReviewCandidate[] {
     items.push({
       sourceId: entry.sourceId,
       targetId: entry.targetId,
-      similarity: typeof entry.similarity === "number" ? entry.similarity : 0,
+      similarity:
+        typeof entry.similarity === "number" &&
+        Number.isFinite(entry.similarity)
+          ? entry.similarity
+          : 0,
       kind: typeof entry.kind === "string" ? entry.kind : "review",
     });
   }
@@ -83,7 +87,9 @@ export function parseColabPatchJson(rawJson: string): ParsedColabPatch {
       sourceId: entry.sourceId,
       targetId: entry.targetId,
       relationship: entry.relationship,
-      ...(typeof entry.weight === "number" ? { weight: entry.weight } : {}),
+      ...(typeof entry.weight === "number" && Number.isFinite(entry.weight)
+        ? { weight: entry.weight }
+        : {}),
       ...(isRecord(entry.metadata) ? { metadata: entry.metadata } : {}),
     });
   }
@@ -99,6 +105,8 @@ export function parseColabPatchJson(rawJson: string): ParsedColabPatch {
     ...(isRecord(parsed.tunedConfig)
       ? { tunedConfig: parsed.tunedConfig }
       : {}),
-    ...(typeof parsed.bestMrr === "number" ? { bestMrr: parsed.bestMrr } : {}),
+    ...(typeof parsed.bestMrr === "number" && Number.isFinite(parsed.bestMrr)
+      ? { bestMrr: parsed.bestMrr }
+      : {}),
   };
 }
