@@ -1,6 +1,7 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildWebPageCsp } from "../apps/api/src/web-csp";
 
 // Smoke-renders the built TanStack Start server for key routes (the Worker
 // serves these per request), then writes the static asset `_headers`.
@@ -71,8 +72,9 @@ for (const route of ROUTES) {
   }
 }
 
+const assetCsp = await buildWebPageCsp("");
 const ASSET_SECURITY_HEADERS = `/*
-  Content-Security-Policy: frame-ancestors 'none'; object-src 'none'; base-uri 'self'
+  Content-Security-Policy: ${assetCsp}
   X-Frame-Options: DENY
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff

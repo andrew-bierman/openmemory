@@ -12,7 +12,7 @@ Execute in numeric order. Security fixes (`001`–`002`) land first with minimal
 
 | # | Plan | Severity | Category | Primary Rules Cleared | Depends On | Status |
 | - | ---- | -------- | -------- | --------------------- | ---------- | ------ |
-| 001 | [001-escape-brain-tooltip-xss-and-csp.md](./001-escape-brain-tooltip-xss-and-csp.md) | **HIGH (P0)** | Security | Beyond the scan (Stored XSS in 2D/3D tooltips + CSP hardening) | None | PARTIAL |
+| 001 | [001-escape-brain-tooltip-xss-and-csp.md](./001-escape-brain-tooltip-xss-and-csp.md) | **HIGH (P0)** | Security | Beyond the scan (Stored XSS in 2D/3D tooltips + CSP hardening) | None | DONE |
 | 002 | [002-validate-login-href-and-token-storage.md](./002-validate-login-href-and-token-storage.md) | **HIGH** | Security | `only-export-components` (`admin-components.tsx`) + Beyond the scan (URL scheme/origin validation, remove token from `localStorage` & Query keys) | None | DONE |
 | 003 | [003-real-tanstack-start-ssr-and-file-routes.md](./003-real-tanstack-start-ssr-and-file-routes.md) | **HIGH** | Maintainability & architecture | `no-giant-component`, `no-high-complexity-react-function`, `prefer-dynamic-import` + real TanStack Start SSR, error boundaries, `AbortSignal` | `001`, `002` | DONE |
 | 004 | [004-fix-mutation-reentry-invalidation-and-signout.md](./004-fix-mutation-reentry-invalidation-and-signout.md) | **HIGH** | Bugs & correctness | `no-async-event-handler-without-reentry-guard` (×2), `query-mutation-missing-invalidation` + race-free `signOut`, guarded storage, safe `Date` | `002` (keeps token clear in `signOut`) | DONE |

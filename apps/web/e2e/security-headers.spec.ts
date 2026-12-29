@@ -26,19 +26,29 @@ test("dashboard, /login, and /consent enforce framing security headers and top-l
     expect(response!.status(), `${path} status`).toBe(200);
     const headers = response!.headers();
     expect(headers["x-frame-options"], `${path} x-frame-options`).toBe("DENY");
-    expect(
-      headers["content-security-policy"],
-      `${path} content-security-policy`,
-    ).toContain("frame-ancestors 'none'");
-    expect(
-      headers["content-security-policy"],
-      `${path} content-security-policy base-uri`,
-    ).toContain("base-uri 'self'");
+    const csp = headers["content-security-policy"] ?? "";
+    expect(csp, `${path} content-security-policy`).toContain(
+      "frame-ancestors 'none'",
+    );
+    expect(csp, `${path} content-security-policy default-src`).toContain(
+      "default-src 'self'",
+    );
+    expect(csp, `${path} content-security-policy base-uri`).toContain(
+      "base-uri 'self'",
+    );
+    expect(csp, `${path} content-security-policy form-action`).toContain(
+      "form-action 'self'",
+    );
     if (path === "/") {
-      expect(
-        headers["content-security-policy"],
-        `${path} content-security-policy object-src`,
-      ).toContain("object-src 'none'");
+      expect(csp, `${path} content-security-policy object-src`).toContain(
+        "object-src 'none'",
+      );
+      expect(csp, `${path} script-src excludes unsafe-inline`).not.toMatch(
+        /script-src[^;]*'unsafe-inline'/,
+      );
+      expect(csp, `${path} script-src excludes unsafe-eval`).not.toMatch(
+        /script-src[^;]*'unsafe-eval'/,
+      );
     }
   }
 
