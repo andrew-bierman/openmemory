@@ -223,6 +223,9 @@ function parseFile(name: string, text: string) {
   }
 }
 
+const counted = (count: number, noun: string) =>
+  `${count} ${noun}${count === 1 ? "" : "s"}`;
+
 /** Undefined when the text is not a chat export this CLI can read. */
 function parseChatExport(
   path: string,
@@ -242,11 +245,12 @@ function parseChatExport(
     provider,
   );
   const notes = [
-    `${imported} ${CHAT_PROVIDER_NAMES[provider]} conversations`,
+    counted(imported, `${CHAT_PROVIDER_NAMES[provider]} conversation`),
     skipped && `${skipped} skipped (malformed or without text from you)`,
     overLimit &&
       `${overLimit} skipped (over the limit of ${MAX_CHAT_CONVERSATIONS} per file)`,
-    redacted && `${redacted} passages removed because they may hold a secret`,
+    redacted &&
+      `${counted(redacted, "passage")} removed because of a possible secret`,
   ];
   log(`${printable(path)}: ${notes.filter(Boolean).join(", ")}`);
   return items;

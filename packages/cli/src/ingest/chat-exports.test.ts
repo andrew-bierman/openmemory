@@ -319,6 +319,19 @@ describe("chatExportItems", () => {
     expect(key("Before")).toBe(key("After"));
   });
 
+  test("without an id the ledger key comes from the title and content", () => {
+    const key = (text: string) => {
+      const { items } = chatExportItems(
+        [claude([said("human", text)], { uuid: undefined })],
+        "claude",
+      );
+      expect(items[0]?.identity).toBeUndefined();
+      return items.map(itemKey).join();
+    };
+    expect(key("hi")).toBe(key("hi"));
+    expect(key("hi")).not.toBe(key("hello"));
+  });
+
   test("skips malformed and empty conversations", () => {
     const { items, imported, skipped } = chatExportItems(
       [
