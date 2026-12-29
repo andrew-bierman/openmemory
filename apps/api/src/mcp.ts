@@ -8,6 +8,7 @@ import {
   LENS_HEADER,
   LENS_QUERY_PARAM,
   LensIdSchema,
+  MemoryFeedbackSchema,
   MemoryTypeSchema,
   SANDBOX_HEADER,
   SANDBOX_QUERY_PARAM,
@@ -51,6 +52,7 @@ import {
   planRateLimitHeaders,
   resolveTenantPlan,
   runChargedRecall,
+  throwWriteQuotaFailure,
 } from "./plans";
 import { buildRecallContext } from "./recall";
 import {
@@ -234,6 +236,7 @@ async function handleMcpRequest(
     | "listMemories"
     | "listProcedures"
     | "readDreamScope"
+    | "reinforceMemoryWithQuota"
     | "revertDreamRun"
     | "saveDreamRun"
     | "search"
@@ -698,6 +701,57 @@ async function handleMcpRequest(
         return memory
           ? textTool(`Forgot ${memory.id}`)
           : errorTool("Memory not found.");
+      }),
+  );
+
+  server.tool(
+    "reinforce",
+    "Record whether a recalled memory was helpful or unhelpful, updating its runtime utility (Q-value) and activation telemetry. Use after recall when a memory clearly helped or misled the task.",
+    {
+      id: z
+        .string()
+        .min(1)
+        .max(200)
+        .describe("The memory id, without the brackets."),
+      helpful: MemoryFeedbackSchema.shape.helpful.describe(
+        "True if the memory was helpful; false if it was unhelpful or noisy.",
+      ),
+      weight: MemoryFeedbackSchema.shape.weight
+        .optional()
+        .describe("Optional EMA learning rate alpha in [0.05, 1]."),
+    },
+    {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    async ({ id, helpful, weight }) =>
+      toolResult(async () => {
+        if (pinnedLens && !(await graph.isMemoryInLens(id, pinnedLens))) {
+          return errorTool("Memory not found.");
+        }
+        const feedback = MemoryFeedbackSchema.parse({
+          helpful,
+          ...(weight !== undefined ? { weight } : {}),
+        });
+        const reinforced = await graph.reinforceMemoryWithQuota(id, feedback, {
+          maxMemories: limits.maxMemories,
+          dailyWrites: limits.dailyWrites,
+        });
+        if (!reinforced.ok) {
+          throwWriteQuotaFailure(plan, reinforced.quota);
+        }
+        if (!reinforced.memory) {
+          return errorTool("Memory not found.");
+        }
+        const utility =
+          typeof reinforced.memory.utilityQ === "number"
+            ? reinforced.memory.utilityQ.toFixed(2)
+            : "n/a";
+        return textTool(
+          `Reinforced ${reinforced.memory.id} (helpful=${helpful}, utilityQ=${utility}, accessCount=${reinforced.memory.accessCount ?? 0})`,
+        );
       }),
   );
 

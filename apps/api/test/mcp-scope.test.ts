@@ -40,7 +40,13 @@ describe("MCP OAuth scope requirements", () => {
   });
 
   test("requires write scope for memory-changing tools", () => {
-    for (const name of ["remember", "forget", "snapshot_create", "dream"]) {
+    for (const name of [
+      "remember",
+      "forget",
+      "reinforce",
+      "snapshot_create",
+      "dream",
+    ]) {
       expect([
         ...getRequiredMcpScopesForPayload({
           jsonrpc: "2.0",

@@ -35,9 +35,31 @@ export type ContextResult = {
   };
 };
 
+export type SearchTuning = {
+  semanticWeight?: number;
+  keywordWeight?: number;
+  graphWeight?: number;
+  hopDepth?: number;
+  decayModel?: "fademem" | "act_r" | "none";
+  decayHalfLifeDays?: number;
+};
+
+export type SearchBreakdown = {
+  vector: number;
+  bm25: number;
+  ppr: number;
+  directRelevance: number;
+  relevance: number;
+  freshness: number;
+  activation: number;
+  utilityQ: number;
+  prior: number;
+};
+
 export type SearchResult = Memory & {
   reason: "semantic" | "keyword" | "graph";
   score: number;
+  breakdown?: SearchBreakdown;
 };
 
 export type GraphEdge = {
@@ -618,6 +640,8 @@ export type SearchOptions = {
   asOf?: string;
   /** Read through a lens; see `saveLens`. */
   lens?: string;
+  explain?: boolean;
+  tuning?: SearchTuning;
 };
 
 export type IngestResult = {
@@ -1726,6 +1750,8 @@ export function createOpenMemoryClient(
       ),
     feedbackMemory: (id: string, input: MemoryFeedbackInput) =>
       unwrap<Memory>(client.v1.memories(idParam(id)).feedback.post(input)),
+    reinforceMemory: (id: string, input: MemoryFeedbackInput) =>
+      unwrap<Memory>(client.v1.memories(idParam(id)).feedback.post(input)),
     getMemory: (id: string, requestOptions?: RequestOptions) =>
       unwrap<Memory>(
         client.v1.memories(idParam(id)).get(edenOptions(requestOptions)),
@@ -2076,6 +2102,8 @@ export function createOpenMemoryClient(
         includeHistorical?: boolean;
         asOf?: string;
         lens?: string;
+        explain?: boolean;
+        tuning?: SearchTuning;
       } & RequestOptions,
     ) =>
       unwrap<ContextResult>(
@@ -2092,6 +2120,12 @@ export function createOpenMemoryClient(
               : {}),
             ...(contextOptions?.lens !== undefined
               ? { lens: contextOptions.lens }
+              : {}),
+            ...(contextOptions?.explain !== undefined
+              ? { explain: contextOptions.explain }
+              : {}),
+            ...(contextOptions?.tuning !== undefined
+              ? { tuning: contextOptions.tuning }
               : {}),
           },
           edenOptions(contextOptions),
@@ -2134,6 +2168,12 @@ export function createOpenMemoryClient(
             ...(searchOptions?.lens !== undefined
               ? { lens: searchOptions.lens }
               : {}),
+            ...(searchOptions?.explain !== undefined
+              ? { explain: searchOptions.explain }
+              : {}),
+            ...(searchOptions?.tuning !== undefined
+              ? { tuning: searchOptions.tuning }
+              : {}),
           },
           edenOptions(searchOptions),
         ),
@@ -2158,6 +2198,12 @@ export function createOpenMemoryClient(
               : {}),
             ...(searchOptions?.lens !== undefined
               ? { lens: searchOptions.lens }
+              : {}),
+            ...(searchOptions?.explain !== undefined
+              ? { explain: searchOptions.explain }
+              : {}),
+            ...(searchOptions?.tuning !== undefined
+              ? { tuning: searchOptions.tuning }
               : {}),
           },
           edenOptions(searchOptions),

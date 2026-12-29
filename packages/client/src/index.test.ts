@@ -536,10 +536,18 @@ describe("OpenMemory client", () => {
     });
 
     const asOf = "2026-03-10T00:00:00.000Z";
-    await api.search("Samir", { asOf, limit: 5 });
-    await api.recall("Samir", { asOf, includeHistorical: true });
-    await api.getContext("Samir", { asOf, includeProfile: true });
-    const reinforced = await api.feedbackMemory("mem_1", {
+    const tuning = {
+      semanticWeight: 0.5,
+      keywordWeight: 0.25,
+      graphWeight: 0.25,
+      hopDepth: 3,
+      decayModel: "act_r" as const,
+      decayHalfLifeDays: 60,
+    };
+    await api.search("Samir", { asOf, limit: 5, explain: true, tuning });
+    await api.recall("Samir", { asOf, includeHistorical: true, explain: true });
+    await api.getContext("Samir", { asOf, includeProfile: true, tuning });
+    const reinforced = await api.reinforceMemory("mem_1", {
       helpful: true,
       weight: 0.4,
     });
@@ -549,17 +557,23 @@ describe("OpenMemory client", () => {
       {
         url: "https://api.openmemory.test/v1/search",
         method: "POST",
-        body: { q: "Samir", limit: 5, asOf },
+        body: { q: "Samir", limit: 5, asOf, explain: true, tuning },
       },
       {
         url: "https://api.openmemory.test/v1/recall",
         method: "POST",
-        body: { q: "Samir", limit: 8, includeHistorical: true, asOf },
+        body: {
+          q: "Samir",
+          limit: 8,
+          includeHistorical: true,
+          asOf,
+          explain: true,
+        },
       },
       {
         url: "https://api.openmemory.test/v1/context",
         method: "POST",
-        body: { q: "Samir", limit: 8, includeProfile: true, asOf },
+        body: { q: "Samir", limit: 8, includeProfile: true, asOf, tuning },
       },
       {
         url: "https://api.openmemory.test/v1/memories/mem_1/feedback",
