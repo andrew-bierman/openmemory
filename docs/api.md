@@ -220,7 +220,7 @@ required; the rest is optional.
 | Field | Meaning | When left out |
 | --- | --- | --- |
 | `relationship` | `updates` replaces the memory: the old one becomes `superseded` and the new one names it in `supersedesId`. `extends` and `derives` keep the old one active | `updates` |
-| `tags` | Replaces the tags | Kept |
+| `tags` | Replaces the tags; tags found in the new text are added to them | Kept |
 | `metadata` | Merged into the current metadata | Kept |
 | `confidence`, `importance` | 0 to 1 | Kept |
 | `validFrom`, `validUntil` | When the new version applies | For `updates`: from now, with no end, even if the old one had one. Otherwise kept |
@@ -228,6 +228,9 @@ required; the rest is optional.
 
 Each call costs one daily write. The answer is `404` for an unknown or forgotten
 memory.
+
+An `updates` call ends every workspace share of the memory it replaces. The new
+version is not shared until it is shared again.
 
 In the SDK:
 
