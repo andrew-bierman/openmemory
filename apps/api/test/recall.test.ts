@@ -385,6 +385,54 @@ describe("recall reranking", () => {
     );
     expect(reranked.map((item) => item.id)).toEqual(["m2", "m1", "m0"]);
   });
+
+  test("buildRecallContext runs graph.search and graph.getProfile concurrently", async () => {
+    const started: string[] = [];
+    let releaseSearch: (() => void) | undefined;
+    let releaseProfile: (() => void) | undefined;
+    const searchGate = new Promise<void>((resolve) => {
+      releaseSearch = resolve;
+    });
+    const profileGate = new Promise<void>((resolve) => {
+      releaseProfile = resolve;
+    });
+
+    const resultPromise = buildRecallContext(
+      makeEnv({ response: {} }),
+      "tenant-a",
+      {
+        search: async () => {
+          started.push("search");
+          releaseProfile?.();
+          await searchGate;
+          return [];
+        },
+        getProfile: async () => {
+          started.push("profile");
+          await profileGate;
+          // Both search and profile are in flight concurrently before either resolves.
+          expect(started).toContain("search");
+          expect(started).toContain("profile");
+          releaseSearch?.();
+          return {
+            stable: [],
+            current: [],
+            summary: "- Concurrent profile",
+            generatedAt: "2026-03-10T00:00:00.000Z",
+          };
+        },
+      },
+      {
+        q: "parallel check",
+        limit: 2,
+        includeProfile: true,
+        includeHistorical: false,
+      },
+    );
+
+    const result = await resultPromise;
+    expect(result.context).toContain("- Concurrent profile");
+  });
 });
 
 function makeEnv(options: {

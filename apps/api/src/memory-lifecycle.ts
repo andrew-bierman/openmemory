@@ -28,6 +28,7 @@ import {
   type SemanticIndexResult,
 } from "./semantic-index";
 import { indexMemoryWithGeneration } from "./source-ingestion";
+import { mapBoundedConcurrency } from "./utils";
 
 export type CreateMemoryLifecycleGraph = Pick<MemoryGraph, "createMemory"> &
   Partial<
@@ -134,22 +135,26 @@ export async function createAndIndexMemory(options: {
 
   // Expired and scheduled memories cannot surface in live recall, so indexing
   // them only uses up the limited semantic top-K slots.
-  const indexResult: SemanticIndexResult = isMemoryIndexableNow(memory)
-    ? hasGeneration
-      ? await indexMemoryWithGeneration(
-          options.env,
-          options.tenantId,
-          options.graph as Pick<MemoryGraph, "getIngestionGeneration">,
-          memory,
-          generation,
-        )
-      : await indexMemory(options.env, options.tenantId, memory, generation)
-    : { attempted: false, indexed: false, error: "memory_not_current" };
-
-  const relatedEdges =
+  const [indexResult, relatedEdges] = await Promise.all([
+    isMemoryIndexableNow(memory)
+      ? hasGeneration
+        ? indexMemoryWithGeneration(
+            options.env,
+            options.tenantId,
+            options.graph as Pick<MemoryGraph, "getIngestionGeneration">,
+            memory,
+            generation,
+          )
+        : indexMemory(options.env, options.tenantId, memory, generation)
+      : Promise.resolve<SemanticIndexResult>({
+          attempted: false,
+          indexed: false,
+          error: "memory_not_current",
+        }),
     typeof options.graph.linkRelatedMemories === "function"
-      ? await options.graph.linkRelatedMemories(memory.id, generation)
-      : [];
+      ? options.graph.linkRelatedMemories(memory.id, generation)
+      : Promise.resolve([]),
+  ]);
   const autoLinkedEdges =
     indexResult.indexed && indexResult.embedding
       ? await autoLinkSemanticNeighbors(
@@ -162,14 +167,15 @@ export async function createAndIndexMemory(options: {
         )
       : [];
   const edges = [...relatedEdges, ...autoLinkedEdges];
-  await applyPluginLinks(options.graph, memory.id, enriched.links);
-
-  await enqueueSavedMemoryExtraction(options.env, {
-    memoryId: memory.id,
-    generation,
-    reason: "create",
-    tenantId: options.tenantId,
-  });
+  await Promise.all([
+    applyPluginLinks(options.graph, memory.id, enriched.links),
+    enqueueSavedMemoryExtraction(options.env, {
+      memoryId: memory.id,
+      generation,
+      reason: "create",
+      tenantId: options.tenantId,
+    }),
+  ]);
 
   return { memory, edges, generation };
 }
@@ -272,31 +278,28 @@ export async function syncDreamVectorChanges(options: {
   const uniqueDeindex = [...new Set(options.deindexMemoryIds.filter(Boolean))];
   const uniqueIndex = [...new Set(options.indexMemoryIds.filter(Boolean))];
 
-  if (uniqueDeindex.length > 0) {
-    await deleteTenantVectors(
-      options.env,
-      options.tenantId,
-      uniqueDeindex,
-      generation,
-    );
-  }
+  const [, loadedMemories] = await Promise.all([
+    uniqueDeindex.length > 0
+      ? deleteTenantVectors(
+          options.env,
+          options.tenantId,
+          uniqueDeindex,
+          generation,
+        )
+      : Promise.resolve(undefined),
+    Promise.all(uniqueIndex.map((memoryId) => options.graph.getMemory(memoryId))),
+  ]);
 
-  let indexed = 0;
-  for (const memoryId of uniqueIndex) {
-    const memory = await options.graph.getMemory(memoryId);
-    if (!memory || !isMemoryIndexableNow(memory)) {
-      continue;
-    }
-    const result = await indexMemory(
-      options.env,
-      options.tenantId,
-      memory,
-      generation,
-    );
-    if (result.indexed) {
-      indexed += 1;
-    }
-  }
+  const indexableMemories = loadedMemories.filter(
+    (memory): memory is NonNullable<typeof memory> =>
+      memory !== undefined && isMemoryIndexableNow(memory),
+  );
+  const indexResults = await mapBoundedConcurrency(
+    indexableMemories,
+    6,
+    (memory) => indexMemory(options.env, options.tenantId, memory, generation),
+  );
+  const indexed = indexResults.filter((result) => result.indexed).length;
 
   return {
     indexed,

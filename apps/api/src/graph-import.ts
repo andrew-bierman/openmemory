@@ -12,6 +12,7 @@ import {
 } from "./plans";
 import type { SafetySnapshotOutcome } from "./snapshots";
 import { deleteTenantVectors, indexMemory } from "./semantic-index";
+import { mapBoundedConcurrency } from "./utils";
 
 export type GraphImportMode = "replace" | "merge";
 export type GraphImportConflictPolicy = "skip" | "overwrite" | "semantic_merge";
@@ -212,9 +213,9 @@ export async function executeGraphImport(
               (memory) =>
                 indexedMemoryIds.has(memory.id) && isActiveLatestMemory(memory),
             );
-      for (const memory of activeMemories) {
-        await indexMemory(env, tenantId, memory, generation);
-      }
+      await mapBoundedConcurrency(activeMemories, 6, (memory) =>
+        indexMemory(env, tenantId, memory, generation),
+      );
 
       return {
         tenantId,
@@ -243,14 +244,14 @@ export async function executeGraphImport(
       restored.purged.purgedGeneration,
     );
     const activeMemories = graphExport.memories.filter(isActiveLatestMemory);
-    for (const memory of activeMemories) {
-      await indexMemory(
+    await mapBoundedConcurrency(activeMemories, 6, (memory) =>
+      indexMemory(
         env,
         tenantId,
         memory,
         restored.purged.purgedGeneration,
-      );
-    }
+      ),
+    );
 
     return {
       tenantId,
