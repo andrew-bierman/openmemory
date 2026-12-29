@@ -1635,4 +1635,60 @@ describe("Frontier Memory Phase 1 — 5-Slice Deterministic Benchmark vs Naïve 
     expect(procedural!.hybridPrimary).toBeGreaterThan(procedural!.naivePrimary);
     expect(procedural!.hybridMrr).toBe(1);
   });
+
+  test("search respects hopDepth=1 vs hopDepth=2 and returns explain breakdown", async () => {
+    const { graph } = await createLocalMemoryGraph();
+
+    const seed = await graph.createMemory({
+      content: "Project Helios uses Cloudflare Durable Objects",
+      source: "test",
+      type: "fact",
+    });
+    const hop1 = await graph.createMemory({
+      content: "Durable Objects store SQLite state per tenant",
+      source: "test",
+      type: "fact",
+    });
+    const hop2 = await graph.createMemory({
+      content: "Per-tenant SQLite isolates FTS5 virtual tables",
+      source: "test",
+      type: "fact",
+    });
+    await graph.addEdge({
+      sourceId: seed.id,
+      targetId: hop1.id,
+      relationship: "relates_to",
+      weight: 0.95,
+    });
+    await graph.addEdge({
+      sourceId: hop1.id,
+      targetId: hop2.id,
+      relationship: "relates_to",
+      weight: 0.95,
+    });
+
+    const oneHop = await graph.search({
+      q: "Project Helios",
+      limit: 10,
+      explain: true,
+      tuning: { hopDepth: 1 },
+    });
+    const oneHopIds = oneHop.map((item) => item.id);
+    expect(oneHopIds).toContain(seed.id);
+    expect(oneHopIds).toContain(hop1.id);
+    expect(oneHopIds).not.toContain(hop2.id);
+    expect(oneHop[0]?.breakdown).toBeDefined();
+    expect(oneHop[0]?.breakdown?.bm25).toBeGreaterThan(0);
+
+    const twoHop = await graph.search({
+      q: "Project Helios",
+      limit: 10,
+      explain: true,
+      tuning: { hopDepth: 2 },
+    });
+    const twoHopIds = twoHop.map((item) => item.id);
+    expect(twoHopIds).toContain(hop2.id);
+    const hop2Result = twoHop.find((item) => item.id === hop2.id);
+    expect(hop2Result?.breakdown?.ppr).toBeGreaterThan(0);
+  });
 });
