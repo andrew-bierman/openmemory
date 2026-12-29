@@ -62,3 +62,20 @@ export async function runForget(
     text: `Forgot ${printable(id, 200)}.`,
   };
 }
+
+/** Runs `openmemory reinforce`: records MemRL helpful/unhelpful utility feedback. */
+export async function runReinforce(
+  api: Api,
+  id: string,
+  input: { helpful: boolean; weight?: number },
+): Promise<Output> {
+  const memory = await api.reinforce(id, input);
+  if (memory === "missing")
+    throw new CliError(`No memory ${printable(id, 200)}.`);
+  const utility =
+    typeof memory.utilityQ === "number" ? memory.utilityQ.toFixed(2) : "n/a";
+  return {
+    data: memory,
+    text: `Reinforced ${printable(id, 200)} (helpful=${input.helpful}, utilityQ=${utility}, accessCount=${memory.accessCount ?? 0}).`,
+  };
+}

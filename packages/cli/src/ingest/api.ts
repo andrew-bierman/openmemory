@@ -36,6 +36,11 @@ export type Api = {
   createMemory(item: MemoryItem): Promise<string[]>;
   createSource(item: SourceItem): Promise<string[]>;
   forget(id: string, reason?: string): Promise<"forgotten" | "missing">;
+  /** POST /v1/memories/:id/feedback. Updates MemRL utilityQ and accessCount. */
+  reinforce(
+    id: string,
+    input: { helpful: boolean; weight?: number },
+  ): Promise<ReinforcedMemory | "missing">;
   /** POST /v1/memories. Returns the stored memory. */
   remember(input: RememberInput): Promise<StoredMemory>;
   /** POST /v1/recall. Returns the ranked results. */
@@ -72,6 +77,10 @@ export type RecallInput = {
 
 /** The parts of a stored memory the CLI reads. */
 export type StoredMemory = { id: string; content: string; type?: string };
+export type ReinforcedMemory = StoredMemory & {
+  utilityQ?: number;
+  accessCount?: number;
+};
 export type RecalledMemory = StoredMemory & {
   tags?: string[];
   score?: number;
@@ -515,6 +524,20 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
           : { reason: reason.slice(0, 500) || "undo import" },
       );
       return reply.status === 404 ? "missing" : "forgotten";
+    },
+    async reinforce(id, input) {
+      if (!MEMORY_ID.test(id)) {
+        throw new RejectedError(`not a memory id: ${printable(id, 80)}`);
+      }
+      const reply = await request(
+        "POST",
+        `/v1/memories/${encodeURIComponent(id)}/feedback`,
+        input,
+      );
+      if (reply.status === 404) {
+        return "missing";
+      }
+      return reply.data as ReinforcedMemory;
     },
     async readiness() {
       const reply = await request("GET", "/v1/readiness");
