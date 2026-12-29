@@ -55,8 +55,9 @@ describe("web SSR Content-Security-Policy", () => {
   test("buildWebPageCsp allows loopback connect-src only for loopback request origins", async () => {
     const localCsp = await buildWebPageCsp("", "http://127.0.0.1:54150/");
     expect(localCsp).toContain(
-      "connect-src 'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*",
+      "connect-src 'self' https: http://127.0.0.1:* http://localhost:*",
     );
+    expect(localCsp).not.toContain("[::1]");
 
     const prodCsp = await buildWebPageCsp("", "https://openmemory.app/");
     expect(prodCsp).toContain("connect-src 'self' https:;");

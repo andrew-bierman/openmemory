@@ -49,7 +49,7 @@ export async function buildWebPageCsp(
   );
   const scriptSrc = ["'self'", ...new Set(hashes)].join(" ");
   const connectSrc = isLoopbackRequestUrl(requestUrl)
-    ? "'self' https: http://127.0.0.1:* http://localhost:* http://[::1]:*"
+    ? "'self' https: http://127.0.0.1:* http://localhost:*"
     : "'self' https:";
   return [
     "default-src 'self'",
