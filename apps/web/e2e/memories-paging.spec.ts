@@ -56,7 +56,7 @@ test("memories table pages, filters, sorts and searches on the server", async ({
         window.scrollTo(0, document.documentElement.scrollHeight),
       );
       return page
-        .getByRole("button", { name: /Paged memory 000 / })
+        .getByRole("button", { name: /^Paged memory 000 / })
         .isVisible();
     })
     .toBe(true);
