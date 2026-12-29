@@ -193,12 +193,21 @@ export async function autoLinkSemanticNeighbors(
       (typeof graph.getIngestionGeneration === "function"
         ? await graph.getIngestionGeneration()
         : 0);
-    const minScore = options.minScore ?? DEFAULT_SEMANTIC_AUTOLINK_MIN_SCORE;
+    const minScore = Number.isFinite(options.minScore)
+      ? (options.minScore as number)
+      : DEFAULT_SEMANTIC_AUTOLINK_MIN_SCORE;
     const topK = options.topK ?? DEFAULT_SEMANTIC_AUTOLINK_TOP_K;
     const maxLinks = options.maxLinks ?? DEFAULT_SEMANTIC_AUTOLINK_MAX_LINKS;
-    const timeoutMs = options.timeoutMs ?? DEFAULT_SEMANTIC_AUTOLINK_TIMEOUT_MS;
+    const timeoutMs = Number.isFinite(options.timeoutMs)
+      ? (options.timeoutMs as number)
+      : DEFAULT_SEMANTIC_AUTOLINK_TIMEOUT_MS;
 
-    if (maxLinks <= 0 || topK <= 0) {
+    if (
+      !Number.isFinite(maxLinks) ||
+      !Number.isFinite(topK) ||
+      maxLinks <= 0 ||
+      topK <= 0
+    ) {
       return [];
     }
 
