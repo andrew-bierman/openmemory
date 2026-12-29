@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Env } from "../src/env";
 import {
+  autoLinkSemanticNeighbors,
   deleteTenantVectors,
   embed,
   getSemanticIndexDiagnostic,
   indexMemory,
   isMemoryForIndex,
   SEMANTIC_SEARCH_TIMEOUT_MS,
+  type SemanticAutoLinkGraph,
   semanticSearch,
   semanticSearchMatches,
   semanticTenantPartition,
@@ -445,3 +447,81 @@ function fakeEnv({
     },
   } as unknown as Env;
 }
+
+describe("autoLinkSemanticNeighbors parameter guards", () => {
+  test("returns empty without querying Vectorize when topK or maxLinks is NaN or non-positive", async () => {
+    const vectorQuery = vi.fn(async () => ({ matches: [] }));
+    const env = fakeEnv({ vectorQuery });
+    const graph: SemanticAutoLinkGraph = {
+      addEdge: vi.fn(async () => ({
+        sourceId: "m1",
+        targetId: "m2",
+        relationship: "relates_to" as const,
+        weight: 0.8,
+        metadata: {
+          relationshipCategory: "associative",
+          relationshipDirection: "bidirectional",
+        },
+        validFrom: undefined,
+        validUntil: undefined,
+        createdAt: "2026-12-20T00:00:00.000Z",
+        updatedAt: "2026-12-20T00:00:00.000Z",
+      })),
+      getMemory: vi.fn(async () => undefined),
+    };
+
+    expect(
+      await autoLinkSemanticNeighbors(env, "tenant-a", graph, { id: "m1" }, [0.1, 0.2], {
+        maxLinks: Number.NaN,
+      }),
+    ).toEqual([]);
+    expect(
+      await autoLinkSemanticNeighbors(env, "tenant-a", graph, { id: "m1" }, [0.1, 0.2], {
+        topK: 0,
+      }),
+    ).toEqual([]);
+    expect(vectorQuery).not.toHaveBeenCalled();
+  });
+
+  test("falls back to default minScore when minScore is NaN", async () => {
+    const vectorQuery = vi.fn(async () => ({
+      matches: [
+        {
+          id: "t_x:m2",
+          score: 0.4,
+          metadata: { tenantId: "tenant-a", memoryId: "m2" },
+        },
+      ],
+    }));
+    const env = fakeEnv({ vectorQuery });
+    const addEdge = vi.fn(async () => ({
+      sourceId: "m1",
+      targetId: "m2",
+      relationship: "relates_to" as const,
+      weight: 0.8,
+      metadata: {
+        relationshipCategory: "associative",
+        relationshipDirection: "bidirectional",
+      },
+      validFrom: undefined,
+      validUntil: undefined,
+      createdAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    }));
+    const graph: SemanticAutoLinkGraph = {
+      addEdge,
+      getMemory: vi.fn(async () => undefined),
+    };
+
+    const added = await autoLinkSemanticNeighbors(
+      env,
+      "tenant-a",
+      graph,
+      { id: "m1" },
+      [0.1, 0.2],
+      { minScore: Number.NaN, timeoutMs: Number.NaN },
+    );
+    expect(added).toEqual([]);
+    expect(addEdge).not.toHaveBeenCalled();
+  });
+});
