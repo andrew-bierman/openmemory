@@ -11,7 +11,13 @@ export function shouldCommitGraph(
   nextSize: number,
   isStreaming: boolean,
 ) {
-  return !isStreaming || shownSize === 0 || nextSize >= shownSize * 2;
+  if (!isStreaming) {
+    return true;
+  }
+  if (nextSize <= 0) {
+    return false;
+  }
+  return shownSize <= 0 || nextSize >= shownSize * 2;
 }
 
 type GraphSnapshot<Nodes, Edges> = {
