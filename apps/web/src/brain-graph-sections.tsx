@@ -22,6 +22,7 @@ import {
   Network,
   SlidersHorizontal,
 } from "lucide-react";
+import { memo } from "react";
 import type { BrainLayoutMode } from "./brain-graph-3d";
 import {
   formatShortDate,
@@ -40,7 +41,7 @@ const SEGMENT_BASE =
 const SEGMENT_ACTIVE = `${SEGMENT_BASE} bg-background font-semibold text-foreground shadow-xs`;
 const SEGMENT_IDLE = `${SEGMENT_BASE} font-medium text-muted-foreground hover:text-foreground`;
 
-export function BrainMapHeader({
+export const BrainMapHeader = memo(function BrainMapHeader({
   hiddenByCap,
   matchingNodes,
   nodeCount,
@@ -76,9 +77,9 @@ export function BrainMapHeader({
       </strong>
     </div>
   );
-}
+});
 
-export function GraphExplorerControls({
+export const GraphExplorerControls = memo(function GraphExplorerControls({
   graphRelationship,
   graphSearch,
   graphType,
@@ -138,9 +139,9 @@ export function GraphExplorerControls({
       </Button>
     </div>
   );
-}
+});
 
-export function BrainVisualizerControls({
+export const BrainVisualizerControls = memo(function BrainVisualizerControls({
   colorBy,
   controlsOpen,
   layoutMode,
@@ -289,111 +290,117 @@ export function BrainVisualizerControls({
       </div>
     </>
   );
-}
+});
 
-export function BrainDisplayControlsPanel({
-  linkDistance,
-  linkParticles,
-  nodeSizing,
-  onOverride,
-  repulsionStrength,
-  showEdgeLabels,
-  showOrphans,
-}: Readonly<{
-  linkDistance: number;
-  linkParticles: boolean;
-  nodeSizing: VisualizationSettings["nodeSizing"];
-  onOverride: <Key extends keyof VisualizationSettings>(
-    key: Key,
-    value: VisualizationSettings[Key],
-  ) => void;
-  repulsionStrength: number;
-  showEdgeLabels: boolean;
-  showOrphans: boolean;
-}>) {
-  return (
-    <div
-      aria-label="Brain physics and display controls"
-      className="mb-2.5 grid gap-3 rounded-lg border border-border bg-muted/50 p-3"
-    >
-      <div className="flex flex-wrap gap-4">
-        <div className="inline-flex items-center gap-2">
-          <Label className="text-xs" htmlFor="brainShowOrphans">
-            Show orphans
-          </Label>
-          <Switch
-            aria-label="Toggle orphan nodes"
-            checked={showOrphans}
-            id="brainShowOrphans"
-            onCheckedChange={(checked) => onOverride("showOrphans", checked)}
-          />
+export const BrainDisplayControlsPanel = memo(
+  function BrainDisplayControlsPanel({
+    linkDistance,
+    linkParticles,
+    nodeSizing,
+    onOverride,
+    repulsionStrength,
+    showEdgeLabels,
+    showOrphans,
+  }: Readonly<{
+    linkDistance: number;
+    linkParticles: boolean;
+    nodeSizing: VisualizationSettings["nodeSizing"];
+    onOverride: <Key extends keyof VisualizationSettings>(
+      key: Key,
+      value: VisualizationSettings[Key],
+    ) => void;
+    repulsionStrength: number;
+    showEdgeLabels: boolean;
+    showOrphans: boolean;
+  }>) {
+    return (
+      <div
+        aria-label="Brain physics and display controls"
+        className="mb-2.5 grid gap-3 rounded-lg border border-border bg-muted/50 p-3"
+      >
+        <div className="flex flex-wrap gap-4">
+          <div className="inline-flex items-center gap-2">
+            <Label className="text-xs" htmlFor="brainShowOrphans">
+              Show orphans
+            </Label>
+            <Switch
+              aria-label="Toggle orphan nodes"
+              checked={showOrphans}
+              id="brainShowOrphans"
+              onCheckedChange={(checked) => onOverride("showOrphans", checked)}
+            />
+          </div>
+          <div className="inline-flex items-center gap-2">
+            <Label className="text-xs" htmlFor="brainEdgeLabels">
+              Edge labels
+            </Label>
+            <Switch
+              aria-label="Toggle edge labels"
+              checked={showEdgeLabels}
+              id="brainEdgeLabels"
+              onCheckedChange={(checked) =>
+                onOverride("showEdgeLabels", checked)
+              }
+            />
+          </div>
+          <div className="inline-flex items-center gap-2">
+            <Label className="text-xs" htmlFor="brainParticleFlow">
+              Particle flow
+            </Label>
+            <Switch
+              aria-label="Toggle link particle flow"
+              checked={linkParticles}
+              id="brainParticleFlow"
+              onCheckedChange={(checked) =>
+                onOverride("linkParticles", checked)
+              }
+            />
+          </div>
         </div>
-        <div className="inline-flex items-center gap-2">
-          <Label className="text-xs" htmlFor="brainEdgeLabels">
-            Edge labels
-          </Label>
-          <Switch
-            aria-label="Toggle edge labels"
-            checked={showEdgeLabels}
-            id="brainEdgeLabels"
-            onCheckedChange={(checked) => onOverride("showEdgeLabels", checked)}
+        <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
+          <Slider
+            id="brainRepulsionSlider"
+            label="Repulsion"
+            max={400}
+            min={30}
+            onValueChange={(value) => onOverride("repulsionStrength", value)}
+            step={10}
+            value={repulsionStrength}
+            valueLabel={String(repulsionStrength)}
           />
-        </div>
-        <div className="inline-flex items-center gap-2">
-          <Label className="text-xs" htmlFor="brainParticleFlow">
-            Particle flow
-          </Label>
-          <Switch
-            aria-label="Toggle link particle flow"
-            checked={linkParticles}
-            id="brainParticleFlow"
-            onCheckedChange={(checked) => onOverride("linkParticles", checked)}
+          <Slider
+            id="brainLinkDistanceSlider"
+            label="Link distance"
+            max={200}
+            min={30}
+            onValueChange={(value) => onOverride("linkDistance", value)}
+            step={5}
+            value={linkDistance}
+            valueLabel={`${linkDistance}px`}
           />
+          <div className="grid min-w-0 gap-1.5">
+            <Label htmlFor="brainNodeSizing">Node sizing</Label>
+            <NativeSelect
+              id="brainNodeSizing"
+              onChange={(event) =>
+                onOverride(
+                  "nodeSizing",
+                  event.target.value as VisualizationSettings["nodeSizing"],
+                )
+              }
+              value={nodeSizing}
+            >
+              <option value="degree">Degree</option>
+              <option value="recency">Recency</option>
+            </NativeSelect>
+          </div>
         </div>
       </div>
-      <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
-        <Slider
-          id="brainRepulsionSlider"
-          label="Repulsion"
-          max={400}
-          min={30}
-          onValueChange={(value) => onOverride("repulsionStrength", value)}
-          step={10}
-          value={repulsionStrength}
-          valueLabel={String(repulsionStrength)}
-        />
-        <Slider
-          id="brainLinkDistanceSlider"
-          label="Link distance"
-          max={200}
-          min={30}
-          onValueChange={(value) => onOverride("linkDistance", value)}
-          step={5}
-          value={linkDistance}
-          valueLabel={`${linkDistance}px`}
-        />
-        <div className="grid min-w-0 gap-1.5">
-          <Label htmlFor="brainNodeSizing">Node sizing</Label>
-          <NativeSelect
-            id="brainNodeSizing"
-            onChange={(event) =>
-              onOverride(
-                "nodeSizing",
-                event.target.value as VisualizationSettings["nodeSizing"],
-              )
-            }
-            value={nodeSizing}
-          >
-            <option value="degree">Degree</option>
-            <option value="recency">Recency</option>
-          </NativeSelect>
-        </div>
-      </div>
-    </div>
-  );
-}
+    );
+  },
+);
 
-export function BrainTimeTravelScrubber({
+export const BrainTimeTravelScrubber = memo(function BrainTimeTravelScrubber({
   asOfTimestamp,
   effectiveTimelineStep,
   filteredCount,
@@ -459,36 +466,44 @@ export function BrainTimeTravelScrubber({
       />
     </div>
   );
-}
+});
 
-export function BrainEmptyTimeTravelBanner({
-  effectiveTimelineStep,
-  onResetLive,
-  totalCount,
-}: Readonly<{
-  effectiveTimelineStep: number;
-  onResetLive: () => void;
-  totalCount: number;
-}>) {
-  return (
-    <div
-      aria-label="Time-travel scrubber"
-      className="mb-2.5 grid gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2.5"
-      role="region"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span>
-          Time-travel paused at {effectiveTimelineStep} of {totalCount} memories
-        </span>
-        <Button onClick={onResetLive} size="sm" type="button" variant="outline">
-          Live
-        </Button>
+export const BrainEmptyTimeTravelBanner = memo(
+  function BrainEmptyTimeTravelBanner({
+    effectiveTimelineStep,
+    onResetLive,
+    totalCount,
+  }: Readonly<{
+    effectiveTimelineStep: number;
+    onResetLive: () => void;
+    totalCount: number;
+  }>) {
+    return (
+      <div
+        aria-label="Time-travel scrubber"
+        className="mb-2.5 grid gap-2 rounded-lg border border-border bg-muted/60 px-3 py-2.5"
+        role="region"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span>
+            Time-travel paused at {effectiveTimelineStep} of {totalCount}{" "}
+            memories
+          </span>
+          <Button
+            onClick={onResetLive}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Live
+          </Button>
+        </div>
       </div>
-    </div>
-  );
-}
+    );
+  },
+);
 
-export function BrainGraphSidebar({
+export const BrainGraphSidebar = memo(function BrainGraphSidebar({
   linkCount,
   nodeCount,
   relationshipDistribution,
@@ -635,9 +650,9 @@ export function BrainGraphSidebar({
       </ul>
     </aside>
   );
-}
+});
 
-export function BrainNodeCardGrid({
+export const BrainNodeCardGrid = memo(function BrainNodeCardGrid({
   cardLimit,
   nodes,
   onInspect,
@@ -699,4 +714,4 @@ export function BrainNodeCardGrid({
       ) : null}
     </>
   );
-}
+});
