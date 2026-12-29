@@ -4757,6 +4757,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
               .toArray(),
           );
           for (const row of rows) {
+            if (options.bm25Scores.has(row.id)) {
+              continue;
+            }
             const memory = rowToMemory(row);
             const coverage = computeTermCoverage(
               options.queryTerms,
@@ -4780,7 +4783,12 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     }
 
     const scoreByCoverage = (rows: MemoryRow[]) => {
+      const seen = new Set<string>();
       for (const row of rows) {
+        if (seen.has(row.id)) {
+          continue;
+        }
+        seen.add(row.id);
         const memory = rowToMemory(row);
         const coverage = computeTermCoverage(
           options.queryTerms,
