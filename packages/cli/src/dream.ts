@@ -69,7 +69,11 @@ export async function runDream(
     };
   }
 
-  const run = await api.getDream(options.runId ?? "");
+  const runId = options.runId?.trim();
+  if (!runId) {
+    throw new CliError("Dream run id is required.");
+  }
+  const run = await api.getDream(runId);
   if (options.lens !== undefined && run.lens !== options.lens) {
     throw new CliError(
       `${printable(run.id, 80)} covers ${scopeOf(run)}, not lens ${printable(options.lens, 64)}.`,
@@ -91,7 +95,7 @@ export async function runDream(
   );
   if (unmatched.length) {
     throw new CliError(
-      `Not a pending proposal of this run: ${printable(unmatched.join(", "))}`,
+      `Not ${action === "apply" ? "a pending" : "an applied"} proposal of this run: ${printable(unmatched.join(", "))}`,
     );
   }
   if (options.dryRun) {
