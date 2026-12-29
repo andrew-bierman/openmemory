@@ -390,4 +390,39 @@ describe("operational controls", () => {
       },
     ]);
   });
+
+  test("allowCimdMetadataFetch rejects non-http(s)/opaque URLs without touching buckets and fails closed on DO error", async () => {
+    const checkRateLimitStub = vi.fn(async () => {
+      throw new Error("limiter unavailable");
+    });
+    const env = {
+      MEMORY_GRAPHS: {
+        idFromName: (name: string) => name,
+        get: () => ({ checkRateLimit: checkRateLimitStub }),
+      },
+    } as unknown as Env;
+    const req = new Request("https://openmemory.test/oauth/authorize", {
+      headers: { "cf-connecting-ip": "203.0.113.10" },
+    });
+
+    expect(await allowCimdMetadataFetch(env, req, "data:text/plain,hi")).toBe(
+      false,
+    );
+    expect(await allowCimdMetadataFetch(env, req, "not-a-url")).toBe(false);
+    expect(checkRateLimitStub).not.toHaveBeenCalled();
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(
+        await allowCimdMetadataFetch(
+          env,
+          req,
+          "https://client.example.com/meta.json",
+        ),
+      ).toBe(false);
+      expect(checkRateLimitStub).toHaveBeenCalledTimes(1);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

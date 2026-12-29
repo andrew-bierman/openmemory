@@ -199,7 +199,14 @@ export async function allowCimdMetadataFetch(
 ): Promise<boolean> {
   let origin: string;
   try {
-    origin = new URL(clientIdUrl).origin;
+    const parsed = new URL(clientIdUrl);
+    if (
+      (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      parsed.origin === "null"
+    ) {
+      return false;
+    }
+    origin = parsed.origin;
   } catch {
     return false;
   }
