@@ -901,3 +901,27 @@ test("an edge cursor for the longest ids is accepted back", () => {
     parseEdgePageQuery({ format: "page", cursor }, "tenant"),
   ).toMatchObject({ ok: true, value: { after } });
 });
+
+test("tag with a NUL character is rejected", () => {
+  expect(parseMemoryPageQuery({ tag: "prod\0db" }, "tenant")).toMatchObject({
+    ok: false,
+    error: { error: "invalid_memory_query" },
+  });
+});
+
+test("parseEdgePageQuery rejects offset and empty or oversized cursors", () => {
+  expect(parseEdgePageQuery({ format: "page", offset: "10" }, "tenant")).toMatchObject({
+    ok: false,
+    error: { error: "invalid_memory_query" },
+  });
+  expect(parseEdgePageQuery({ cursor: "" }, "tenant")).toMatchObject({
+    ok: false,
+    error: { error: "invalid_cursor" },
+  });
+  expect(
+    parseEdgePageQuery({ cursor: "a".repeat(5000) }, "tenant"),
+  ).toMatchObject({
+    ok: false,
+    error: { error: "invalid_cursor" },
+  });
+});

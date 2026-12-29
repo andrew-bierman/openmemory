@@ -202,6 +202,9 @@ export function parseMemoryPageQuery(
   if (tag !== undefined && tag.length > MAX_TAG_LENGTH) {
     return invalidQuery(`tag must be at most ${MAX_TAG_LENGTH} characters.`);
   }
+  if (tag?.includes("\0")) {
+    return invalidQuery("tag must not contain NUL characters.");
+  }
 
   const filters: MemoryPageFilters = {
     q,
