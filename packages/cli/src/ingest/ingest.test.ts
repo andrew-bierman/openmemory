@@ -302,7 +302,9 @@ describe("loadItems", () => {
       { title: "Deploy", tags: ["chatgpt-export"], identity: "chatgpt:c1:1" },
       { title: "Deploy", tags: ["chatgpt-export"], identity: "chatgpt:c2:1" },
     ]);
-    expect(items.map((item) => item.content).join()).not.toContain("hunter2");
+    expect(items.map((item) => item.content).join("\n")).not.toContain(
+      "hunter2",
+    );
     expect(notes).toEqual([
       `${path}: 2 ChatGPT conversations, 2 passages removed because of a possible secret`,
     ]);

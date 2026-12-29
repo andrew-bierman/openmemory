@@ -315,7 +315,7 @@ describe("chatExportItems", () => {
     const key = (name: string) =>
       chatExportItems([claude([said("human", "hi")], { name })], "claude")
         .items.map(itemKey)
-        .join();
+        .join(",");
     expect(key("Before")).toBe(key("After"));
   });
 
@@ -326,7 +326,7 @@ describe("chatExportItems", () => {
         "claude",
       );
       expect(items[0]?.identity).toBeUndefined();
-      return items.map(itemKey).join();
+      return items.map(itemKey).join(",");
     };
     expect(key("hi")).toBe(key("hi"));
     expect(key("hi")).not.toBe(key("hello"));
