@@ -10,6 +10,7 @@ export class ServiceUnavailableError extends Error {
     options?: { cause?: unknown },
   ) {
     super(code, options);
+    this.name = "ServiceUnavailableError";
   }
 }
 
@@ -26,5 +27,5 @@ export function loggableErrorMessage(error: unknown): string {
   }
   return error instanceof ServiceUnavailableError && cause
     ? `${error.message}: ${cause}`
-    : error.message;
+    : error.message.trim() || "unknown error";
 }
