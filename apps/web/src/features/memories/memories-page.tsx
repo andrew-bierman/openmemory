@@ -317,9 +317,12 @@ export function MemoriesPage({
     [graphStats, oauthConnections],
   );
   const submitRecall = useCallback(
-    (query: string) =>
+    (query: string, asOf?: string) =>
       updateSearch(
-        { recallQuery: query.trim() || undefined },
+        {
+          recallAsOf: asOf?.trim() || undefined,
+          recallQuery: query.trim() || undefined,
+        },
         { replace: false },
       ),
     [updateSearch],
@@ -354,8 +357,9 @@ export function MemoriesPage({
         statsState={statsState}
       />
       <RecallForm
+        initialAsOf={search.recallAsOf}
         initialQuery={search.recallQuery}
-        key={search.recallQuery ?? ""}
+        key={`${search.recallQuery ?? ""}:${search.recallAsOf ?? ""}`}
         onSubmit={submitRecall}
       />
       <div className="grid min-w-0 grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
@@ -366,6 +370,7 @@ export function MemoriesPage({
           ) : null}
           <ContextAndProfile
             onInspect={inspectSource}
+            recallAsOf={search.recallAsOf}
             recallQuery={search.recallQuery}
             selectedMemoryId={selectedMemoryId}
           />

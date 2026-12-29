@@ -12,6 +12,7 @@ export type MemoriesSearch = {
   memorySort?: string;
   memoryStatus?: string;
   memoryType?: string;
+  recallAsOf?: string;
   recallQuery?: string;
 };
 
@@ -53,6 +54,23 @@ export function parseTextParam(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function parseDateParam(value: unknown) {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!ISO_DATE_RE.test(trimmed)) return undefined;
+  const ms = Date.parse(`${trimmed}T00:00:00.000Z`);
+  if (!Number.isFinite(ms)) return undefined;
+  return new Date(ms).toISOString().slice(0, 10) === trimmed
+    ? trimmed
+    : undefined;
+}
+
+export function toAsOfIsoTimestamp(dateParam: string | undefined) {
+  return dateParam ? `${dateParam}T23:59:59.999Z` : undefined;
+}
+
 export function parseFilterParam(value: unknown) {
   return typeof value === "string" && value.trim() && value !== "all"
     ? value
@@ -91,6 +109,7 @@ export function validateMemoriesSearch(
     memorySort: parseMemorySortParam(search.memorySort),
     memoryStatus: parseMemoryStatusParam(search.memoryStatus),
     memoryType: parseFilterParam(search.memoryType),
+    recallAsOf: parseDateParam(search.recallAsOf),
     recallQuery: parseTextParam(search.recallQuery),
   };
 }
@@ -102,6 +121,7 @@ export function pickMemoriesSearch(search: MemoriesSearch): MemoriesSearch {
     memorySort: search.memorySort,
     memoryStatus: search.memoryStatus,
     memoryType: search.memoryType,
+    recallAsOf: search.recallAsOf,
     recallQuery: search.recallQuery,
   };
 }

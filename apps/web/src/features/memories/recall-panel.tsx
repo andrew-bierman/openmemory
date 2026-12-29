@@ -21,6 +21,7 @@ import {
   useLensesQuery,
 } from "../lenses/lens-queries";
 import { useContextQuery, useProfileQuery } from "../workspace/queries";
+import { toAsOfIsoTimestamp } from "./memories-search";
 import type { LoadState } from "../workspace/load-state";
 import { useTenantLoadState } from "../workspace/use-load-state";
 import { useWorkspace } from "../workspace/workspace-context";
@@ -34,25 +35,28 @@ import {
 } from "./recall-model";
 
 /**
- * Recall query input. Its parent keys it by the URL `recallQuery`, so a URL
- * change remounts it with the new initial value (no prop-mirroring effect).
+ * Recall query input. Its parent keys it by the URL `recallQuery` + `recallAsOf`,
+ * so a URL change remounts it with the new initial value (no prop-mirroring effect).
  */
 export function RecallForm({
+  initialAsOf,
   initialQuery,
   onSubmit,
 }: Readonly<{
+  initialAsOf?: string;
   initialQuery: string | undefined;
-  onSubmit: (query: string) => void;
+  onSubmit: (query: string, asOf?: string) => void;
 }>) {
   const [draft, setDraft] = useState(initialQuery ?? "recent project context");
+  const [asOfDate, setAsOfDate] = useState(initialAsOf ?? "");
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    onSubmit(draft);
+    onSubmit(draft, asOfDate.trim() || undefined);
   }
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <form
-        className="toolbar grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto]"
+        className="toolbar grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_auto_auto]"
         onSubmit={submit}
       >
         <Input
@@ -60,6 +64,14 @@ export function RecallForm({
           onChange={(event) => setDraft(event.target.value)}
           placeholder="Ask for context"
           value={draft}
+        />
+        <Input
+          aria-label="Recall as of date"
+          className="sm:w-40"
+          onChange={(event) => setAsOfDate(event.target.value)}
+          title="Optional bi-temporal point-in-time date"
+          type="date"
+          value={asOfDate}
         />
         <Button disabled={!draft.trim()} type="submit">
           <Send aria-hidden="true" className="h-3.5 w-3.5" />
@@ -70,7 +82,7 @@ export function RecallForm({
         <Suggestions
           items={RECALL_SUGGESTIONS}
           label="Recall suggestions"
-          onSelect={onSubmit}
+          onSelect={(query) => onSubmit(query, asOfDate.trim() || undefined)}
         />
       )}
     </div>
@@ -132,6 +144,9 @@ function RecallReasoning({ recall }: Readonly<{ recall: Recall }>) {
             label="History"
             value={asked.includeHistorical ? "included" : "left out"}
           />
+          {asked.asOf ? (
+            <SignalBadge label="As of" value={asked.asOf.slice(0, 10)} />
+          ) : null}
           {rerank ? (
             <SignalBadge
               label="AI rerank"
@@ -321,14 +336,19 @@ const PROFILE_MESSAGES: Record<LoadState, string> = {
 
 export function ContextAndProfile({
   onInspect,
+  recallAsOf,
   recallQuery,
   selectedMemoryId,
 }: Readonly<{
   onInspect: (memoryId: string) => void;
+  recallAsOf?: string;
   recallQuery: string | undefined;
   selectedMemoryId?: string;
 }>) {
-  const contextQuery = useContextQuery(recallQuery);
+  const contextQuery = useContextQuery(
+    recallQuery,
+    toAsOfIsoTimestamp(recallAsOf),
+  );
   const profileQuery = useProfileQuery();
   const loadState = useTenantLoadState();
   // Without a recall query there is nothing to wait for.
