@@ -320,6 +320,10 @@ export const GraphEdgeSchema = GraphEdgeFieldsSchema.refine(
   { path: ["targetId"], message: "An edge must join two memories." },
 ).superRefine(requireNonEmptyValidityWindow);
 
+export const BulkGraphEdgesSchema = z.object({
+  edges: z.array(GraphEdgeSchema).min(1).max(100),
+});
+
 export const MemoryRecordSchema = z.object({
   id: z.string().min(1).max(200),
   content: z.string().min(1).max(200_000),

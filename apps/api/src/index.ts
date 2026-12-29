@@ -5,6 +5,7 @@ import {
   env as workerEnv,
 } from "cloudflare:workers";
 import {
+  BulkGraphEdgesSchema,
   ContextSchema,
   createSourceId,
   DreamAnalyzeRequestSchema,
@@ -2571,6 +2572,45 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           });
     },
     { body: edgeBody },
+  )
+  .post(
+    "/v1/graph/edges/bulk",
+    async ({ body, headers, request, requestEnv, status }) => {
+      const { tenant, graph, plan, limits } = await withTenant(
+        requestEnv,
+        request,
+        headers,
+      );
+      if (!graph) {
+        return status(errorStatus(tenantError(tenant)), tenant);
+      }
+
+      const parsed = BulkGraphEdgesSchema.safeParse(body);
+      if (!parsed.success) {
+        return status(422, {
+          error: "invalid_graph_edge" as const,
+          issues: parsed.error.issues,
+        });
+      }
+      for (const edge of parsed.data.edges) {
+        assertMemoryContentLength(
+          plan,
+          limits,
+          JSON.stringify(edge.metadata ?? {}),
+        );
+      }
+      const result = await graph.addEdgesBetweenMemoriesBulk(parsed.data, {
+        maxMemories: limits.maxMemories,
+        dailyWrites: limits.dailyWrites,
+      });
+      if (!result.ok) {
+        throwWriteQuotaFailure(plan, result.quota);
+      }
+      return status(201, {
+        added: result.added,
+        skippedMissing: result.skippedMissing,
+      });
+    },
   )
   .get("/v1/graph/stats", async ({ headers, request, requestEnv, status }) => {
     const { tenant, graph } = await withTenant(requestEnv, request, headers);

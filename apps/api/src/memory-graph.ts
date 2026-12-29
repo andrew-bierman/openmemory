@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import {
+  BulkGraphEdgesSchema,
   ContextSchema,
   CreateMemorySchema,
   createMemoryId,
@@ -2066,6 +2067,46 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         }
       }
       return { ok: true as const, edge: this.upsertEdgeSync(input) };
+    });
+  }
+
+  async addEdgesBetweenMemoriesBulk(
+    input: unknown,
+    quota: { maxMemories: number; dailyWrites: number; now?: number } | null,
+  ) {
+    assertQuotaOrNull(quota);
+    const { edges } = BulkGraphEdgesSchema.parse(input);
+    return this.runTransactionSync(() => {
+      const validEdges: typeof edges = [];
+      let skippedMissing = 0;
+      for (const edge of edges) {
+        const source = this.getMemoryById(edge.sourceId);
+        const target = this.getMemoryById(edge.targetId);
+        if (
+          !source ||
+          source.status === "forgotten" ||
+          !target ||
+          target.status === "forgotten"
+        ) {
+          skippedMissing += 1;
+          continue;
+        }
+        validEdges.push(edge);
+      }
+
+      if (validEdges.length > 0 && quota !== null) {
+        const check = this.consumeWriteQuotaSync({
+          ...quota,
+          memoryDelta: 0,
+          writeCost: validEdges.length,
+        });
+        if (!check.allowed) {
+          return { ok: false as const, quota: check };
+        }
+      }
+
+      const added = validEdges.map((edge) => this.upsertEdgeSync(edge));
+      return { ok: true as const, added, skippedMissing };
     });
   }
 
