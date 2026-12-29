@@ -46,8 +46,13 @@ const skill = readFileSync(
   "utf8",
 );
 
-async function rpc(method: string, params: unknown) {
-  const { graph } = await createLocalMemoryGraph(MemoryGraph);
+async function rpc(
+  method: string,
+  params: unknown,
+  sharedGraph?: InstanceType<typeof MemoryGraph>,
+) {
+  const graph =
+    sharedGraph ?? (await createLocalMemoryGraph(MemoryGraph)).graph;
   const env = {
     MEMORY_GRAPHS: { idFromName: (name: string) => name, get: () => graph },
   } as unknown as Env;
@@ -174,5 +179,73 @@ describe("skills/openmemory", () => {
     const types = byName.get("remember")?.inputSchema.properties?.type.enum;
     const table = [...skill.matchAll(/^\| `(\w+)` \|/gm)].map(([, t]) => t);
     expect(table).toEqual(types);
+  });
+});
+
+describe("MCP reinforce and recall tuning", () => {
+  test("remember, recall with explain/tuning, and reinforce work end-to-end", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    const remembered = (await rpc(
+      "tools/call",
+      {
+        name: "remember",
+        arguments: {
+          content: "MCP reinforce integration test memory about bun test",
+          type: "fact",
+        },
+      },
+      graph,
+    )) as { content: Array<{ text: string }>; isError?: boolean };
+    expect(remembered.isError).toBeUndefined();
+    const idMatch = /^Stored ([^:]+):/.exec(remembered.content[0]?.text ?? "");
+    const memoryId = idMatch?.[1];
+    expect(memoryId).toBeTruthy();
+
+    const recalled = (await rpc(
+      "tools/call",
+      {
+        name: "recall",
+        arguments: {
+          query: "bun test",
+          hopDepth: 1,
+          decayModel: "act_r",
+          explain: true,
+        },
+      },
+      graph,
+    )) as { content: Array<{ text: string }>; isError?: boolean };
+    expect(recalled.isError).toBeUndefined();
+    expect(recalled.content[0]?.text).toContain("[vec=");
+    expect(recalled.content[0]?.text).toContain("bm25=");
+
+    const reinforced = (await rpc(
+      "tools/call",
+      {
+        name: "reinforce",
+        arguments: {
+          id: memoryId,
+          helpful: true,
+          weight: 0.4,
+        },
+      },
+      graph,
+    )) as { content: Array<{ text: string }>; isError?: boolean };
+    expect(reinforced.isError).toBeUndefined();
+    expect(reinforced.content[0]?.text).toContain(`Reinforced ${memoryId}`);
+    expect(reinforced.content[0]?.text).toContain("helpful=true");
+
+    const missing = (await rpc(
+      "tools/call",
+      {
+        name: "reinforce",
+        arguments: {
+          id: "mem_nonexistent_id",
+          helpful: false,
+        },
+      },
+      graph,
+    )) as { content: Array<{ text: string }>; isError?: boolean };
+    expect(missing.isError).toBe(true);
+    expect(missing.content[0]?.text).toBe("Memory not found.");
   });
 });
