@@ -2,7 +2,13 @@ import { Card } from "@openmemory/ui";
 import { Link, useNavigate } from "@tanstack/react-router";
 import type { Updater } from "@tanstack/react-table";
 import { Network, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+} from "react";
 import { getDashboardMetrics } from "../../dashboard-model";
 import { formatError } from "../../lib/format";
 import { ErrorBanner } from "../workspace/error-banner";
@@ -116,25 +122,26 @@ function MemoryInspector({
       to: "/",
     });
   }, [navigate, search]);
+  const onInspectorKey = useEffectEvent((event: KeyboardEvent) => {
+    const shortcut = resolveInspectorShortcut(event);
+    if (!shortcut) {
+      return;
+    }
+    if (shortcut === "close") {
+      closeInspector();
+      return;
+    }
+    const nextId = adjacentMemoryId(loaded, memoryId, shortcut);
+    if (nextId) {
+      event.preventDefault();
+      inspect(nextId);
+    }
+  });
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const shortcut = resolveInspectorShortcut(event);
-      if (!shortcut) {
-        return;
-      }
-      if (shortcut === "close") {
-        closeInspector();
-        return;
-      }
-      const nextId = adjacentMemoryId(loaded, memoryId, shortcut);
-      if (nextId) {
-        event.preventDefault();
-        inspect(nextId);
-      }
-    };
+    const onKeyDown = (event: KeyboardEvent) => onInspectorKey(event);
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [closeInspector, inspect, loaded, memoryId]);
+  }, []);
   return (
     <Card
       aria-label="Memory inspector"

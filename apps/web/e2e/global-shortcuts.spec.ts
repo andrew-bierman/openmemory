@@ -43,9 +43,16 @@ test("global shortcuts open help, navigate by chord and step through the inspect
   await page.keyboard.press("j");
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/memories\/mem_/);
+  // Wait for the inspector (and its key handler) to mount before stepping.
+  await expect(page.getByTestId("memory-inspector")).toContainText(
+    "Shortcut memory",
+  );
   const first = page.url();
   await page.keyboard.press("]");
   await expect(page).not.toHaveURL(first);
+  await expect(page.getByTestId("memory-inspector")).toContainText(
+    "Shortcut memory",
+  );
   await page.keyboard.press("[");
   await expect(page).toHaveURL(first);
   await page.keyboard.press("Escape");
