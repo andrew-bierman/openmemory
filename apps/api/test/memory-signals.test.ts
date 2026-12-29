@@ -1,8 +1,12 @@
 import { describe, expect, test } from "vitest";
 import {
+  clampMemoryLists,
   enrichMemoryInput,
   entityId,
   extractMemorySignals,
+  MEMORY_ENTITY_LIMIT,
+  MEMORY_TAG_LIMIT,
+  mergeCapped,
   mergeUnique,
 } from "../src/memory-signals";
 
@@ -124,5 +128,26 @@ describe("tag normalization", () => {
   test("handles empty content and punctuation-only entityId gracefully", () => {
     expect(entityId(" --- /// !!! ")).toBe("");
     expect(enrichMemoryInput({ content: "" })).toEqual({ content: "" });
+    expect(enrichMemoryInput({ content: "   ", tags: ["keep"] })).toEqual({
+      content: "   ",
+      tags: ["keep"],
+    });
+  });
+
+  test("mergeCapped and clampMemoryLists enforce tag and entity limits", () => {
+    expect(mergeCapped(["MCP", "rag"], ["mcp", "graph", "api"], 3)).toEqual([
+      "MCP",
+      "rag",
+      "graph",
+    ]);
+
+    const clamped = clampMemoryLists({
+      id: "mem_1",
+      tags: Array.from({ length: 60 }, (_, i) => `t${i}`),
+      entityIds: Array.from({ length: 60 }, (_, i) => `e${i}`),
+    });
+    expect(clamped.tags).toHaveLength(MEMORY_TAG_LIMIT);
+    expect(clamped.entityIds).toHaveLength(MEMORY_ENTITY_LIMIT);
+    expect(clamped.id).toBe("mem_1");
   });
 });
