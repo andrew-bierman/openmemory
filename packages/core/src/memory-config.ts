@@ -365,3 +365,22 @@ export function classifyBrainRegion(memoryType: string): BrainRegion {
       return "semantic";
   }
 }
+
+/** Extracts `SearchTuning` parameters from a `MemoryLabConfig`. */
+export function memoryLabConfigToSearchTuning(config: MemoryLabConfig): {
+  semanticWeight: number;
+  keywordWeight: number;
+  graphWeight: number;
+  hopDepth: number;
+  decayModel: DecayModel;
+  decayHalfLifeDays: number;
+} {
+  return {
+    semanticWeight: config.retrieval.semanticWeight,
+    keywordWeight: config.retrieval.keywordWeight,
+    graphWeight: config.retrieval.graphWeight,
+    hopDepth: config.retrieval.hopDepth,
+    decayModel: config.evolution.decayModel,
+    decayHalfLifeDays: config.evolution.decayHalfLifeDays,
+  };
+}
