@@ -741,7 +741,7 @@ function MemoryTableFooter({
 function getColumnWidthClass(columnId: string) {
   switch (columnId) {
     case "select":
-      return "w-10";
+      return "hidden w-10 sm:table-cell";
     case "type":
       return "w-[92px]";
     case "status":
