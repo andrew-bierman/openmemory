@@ -1184,3 +1184,32 @@ describe("on_recall adjustments", () => {
     expect(adjusted[2]?.score).toBeCloseTo(0.65);
   });
 });
+
+describe("applyRecallOutputs edge cases", () => {
+  test("ignores non-finite score deltas and caps annotations at 10 per memory", () => {
+    const results = [
+      { id: "a", content: "A", score: 0.9 },
+      { id: "b", content: "B", score: 0.8 },
+    ];
+    const annotations = Array.from({ length: 12 }, (_, i) => ({
+      memoryId: "a",
+      note: `note-${i}`,
+    }));
+    const adjusted = applyRecallOutputs(results, [
+      {
+        pluginId: "p1",
+        ok: true,
+        output: {
+          scoreAdjustments: [
+            { memoryId: "a", delta: Number.NaN },
+            { memoryId: "b", delta: 0.2 },
+          ],
+          annotations,
+        },
+      },
+    ]);
+    expect(adjusted.map((r) => r.id)).toEqual(["b", "a"]);
+    expect(adjusted[1]?.score).toBe(0.9);
+    expect(adjusted[1]?.pluginAnnotations).toHaveLength(10);
+  });
+});
