@@ -8,18 +8,22 @@
 /** Longest excerpt of the memory content that rides along in the label. */
 export const MEMORY_LABEL_SNIPPET_LIMIT = 48;
 
-export type MemoryRowAction = "Forget" | "Inspect";
+export type MemoryRowAction = "Forget" | "Inspect" | "Reinforce";
 
 /** The memory content on one line, cut to a readable length. */
 export function memoryLabelSnippet(
   content: string,
   limit = MEMORY_LABEL_SNIPPET_LIMIT,
 ): string {
+  const safeLimit =
+    Number.isFinite(limit) && limit > 0
+      ? Math.floor(limit)
+      : MEMORY_LABEL_SNIPPET_LIMIT;
   const collapsed = content.replace(/\s+/g, " ").trim();
-  if (collapsed.length <= limit) {
+  if (collapsed.length <= safeLimit) {
     return collapsed;
   }
-  return `${collapsed.slice(0, limit).trimEnd()}…`;
+  return `${collapsed.slice(0, safeLimit).trimEnd()}…`;
 }
 
 /**

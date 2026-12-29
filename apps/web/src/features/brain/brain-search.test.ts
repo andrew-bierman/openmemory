@@ -49,4 +49,46 @@ describe("graphLimit search param", () => {
       graphType: undefined,
     });
   });
+
+  test("validateBrainSearch drops invalid, default, and blank params", () => {
+    expect(
+      validateBrainSearch({
+        graphLimit: 5000,
+        graphRelationship: "  ",
+        graphSearch: "   ",
+        graphType: "",
+      }),
+    ).toEqual({
+      graphLimit: undefined,
+      graphRelationship: undefined,
+      graphSearch: undefined,
+      graphType: undefined,
+    });
+
+    expect(
+      validateBrainSearch({
+        graphLimit: " 250 ",
+        graphRelationship: "contradicts",
+        graphSearch: "  decay  ",
+        graphType: "fact",
+      }),
+    ).toEqual({
+      graphLimit: 250,
+      graphRelationship: "contradicts",
+      graphSearch: "  decay  ",
+      graphType: "fact",
+    });
+
+    expect(
+      validateBrainSearch({
+        graphLimit: -10,
+      }).graphLimit,
+    ).toBeUndefined();
+
+    expect(
+      validateBrainSearch({
+        graphLimit: 12.5,
+      }).graphLimit,
+    ).toBeUndefined();
+  });
 });
