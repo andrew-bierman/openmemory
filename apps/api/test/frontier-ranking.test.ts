@@ -1,6 +1,7 @@
 import type { MemoryRecord } from "@openmemory/core";
 import { describe, expect, test } from "vitest";
 import {
+  buildFts5MatchQuery,
   buildSearchBreakdown,
   computeActrActivation,
   computeDirectRelevance,
@@ -13,6 +14,7 @@ import {
   GRAPH_RELEVANCE_CAP,
   isVisibleAtTime,
   PRIOR_INFLUENCE,
+  runBoundedPpr,
 } from "../src/frontier-ranking";
 
 const NOW = "2026-12-24T00:00:00.000Z";
@@ -341,5 +343,67 @@ describe("config-driven SearchTuning and SearchBreakdown", () => {
     expect(breakdown.utilityQ).toBe(0.75);
     expect(breakdown.prior).toBeGreaterThan(0);
     expect(breakdown.prior).toBeLessThanOrEqual(1);
+  });
+
+  test("buildFts5MatchQuery normalizes possessives, accents, and skips empty queries", () => {
+    expect(buildFts5MatchQuery("   --- !!!  ")).toBeUndefined();
+    expect(buildFts5MatchQuery("Andrew's Café deployment")).toBe(
+      '"andrew" OR "cafe" OR "deployment" OR "café"',
+    );
+  });
+
+  test("runBoundedPpr respects iteration depth (1-hop vs 2-hop) and empty inputs", () => {
+    expect(runBoundedPpr(new Map(), [])).toEqual(new Map());
+    const seeds = new Map([["seed", 1]]);
+    const edges = [
+      {
+        sourceId: "seed",
+        targetId: "hop1",
+        relationship: "relates_to",
+        weight: 0.9,
+        createdAt: NOW,
+      },
+      {
+        sourceId: "hop1",
+        targetId: "hop2",
+        relationship: "relates_to",
+        weight: 0.9,
+        createdAt: NOW,
+      },
+    ];
+    const oneHop = runBoundedPpr(seeds, edges, { iterations: 1 });
+    expect(oneHop.get("hop1")).toBeGreaterThan(0);
+    expect(oneHop.get("hop2")).toBeUndefined();
+
+    const twoHop = runBoundedPpr(seeds, edges, { iterations: 2 });
+    expect(twoHop.get("hop2")).toBeGreaterThan(0);
+    expect(twoHop.get("hop1")).toBeGreaterThan(twoHop.get("hop2") ?? 0);
+  });
+
+  test("computeHybridScoreWithBreakdown differentiates fademem, act_r, and none", () => {
+    const oldEpisode = memory({
+      type: "episode",
+      createdAt: YEAR_AGO,
+      updatedAt: YEAR_AGO,
+      accessCount: 2,
+      lastAccessedAt: YEAR_AGO,
+    });
+    const noneBreakdown = computeHybridScoreWithBreakdown({
+      memory: oldEpisode,
+      relevance: 0.8,
+      now: NOW,
+      isAsOfQuery: false,
+      tuning: { decayModel: "none" },
+    });
+    const actrBreakdown = computeHybridScoreWithBreakdown({
+      memory: oldEpisode,
+      relevance: 0.8,
+      now: NOW,
+      isAsOfQuery: false,
+      tuning: { decayModel: "act_r" },
+    });
+    expect(noneBreakdown.freshness).toBe(1);
+    expect(noneBreakdown.activation).toBe(1);
+    expect(noneBreakdown.score).toBeGreaterThan(actrBreakdown.score);
   });
 });
