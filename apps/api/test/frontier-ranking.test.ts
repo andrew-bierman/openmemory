@@ -1,4 +1,8 @@
-import type { MemoryRecord } from "@openmemory/core";
+import {
+  getMemoryLabPreset,
+  type MemoryRecord,
+  memoryLabConfigToSearchTuning,
+} from "@openmemory/core";
 import { describe, expect, test } from "vitest";
 import {
   buildFts5MatchQuery,
@@ -670,5 +674,63 @@ describe("SearchTuning, decay, PPR, and asOf edge cases", () => {
     expect(isEdgeVisibleAtTime(edge, "2026-02-01T00:00:00.000Z")).toBe(false);
     expect(isEdgeVisibleAtTime(edge, "2026-05-01T00:00:00.000Z")).toBe(true);
     expect(isEdgeVisibleAtTime(edge, "2026-09-01T00:00:00.000Z")).toBe(false);
+  });
+});
+
+// The dashboard sends this tuning with every recall, so it must rank as a
+// request without one does.
+describe("the tuning of the Memory Lab's Balanced preset", () => {
+  const tuning = memoryLabConfigToSearchTuning(getMemoryLabPreset("balanced"));
+  const aged = memory({
+    type: "episode",
+    accessCount: 3,
+    createdAt: YEAR_AGO,
+    updatedAt: YEAR_AGO,
+    lastAccessedAt: YEAR_AGO,
+  });
+
+  test("scores a direct match as no tuning does", () => {
+    const matches = [
+      { vector: 0.8, bm25: 0.2 },
+      { vector: 0.6, bm25: 0 },
+      { vector: 0, bm25: 0.7 },
+      { vector: 1, bm25: 1 },
+      { vector: 0.07, bm25: 0.93 },
+      { vector: 0, bm25: 0 },
+    ];
+    for (const { vector, bm25 } of matches) {
+      expect(computeDirectRelevance(vector, bm25, tuning)).toBe(
+        computeDirectRelevance(vector, bm25),
+      );
+    }
+  });
+
+  test("scores a graph match as no tuning does", () => {
+    const signals = {
+      directRelevance: 0.2,
+      pprScore: 0.9,
+      topDirectRelevance: 0.9,
+    };
+    expect(
+      computeRelevance({ ...signals, graphWeight: tuning.graphWeight }),
+    ).toBe(computeRelevance(signals));
+  });
+
+  test("decays a memory as no tuning does", () => {
+    expect(computeFadeMemFreshness(aged, NOW, tuning)).toBe(
+      computeFadeMemFreshness(aged, NOW),
+    );
+    expect(computeActrActivation(aged, NOW, tuning)).toBe(
+      computeActrActivation(aged, NOW),
+    );
+    const signals = {
+      memory: aged,
+      relevance: 0.6,
+      now: NOW,
+      isAsOfQuery: false,
+    };
+    expect(computeHybridScoreWithBreakdown({ ...signals, tuning })).toEqual(
+      computeHybridScoreWithBreakdown(signals),
+    );
   });
 });
