@@ -401,12 +401,49 @@ describe("forget", () => {
   });
 });
 
-test("help lists the three commands", async () => {
+describe("reinforce", () => {
+  test("posts helpful feedback and prints updated utilityQ", async () => {
+    const code = await runCli(
+      ["reinforce", "mem_1", "--helpful", "--weight", "0.4"],
+      server(() =>
+        Response.json({
+          id: "mem_1",
+          content: "Bun is fast",
+          utilityQ: 0.85,
+          accessCount: 2,
+        }),
+      ),
+    );
+    expect(code).toBe(0);
+    expect(seen[0]).toMatchObject({
+      method: "POST",
+      path: "/v1/memories/mem_1/feedback",
+      body: { helpful: true, weight: 0.4 },
+    });
+    expect(out[0]).toContain("utilityQ=0.85");
+  });
+
+  test("posts unhelpful feedback with --unhelpful", async () => {
+    expect(await runCli(["reinforce", "mem_1", "--unhelpful"], server())).toBe(
+      0,
+    );
+    expect(seen[0].body).toEqual({ helpful: false });
+  });
+
+  test.each([
+    [["reinforce"], /exactly one memory id/],
+    [["reinforce", "mem_1", "--helpful", "--unhelpful"], /not both/],
+    [["reinforce", "mem_1", "--weight", "0.01"], /between 0\.05 and 1/],
+  ])("%j is a usage error", (args, message) => usage(args, message));
+});
+
+test("help lists the core commands", async () => {
   expect(await runCli(["--help"], server())).toBe(0);
   for (const command of [
     "remember <text|->",
     "recall <query...>",
     "forget <id>",
+    "reinforce <id>",
   ])
     expect(out[0]).toContain(command);
 });

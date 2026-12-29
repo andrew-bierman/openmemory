@@ -30,7 +30,7 @@ import {
 } from "./ingest/index";
 import { printable } from "./ingest/errors";
 import { MAX_TAG_CHARS, MAX_TAGS } from "./ingest/items";
-import { runForget, runRecall, runRemember } from "./memory";
+import { runForget, runRecall, runReinforce, runRemember } from "./memory";
 import {
   SKILL_ACTIONS,
   defaultSkillsDir,
@@ -74,6 +74,10 @@ Usage: openmemory <command> [options]
     --include-historical  Also superseded and expired memories
   forget <id>             Hide a memory from every later recall
     --reason <text>       Why, up to 500 characters
+  reinforce <id>          Record helpful/unhelpful feedback on a memory
+    --helpful             Mark as helpful (default)
+    --unhelpful           Mark as unhelpful/noisy
+    --weight <0.05-1>     Optional EMA learning rate alpha
   ingest <path...|->      Upload .jsonl memories, .md/.txt documents or directories
     --tag <tag>           Add a tag to every item (repeatable)
   backfill                Upload memories made from this machine's own history
@@ -552,6 +556,33 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         apiFor(runtimeFor(values.url)),
         positionals[0],
         reason,
+      );
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "reinforce": {
+      const { values, positionals } = parse(args, {
+        helpful: { type: "boolean", default: false },
+        unhelpful: { type: "boolean", default: false },
+        weight: { type: "string" },
+      });
+      if (values.help) break;
+      if (positionals.length !== 1)
+        throw usageError("reinforce needs exactly one memory id");
+      if (values.helpful && values.unhelpful)
+        throw usageError("pass either --helpful or --unhelpful, not both");
+      const weight = parseUnit("weight", values.weight);
+      if (weight !== undefined && weight < 0.05)
+        throw usageError("--weight must be between 0.05 and 1");
+      const helpful = values.unhelpful ? false : true;
+      const { data, text } = await runReinforce(
+        apiFor(runtimeFor(values.url)),
+        positionals[0],
+        {
+          helpful,
+          ...(weight !== undefined ? { weight } : {}),
+        },
       );
       print(values.json, data, text);
       return 0;
