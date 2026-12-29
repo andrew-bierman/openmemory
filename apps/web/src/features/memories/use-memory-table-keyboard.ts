@@ -11,15 +11,17 @@ export type MemoryTableKeyboard = {
 
 /**
  * The keyboard of the memory table: `/` focuses the search field, the arrow
- * keys (or `j`/`k`) move the active row and `Enter` opens it.
+ * keys (or `j`/`k`) move the active row and `Enter` opens it, `x` selects it for bulk actions.
  */
 export function useMemoryTableKeyboard({
   memories,
   onInspect,
+  onToggleSelect,
   searchInputRef,
 }: Readonly<{
   memories: Memory[];
   onInspect: (id: string) => Promise<void>;
+  onToggleSelect: (id: string) => void;
   searchInputRef: RefObject<HTMLInputElement | null>;
 }>): MemoryTableKeyboard {
   const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
@@ -42,6 +44,14 @@ export function useMemoryTableKeyboard({
         searchInputRef.current?.focus();
         return;
       }
+      if (shortcut === "toggle-select") {
+        if (!activeMemory) {
+          return;
+        }
+        event.preventDefault();
+        onToggleSelect(activeMemory.id);
+        return;
+      }
       if (shortcut === "open") {
         if (!activeMemory) {
           return;
@@ -57,7 +67,13 @@ export function useMemoryTableKeyboard({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeMemory, memories.length, onInspect, searchInputRef]);
+  }, [
+    activeMemory,
+    memories.length,
+    onInspect,
+    onToggleSelect,
+    searchInputRef,
+  ]);
 
   return {
     activeIndex,

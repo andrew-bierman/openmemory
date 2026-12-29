@@ -12,6 +12,7 @@ import {
   computeTermCoverage,
   extractQueryTerms,
   GRAPH_RELEVANCE_CAP,
+  isEdgeVisibleAtTime,
   isVisibleAtTime,
   PRIOR_INFLUENCE,
   runBoundedPpr,
@@ -425,5 +426,258 @@ describe("config-driven SearchTuning and SearchBreakdown", () => {
         keywordWeight: -0.5,
       }),
     ).toBeGreaterThan(0);
+  });
+});
+
+describe("SearchTuning, decay, PPR, and asOf edge cases", () => {
+  test("SearchTuning weight edge cases handle zero, negative, NaN, and Infinity", () => {
+    expect(
+      computeDirectRelevance(0.8, 0.6, { semanticWeight: 0, keywordWeight: 0 }),
+    ).toBe(0);
+    expect(
+      computeDirectRelevance(0.8, 0.6, {
+        semanticWeight: -1,
+        keywordWeight: 0.5,
+      }),
+    ).toBe(
+      computeDirectRelevance(0.8, 0.6, {
+        semanticWeight: 0,
+        keywordWeight: 0.5,
+      }),
+    );
+    expect(
+      computeDirectRelevance(0.8, 0.6, {
+        semanticWeight: Number.POSITIVE_INFINITY,
+        keywordWeight: 0.25,
+      }),
+    ).toBe(
+      computeDirectRelevance(0.8, 0.6, {
+        semanticWeight: 0.45,
+        keywordWeight: 0.25,
+      }),
+    );
+
+    expect(
+      computeRelevance({
+        directRelevance: 0.2,
+        pprScore: 1,
+        topDirectRelevance: 1,
+        graphWeight: 0,
+      }),
+    ).toBe(0.2);
+    expect(
+      computeRelevance({
+        directRelevance: 0.2,
+        pprScore: 1,
+        topDirectRelevance: 1,
+        graphWeight: -0.5,
+      }),
+    ).toBe(0.2);
+    expect(
+      computeRelevance({
+        directRelevance: 0.2,
+        pprScore: 1,
+        topDirectRelevance: 1,
+        graphWeight: Number.NaN,
+      }),
+    ).toBe(GRAPH_RELEVANCE_CAP);
+    expect(
+      computeRelevance({
+        directRelevance: 0.2,
+        pprScore: 1,
+        topDirectRelevance: 1,
+        graphWeight: Number.POSITIVE_INFINITY,
+      }),
+    ).toBe(GRAPH_RELEVANCE_CAP);
+  });
+
+  test("decayModel differentiates none, act_r, and fademem by memory type", () => {
+    const oldProfile = memory({
+      type: "profile",
+      createdAt: YEAR_AGO,
+      updatedAt: YEAR_AGO,
+    });
+    const oldEpisode = memory({
+      type: "episode",
+      createdAt: YEAR_AGO,
+      updatedAt: YEAR_AGO,
+    });
+
+    expect(
+      computeFadeMemFreshness(oldProfile, NOW, { decayModel: "none" }),
+    ).toBe(1);
+    expect(
+      computeActrActivation(oldEpisode, NOW, { decayModel: "none" }),
+    ).toBe(1);
+
+    // profile has FadeMem rate 0.15 (< ACT-R 0.5), so FadeMem stays fresher.
+    expect(
+      computeFadeMemFreshness(oldProfile, NOW, { decayModel: "fademem" }),
+    ).toBeGreaterThan(
+      computeFadeMemFreshness(oldProfile, NOW, { decayModel: "act_r" }),
+    );
+    // episode has FadeMem rate 0.75 (> ACT-R 0.5), so ACT-R stays fresher.
+    expect(
+      computeFadeMemFreshness(oldEpisode, NOW, { decayModel: "act_r" }),
+    ).toBeGreaterThan(
+      computeFadeMemFreshness(oldEpisode, NOW, { decayModel: "fademem" }),
+    );
+  });
+
+  test("decayHalfLifeDays clamps positive values to >= 7 and falls back on non-positive or non-finite", () => {
+    const oldFact = memory({
+      createdAt: YEAR_AGO,
+      updatedAt: YEAR_AGO,
+      accessCount: 3,
+      lastAccessedAt: YEAR_AGO,
+    });
+    const defaultFreshness = computeFadeMemFreshness(oldFact, NOW);
+    const defaultActivation = computeActrActivation(oldFact, NOW);
+
+    for (const invalid of [
+      0,
+      -10,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ]) {
+      expect(
+        computeFadeMemFreshness(oldFact, NOW, { decayHalfLifeDays: invalid }),
+      ).toBe(defaultFreshness);
+      expect(
+        computeActrActivation(oldFact, NOW, { decayHalfLifeDays: invalid }),
+      ).toBe(defaultActivation);
+    }
+
+    expect(
+      computeFadeMemFreshness(oldFact, NOW, { decayHalfLifeDays: 1 }),
+    ).toBe(computeFadeMemFreshness(oldFact, NOW, { decayHalfLifeDays: 7 }));
+    expect(computeActrActivation(oldFact, NOW, { decayHalfLifeDays: 1 })).toBe(
+      computeActrActivation(oldFact, NOW, { decayHalfLifeDays: 7 }),
+    );
+    expect(
+      computeFadeMemFreshness(oldFact, NOW, { decayHalfLifeDays: 180 }),
+    ).toBeGreaterThan(defaultFreshness);
+  });
+
+  test("runBoundedPpr handles empty graphs, zero/non-finite seeds, and malformed options", () => {
+    const sampleEdges = [
+      {
+        sourceId: "a",
+        targetId: "b",
+        relationship: "relates_to",
+        weight: 0.8,
+        createdAt: NOW,
+      },
+    ];
+
+    expect(runBoundedPpr(new Map(), sampleEdges)).toEqual(new Map());
+    expect(runBoundedPpr(new Map([["a", 1]]), [])).toEqual(new Map());
+    expect(
+      runBoundedPpr(
+        new Map([
+          ["a", 0],
+          ["b", -1],
+          ["c", Number.NaN],
+          ["d", Number.POSITIVE_INFINITY],
+        ]),
+        sampleEdges,
+      ),
+    ).toEqual(new Map());
+
+    const resilient = runBoundedPpr(
+      new Map([["a", 1]]),
+      [
+        {
+          sourceId: "a",
+          targetId: "b",
+          relationship: "relates_to",
+          weight: Number.NaN,
+          createdAt: NOW,
+        },
+      ],
+      {
+        damping: Number.NaN,
+        iterations: Number.NaN,
+        selfLoopWeight: Number.NaN,
+      },
+    );
+    expect(resilient.get("a")).toBe(1);
+    expect(resilient.get("b")).toBeGreaterThan(0);
+    expect(resilient.get("b")).toBeLessThanOrEqual(1);
+  });
+
+  test("asOf temporal filtering enforces validFrom, validUntil, supersededAt, and edge windows", () => {
+    const base = { includeHistorical: false, includeForgotten: false, now: NOW };
+    const windowed = memory({
+      createdAt: "2026-01-01T00:00:00.000Z",
+      validFrom: "2026-03-01T00:00:00.000Z",
+      validUntil: "2026-09-01T00:00:00.000Z",
+    });
+
+    expect(isVisibleAtTime(windowed, { ...base, asOf: "not-a-date" })).toBe(
+      false,
+    );
+    expect(
+      isVisibleAtTime(windowed, { ...base, asOf: "2026-02-01T00:00:00.000Z" }),
+    ).toBe(false);
+    expect(
+      isVisibleAtTime(windowed, { ...base, asOf: "2026-03-01T00:00:00.000Z" }),
+    ).toBe(true);
+    expect(
+      isVisibleAtTime(windowed, { ...base, asOf: "2026-09-01T00:00:00.000Z" }),
+    ).toBe(false);
+
+    const supersededMem = memory({
+      status: "superseded",
+      isLatest: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      supersededAt: "2026-06-01T00:00:00.000Z",
+    });
+    expect(
+      isVisibleAtTime(supersededMem, {
+        ...base,
+        asOf: "2026-05-01T00:00:00.000Z",
+      }),
+    ).toBe(true);
+    expect(
+      isVisibleAtTime(supersededMem, {
+        ...base,
+        asOf: "2026-06-01T00:00:00.000Z",
+      }),
+    ).toBe(false);
+
+    const forgottenMem = memory({ status: "forgotten", isLatest: false });
+    expect(isVisibleAtTime(forgottenMem, { ...base, asOf: NOW })).toBe(false);
+    expect(
+      isVisibleAtTime(forgottenMem, {
+        ...base,
+        includeForgotten: true,
+        asOf: NOW,
+      }),
+    ).toBe(false);
+    // Like any non-active memory, a forgotten one also needs history.
+    expect(
+      isVisibleAtTime(forgottenMem, {
+        ...base,
+        includeForgotten: true,
+        includeHistorical: true,
+        asOf: NOW,
+      }),
+    ).toBe(true);
+
+    const edge = {
+      sourceId: "a",
+      targetId: "b",
+      relationship: "relates_to",
+      weight: 0.9,
+      validFrom: "2026-03-01T00:00:00.000Z",
+      validUntil: "2026-09-01T00:00:00.000Z",
+    };
+    expect(isEdgeVisibleAtTime(edge, undefined)).toBe(true);
+    expect(isEdgeVisibleAtTime(edge, "bad-date")).toBe(false);
+    expect(isEdgeVisibleAtTime(edge, "2026-02-01T00:00:00.000Z")).toBe(false);
+    expect(isEdgeVisibleAtTime(edge, "2026-05-01T00:00:00.000Z")).toBe(true);
+    expect(isEdgeVisibleAtTime(edge, "2026-09-01T00:00:00.000Z")).toBe(false);
   });
 });

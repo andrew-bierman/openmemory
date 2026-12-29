@@ -32,7 +32,11 @@ export function parseRetryAfterMs(
       ? Math.round(seconds * 1_000)
       : undefined;
   }
-  const parsedDate = Date.parse(trimmed);
+  // Every HTTP-date starts with a weekday name. Without this check Date.parse
+  // reads values such as "-1" as a year and reports "retry now".
+  const parsedDate = /^[a-z]/i.test(trimmed)
+    ? Date.parse(trimmed)
+    : Number.NaN;
   if (Number.isNaN(parsedDate)) {
     return undefined;
   }

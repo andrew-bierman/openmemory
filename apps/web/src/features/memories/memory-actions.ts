@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useCallback, useRef } from "react";
 import { toast } from "sonner";
+import { bulkForgetMessage, runBounded } from "./memory-selection";
 import { useWorkspaceInvalidation } from "../workspace/queries";
 import {
   useWorkspace,
@@ -35,6 +36,49 @@ export function useForgetMemory() {
       }
     },
     [mutateAsync],
+  );
+}
+
+/** Memories forgotten at once, so a big selection never floods the API. */
+export const BULK_FORGET_CONCURRENCY = 4;
+
+/**
+ * Forget many memories: bounded parallelism, one cache refresh and one toast
+ * for the whole batch. Resolves with the ids that were really forgotten.
+ */
+export function useForgetMemories() {
+  const { api } = useWorkspace();
+  const { reportError, setError } = useWorkspaceFeedback();
+  const { invalidateMemoryGraph } = useWorkspaceInvalidation();
+  const running = useRef(false);
+  return useCallback(
+    async (ids: readonly string[]) => {
+      if (running.current || ids.length === 0) {
+        return [];
+      }
+      running.current = true;
+      setError(null);
+      try {
+        const result = await runBounded(
+          ids,
+          async (id) => {
+            await api.forgetMemory(id);
+          },
+          BULK_FORGET_CONCURRENCY,
+        );
+        // One refresh for the batch, not one per memory.
+        await invalidateMemoryGraph();
+        if (result.failed.length > 0) {
+          reportError(new Error(bulkForgetMessage(result)));
+        } else {
+          toast.success(bulkForgetMessage(result));
+        }
+        return result.succeeded;
+      } finally {
+        running.current = false;
+      }
+    },
+    [api, invalidateMemoryGraph, reportError, setError],
   );
 }
 
