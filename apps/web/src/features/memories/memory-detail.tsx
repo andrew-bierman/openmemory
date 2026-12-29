@@ -1,5 +1,6 @@
 import type { GraphEdge, Memory } from "@openmemory/client";
 import { Badge, Button } from "@openmemory/ui";
+import { ThumbsDown, ThumbsUp } from "lucide-react";
 import { getMemoryNeighborDetails } from "../../dashboard-model";
 import { LensAssignment } from "../lenses/lens-assignment";
 import { AllMemoriesNote } from "../lenses/lens-controls";
@@ -11,6 +12,14 @@ export function MemoryMeta({ memory }: Readonly<{ memory: Memory }>) {
     <div className="flex min-w-0 flex-wrap gap-1.5">
       <Badge variant="secondary">{memory.type}</Badge>
       <Badge variant="outline">{memory.status}</Badge>
+      {typeof memory.utilityQ === "number" ? (
+        <Badge variant="outline">Q {memory.utilityQ.toFixed(2)}</Badge>
+      ) : null}
+      {typeof memory.accessCount === "number" && memory.accessCount > 0 ? (
+        <Badge variant="outline">
+          {memory.accessCount}x reinforced
+        </Badge>
+      ) : null}
       {memory.tags.map((tag) => (
         <Badge key={tag} variant="outline">
           {tag}
@@ -106,6 +115,7 @@ export function MemoryDetail({
   neighborsState = "ready",
   onForget,
   onInspect,
+  onReinforce,
 }: Readonly<{
   memory: Memory | null;
   memories: Memory[];
@@ -113,6 +123,7 @@ export function MemoryDetail({
   neighborsState?: LoadState;
   onForget: (id: string) => Promise<void>;
   onInspect: (id: string) => void;
+  onReinforce?: (id: string, helpful: boolean) => Promise<void>;
 }>) {
   if (!memory) {
     return (
@@ -132,7 +143,31 @@ export function MemoryDetail({
         </p>
         <MemoryMeta memory={memory} />
         {memory.status !== "forgotten" && (
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onReinforce ? (
+              <>
+                <Button
+                  aria-label="Mark memory helpful"
+                  onClick={() => void onReinforce(memory.id, true)}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <ThumbsUp aria-hidden="true" className="h-3.5 w-3.5" />
+                  Helpful
+                </Button>
+                <Button
+                  aria-label="Mark memory noisy"
+                  onClick={() => void onReinforce(memory.id, false)}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <ThumbsDown aria-hidden="true" className="h-3.5 w-3.5" />
+                  Noisy
+                </Button>
+              </>
+            ) : null}
             <Button
               onClick={() => void onForget(memory.id)}
               size="sm"

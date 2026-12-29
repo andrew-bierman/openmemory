@@ -78,6 +78,41 @@ export function RecallForm({
 }
 
 type Recall = NonNullable<ReturnType<typeof useContextQuery>["data"]>;
+type RecallMemoryBreakdown = {
+  vector?: number;
+  bm25?: number;
+  ppr?: number;
+  freshness?: number;
+  activation?: number;
+  utilityQ?: number;
+};
+
+function BreakdownBadges({
+  breakdown,
+}: Readonly<{ breakdown: RecallMemoryBreakdown }>) {
+  return (
+    <>
+      {typeof breakdown.vector === "number" && breakdown.vector > 0 ? (
+        <SignalBadge label="Vector" value={breakdown.vector.toFixed(2)} />
+      ) : null}
+      {typeof breakdown.bm25 === "number" && breakdown.bm25 > 0 ? (
+        <SignalBadge label="BM25" value={breakdown.bm25.toFixed(2)} />
+      ) : null}
+      {typeof breakdown.ppr === "number" && breakdown.ppr > 0 ? (
+        <SignalBadge label="PPR" value={breakdown.ppr.toFixed(2)} />
+      ) : null}
+      {typeof breakdown.freshness === "number" ? (
+        <SignalBadge label="Freshness" value={breakdown.freshness.toFixed(2)} />
+      ) : null}
+      {typeof breakdown.activation === "number" ? (
+        <SignalBadge
+          label="Activation"
+          value={breakdown.activation.toFixed(2)}
+        />
+      ) : null}
+    </>
+  );
+}
 
 /** What this recall was asked for and what the API said about each memory. */
 function RecallReasoning({ recall }: Readonly<{ recall: Recall }>) {
@@ -105,30 +140,38 @@ function RecallReasoning({ recall }: Readonly<{ recall: Recall }>) {
           ) : null}
         </div>
         <ol className="m-0 grid min-w-0 list-none gap-2 p-0">
-          {memories.map((memory) => (
-            <li className="grid min-w-0 gap-1" key={memory.id}>
-              <span className="truncate text-foreground">{memory.content}</span>
-              <span className="flex flex-wrap gap-1.5">
-                <SignalBadge
-                  label="Found by"
-                  value={REASON_LABELS[memory.reason]}
-                />
-                <SignalBadge label="Score" value={memory.score.toFixed(2)} />
-                {typeof memory.utilityQ === "number" ? (
+          {memories.map((memory) => {
+            const breakdown = (
+              memory as { breakdown?: RecallMemoryBreakdown }
+            ).breakdown;
+            return (
+              <li className="grid min-w-0 gap-1" key={memory.id}>
+                <span className="truncate text-foreground">
+                  {memory.content}
+                </span>
+                <span className="flex flex-wrap gap-1.5">
                   <SignalBadge
-                    label="Usefulness"
-                    value={memory.utilityQ.toFixed(2)}
+                    label="Found by"
+                    value={REASON_LABELS[memory.reason]}
                   />
-                ) : null}
-                {memory.accessCount ? (
-                  <SignalBadge
-                    label="Marked helpful"
-                    value={String(memory.accessCount)}
-                  />
-                ) : null}
-              </span>
-            </li>
-          ))}
+                  <SignalBadge label="Score" value={memory.score.toFixed(2)} />
+                  {breakdown ? <BreakdownBadges breakdown={breakdown} /> : null}
+                  {typeof memory.utilityQ === "number" ? (
+                    <SignalBadge
+                      label="Usefulness"
+                      value={memory.utilityQ.toFixed(2)}
+                    />
+                  ) : null}
+                  {memory.accessCount ? (
+                    <SignalBadge
+                      label="Marked helpful"
+                      value={String(memory.accessCount)}
+                    />
+                  ) : null}
+                </span>
+              </li>
+            );
+          })}
         </ol>
       </div>
     </Reasoning>
