@@ -292,4 +292,56 @@ describe("merge import integrity", () => {
     expect(deleteByIds).toHaveBeenCalledTimes(1);
     expect(deleteByIds.mock.calls[0]?.[0]).toHaveLength(1);
   });
+
+  test("prepareGraphImport enforces edge and active memory plan limits", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    const tooManyEdges = Array.from({ length: 2_501 }, (_, i) => ({
+      sourceId: `m_${i}`,
+      targetId: `m_${i + 1}`,
+      relationship: "relates_to" as const,
+      weight: 0.5,
+      metadata: {},
+      createdAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    }));
+    const edgeErr = await prepareGraphImport({
+      ...importContext(graph, [memory("m_0")], "replace"),
+      graphExport: { ...graphExport([memory("m_0")]), edges: tooManyEdges },
+    }).catch((caught) => caught);
+    expect(edgeErr).toMatchObject({
+      status: 429,
+      code: "memory_limit_exceeded",
+    });
+
+    const overCapMemories = Array.from({ length: 251 }, (_, i) =>
+      memory(`cap_${i}`),
+    );
+    const memErr = await prepareGraphImport(
+      importContext(graph, overCapMemories, "replace"),
+    ).catch((caught) => caught);
+    expect(memErr).toMatchObject({
+      status: 429,
+      code: "memory_limit_exceeded",
+    });
+  });
+
+  test("executeGraphImport attaches safetySnapshot to RouteError on failure", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    vi.spyOn(graph, "restoreGraph").mockRejectedValueOnce(
+      new Error("disk full"),
+    );
+    const snapshot = { snapshotId: "snp_1", created: true } as unknown as NonNullable<
+      Parameters<typeof executeGraphImport>[1]
+    >;
+    const err = await executeGraphImport(
+      importContext(graph, [memory("a")], "replace"),
+      snapshot,
+    ).catch((caught) => caught);
+    expect(err).toMatchObject({
+      status: 400,
+      code: "graph_import_failed",
+      message: "disk full",
+      safetySnapshot: snapshot,
+    });
+  });
 });
