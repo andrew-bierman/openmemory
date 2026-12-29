@@ -15,7 +15,10 @@ import { getDashboardMetrics } from "../../dashboard-model";
 import { useMemoryLabConfig } from "../../memory-lab-store";
 import { AllMemoriesNote, MissingLensNotice } from "../lenses/lens-controls";
 import { useActiveLens } from "../lenses/lens-queries";
-import { useForgetMemory } from "../memories/memory-actions";
+import {
+  useForgetMemory,
+  useReinforceMemory,
+} from "../memories/memory-actions";
 import { MemoryDetail } from "../memories/memory-detail";
 import {
   EMPTY_GRAPH_EDGES,
@@ -103,6 +106,7 @@ function SelectedMemoryPanel({
   const neighbors = neighborsQuery.data ?? EMPTY_GRAPH_EDGES;
   const neighborMemories = useNeighborMemories(memoryId, neighbors, loaded);
   const forget = useForgetMemory();
+  const reinforce = useReinforceMemory();
   return (
     <MemoryDetail
       memories={neighborMemories}
@@ -111,6 +115,7 @@ function SelectedMemoryPanel({
       neighborsState={loadState(neighborsQuery)}
       onForget={forget}
       onInspect={onInspect}
+      onReinforce={reinforce}
     />
   );
 }
