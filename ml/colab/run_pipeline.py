@@ -15,11 +15,18 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from openmemory_health import (
+    analyze_graph_health,
+    diff_colab_patches,
+    format_health_and_ablation_markdown,
+    run_retrieval_ablation,
+)
 from openmemory_ml import (
     EvalCase,
     encode_memories,
     export_colab_patch,
     format_patch_markdown_report,
+    generate_eval_cases_from_graph,
 )
 
 
@@ -256,6 +263,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional path to write a Markdown summary report.",
     )
+    parser.add_argument(
+        "--diff-against",
+        type=Path,
+        default=None,
+        help="Optional previous Colab patch JSON to diff against.",
+    )
     return parser.parse_args(argv)
 
 
@@ -266,6 +279,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         export_payload = json.loads(args.export.read_text(encoding="utf-8"))
 
+    now = datetime.now(timezone.utc)
     eval_cases = load_eval_cases(args.eval) if args.eval else []
     embeddings = encode_memories(
         export_payload, encoder=args.encoder, model_name=args.model_name
@@ -281,24 +295,69 @@ def main(argv: list[str] | None = None) -> int:
         min_edge_similarity=args.min_edge_similarity,
         auto_eval=args.auto_eval or args.demo,
         metric=args.metric,
-        now=datetime.now(timezone.utc),
+        now=now,
     )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(patch, indent=2) + "\n", encoding="utf-8")
 
+    health = analyze_graph_health(export_payload, now=now)
+    effective_cases = (
+        eval_cases
+        if eval_cases
+        else (
+            generate_eval_cases_from_graph(export_payload)
+            if (args.auto_eval or args.demo)
+            else []
+        )
+    )
+    ablation = (
+        run_retrieval_ablation(
+            export_payload,
+            effective_cases,
+            embeddings=embeddings,
+            suggested_edges=patch["bulkEdgesPayload"]["edges"],
+            now=now,
+        )
+        if effective_cases
+        else None
+    )
+    patch_diff = (
+        diff_colab_patches(
+            json.loads(args.diff_against.read_text(encoding="utf-8")), patch
+        )
+        if args.diff_against
+        else None
+    )
+
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(
-            format_patch_markdown_report(patch, export_payload), encoding="utf-8"
+        full_report = (
+            format_patch_markdown_report(patch, export_payload)
+            + "\n"
+            + format_health_and_ablation_markdown(health, ablation, patch_diff)
         )
+        args.report.write_text(full_report, encoding="utf-8")
 
     summary = patch["summary"]
     print(
         f"Wrote validated Colab patch v1 to {args.out} "
         f"({summary['suggestedEdges']} latent edges, {summary['clusterCount']} clusters, "
-        f"{summary['mergeCandidateCount']} merges, {summary['contradictionCandidateCount']} contradictions)."
+        f"{summary['mergeCandidateCount']} merges, {summary['contradictionCandidateCount']} contradictions, "
+        f"health={health['healthScore']}/100)."
     )
+    if ablation:
+        lift = ablation["latentEdgeLift"]
+        print(
+            f"Ablation strongest signal={ablation['strongestSignal']}; "
+            f"latent-edge lift (+{lift['addedEdgeCount']} edges): "
+            f"MRR {lift['mrrDelta']:+.4f}, NDCG@10 {lift['ndcgDelta']:+.4f}."
+        )
+    if patch_diff:
+        print(
+            f"Diff vs {args.diff_against}: +{len(patch_diff['addedEdges'])}/-{len(patch_diff['removedEdges'])} edges, "
+            f"modularity {patch_diff['modularityDelta']:+.4f}."
+        )
     if "evalReport" in patch:
         er = patch["evalReport"]
         print(

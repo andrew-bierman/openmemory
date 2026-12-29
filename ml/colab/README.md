@@ -29,6 +29,7 @@ openmemory-colab-patch.json (validated v1 schema)
 | [`openmemory_colab.ipynb`](./openmemory_colab.ipynb) | End-to-end pipeline: upload export (or built-in demo), compute embeddings, cluster & audit contradictions, discover latent edges, auto-tune `MemoryLabConfig`, and export `openmemory-colab-patch.json`. |
 | [`01_clustering_and_dedup.ipynb`](./01_clustering_and_dedup.ipynb) | Deep dive into semantic clustering, 2D UMAP/PCA scatter maps, medoid topic labels, near-duplicate deduplication, and negation/antonym/supersession contradiction triage. |
 | [`02_temporal_decay_and_retrieval_eval.ipynb`](./02_temporal_decay_and_retrieval_eval.ipynb) | Deep dive into FadeMem vs ACT-R vs None retention curves by memory type, MRR / NDCG@10 / Recall@5 retrieval evaluation, per-query failure analysis, and `MemoryLabConfig` grid search. |
+| [`03_graph_health_and_ablation.ipynb`](./03_graph_health_and_ablation.ipynb) | Graph Health Scorecard (0–100), PageRank hub centrality, stale memory triage, 6-way retrieval signal ablation (`semantic`, `keyword`, `graph PPR`, `temporal decay`), and pre-import latent-edge MRR/NDCG lift verification. |
 
 ## Core Capabilities (`openmemory_ml.py`)
 
@@ -46,6 +47,10 @@ openmemory-colab-patch.json (validated v1 schema)
    - Sweeps `fademem`, `act_r`, and `none` across half-lives (`14..365` days) and searches a multi-dimensional retrieval/decay grid for the highest composite score (or MRR / NDCG@10), reporting the delta over the Balanced default.
 5. **Validated Patch Export & Markdown Audit** (`export_colab_patch`, `validate_colab_patch`, `format_patch_markdown_report`):
    - Emits a schema-validated `version: 1` `ColabPatchPayload` JSON compatible with both `packages/cli` (`openmemory colab import-patch`) and `apps/web` (`/lab`).
+6. **Graph Health, Retrieval Ablation & Patch Diff (`openmemory_health.py`)**:
+   - `analyze_graph_health` & `compute_pagerank_centrality`: 0–100 health scorecard across connectivity, tagging, and freshness, plus top PageRank hubs and stale memory candidates.
+   - `run_retrieval_ablation`: 6-way signal ablation (`full_hybrid`, `semantic_only`, `keyword_only`, `no_graph_ppr`, `no_temporal_decay`, `with_latent_edges`) proving the exact MRR/NDCG lift before importing latent edges.
+   - `diff_colab_patches` & `--diff-against`: track added/removed latent edges, resolved merges/conflicts, and modularity/MRR deltas across snapshots.
 
 ## Quick Start
 
