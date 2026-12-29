@@ -708,15 +708,18 @@ async function handleMcpRequest(
       }),
   );
 
+  const memoryIdParam = z
+    .string()
+    .trim()
+    .min(1)
+    .max(200)
+    .describe("The memory id, without the brackets.");
+
   server.tool(
     "forget",
     "Soft-forget a memory by ID (the bracketed id shown by recall, or returned by remember). Use when the user asks, or for a memory that is wrong or that a newer one replaces. It is then hidden from every recall, including historical ones, and no MCP tool restores it.",
     {
-      id: z
-        .string()
-        .min(1)
-        .max(200)
-        .describe("The memory id, without the brackets."),
+      id: memoryIdParam,
       // Agents often fill an optional field with "", which means no reason.
       reason: z
         .union([ForgetMemorySchema.shape.reason, z.literal("")])
@@ -747,11 +750,7 @@ async function handleMcpRequest(
     "reinforce",
     "Record whether a recalled memory was helpful or unhelpful, updating its runtime utility (Q-value) and activation telemetry. Use after recall when a memory clearly helped or misled the task.",
     {
-      id: z
-        .string()
-        .min(1)
-        .max(200)
-        .describe("The memory id, without the brackets."),
+      id: memoryIdParam,
       helpful: MemoryFeedbackSchema.shape.helpful.describe(
         "True if the memory was helpful; false if it was unhelpful or noisy.",
       ),
@@ -784,10 +783,9 @@ async function handleMcpRequest(
         if (!reinforced.memory) {
           return errorTool("Memory not found.");
         }
-        const utility =
-          typeof reinforced.memory.utilityQ === "number"
-            ? reinforced.memory.utilityQ.toFixed(2)
-            : "n/a";
+        const utility = Number.isFinite(reinforced.memory.utilityQ)
+          ? (reinforced.memory.utilityQ as number).toFixed(2)
+          : "n/a";
         return textTool(
           `Reinforced ${reinforced.memory.id} (helpful=${helpful}, utilityQ=${utility}, accessCount=${reinforced.memory.accessCount ?? 0})`,
         );

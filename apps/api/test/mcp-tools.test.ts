@@ -236,4 +236,31 @@ describe("MCP tools over the real transport", () => {
     expect((await h.post(batch(20))).status).toBe(200);
     expect(forget).toHaveBeenCalledTimes(20);
   });
+
+  test("reinforce, forget, and dream validate blank ids and missing runId", async () => {
+    const h = await harness();
+    expect((await h.call("forget", { id: "   " })).isError).toBe(true);
+    expect(
+      (await h.call("reinforce", { id: "   ", helpful: true })).isError,
+    ).toBe(true);
+
+    const missing = await h.call("reinforce", {
+      id: "mem_missing",
+      helpful: true,
+    });
+    expect(missing.isError).toBe(true);
+    expect(missing.text).toContain("Memory not found.");
+
+    const applyNoRun = await h.call("dream", { action: "apply" });
+    expect(applyNoRun.isError).toBe(true);
+    expect(applyNoRun.text).toContain(
+      "runId is required to apply a run.",
+    );
+
+    const revertNoRun = await h.call("dream", { action: "revert" });
+    expect(revertNoRun.isError).toBe(true);
+    expect(revertNoRun.text).toContain(
+      "runId is required to revert a run.",
+    );
+  });
 });
