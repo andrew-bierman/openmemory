@@ -632,26 +632,30 @@ export async function applyPluginLinks(
   memoryId: string,
   links: Array<PluginLinkProposal & { pluginId: string }>,
 ) {
-  if (!graph.addEdge || !graph.getMemory || links.length === 0) return 0;
-  let created = 0;
-  for (const link of links.slice(0, PLUGIN_LIMITS.maxLinks)) {
-    if (link.targetId === memoryId) continue;
-    try {
-      const target = await graph.getMemory(link.targetId);
-      if (!target) continue;
-      await graph.addEdge({
-        sourceId: memoryId,
-        targetId: link.targetId,
-        relationship: link.relationship,
-        weight: link.weight,
-        metadata: { origin: "plugin", pluginId: link.pluginId },
-      });
-      created += 1;
-    } catch {
-      // Plugin link proposals are best-effort.
-    }
-  }
-  return created;
+  const addEdge = graph.addEdge?.bind(graph);
+  const getMemory = graph.getMemory?.bind(graph);
+  if (!addEdge || !getMemory || links.length === 0) return 0;
+  const results = await Promise.all(
+    links.slice(0, PLUGIN_LIMITS.maxLinks).map(async (link) => {
+      if (link.targetId === memoryId) return false;
+      try {
+        const target = await getMemory(link.targetId);
+        if (!target) return false;
+        await addEdge({
+          sourceId: memoryId,
+          targetId: link.targetId,
+          relationship: link.relationship,
+          weight: link.weight,
+          metadata: { origin: "plugin", pluginId: link.pluginId },
+        });
+        return true;
+      } catch {
+        // Plugin link proposals are best-effort.
+        return false;
+      }
+    }),
+  );
+  return results.filter(Boolean).length;
 }
 
 type RecallResultLike = {

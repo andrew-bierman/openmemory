@@ -43,7 +43,7 @@ import {
   assertQuotaOrNull,
   assertWriteQuotaLimits,
 } from "./quota-limits";
-import { isRecord } from "./utils";
+import { isRecord, mapBoundedConcurrency } from "./utils";
 import { deleteTenantVectors, indexMemory } from "./semantic-index";
 
 /**
@@ -1053,9 +1053,9 @@ export async function createSandbox(input: {
     (memory) => memory.status === "active" && memory.isLatest,
   );
   const seeded = indexable.slice(0, SANDBOX_SEED_INDEX_LIMIT);
-  for (const memory of seeded) {
-    await indexMemory(env, childTenantId, memory);
-  }
+  await mapBoundedConcurrency(seeded, 6, (memory) =>
+    indexMemory(env, childTenantId, memory),
+  );
 
   return {
     ...toPublicSandbox(tenantId, {
@@ -1272,15 +1272,26 @@ export async function deleteTenantSnapshotsAndSandboxes(
   for (let round = 0; round < ACCOUNT_SANDBOX_CLEANUP_ROUNDS; round += 1) {
     const remaining = await graph.listSandboxes();
     if (remaining.length === 0) break;
+    const results = await mapBoundedConcurrency(
+      remaining,
+      4,
+      async (sandbox) => {
+        try {
+          await purgeSandboxTenant(env, sandboxTenantId(tenantId, sandbox.id));
+          await graph.deleteSandboxRecord(sandbox.id);
+          return true;
+        } catch (error) {
+          logSnapshotError("openmemory.sandbox_account_delete_error", error);
+          return false;
+        }
+      },
+    );
     let sandboxErrors = 0;
-    for (const sandbox of remaining) {
-      try {
-        await purgeSandboxTenant(env, sandboxTenantId(tenantId, sandbox.id));
-        await graph.deleteSandboxRecord(sandbox.id);
+    for (const deleted of results) {
+      if (deleted) {
         sandboxesDeleted += 1;
-      } catch (error) {
+      } else {
         sandboxErrors += 1;
-        logSnapshotError("openmemory.sandbox_account_delete_error", error);
       }
     }
     if (sandboxErrors > 0) return { sandboxesDeleted, sandboxErrors };
