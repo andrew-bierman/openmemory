@@ -639,18 +639,57 @@ async function handleMcpRequest(
         .describe(
           "UTC ISO-8601 time ending in Z, such as 2026-01-31T00:00:00Z. Returns the memories that were valid then.",
         ),
+      hopDepth: z
+        .number()
+        .int()
+        .min(1)
+        .max(3)
+        .optional()
+        .describe(
+          "Optional multi-hop graph traversal depth (1 to 3, default 2).",
+        ),
+      decayModel: z
+        .enum(["fademem", "act_r", "none"])
+        .optional()
+        .describe(
+          "Optional temporal decay model: fademem (default), act_r, or none.",
+        ),
+      explain: z
+        .boolean()
+        .optional()
+        .describe(
+          "When true, include per-memory score breakdowns (vec, bm25, ppr, Q) in the recalled context.",
+        ),
       lens: lensParam,
     },
     READ_ONLY_TOOL,
-    async ({ query, limit = 8, includeHistorical = false, asOf, lens }) =>
+    async ({
+      query,
+      limit = 8,
+      includeHistorical = false,
+      asOf,
+      hopDepth,
+      decayModel,
+      explain,
+      lens,
+    }) =>
       toolResult(async () => {
         const scope = await resolveLens(lens);
+        const tuning =
+          hopDepth !== undefined || decayModel !== undefined
+            ? {
+                ...(hopDepth !== undefined ? { hopDepth } : {}),
+                ...(decayModel !== undefined ? { decayModel } : {}),
+              }
+            : undefined;
         const input = ContextSchema.parse({
           q: query,
           limit,
           includeProfile: true,
           includeHistorical,
           ...(asOf ? { asOf } : {}),
+          ...(explain ? { explain } : {}),
+          ...(tuning ? { tuning } : {}),
           ...(scope ? { lens: scope } : {}),
         });
         await chargeRecall(graph);

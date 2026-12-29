@@ -353,10 +353,13 @@ function assembleContext(
   if (memories.length) {
     sections.push(
       `Relevant memories\n${memories
-        .map(
-          (memory, index) =>
-            `${index + 1}. (${memory.reason}, ${memory.score.toFixed(2)}) [${memory.id}] ${memory.content}`,
-        )
+        .map((memory, index) => {
+          const b = memory.breakdown;
+          const trace = b
+            ? ` [vec=${b.vector.toFixed(2)} bm25=${b.bm25.toFixed(2)} ppr=${b.ppr.toFixed(2)} Q=${b.utilityQ.toFixed(2)}]`
+            : "";
+          return `${index + 1}. (${memory.reason}, ${memory.score.toFixed(2)}) [${memory.id}]${trace} ${memory.content}`;
+        })
         .join("\n")}`,
     );
   }

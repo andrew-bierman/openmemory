@@ -322,6 +322,45 @@ describe("recall reranking", () => {
     expect(seenInputs[0]?.explain).toBe(true);
     expect(seenInputs[0]?.tuning).toEqual(tuning);
   });
+
+  test("includes compact score breakdown in context when breakdown is present", async () => {
+    const result = await buildRecallContext(
+      {} as Env,
+      "tenant",
+      {
+        search: async () => [
+          {
+            ...makeResults(["mem_a"])[0]!,
+            breakdown: {
+              vector: 0.82,
+              bm25: 0.6,
+              ppr: 0.4,
+              directRelevance: 0.85,
+              relevance: 0.85,
+              freshness: 0.9,
+              activation: 0.5,
+              utilityQ: 0.75,
+              prior: 0.78,
+            },
+          },
+        ],
+        getProfile: async () => ({
+          stable: [],
+          current: [],
+          summary: "- Profile",
+          generatedAt: "2026-03-10T00:00:00.000Z",
+        }),
+      },
+      {
+        q: "explain query",
+        limit: 2,
+        includeProfile: false,
+        includeHistorical: false,
+        explain: true,
+      },
+    );
+    expect(result.context).toContain("[vec=0.82 bm25=0.60 ppr=0.40 Q=0.75]");
+  });
 });
 
 function makeEnv(options: {
