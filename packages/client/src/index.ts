@@ -1741,10 +1741,16 @@ export function createOpenMemoryClient(
         {},
         requestOptions,
       ),
-    createMemory: (input: CreateMemoryInput) =>
-      unwrap<Memory>(client.v1.memories.post(input)),
-    forgetMemory: (id: string) =>
-      unwrap<Memory>(client.v1.memories(idParam(id)).delete({ reason: "web" })),
+    createMemory: (input: CreateMemoryInput, requestOptions?: RequestOptions) =>
+      unwrap<Memory>(
+        client.v1.memories.post(input, edenOptions(requestOptions)),
+      ),
+    forgetMemory: (id: string, requestOptions?: RequestOptions) =>
+      unwrap<Memory>(
+        client.v1
+          .memories(idParam(id))
+          .delete({ reason: "web" }, edenOptions(requestOptions)),
+      ),
     /**
      * Forgets up to 1,000 memories at once, after one safety snapshot. Nothing
      * is forgotten when that snapshot cannot be taken (503).
@@ -1753,10 +1759,26 @@ export function createOpenMemoryClient(
       unwrap<BulkForgetResult>(
         client.v1.memories.forget.post(input, edenOptions(requestOptions)),
       ),
-    feedbackMemory: (id: string, input: MemoryFeedbackInput) =>
-      unwrap<Memory>(client.v1.memories(idParam(id)).feedback.post(input)),
-    reinforceMemory: (id: string, input: MemoryFeedbackInput) =>
-      unwrap<Memory>(client.v1.memories(idParam(id)).feedback.post(input)),
+    feedbackMemory: (
+      id: string,
+      input: MemoryFeedbackInput,
+      requestOptions?: RequestOptions,
+    ) =>
+      unwrap<Memory>(
+        client.v1
+          .memories(idParam(id))
+          .feedback.post(input, edenOptions(requestOptions)),
+      ),
+    reinforceMemory: (
+      id: string,
+      input: MemoryFeedbackInput,
+      requestOptions?: RequestOptions,
+    ) =>
+      unwrap<Memory>(
+        client.v1
+          .memories(idParam(id))
+          .feedback.post(input, edenOptions(requestOptions)),
+      ),
     getMemory: (id: string, requestOptions?: RequestOptions) =>
       unwrap<Memory>(
         client.v1.memories(idParam(id)).get(edenOptions(requestOptions)),
@@ -1785,13 +1807,29 @@ export function createOpenMemoryClient(
         client.v1.lenses.get(edenOptions(requestOptions)),
       ),
     /** Creates or replaces a lens: a saved view that never changes memories. */
-    saveLens: (id: string, input: LensInput) =>
-      unwrap<Lens>(client.v1.lenses(idParam(id)).put(input)),
-    deleteLens: (id: string) =>
-      unwrap<{ deleted: string }>(client.v1.lenses(idParam(id)).delete()),
-    assignLensMemories: (id: string, input: LensAssignmentInput) =>
+    saveLens: (
+      id: string,
+      input: LensInput,
+      requestOptions?: RequestOptions,
+    ) =>
+      unwrap<Lens>(
+        client.v1.lenses(idParam(id)).put(input, edenOptions(requestOptions)),
+      ),
+    deleteLens: (id: string, requestOptions?: RequestOptions) =>
+      unwrap<{ deleted: string }>(
+        client.v1
+          .lenses(idParam(id))
+          .delete(undefined, edenOptions(requestOptions)),
+      ),
+    assignLensMemories: (
+      id: string,
+      input: LensAssignmentInput,
+      requestOptions?: RequestOptions,
+    ) =>
       unwrap<{ lensId: string; notFound: string[] }>(
-        client.v1.lenses(idParam(id)).memories.post(input),
+        client.v1
+          .lenses(idParam(id))
+          .memories.post(input, edenOptions(requestOptions)),
       ),
     /** What a lens with these rules would show. Saves nothing. */
     previewLens: (input: LensPreviewInput, requestOptions?: RequestOptions) =>
@@ -2241,18 +2279,24 @@ type EdenClient = {
   v1: {
     memories: {
       get(input?: EdenRequestOptions): EdenResult;
-      post(input: CreateMemoryInput): EdenResult;
+      post(input: CreateMemoryInput, options?: EdenRequestOptions): EdenResult;
       forget: {
         post(input: BulkForgetInput, options?: EdenRequestOptions): EdenResult;
       };
     } & ((params: { id: string }) => {
       get(options?: EdenRequestOptions): EdenResult;
-      delete(input?: { reason?: string }): EdenResult;
+      delete(
+        input?: { reason?: string },
+        options?: EdenRequestOptions,
+      ): EdenResult;
       history: {
         get(options?: EdenRequestOptions): EdenResult;
       };
       feedback: {
-        post(input: MemoryFeedbackInput): EdenResult;
+        post(
+          input: MemoryFeedbackInput,
+          options?: EdenRequestOptions,
+        ): EdenResult;
       };
     });
     ingest: {
@@ -2375,9 +2419,14 @@ type EdenClient = {
         post(input: LensPreviewInput, options?: EdenRequestOptions): EdenResult;
       };
     } & ((params: { id: string }) => {
-      put(input: LensInput): EdenResult;
-      delete(): EdenResult;
-      memories: { post(input: LensAssignmentInput): EdenResult };
+      put(input: LensInput, options?: EdenRequestOptions): EdenResult;
+      delete(input?: undefined, options?: EdenRequestOptions): EdenResult;
+      memories: {
+        post(
+          input: LensAssignmentInput,
+          options?: EdenRequestOptions,
+        ): EdenResult;
+      };
       hidden: { get(options?: EdenRequestOptions): EdenResult };
       graph: { get(options?: EdenRequestOptions): EdenResult };
     });
