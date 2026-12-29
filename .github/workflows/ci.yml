@@ -167,7 +167,14 @@ jobs:
     name: D1 migrations (production)
     runs-on: ubuntu-latest
     needs:
-      [check, lint, local-wrangler-integration, mcp-sdk-smoke, local-web-e2e]
+      [
+        check,
+        lint,
+        local-wrangler-integration,
+        mcp-sdk-smoke,
+        local-web-e2e,
+        ml-colab-tests,
+      ]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     concurrency:
       group: production-d1-deploy
@@ -245,6 +252,22 @@ jobs:
 
       - name: Run MCP SDK streamable HTTP smoke
         run: bun run test:mcp:sdk
+
+  ml-colab-tests:
+    name: ML Colab unit tests
+    runs-on: ubuntu-latest
+    if: github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run ML Colab Python unit tests
+        run: python3 -m unittest discover -s ml/colab -p "test_*.py" -v
 
   local-web-e2e:
     name: Local web E2E (${{ matrix.shard }}/4)
