@@ -640,23 +640,21 @@ export function useBrainGraphModel({
     [graph.nodes, selectedMemoryId],
   );
   const selectedRelationships = useMemo(
+    () => getSelectedNodeRelationships(graph, selectedMemoryId),
+    [graph, selectedMemoryId],
+  );
+  const selectedSignals = useMemo(
     () =>
       selectedNode
-        ? getSelectedNodeRelationships({
-            links: graph.links,
-            nodes: [{ ...selectedNode, isSelected: true }],
-          })
+        ? Array.from(
+            new Set([
+              ...selectedNode.memory.tags,
+              ...selectedNode.memory.entityIds,
+            ]),
+          ).slice(0, 6)
         : [],
-    [graph.links, selectedNode],
+    [selectedNode],
   );
-  const selectedSignals = selectedNode
-    ? Array.from(
-        new Set([
-          ...selectedNode.memory.tags,
-          ...selectedNode.memory.entityIds,
-        ]),
-      ).slice(0, 6)
-    : [];
 
   const legend = useMemo(() => getBrainColorLegend(colorBy), [colorBy]);
 

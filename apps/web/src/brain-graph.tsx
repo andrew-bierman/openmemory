@@ -735,23 +735,42 @@ export function BrainKnowledgeMap({
     webglSupported,
   });
 
-  const handleRendererChange = (nextRenderer: BrainRenderer) => {
-    overrideVisualization("defaultRenderer", nextRenderer);
-    // Switching renderers retries 3D after a transient runtime failure.
-    renderers.clearRuntimeFallback();
-    onUpdateMemoryLabConfig?.((prev) => ({
-      ...prev,
-      visualization: { ...prev.visualization, defaultRenderer: nextRenderer },
-    }));
-  };
+  const { clearRuntimeFallback } = renderers;
+  const handleRendererChange = useCallback(
+    (nextRenderer: BrainRenderer) => {
+      overrideVisualization("defaultRenderer", nextRenderer);
+      // Switching renderers retries 3D after a transient runtime failure.
+      clearRuntimeFallback();
+      onUpdateMemoryLabConfig?.((prev) => ({
+        ...prev,
+        visualization: { ...prev.visualization, defaultRenderer: nextRenderer },
+      }));
+    },
+    [clearRuntimeFallback, onUpdateMemoryLabConfig, overrideVisualization],
+  );
 
-  const handleColorByChange = (nextColorBy: BrainColorBy) => {
-    overrideVisualization("colorBy", nextColorBy);
-    onUpdateMemoryLabConfig?.((prev) => ({
-      ...prev,
-      visualization: { ...prev.visualization, colorBy: nextColorBy },
-    }));
-  };
+  const handleColorByChange = useCallback(
+    (nextColorBy: BrainColorBy) => {
+      overrideVisualization("colorBy", nextColorBy);
+      onUpdateMemoryLabConfig?.((prev) => ({
+        ...prev,
+        visualization: { ...prev.visualization, colorBy: nextColorBy },
+      }));
+    },
+    [onUpdateMemoryLabConfig, overrideVisualization],
+  );
+
+  const handleToggleControls = useCallback(() => {
+    setControlsOpen((open) => !open);
+  }, []);
+
+  const handleResetTimeline = useCallback(() => {
+    setTimelineStep(null);
+  }, []);
+
+  const handleShowMoreCards = useCallback(() => {
+    setCardLimit((limit) => limit + NODE_CARD_PAGE_SIZE);
+  }, []);
 
   if (model.graph.nodes.length === 0) {
     return (
@@ -774,7 +793,7 @@ export function BrainKnowledgeMap({
         {model.isTimeTravelActive ? (
           <BrainEmptyTimeTravelBanner
             effectiveTimelineStep={model.effectiveTimelineStep}
-            onResetLive={() => setTimelineStep(null)}
+            onResetLive={handleResetTimeline}
             totalCount={model.activeTimelineMemories.length}
           />
         ) : null}
@@ -819,7 +838,7 @@ export function BrainKnowledgeMap({
         onFit={renderers.fitGraph}
         onLayoutModeChange={setLayoutMode}
         onRendererChange={handleRendererChange}
-        onToggleControls={() => setControlsOpen((open) => !open)}
+        onToggleControls={handleToggleControls}
         renderer={renderer}
       />
       {controlsOpen ? (
@@ -840,7 +859,7 @@ export function BrainKnowledgeMap({
           effectiveTimelineStep={model.effectiveTimelineStep}
           filteredCount={model.timeFilteredMemories.length}
           isTimeTravelActive={model.isTimeTravelActive}
-          onResetLive={() => setTimelineStep(null)}
+          onResetLive={handleResetTimeline}
           onStepChange={setTimelineStep}
           totalCount={model.activeTimelineMemories.length}
         />
@@ -903,7 +922,7 @@ export function BrainKnowledgeMap({
         cardLimit={cardLimit}
         nodes={model.graph.nodes}
         onInspect={onInspect}
-        onShowMore={() => setCardLimit((limit) => limit + NODE_CARD_PAGE_SIZE)}
+        onShowMore={handleShowMoreCards}
         selectedMemoryId={selectedMemoryId}
       />
     </section>

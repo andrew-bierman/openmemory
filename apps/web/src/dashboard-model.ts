@@ -427,8 +427,14 @@ export function getRelationshipDistribution(
 
 export function getSelectedNodeRelationships(
   graph: KnowledgeGraph,
+  selectedMemoryId?: string | null,
 ): SelectedNodeRelationship[] {
-  const selectedNode = graph.nodes.find((node) => node.isSelected);
+  const selectedNode =
+    selectedMemoryId === undefined
+      ? graph.nodes.find((node) => node.isSelected)
+      : selectedMemoryId
+        ? graph.nodes.find((node) => node.id === selectedMemoryId)
+        : undefined;
   if (!selectedNode) {
     return [];
   }

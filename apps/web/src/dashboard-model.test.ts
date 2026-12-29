@@ -674,6 +674,32 @@ describe("dashboard model", () => {
     ).toEqual(["supports", "shared-signal"]);
   });
 
+  test("resolves relationships by explicit selectedMemoryId without baking selection into graph topology", () => {
+    const graph = getKnowledgeMap(memories, edges, null);
+
+    expect(getSelectedNodeRelationships(graph)).toEqual([]);
+    expect(getSelectedNodeRelationships(graph, null)).toEqual([]);
+    expect(getSelectedNodeRelationships(graph, "mem_missing")).toEqual([]);
+    expect(
+      getSelectedNodeRelationships(graph, "mem_rag").map((relationship) => ({
+        direction: relationship.direction,
+        relationship: relationship.relationship,
+        memoryId: relationship.memory.id,
+      })),
+    ).toEqual([
+      {
+        direction: "outgoing",
+        relationship: "informs",
+        memoryId: "mem_ui",
+      },
+      {
+        direction: "incoming",
+        relationship: "supports",
+        memoryId: "mem_arch",
+      },
+    ]);
+  });
+
   test("resolves memory neighbor details without leaking raw edge ids first", () => {
     const details = getMemoryNeighborDetails(memories[0], edges, memories);
 
