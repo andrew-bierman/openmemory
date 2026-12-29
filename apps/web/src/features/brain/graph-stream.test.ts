@@ -10,6 +10,13 @@ describe("shouldCommitGraph", () => {
     expect(shouldCommitGraph(200, 10, false)).toBe(true);
   });
 
+  test("skips empty intermediate frames while streaming", () => {
+    expect(shouldCommitGraph(0, 0, true)).toBe(false);
+    expect(shouldCommitGraph(200, 0, true)).toBe(false);
+    expect(shouldCommitGraph(0, 0, false)).toBe(true);
+    expect(shouldCommitGraph(200, 0, false)).toBe(true);
+  });
+
   test("redraws a 5,000-memory stream a handful of times", () => {
     let shown = 0;
     let redraws = 0;
