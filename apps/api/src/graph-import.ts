@@ -205,14 +205,12 @@ export async function executeGraphImport(
                 [...indexedMemoryIds].map((id) => graph.getMemory(id)),
               )
             ).filter(
-              (memory) =>
-                memory && memory.status === "active" && memory.isLatest,
+              (memory): memory is NonNullable<typeof memory> =>
+                memory !== undefined && isActiveLatestMemory(memory),
             )
           : graphExport.memories.filter(
               (memory) =>
-                indexedMemoryIds.has(memory.id) &&
-                memory.status === "active" &&
-                memory.isLatest,
+                indexedMemoryIds.has(memory.id) && isActiveLatestMemory(memory),
             );
       for (const memory of activeMemories) {
         await indexMemory(env, tenantId, memory, generation);
@@ -244,9 +242,7 @@ export async function executeGraphImport(
       restored.purged.deletedMemoryIds,
       restored.purged.purgedGeneration,
     );
-    const activeMemories = graphExport.memories.filter(
-      (memory) => memory.status === "active" && memory.isLatest,
-    );
+    const activeMemories = graphExport.memories.filter(isActiveLatestMemory);
     for (const memory of activeMemories) {
       await indexMemory(
         env,
@@ -275,6 +271,18 @@ export async function executeGraphImport(
       importedAt: restored.importedAt,
     };
   } catch (error) {
+    if (error instanceof PlanQuotaError) {
+      throw error;
+    }
+    if (error instanceof RouteError) {
+      throw new RouteError(
+        error.status,
+        error.code,
+        error.message,
+        error.safetySnapshot ?? safetySnapshot,
+        error.cause,
+      );
+    }
     throw new RouteError(
       400,
       "graph_import_failed",
