@@ -17,6 +17,13 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- A memory can be edited from the dashboard: **Edit** in the memory inspector
+  changes its text, tags and importance. Saving stores a new version that
+  supersedes the old one, and the inspector moves to it. An expiry still ahead
+  is kept.
+- The memory inspector has a "Version history" section with the text a memory
+  had before, when it changed and why, and the earlier versions it replaced.
+- The client SDK has `updateMemory(id, input)` for `PATCH /v1/memories/:id`.
 - `openmemory ingest` reads the `conversations.json` of a ChatGPT or Claude data
   export, given directly or found in a directory. Each conversation becomes a
   transcript tagged `chatgpt-export` or `claude-export`; lines that may hold a
