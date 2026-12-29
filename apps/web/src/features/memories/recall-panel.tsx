@@ -21,7 +21,11 @@ import {
   useLensesQuery,
 } from "../lenses/lens-queries";
 import { CopyTextButton } from "../workspace/copy-text-button";
-import { useContextQuery, useProfileQuery } from "../workspace/queries";
+import {
+  useContextQuery,
+  usePrefetchMemory,
+  useProfileQuery,
+} from "../workspace/queries";
 import { toAsOfIsoTimestamp } from "./memories-search";
 import type { LoadState } from "../workspace/load-state";
 import { useTenantLoadState } from "../workspace/use-load-state";
@@ -321,22 +325,29 @@ function RecallSources({
   selectedMemoryId: string | undefined;
 }>) {
   const { submit, votes } = useMemoryFeedback();
+  const prefetchMemory = usePrefetchMemory();
   return (
     <Sources count={memories.length} defaultOpen>
       {memories.map((memory) => (
-        <SourceChip
-          active={memory.id === selectedMemoryId}
+        <span
+          className="contents"
           key={memory.id}
-          label={sourceLabel(memory)}
-          meta={memory.type}
-          onClick={() => onInspect(memory.id)}
+          onFocus={() => prefetchMemory(memory.id)}
+          onMouseEnter={() => prefetchMemory(memory.id)}
         >
-          <FeedbackButtons
-            memoryId={memory.id}
-            onVote={submit}
-            vote={votes[memory.id]}
-          />
-        </SourceChip>
+          <SourceChip
+            active={memory.id === selectedMemoryId}
+            label={sourceLabel(memory)}
+            meta={memory.type}
+            onClick={() => onInspect(memory.id)}
+          >
+            <FeedbackButtons
+              memoryId={memory.id}
+              onVote={submit}
+              vote={votes[memory.id]}
+            />
+          </SourceChip>
+        </span>
       ))}
     </Sources>
   );

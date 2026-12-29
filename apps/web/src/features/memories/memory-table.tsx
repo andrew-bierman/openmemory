@@ -50,6 +50,7 @@ import {
   MEMORY_STATUS_OPTIONS,
   type MemoryTableSorting,
 } from "./memories-search";
+import { usePrefetchMemory } from "../workspace/queries";
 import { useMemoryTableKeyboard } from "./use-memory-table-keyboard";
 
 const ROW_ESTIMATE_PX = 56;
@@ -115,11 +116,13 @@ function RowAction({
   icon,
   label,
   onClick,
+  onPrefetch,
 }: Readonly<{
   ariaLabel: string;
   icon: ReactNode;
   label: string;
   onClick: () => void;
+  onPrefetch?: () => void;
 }>) {
   return (
     <Tooltip>
@@ -128,6 +131,8 @@ function RowAction({
           aria-label={ariaLabel}
           className="size-10 text-muted-foreground hover:text-foreground sm:size-8"
           onClick={onClick}
+          onFocus={onPrefetch}
+          onMouseEnter={onPrefetch}
           size="icon"
           type="button"
           variant="ghost"
@@ -143,6 +148,7 @@ function RowAction({
 type MemoryTableMeta = {
   onForget: (id: string) => Promise<void>;
   onInspect: (id: string) => Promise<void>;
+  onPrefetch: (id: string) => void;
 };
 
 type MemoryCellProps = CellContext<Memory, unknown>;
@@ -152,10 +158,13 @@ const tableMeta = (context: MemoryCellProps) =>
 
 function ContentCell(context: MemoryCellProps) {
   const memory = context.row.original;
+  const { onInspect, onPrefetch } = tableMeta(context);
   return (
     <button
       className="line-clamp-3 max-w-full cursor-pointer wrap-anywhere border-0 bg-transparent p-0 text-left text-[13px] font-medium leading-snug text-foreground transition-colors hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      onClick={() => void tableMeta(context).onInspect(memory.id)}
+      onClick={() => void onInspect(memory.id)}
+      onFocus={() => onPrefetch(memory.id)}
+      onMouseEnter={() => onPrefetch(memory.id)}
       type="button"
     >
       {memory.content}
@@ -192,7 +201,7 @@ function UpdatedCell({ row }: MemoryCellProps) {
 }
 
 function ActionsCell(context: MemoryCellProps) {
-  const { onForget, onInspect } = tableMeta(context);
+  const { onForget, onInspect, onPrefetch } = tableMeta(context);
   const { content, id, status } = context.row.original;
   // The buttons are icon-only, so the accessible name has to say which
   // memory the row acts on.
@@ -204,6 +213,7 @@ function ActionsCell(context: MemoryCellProps) {
         icon={<Eye aria-hidden="true" className="size-4" />}
         label="Inspect"
         onClick={() => void onInspect(id)}
+        onPrefetch={() => onPrefetch(id)}
       />
       {status !== "forgotten" && (
         <RowAction
@@ -371,9 +381,10 @@ export function MemoryDataTable({
   statusFilter: string;
   typeFilter: string;
 }>) {
+  const onPrefetch = usePrefetchMemory();
   const meta = useMemo<MemoryTableMeta>(
-    () => ({ onForget, onInspect }),
-    [onForget, onInspect],
+    () => ({ onForget, onInspect, onPrefetch }),
+    [onForget, onInspect, onPrefetch],
   );
   const table = useReactTable({
     columns: MEMORY_COLUMNS,

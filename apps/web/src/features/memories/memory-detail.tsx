@@ -7,6 +7,7 @@ import { AllMemoriesNote } from "../lenses/lens-controls";
 import { CopyTextButton } from "../workspace/copy-text-button";
 import type { LoadState } from "../workspace/load-state";
 import { PendingBlock } from "../workspace/pending-value";
+import { usePrefetchMemory } from "../workspace/queries";
 
 export function MemoryMeta({ memory }: Readonly<{ memory: Memory }>) {
   return (
@@ -48,6 +49,7 @@ function NeighborList({
   neighborsState: LoadState;
   onInspect: (id: string) => void;
 }>) {
+  const prefetchMemory = usePrefetchMemory();
   if (neighborsState === "loading") {
     return <PendingBlock className="h-20" label="Loading graph neighbors" />;
   }
@@ -95,6 +97,8 @@ function NeighborList({
           {detail.relatedMemory ? (
             <Button
               onClick={() => onInspect(detail.relatedMemoryId)}
+              onFocus={() => prefetchMemory(detail.relatedMemoryId)}
+              onMouseEnter={() => prefetchMemory(detail.relatedMemoryId)}
               size="sm"
               type="button"
               variant="outline"
