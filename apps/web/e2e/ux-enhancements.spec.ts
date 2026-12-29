@@ -143,9 +143,10 @@ test.describe("Web UX enhancements", () => {
     await expect(clearFiltersButton).toBeHidden();
 
     // Select the root "decision" node in the 4-node chain:
-    // decision -> insight -> preference -> fact.
+    // decision -> insight -> preference -> fact. Match on a tag: the card
+    // truncates the memory content.
     await page
-      .locator(".graph-node-card", { hasText: "Durable Objects" })
+      .locator(".graph-node-card", { hasText: "architecture" })
       .click();
     await expect(neighborhoodSelect).toBeEnabled();
 
