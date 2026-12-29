@@ -24,7 +24,9 @@ import {
   MemoryTypeSchema,
   normalizeGraphRelationship,
   normalizeTenantId,
+  SearchBreakdownSchema,
   SearchSchema,
+  SearchTuningSchema,
   UpdateMemorySchema,
 } from ".";
 
@@ -562,5 +564,57 @@ describe("core contracts", () => {
     });
     expect(run.id).toMatch(/^dream_/);
     expect(run.proposals[0]?.id).toMatch(/^dprop_/);
+  });
+
+  test("validates SearchTuningSchema, SearchBreakdownSchema, and SearchSchema tuning/explain bounds", () => {
+    const validTuning = SearchTuningSchema.parse({
+      semanticWeight: 0.7,
+      keywordWeight: 0.4,
+      graphWeight: 0.3,
+      hopDepth: 3,
+      decayModel: "act_r",
+      decayHalfLifeDays: 60,
+    });
+    expect(validTuning.hopDepth).toBe(3);
+
+    expect(SearchTuningSchema.safeParse({ hopDepth: 0 }).success).toBe(false);
+    expect(SearchTuningSchema.safeParse({ hopDepth: 4 }).success).toBe(false);
+    expect(SearchTuningSchema.safeParse({ decayModel: "linear" }).success).toBe(
+      false,
+    );
+    expect(
+      SearchTuningSchema.safeParse({ decayHalfLifeDays: 6 }).success,
+    ).toBe(false);
+
+    const parsedSearch = SearchSchema.parse({
+      q: "bun test",
+      explain: true,
+      tuning: validTuning,
+    });
+    expect(parsedSearch.explain).toBe(true);
+    expect(parsedSearch.tuning?.decayModel).toBe("act_r");
+
+    const breakdown = SearchBreakdownSchema.parse({
+      vector: 0.8,
+      bm25: 0.5,
+      ppr: 0.25,
+      directRelevance: 0.75,
+      relevance: 0.82,
+      freshness: 0.9,
+      activation: 0.85,
+      utilityQ: 0.65,
+      prior: 0.5,
+    });
+    expect(breakdown.utilityQ).toBe(0.65);
+    expect(
+      SearchBreakdownSchema.safeParse({ ...breakdown, vector: 1.2 }).success,
+    ).toBe(false);
+
+    expect(
+      MemoryFeedbackSchema.safeParse({ helpful: true, weight: 0.04 }).success,
+    ).toBe(false);
+    expect(
+      MemoryFeedbackSchema.safeParse({ helpful: false, weight: 0.5 }).success,
+    ).toBe(true);
   });
 });
