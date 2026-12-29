@@ -94,9 +94,7 @@ export async function createAndIndexMemory(options: {
 
   const hasGeneration =
     typeof options.graph.getIngestionGeneration === "function";
-  const generation = options.graph.getIngestionGeneration
-    ? await options.graph.getIngestionGeneration()
-    : 0;
+  const generation = await readIngestionGeneration(options.graph);
 
   let memory: MemoryRecord;
   if (typeof options.graph.createMemoryWithQuota === "function") {
@@ -205,6 +203,14 @@ async function precheckWriteQuota(options: {
   }
 }
 
+async function readIngestionGeneration(
+  graph: Partial<Pick<MemoryGraph, "getIngestionGeneration">>,
+): Promise<number> {
+  return typeof graph.getIngestionGeneration === "function"
+    ? await graph.getIngestionGeneration()
+    : 0;
+}
+
 export async function forgetAndDeindexMemory(options: {
   env: Env;
   tenantId: string;
@@ -212,10 +218,7 @@ export async function forgetAndDeindexMemory(options: {
   memoryId: string;
   input: unknown;
 }) {
-  const generation =
-    typeof options.graph.getIngestionGeneration === "function"
-      ? await options.graph.getIngestionGeneration()
-      : 0;
+  const generation = await readIngestionGeneration(options.graph);
   const memory = await options.graph.forgetMemory(
     options.memoryId,
     ForgetMemorySchema.parse(options.input),
@@ -240,10 +243,7 @@ export async function forgetAndDeindexMemories(options: {
   memoryIds: string[];
   input: unknown;
 }) {
-  const generation =
-    typeof options.graph.getIngestionGeneration === "function"
-      ? await options.graph.getIngestionGeneration()
-      : 0;
+  const generation = await readIngestionGeneration(options.graph);
   const result = await options.graph.forgetMemories(
     options.memoryIds,
     ForgetMemorySchema.parse(options.input),
@@ -267,10 +267,7 @@ export async function syncDreamVectorChanges(options: {
   generation?: number;
 }) {
   const generation =
-    options.generation ??
-    (typeof options.graph.getIngestionGeneration === "function"
-      ? await options.graph.getIngestionGeneration()
-      : 0);
+    options.generation ?? (await readIngestionGeneration(options.graph));
 
   const uniqueDeindex = [...new Set(options.deindexMemoryIds.filter(Boolean))];
   const uniqueIndex = [...new Set(options.indexMemoryIds.filter(Boolean))];
