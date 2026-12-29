@@ -108,25 +108,27 @@ export async function buildRecallContext(
   options: SearchMemoriesOptions = {},
 ): Promise<RecallContext> {
   const data = ContextSchema.parse(input);
-  const memories = await searchMemories(
-    env,
-    tenantId,
-    graph,
-    {
-      q: data.q,
-      limit: data.limit,
-      tags: [],
-      includeHistorical: data.includeHistorical,
-      asOf: data.asOf,
-      lens: data.lens,
-      explain: data.explain,
-      tuning: data.tuning,
-    },
-    options,
-  );
-  const profile = data.includeProfile
-    ? await graph.getProfile(data.asOf, data.lens)
-    : undefined;
+  const [memories, profile] = await Promise.all([
+    searchMemories(
+      env,
+      tenantId,
+      graph,
+      {
+        q: data.q,
+        limit: data.limit,
+        tags: [],
+        includeHistorical: data.includeHistorical,
+        asOf: data.asOf,
+        lens: data.lens,
+        explain: data.explain,
+        tuning: data.tuning,
+      },
+      options,
+    ),
+    data.includeProfile
+      ? graph.getProfile(data.asOf, data.lens)
+      : Promise.resolve(undefined),
+  ]);
 
   return {
     query: data.q,

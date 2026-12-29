@@ -40,3 +40,28 @@ export function isLocalHostname(hostname: string): boolean {
     LOCALHOST_SUBDOMAIN_PATTERN.test(normalized)
   );
 }
+
+/** Map `items` with at most `concurrency` in-flight promises, preserving order. */
+export async function mapBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const cap = Number.isFinite(concurrency)
+    ? Math.max(1, Math.trunc(concurrency))
+    : 1;
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(cap, items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        results[index] = await fn(items[index] as T);
+      }
+    }),
+  );
+  return results;
+}

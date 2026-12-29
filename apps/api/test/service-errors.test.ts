@@ -6,6 +6,7 @@ import {
 import {
   isLocalHostname,
   isRecord,
+  mapBoundedConcurrency,
   parsePositiveInteger,
   resolveResourceBaseUrl,
 } from "../src/utils";
@@ -74,5 +75,20 @@ describe("api utils", () => {
     expect(isRecord({})).toBe(true);
     expect(isRecord(null)).toBe(false);
     expect(isRecord("str")).toBe(false);
+  });
+
+  test("mapBoundedConcurrency preserves order and caps in-flight concurrency", async () => {
+    let active = 0;
+    let peak = 0;
+    const output = await mapBoundedConcurrency([1, 2, 3, 4, 5], 2, async (n) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      active -= 1;
+      return n * 10;
+    });
+    expect(output).toEqual([10, 20, 30, 40, 50]);
+    expect(peak).toBeLessThanOrEqual(2);
+    expect(await mapBoundedConcurrency([], 2, async (n) => n)).toEqual([]);
   });
 });
