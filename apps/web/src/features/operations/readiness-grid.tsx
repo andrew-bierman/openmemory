@@ -10,7 +10,7 @@ import {
   ServerCog,
   Sparkles,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import type { getReadinessSummary } from "../../dashboard-model";
 import { type LoadState, withFallbackState } from "../workspace/load-state";
 import { PendingValue } from "../workspace/pending-value";
@@ -62,9 +62,9 @@ function ReadinessCard({
   );
 }
 
-const ICON_CLASS = "h-4 w-4";
+const ICON_CLASS = "h-4 w-4 shrink-0";
 
-export function ReadinessGrid({
+export const ReadinessGrid = memo(function ReadinessGrid({
   graphStats,
   graphStatsState = graphStats ? "ready" : "loading",
   readiness,
@@ -151,4 +151,4 @@ export function ReadinessGrid({
       />
     </div>
   );
-}
+});

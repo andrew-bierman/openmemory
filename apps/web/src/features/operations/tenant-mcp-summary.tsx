@@ -1,5 +1,7 @@
 import type { ReadinessSnapshot } from "@openmemory/client";
 import { Badge } from "@openmemory/ui";
+import { memo } from "react";
+import { CopyTextButton } from "../workspace/copy-text-button";
 import type { LoadState } from "../workspace/load-state";
 import { PendingValue } from "../workspace/pending-value";
 import { DefinitionRow } from "./definition-row";
@@ -9,7 +11,7 @@ import {
   SECTION_LABEL_CLASS,
 } from "./readiness-format";
 
-export function TenantMcpSummary({
+export const TenantMcpSummary = memo(function TenantMcpSummary({
   baseUrl,
   mcpStatus,
   readiness,
@@ -26,6 +28,8 @@ export function TenantMcpSummary({
     </PendingValue>
   );
   const providers = readiness?.auth.socialProviders;
+  const mcpEndpoint =
+    readiness?.mcp.endpoint ?? (baseUrl ? `${baseUrl}/mcp` : "/mcp");
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
       <section className={PANEL_SECTION_CLASS}>
@@ -52,15 +56,15 @@ export function TenantMcpSummary({
       <section className={PANEL_SECTION_CLASS}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className={SECTION_LABEL_CLASS}>MCP discovery</span>
-          <Badge>{pending(mcpStatus)}</Badge>
+          <div className="flex items-center gap-1.5">
+            {readinessState === "ready" ? (
+              <CopyTextButton label="Copy MCP endpoint" text={mcpEndpoint} />
+            ) : null}
+            <Badge>{pending(mcpStatus)}</Badge>
+          </div>
         </div>
         <dl className="m-0 grid gap-2.5">
-          <DefinitionRow
-            label="Endpoint"
-            value={
-              readiness?.mcp.endpoint ?? (baseUrl ? `${baseUrl}/mcp` : "/mcp")
-            }
-          />
+          <DefinitionRow label="Endpoint" value={mcpEndpoint} />
           <DefinitionRow
             label="Authorization"
             value={pending(readiness?.mcp.authorizationServer)}
@@ -77,4 +81,4 @@ export function TenantMcpSummary({
       </section>
     </div>
   );
-}
+});
