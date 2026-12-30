@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 // This module is already loaded exclusively via React.lazy in DashboardOverview;
 // dynamic `import("recharts")` here defeats Rollup tree-shaking and bloats
 // `charts-vendor` from 406 kB to 656 kB (exceeding the 500 kB bundle budget).
@@ -16,33 +16,57 @@ import {
 import type { ActivityPoint, DistributionPoint } from "../../dashboard-model";
 import { useTheme } from "../../lib/theme";
 
+const LIGHT_CHART_PALETTE = {
+  cursor: { fill: "rgba(24, 24, 27, 0.05)" },
+  gridStroke: "#e4e4e7",
+  primaryBar: "#18181b",
+  secondaryBar: "#52525b",
+  tick: { fill: "#52525b", fontSize: 11 },
+  tooltipStyle: {
+    backgroundColor: "#ffffff",
+    borderColor: "#e4e4e7",
+    borderRadius: "8px",
+    color: "#09090b",
+    fontSize: "12px",
+  },
+};
+
+const DARK_CHART_PALETTE = {
+  cursor: { fill: "rgba(250, 250, 250, 0.06)" },
+  gridStroke: "#27272a",
+  primaryBar: "#fafafa",
+  secondaryBar: "#a1a1aa",
+  tick: { fill: "#a1a1aa", fontSize: 11 },
+  tooltipStyle: {
+    backgroundColor: "#18181b",
+    borderColor: "#27272a",
+    borderRadius: "8px",
+    color: "#fafafa",
+    fontSize: "12px",
+  },
+};
+
+const ACTIVITY_CHART_MARGIN = { left: 0, right: 6 };
+const TYPE_CHART_MARGIN = { bottom: 0, left: 10, right: 12, top: 0 };
+const LIFECYCLE_CHART_MARGIN = { bottom: 0, left: 0, right: 12, top: 4 };
+const VERTICAL_BAR_RADIUS: [number, number, number, number] = [4, 4, 0, 0];
+const HORIZONTAL_BAR_RADIUS: [number, number, number, number] = [0, 4, 4, 0];
+
 function useChartPalette() {
   const { resolvedTheme } = useTheme();
-  const isDark = resolvedTheme === "dark";
-  return {
-    cursorFill: isDark ? "rgba(250, 250, 250, 0.06)" : "rgba(24, 24, 27, 0.05)",
-    gridStroke: isDark ? "#27272a" : "#e4e4e7",
-    primaryBar: isDark ? "#fafafa" : "#18181b",
-    secondaryBar: isDark ? "#a1a1aa" : "#52525b",
-    tick: { fill: isDark ? "#a1a1aa" : "#52525b", fontSize: 11 },
-    tooltipStyle: {
-      backgroundColor: isDark ? "#18181b" : "#ffffff",
-      borderColor: isDark ? "#27272a" : "#e4e4e7",
-      borderRadius: "8px",
-      color: isDark ? "#fafafa" : "#09090b",
-      fontSize: "12px",
-    },
-  };
+  return resolvedTheme === "dark" ? DARK_CHART_PALETTE : LIGHT_CHART_PALETTE;
 }
 
 const formatMemoryCount = (value: unknown) =>
   [value as ReactNode, "Memories"] as [ReactNode, string];
 
-export function ActivityChart({ data }: Readonly<{ data: ActivityPoint[] }>) {
+export const ActivityChart = memo(function ActivityChart({
+  data,
+}: Readonly<{ data: ActivityPoint[] }>) {
   const palette = useChartPalette();
   return (
     <ResponsiveContainer height={150} width="100%">
-      <BarChart data={data} margin={{ left: 0, right: 6 }}>
+      <BarChart data={data} margin={ACTIVITY_CHART_MARGIN}>
         <CartesianGrid stroke={palette.gridStroke} vertical={false} />
         <XAxis
           axisLine={false}
@@ -59,26 +83,26 @@ export function ActivityChart({ data }: Readonly<{ data: ActivityPoint[] }>) {
         />
         <Tooltip
           contentStyle={palette.tooltipStyle}
-          cursor={{ fill: palette.cursorFill }}
+          cursor={palette.cursor}
           formatter={formatMemoryCount}
         />
-        <Bar dataKey="count" fill={palette.primaryBar} radius={[4, 4, 0, 0]} />
+        <Bar
+          dataKey="count"
+          fill={palette.primaryBar}
+          radius={VERTICAL_BAR_RADIUS}
+        />
       </BarChart>
     </ResponsiveContainer>
   );
-}
+});
 
-export function TypeDistributionChart({
+export const TypeDistributionChart = memo(function TypeDistributionChart({
   data,
 }: Readonly<{ data: DistributionPoint[] }>) {
   const palette = useChartPalette();
   return (
     <ResponsiveContainer height={150} width="100%">
-      <BarChart
-        data={data}
-        layout="vertical"
-        margin={{ bottom: 0, left: 10, right: 12, top: 0 }}
-      >
+      <BarChart data={data} layout="vertical" margin={TYPE_CHART_MARGIN}>
         <CartesianGrid horizontal={false} stroke={palette.gridStroke} />
         <XAxis
           allowDecimals={false}
@@ -96,10 +120,10 @@ export function TypeDistributionChart({
         />
         <Tooltip
           contentStyle={palette.tooltipStyle}
-          cursor={{ fill: palette.cursorFill }}
+          cursor={palette.cursor}
           formatter={formatMemoryCount}
         />
-        <Bar dataKey="count" radius={[0, 4, 4, 0]}>
+        <Bar dataKey="count" radius={HORIZONTAL_BAR_RADIUS}>
           {data.map((point, index) => (
             <Cell
               fill={index % 2 === 0 ? palette.primaryBar : palette.secondaryBar}
@@ -110,7 +134,7 @@ export function TypeDistributionChart({
       </BarChart>
     </ResponsiveContainer>
   );
-}
+});
 
 function lifecycleFill(label: string, primaryBar: string) {
   if (label === "forgotten") {
@@ -119,13 +143,13 @@ function lifecycleFill(label: string, primaryBar: string) {
   return label === "historical" ? "#d97706" : primaryBar;
 }
 
-export function LifecycleChart({
+export const LifecycleChart = memo(function LifecycleChart({
   data,
 }: Readonly<{ data: DistributionPoint[] }>) {
   const palette = useChartPalette();
   return (
     <ResponsiveContainer height={150} width="100%">
-      <BarChart data={data} margin={{ bottom: 0, left: 0, right: 12, top: 4 }}>
+      <BarChart data={data} margin={LIFECYCLE_CHART_MARGIN}>
         <CartesianGrid stroke={palette.gridStroke} vertical={false} />
         <XAxis
           axisLine={false}
@@ -142,10 +166,10 @@ export function LifecycleChart({
         />
         <Tooltip
           contentStyle={palette.tooltipStyle}
-          cursor={{ fill: palette.cursorFill }}
+          cursor={palette.cursor}
           formatter={formatMemoryCount}
         />
-        <Bar dataKey="count" radius={[4, 4, 0, 0]}>
+        <Bar dataKey="count" radius={VERTICAL_BAR_RADIUS}>
           {data.map((point) => (
             <Cell
               fill={lifecycleFill(point.label, palette.primaryBar)}
@@ -156,4 +180,4 @@ export function LifecycleChart({
       </BarChart>
     </ResponsiveContainer>
   );
-}
+});
