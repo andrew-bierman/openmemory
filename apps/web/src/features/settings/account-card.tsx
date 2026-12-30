@@ -14,9 +14,11 @@ import {
 import { useForm } from "@tanstack/react-form";
 import { useMutation } from "@tanstack/react-query";
 import { LogOut } from "lucide-react";
+import { memo } from "react";
 import { UserAvatar } from "../../admin-components";
 import { firstFieldError } from "../../lib/form-errors";
 import { useSignOut } from "../workspace/auth-actions";
+import { CopyTextButton } from "../workspace/copy-text-button";
 import { PendingValue } from "../workspace/pending-value";
 import { useWorkspaceInvalidation } from "../workspace/queries";
 import { useIsSessionResolving } from "../workspace/use-load-state";
@@ -53,7 +55,8 @@ function validateName(value: string) {
  * Single-field name form on TanStack Form. The field stays `null` until the
  * user types, so the input follows the server value without mirroring it.
  */
-function NameForm({
+const NameForm = memo(function NameForm({
+  copyValue,
   disabled,
   heading,
   id,
@@ -64,6 +67,7 @@ function NameForm({
   submitLabel,
   tooltip,
 }: Readonly<{
+  copyValue?: { label: string; text: string };
   disabled: boolean;
   heading: string;
   id: string;
@@ -102,9 +106,14 @@ function NameForm({
         <h3 className="text-xs font-semibold text-muted-foreground">
           {heading}
         </h3>
-        {tooltip ? (
-          <InfoTooltip content={tooltip.content} label={tooltip.label} />
-        ) : null}
+        <div className="flex items-center gap-1">
+          {copyValue ? (
+            <CopyTextButton label={copyValue.label} text={copyValue.text} />
+          ) : null}
+          {tooltip ? (
+            <InfoTooltip content={tooltip.content} label={tooltip.label} />
+          ) : null}
+        </div>
       </div>
       <form.Field
         name="name"
@@ -157,7 +166,7 @@ function NameForm({
       </form.Field>
     </form>
   );
-}
+});
 
 function getIdentityLines(
   account: Account | null,
@@ -183,7 +192,7 @@ function getIdentityLines(
   };
 }
 
-export function AccountCard({
+export const AccountCard = memo(function AccountCard({
   account,
 }: Readonly<{ account: Account | null }>) {
   const { api, loginHref, sessionUser, tenantId, usesLocalTenant } =
@@ -268,6 +277,14 @@ export function AccountCard({
             submitLabel="Save profile"
           />
           <NameForm
+            copyValue={
+              account
+                ? {
+                    label: "Copy workspace tenant ID",
+                    text: account.workspace.tenantId,
+                  }
+                : undefined
+            }
             disabled={!sessionUser}
             heading="Personal workspace name"
             id="workspace-name"
@@ -292,4 +309,4 @@ export function AccountCard({
       </CardContent>
     </Card>
   );
-}
+});
