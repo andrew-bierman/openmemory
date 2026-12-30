@@ -30,6 +30,7 @@ openmemory-colab-patch.json (validated v1 schema)
 | [`01_clustering_and_dedup.ipynb`](./01_clustering_and_dedup.ipynb) | Deep dive into semantic clustering, 2D UMAP/PCA scatter maps, medoid topic labels, near-duplicate deduplication, and negation/antonym/supersession contradiction triage. |
 | [`02_temporal_decay_and_retrieval_eval.ipynb`](./02_temporal_decay_and_retrieval_eval.ipynb) | Deep dive into FadeMem vs ACT-R vs None retention curves by memory type, MRR / NDCG@10 / Recall@5 retrieval evaluation, per-query failure analysis, and `MemoryLabConfig` grid search. |
 | [`03_graph_health_and_ablation.ipynb`](./03_graph_health_and_ablation.ipynb) | Graph Health Scorecard (0–100), PageRank hub centrality, stale memory triage, 6-way retrieval signal ablation (`semantic`, `keyword`, `graph PPR`, `temporal decay`), and pre-import latent-edge MRR/NDCG lift verification. |
+| [`04_temporal_drift_and_supersession.ipynb`](./04_temporal_drift_and_supersession.ipynb) | Chronological topic drift velocity & emerging/fading terms, explicit + unlinked evolution chain reconstruction (`replaces`), stratified 3-tier eval suite + $k$-fold cross-validated `MemoryLabConfig` tuning, and pre-import patch orphan-reduction audit. |
 
 ## Core Capabilities (`openmemory_ml.py`)
 
@@ -51,6 +52,11 @@ openmemory-colab-patch.json (validated v1 schema)
    - `analyze_graph_health` & `compute_pagerank_centrality`: 0–100 health scorecard across connectivity, tagging, and freshness, plus top PageRank hubs and stale memory candidates.
    - `run_retrieval_ablation`: 6-way signal ablation (`full_hybrid`, `semantic_only`, `keyword_only`, `no_graph_ppr`, `no_temporal_decay`, `with_latent_edges`) proving the exact MRR/NDCG lift before importing latent edges.
    - `diff_colab_patches` & `--diff-against`: track added/removed latent edges, resolved merges/conflicts, and modularity/MRR deltas across snapshots.
+7. **Temporal Drift, Evolution Chains, k-Fold CV & Patch Audit (`openmemory_temporal.py`)**:
+   - `analyze_temporal_drift`: monthly/weekly topic centroids, cosine drift velocity, peak inflection window, and emerging vs fading TF-IDF terms.
+   - `reconstruct_evolution_chains`: reconstructs explicit `replaces`/`supersedes` histories and flags unlinked active temporal replacements.
+   - `build_stratified_eval_suite` & `cross_validate_memory_lab_config` (`--cv-folds`): 3-tier stratified benchmark (`temporal_recency`, `graph_bridge`, `direct`) and $k$-fold cross-validation reporting out-of-sample stability and generalization gap.
+   - `audit_patch_quality`: verifies edge hygiene (self-loops, duplicates, missing IDs) and simulates exact orphan reduction before import.
 
 ## Quick Start
 
