@@ -21,6 +21,7 @@ import {
   loadActivePlugins,
   PLUGIN_METADATA_KEY,
   readBoundedText,
+  runRecallPlugins,
   runRememberPlugins,
   testPluginForTenant,
   updatePluginForTenant,
@@ -1211,5 +1212,89 @@ describe("applyRecallOutputs edge cases", () => {
     expect(adjusted.map((r) => r.id)).toEqual(["b", "a"]);
     expect(adjusted[1]?.score).toBe(0.9);
     expect(adjusted[1]?.pluginAnnotations).toHaveLength(10);
+  });
+
+  test("annotation-only recall outputs preserve order and skip score mutation", () => {
+    const results = [
+      { id: "b", content: "B", score: 0.4 },
+      { id: "a", content: "A", score: 0.9 },
+    ];
+    const adjusted = applyRecallOutputs(results, [
+      {
+        pluginId: "p1",
+        ok: true,
+        output: {
+          scoreAdjustments: [],
+          annotations: [{ memoryId: "a", note: "verified" }],
+        },
+      },
+    ]);
+    expect(adjusted.map((r) => r.id)).toEqual(["b", "a"]);
+    expect(adjusted[0]).toBe(results[0]);
+    expect(adjusted[1]?.score).toBe(0.9);
+    expect(adjusted[1]?.pluginAnnotations).toEqual([
+      { pluginId: "p1", note: "verified" },
+    ]);
+  });
+
+  test("invalidatePluginCache clears only the target tenant across all hooks", async () => {
+    const listA = vi.fn(async () => []);
+    const listB = vi.fn(async () => []);
+    const graphA = {
+      listActivePluginsForHook: listA,
+      recordPluginOutcome: vi.fn(async () => undefined),
+    };
+    const graphB = {
+      listActivePluginsForHook: listB,
+      recordPluginOutcome: vi.fn(async () => undefined),
+    };
+    invalidatePluginCache();
+    await loadActivePlugins(graphA, "on_recall", { tenantId: "tenant-alpha" });
+    await loadActivePlugins(graphA, "on_dream", { tenantId: "tenant-alpha" });
+    await loadActivePlugins(graphB, "on_recall", { tenantId: "tenant-beta" });
+    expect(listA).toHaveBeenCalledTimes(2);
+    expect(listB).toHaveBeenCalledTimes(1);
+
+    invalidatePluginCache("tenant-alpha");
+    await loadActivePlugins(graphA, "on_recall", { tenantId: "tenant-alpha" });
+    await loadActivePlugins(graphA, "on_dream", { tenantId: "tenant-alpha" });
+    await loadActivePlugins(graphB, "on_recall", { tenantId: "tenant-beta" });
+    expect(listA).toHaveBeenCalledTimes(4);
+    expect(listB).toHaveBeenCalledTimes(1);
+  });
+
+  test("runRecallPlugins returns original array untouched when no plugins are active", async () => {
+    const results = [{ id: "m1", content: "Alpha", score: 0.9 }];
+    const graph = {
+      listActivePluginsForHook: vi.fn(async () => []),
+      recordPluginOutcome: vi.fn(async () => undefined),
+    };
+    const out = await runRecallPlugins({
+      env: pluginEnv,
+      graph,
+      query: "alpha",
+      results,
+      scope: { tenantId: "tenant-empty-recall" },
+    });
+    expect(out).toBe(results);
+  });
+
+  test("readBoundedText decodes empty, single-chunk, and multi-chunk streams", async () => {
+    const signal = AbortSignal.timeout(1_000);
+    expect(await readBoundedText(new Response(""), 64, signal)).toBe("");
+    expect(await readBoundedText(new Response("hello world"), 64, signal)).toBe(
+      "hello world",
+    );
+    const encoder = new TextEncoder();
+    const multi = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode("chunk-1-"));
+        controller.enqueue(encoder.encode("chunk-2"));
+        controller.close();
+      },
+    });
+    expect(await readBoundedText(new Response(multi), 64, signal)).toBe(
+      "chunk-1-chunk-2",
+    );
   });
 });

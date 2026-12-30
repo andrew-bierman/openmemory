@@ -1,11 +1,14 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import {
   isLocalDevelopmentRequest,
   resolveAuth,
   resolveTenant,
 } from "../src/auth";
 import type { Env } from "../src/env";
-import { parseMemoryExtractionMessage } from "../src/extraction-worker";
+import {
+  parseMemoryExtractionMessage,
+  processMemoryExtractionMessage,
+} from "../src/extraction-worker";
 
 describe("auth helpers", () => {
   test("verifies API tokens with constant-time comparison and case-insensitive record lookup", async () => {
@@ -106,5 +109,79 @@ describe("memory extraction queue validation", () => {
       generation: 2,
       reason: "update",
     });
+  });
+
+  test("processMemoryExtractionMessage fetches generation and memory concurrently", async () => {
+    const started: string[] = [];
+    let releaseGen: (() => void) | undefined;
+    let releaseMem: (() => void) | undefined;
+    const genGate = new Promise<void>((resolve) => {
+      releaseGen = resolve;
+    });
+    const memGate = new Promise<void>((resolve) => {
+      releaseMem = resolve;
+    });
+    const applyExtractedSignals = vi.fn(async () => ({
+      applied: true,
+      edges: [{ id: "e1" }],
+    }));
+
+    const env = {
+      MEMORY_GRAPHS: {
+        idFromName: (id: string) => id,
+        get: () => ({
+          getIngestionGeneration: async () => {
+            started.push("gen");
+            releaseMem?.();
+            await genGate;
+            return 2;
+          },
+          getMemory: async () => {
+            started.push("mem");
+            await memGate;
+            expect(started).toContain("gen");
+            expect(started).toContain("mem");
+            releaseGen?.();
+            return {
+              id: "mem_1",
+              content: "Graph Indexing depends on RAG.",
+            };
+          },
+          applyExtractedSignals,
+        }),
+      },
+    } as unknown as Env;
+
+    const result = await processMemoryExtractionMessage(env, {
+      version: 1,
+      generation: 2,
+      memoryId: "mem_1",
+      tenantId: "tenant-a",
+      requestedAt: "2026-07-01T00:00:00.000Z",
+      reason: "create",
+    });
+
+    expect(result).toMatchObject({
+      applied: true,
+      edgeCount: 1,
+      memoryId: "mem_1",
+    });
+    expect(applyExtractedSignals).toHaveBeenCalledTimes(1);
+
+    const stale = await processMemoryExtractionMessage(env, {
+      version: 1,
+      generation: 1,
+      memoryId: "mem_1",
+      tenantId: "tenant-a",
+      requestedAt: "2026-07-01T00:00:00.000Z",
+      reason: "create",
+    });
+    expect(stale).toEqual({
+      applied: false,
+      edgeCount: 0,
+      memoryId: "mem_1",
+      reason: "not_found",
+    });
+    expect(applyExtractedSignals).toHaveBeenCalledTimes(1);
   });
 });

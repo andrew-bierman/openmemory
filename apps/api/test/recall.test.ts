@@ -1,7 +1,11 @@
 import type { SearchResult } from "@openmemory/core";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Env } from "../src/env";
-import { buildRecallContext, rerankSearchResults } from "../src/recall";
+import {
+  buildRecallContext,
+  rerankSearchResults,
+  searchMemories,
+} from "../src/recall";
 
 describe("recall reranking", () => {
   afterEach(() => vi.useRealTimers());
@@ -432,6 +436,123 @@ describe("recall reranking", () => {
 
     const result = await resultPromise;
     expect(result.context).toContain("- Concurrent profile");
+  });
+
+  test("searchMemories deduplicates semantic match ids and keeps the highest score", async () => {
+    const seenInputs: Array<Record<string, unknown>> = [];
+    const env = {
+      EMBEDDING_MODEL: "@cf/test/embedding",
+      AI: {
+        run: async () => ({ data: [[0.1, 0.2, 0.3]] }),
+      },
+      MEMORY_VECTORS: {
+        query: async () => ({
+          matches: [
+            { score: 0.42, metadata: { memoryId: "mem_dup" } },
+            { score: 0.91, metadata: { memoryId: "mem_dup" } },
+            { score: 0.65, metadata: { memoryId: "mem_other" } },
+            { score: 0.55, metadata: { memoryId: "mem_dup" } },
+          ],
+        }),
+      },
+      MEMORY_GRAPHS: {
+        idFromName: (id: string) => id,
+        get: () => ({
+          getIngestionGeneration: async () => 0,
+        }),
+      },
+    } as unknown as Env;
+
+    await searchMemories(
+      env,
+      "tenant-dedup",
+      {
+        search: async (input) => {
+          seenInputs.push(input as unknown as Record<string, unknown>);
+          return [];
+        },
+        getProfile: async () => ({
+          stable: [],
+          current: [],
+          summary: "",
+          generatedAt: "2026-03-10T00:00:00.000Z",
+        }),
+      },
+      { q: "dedup query", limit: 5 },
+    );
+
+    expect(seenInputs[0]?.semanticIds).toEqual(["mem_dup", "mem_other"]);
+    expect(seenInputs[0]?.semanticScores).toEqual({
+      mem_dup: 0.91,
+      mem_other: 0.65,
+    });
+  });
+
+  test("LLM reranker prompt includes temporal validity, status, updated date, and utilityQ", async () => {
+    let capturedPrompt = "";
+    const env = {
+      AI: {
+        run: async (_model: string, input: { prompt?: string }) => {
+          capturedPrompt = input.prompt ?? "";
+          return { response: JSON.stringify({ ids: ["mem_current", "mem_old"] }) };
+        },
+      },
+      EMBEDDING_MODEL: "@cf/test/embedding",
+      OPENMEMORY_RERANK_MODEL: "@cf/test/reranker",
+    } as unknown as Env;
+
+    const candidates: SearchResult[] = [
+      {
+        ...makeResults(["mem_old"])[0]!,
+        status: "superseded",
+        isLatest: false,
+        updatedAt: "2026-01-15T12:00:00.000Z",
+        validFrom: "2026-01-01T00:00:00.000Z",
+        validUntil: "2026-02-01T00:00:00.000Z",
+        utilityQ: 0.35,
+      },
+      {
+        ...makeResults(["mem_current"])[0]!,
+        updatedAt: "2026-06-20T09:00:00.000Z",
+        validFrom: "2026-06-01T00:00:00.000Z",
+        utilityQ: 0.88,
+      },
+    ];
+
+    const reranked = await rerankSearchResults(env, "current policy", candidates);
+    expect(reranked.map((r) => r.id)).toEqual(["mem_current", "mem_old"]);
+    expect(capturedPrompt).toContain(
+      "status=superseded updated=2026-01-15 valid=2026-01-01..2026-02-01 utility=0.35",
+    );
+    expect(capturedPrompt).toContain(
+      "updated=2026-06-20 valid=2026-06-01.. utility=0.88",
+    );
+    expect(capturedPrompt).not.toContain("id=mem_current score=1.000 type=fact status=");
+  });
+
+  test("cross-encoder reranker breaks equal scores deterministically by original index and preserves tail order", async () => {
+    const ids = Array.from({ length: 14 }, (_, i) => `mem_${i}`);
+    const env = {
+      ...makeEnv({
+        response: {
+          response: [
+            { id: 3, score: 0.8 },
+            { id: 1, score: 0.8 },
+            { id: 2, score: 0.95 },
+          ],
+        },
+      }),
+      OPENMEMORY_RERANK_MODEL: "@cf/baai/bge-reranker-base",
+    } as unknown as Env;
+
+    const reranked = await rerankSearchResults(env, "tie break", makeResults(ids));
+    expect(reranked.slice(0, 3).map((r) => r.id)).toEqual([
+      "mem_2",
+      "mem_1",
+      "mem_3",
+    ]);
+    // Candidates beyond the top-12 rerank window keep their exact original tail order.
+    expect(reranked.slice(12).map((r) => r.id)).toEqual(["mem_12", "mem_13"]);
   });
 });
 

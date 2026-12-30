@@ -75,11 +75,19 @@ export async function searchMemories(
     // fetch as many as allowed.
     50,
   );
-  const semanticIds = semanticMatches.map((match) => match.id);
+  const seenSemanticIds = new Set<string>();
+  const semanticIds: string[] = [];
   const semanticScores: Record<string, number> = {};
   for (const match of semanticMatches) {
-    if (typeof match.score === "number") {
-      semanticScores[match.id] = match.score;
+    if (!seenSemanticIds.has(match.id)) {
+      seenSemanticIds.add(match.id);
+      semanticIds.push(match.id);
+    }
+    if (typeof match.score === "number" && Number.isFinite(match.score)) {
+      const prev = semanticScores[match.id];
+      if (prev === undefined || match.score > prev) {
+        semanticScores[match.id] = match.score;
+      }
     }
   }
   const results = await graph.search({
@@ -177,19 +185,16 @@ export async function rerankSearchResults(
 
     const order = new Map(rerankedIds.map((id, index) => [id, index]));
     const knownCandidateIds = new Set(candidates.map((result) => result.id));
-    const reranked = [...results].sort((a, b) => {
-      const aRank = order.has(a.id)
-        ? (order.get(a.id) ?? 0)
-        : knownCandidateIds.has(a.id)
-          ? candidates.length
-          : candidates.length + results.indexOf(a);
-      const bRank = order.has(b.id)
-        ? (order.get(b.id) ?? 0)
-        : knownCandidateIds.has(b.id)
-          ? candidates.length
-          : candidates.length + results.indexOf(b);
-      return aRank - bRank;
-    });
+    const originalIndex = new Map(
+      results.map((result, index) => [result.id, index]),
+    );
+    const rankOf = (id: string) => {
+      const explicit = order.get(id);
+      if (explicit !== undefined) return explicit;
+      if (knownCandidateIds.has(id)) return candidates.length;
+      return candidates.length + (originalIndex.get(id) ?? results.length);
+    };
+    const reranked = [...results].sort((a, b) => rankOf(a.id) - rankOf(b.id));
 
     return reranked.map((result) => annotateRerank(result, "applied", model));
   } catch (error) {
@@ -220,7 +225,7 @@ function parseCrossEncoderRerankIds(
   if (!rows) {
     throw new RerankFailure("invalid_output");
   }
-  const scored: Array<{ id: string; score: number }> = [];
+  const scored: Array<{ id: string; score: number; originalIndex: number }> = [];
   const seen = new Set<string>();
   for (const row of rows) {
     if (
@@ -235,13 +240,19 @@ function parseCrossEncoderRerankIds(
     const candidate = candidates[row.id];
     if (candidate && !seen.has(candidate.id)) {
       seen.add(candidate.id);
-      scored.push({ id: candidate.id, score: row.score });
+      scored.push({
+        id: candidate.id,
+        score: row.score,
+        originalIndex: row.id,
+      });
     }
   }
   if (rows.length > 0 && scored.length === 0) {
     throw new RerankFailure("invalid_output");
   }
-  scored.sort((a, b) => b.score - a.score);
+  scored.sort((a, b) =>
+    b.score !== a.score ? b.score - a.score : a.originalIndex - b.originalIndex,
+  );
   return scored.map((item) => item.id);
 }
 
@@ -280,10 +291,30 @@ async function runWorkersAiRerank(
     `Query: ${query}`,
     "",
     "Candidates:",
-    ...candidates.map(
-      (candidate, index) =>
-        `${index + 1}. id=${candidate.id} score=${candidate.score.toFixed(3)} type=${candidate.type} tags=${candidate.tags.join(",")} content=${truncate(candidate.content, 700)}`,
-    ),
+    ...candidates.map((candidate, index) => {
+      const attrs = [
+        `id=${candidate.id}`,
+        `score=${candidate.score.toFixed(3)}`,
+        `type=${candidate.type}`,
+        ...(candidate.status !== "active" || !candidate.isLatest
+          ? [`status=${candidate.status}`]
+          : []),
+        ...(candidate.updatedAt
+          ? [`updated=${candidate.updatedAt.slice(0, 10)}`]
+          : []),
+        ...(candidate.validFrom || candidate.validUntil
+          ? [
+              `valid=${candidate.validFrom?.slice(0, 10) ?? ""}..${candidate.validUntil?.slice(0, 10) ?? ""}`,
+            ]
+          : []),
+        ...(typeof candidate.utilityQ === "number" &&
+        Number.isFinite(candidate.utilityQ)
+          ? [`utility=${candidate.utilityQ.toFixed(2)}`]
+          : []),
+        `tags=${candidate.tags.join(",")}`,
+      ];
+      return `${index + 1}. ${attrs.join(" ")} content=${truncate(candidate.content, 700)}`;
+    }),
   ].join("\n");
 
   // Normalize both synchronous throws and async rejections before the timeout race.
