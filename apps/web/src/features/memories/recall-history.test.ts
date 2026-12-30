@@ -3,6 +3,7 @@ import {
   appendRecallHistory,
   MAX_RECALL_HISTORY,
   parseRecallHistory,
+  recallHistoryStorageKey,
 } from "./recall-history";
 
 describe("recall-history", () => {
@@ -55,5 +56,35 @@ describe("recall-history", () => {
       "q4",
       "q5",
     ]);
+  });
+
+  test("recallHistoryStorageKey separates accounts, tenants and servers", () => {
+    const hosted = { apiBaseUrl: "https://a.example", localTenantId: null };
+    const keys = [
+      recallHistoryStorageKey({ ...hosted, userId: "alice" }),
+      recallHistoryStorageKey({ ...hosted, userId: "bob" }),
+      recallHistoryStorageKey({
+        ...hosted,
+        apiBaseUrl: "https://b.example",
+        userId: "alice",
+      }),
+      recallHistoryStorageKey({
+        ...hosted,
+        localTenantId: "alice",
+        userId: null,
+      }),
+    ];
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys).not.toContain(null);
+  });
+
+  test("recallHistoryStorageKey keeps nothing without a known owner", () => {
+    expect(
+      recallHistoryStorageKey({
+        apiBaseUrl: "https://a.example",
+        localTenantId: null,
+        userId: null,
+      }),
+    ).toBeNull();
   });
 });
