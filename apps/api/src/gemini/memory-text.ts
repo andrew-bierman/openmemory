@@ -143,14 +143,21 @@ export function parseGeminiMemoryText(text: string): GeminiParseResult {
   let quote: { parts: string[]; lines: number } | undefined;
 
   const flush = () => {
-    if (entry && !entry.placeholder) items.push(finishEntry(entry, warn));
+    if (
+      entry &&
+      !entry.placeholder &&
+      items.length < GEMINI_LIMITS.maxMemories + 1
+    ) {
+      items.push(finishEntry(entry, warn));
+    }
     entry = undefined;
     wrap = undefined;
   };
 
   for (const { source, number, next } of readLines(text)) {
-    // The caller rejects the import; parsing further would only use memory.
-    if (items.length > GEMINI_LIMITS.maxMemories) break;
+    // Keep one overflow sentinel so the caller can reject the import without
+    // parsing further entries into memory.
+    if (items.length >= GEMINI_LIMITS.maxMemories + 1) break;
     const line = source.trim();
     if (quote) {
       quote.parts.push(line);

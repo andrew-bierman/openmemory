@@ -41,7 +41,7 @@ const SidecarSchema = z
     format: z.literal("openmemory-gemini"),
     version: z.literal(1),
     textSha256: z.string().regex(/^[0-9a-f]{64}$/),
-    memories: z.array(MemoryRecordSchema),
+    memories: z.array(MemoryRecordSchema).max(GEMINI_LIMITS.maxMemories),
   })
   .strict();
 
@@ -91,6 +91,12 @@ export async function buildGeminiExport(graphExport: {
     const statement = collapseWhitespace(memory.content);
     // Blank content has no statement to write.
     if (!statement) continue;
+    if (
+      memory.content.length > GEMINI_LIMITS.maxStatementChars ||
+      statement.length > GEMINI_LIMITS.maxStatementChars
+    ) {
+      throw exportTooLarge();
+    }
     const item = toGeminiItem(memory, statement);
     entries.push({ memory, item, order: categoryIndex(item.category) });
   }
@@ -103,6 +109,7 @@ export async function buildGeminiExport(graphExport: {
   if (entries.length > GEMINI_LIMITS.maxMemories) throw exportTooLarge();
 
   const text = formatGeminiMemoryText(entries.map(({ item }) => item));
+  if (text.length > GEMINI_LIMITS.maxTextChars) throw exportTooLarge();
   const textBytes = TEXT_ENCODER.encode(text);
   const sidecarBytes = TEXT_ENCODER.encode(
     JSON.stringify({
