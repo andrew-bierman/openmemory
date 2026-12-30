@@ -49,6 +49,25 @@ export type Api = {
   remember(input: RememberInput): Promise<StoredMemory>;
   /** POST /v1/recall. Returns the ranked results. */
   recall(input: RecallInput): Promise<RecalledMemory[]>;
+  /** POST /v1/context. Returns profile + recalled memories + assembled context. */
+  context(input: ContextInput): Promise<ContextResponse>;
+  /** GET /v1/profile. Returns stable/dynamic profile summary. */
+  profile(options?: { lens?: string }): Promise<ProfileResponse>;
+  /** GET /v1/memories/:id. Returns a full memory record. */
+  getMemory(id: string): Promise<MemoryDetail | "missing">;
+  /** GET /v1/memories/:id/history. Returns revision history for a memory. */
+  getMemoryHistory(
+    id: string,
+    limit?: number,
+  ): Promise<MemoryHistoryResponse | "missing">;
+  /** GET /v1/graph/:id/neighbors?format=page. Returns one-hop incident edges. */
+  getNeighbors(id: string, limit?: number): Promise<NeighborsPage>;
+  /** POST /v1/graph/edges. Links two memories with a typed relationship. */
+  createEdge(input: CreateEdgeInput): Promise<GraphEdgeRecord | "missing">;
+  /** GET /v1/lenses. Lists configured lenses. */
+  listLenses(): Promise<LensRecord[]>;
+  /** GET /v1/graph/stats. Returns graph-level memory and edge statistics. */
+  graphStats(): Promise<GraphStatsResponse>;
   readiness(): Promise<unknown>;
   /** Proposes changes inside `lens`, or over everything. Applies nothing. */
   analyzeDream(input: DreamAnalyzeInput): Promise<DreamRun>;
@@ -69,6 +88,15 @@ export type RememberInput = {
   validUntil?: string;
 };
 
+export type SearchTuningInput = {
+  semanticWeight?: number;
+  keywordWeight?: number;
+  graphWeight?: number;
+  hopDepth?: number;
+  decayModel?: "fademem" | "act_r" | "none";
+  decayHalfLifeDays?: number;
+};
+
 /** The body of POST /v1/recall. */
 export type RecallInput = {
   q: string;
@@ -78,10 +106,137 @@ export type RecallInput = {
   asOf?: string;
   lens?: string;
   explain?: boolean;
-  tuning?: {
-    hopDepth?: number;
-    decayModel?: "fademem" | "act_r" | "none";
+  tuning?: SearchTuningInput;
+};
+
+/** The body of POST /v1/context. */
+export type ContextInput = {
+  q: string;
+  limit?: number;
+  includeProfile?: boolean;
+  includeHistorical?: boolean;
+  asOf?: string;
+  lens?: string;
+  explain?: boolean;
+  tuning?: SearchTuningInput;
+};
+
+export type ProfileResponse = {
+  summary: string;
+  stable?: unknown[];
+  dynamic?: unknown[];
+  generatedAt?: string;
+};
+
+export type ContextResponse = {
+  query: string;
+  profile?: ProfileResponse;
+  memories: RecalledMemory[];
+  context: string;
+  rerank?: {
+    attempted: boolean;
+    applied: boolean;
+    model?: string;
+    candidateCount: number;
+    reason?: string;
   };
+};
+
+export type MemoryDetail = StoredMemory & {
+  source?: string;
+  conversationId?: string;
+  tags?: string[];
+  metadata?: Record<string, unknown>;
+  status?: string;
+  isLatest?: boolean;
+  confidence?: number;
+  importance?: number;
+  validFrom?: string;
+  validUntil?: string;
+  supersededAt?: string;
+  supersedesId?: string;
+  accessCount?: number;
+  lastAccessedAt?: string;
+  utilityQ?: number;
+  entityIds?: string[];
+  forgottenAt?: string;
+  forgetReason?: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type GraphEdgeRecord = {
+  sourceId: string;
+  targetId: string;
+  relationship: string;
+  weight: number;
+  metadata?: Record<string, unknown>;
+  validFrom?: string;
+  validUntil?: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type CreateEdgeInput = {
+  sourceId: string;
+  targetId: string;
+  relationship: string;
+  weight?: number;
+  validFrom?: string;
+  validUntil?: string;
+};
+
+export type NeighborsPage = {
+  items: GraphEdgeRecord[];
+  truncated: boolean;
+};
+
+export type GraphRevisionRecord = {
+  id: number;
+  kind: "memory" | "edge";
+  cause: string;
+  refId?: string;
+  archivedAt: string;
+  record: Record<string, unknown>;
+};
+
+export type MemoryHistoryResponse = {
+  current: MemoryDetail;
+  raw: MemoryDetail;
+  revisions: GraphRevisionRecord[];
+  truncated: boolean;
+};
+
+export type LensRecord = {
+  id: string;
+  name: string;
+  match?: string;
+  consolidated?: boolean;
+  includeTags?: string[];
+  excludeTags?: string[];
+  types?: string[];
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type GraphStatsResponse = {
+  totalMemories: number;
+  activeMemories: number;
+  historicalMemories: number;
+  forgottenMemories: number;
+  totalEdges: number;
+  relationshipCount: number;
+  relationshipDistribution?: {
+    relationship: string;
+    label?: string;
+    category?: string;
+    count: number;
+    averageWeight?: number;
+  }[];
+  graphDensity: number;
+  entityCount: number;
+  tagCount: number;
+  generatedAt?: string;
 };
 
 /** The parts of a stored memory the CLI reads. */
@@ -397,6 +552,9 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
       if (idempotent && status === 404 && reply.data.error === "not_found") {
         return reply;
       }
+      if (status === 404 && reply.data.error === "memory_not_found") {
+        return reply;
+      }
       if (status === 404 && reply.data.error === "lens_not_found") {
         throw new CliError(describe(reply));
       }
@@ -532,6 +690,140 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
         );
       }
       return reply.body as RecalledMemory[];
+    },
+    async context(input) {
+      const reply = await request("POST", "/v1/context", input);
+      if (
+        !isText(reply.data.query) ||
+        !isText(reply.data.context) ||
+        !Array.isArray(reply.data.memories)
+      ) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/context (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.data as ContextResponse;
+    },
+    async profile(options) {
+      const query = new URLSearchParams();
+      if (options?.lens !== undefined) query.set("lens", options.lens);
+      const suffix = query.size ? `?${query}` : "";
+      const reply = await request("GET", `/v1/profile${suffix}`);
+      if (!isText(reply.data.summary)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/profile (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.data as ProfileResponse;
+    },
+    async getMemory(id) {
+      if (!MEMORY_ID.test(id)) {
+        throw new RejectedError(`not a memory id: ${printable(id, 80)}`);
+      }
+      const reply = await request(
+        "GET",
+        `/v1/memories/${encodeURIComponent(id)}`,
+      );
+      if (reply.status === 404) {
+        return "missing";
+      }
+      if (!isText(reply.data.id) || !isText(reply.data.content)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/memories/${printable(id, 80)} (HTTP ${reply.status}).`,
+        );
+      }
+      return reply.data as MemoryDetail;
+    },
+    async getMemoryHistory(id, limit) {
+      if (!MEMORY_ID.test(id)) {
+        throw new RejectedError(`not a memory id: ${printable(id, 80)}`);
+      }
+      const query = new URLSearchParams();
+      if (limit !== undefined) query.set("limit", String(limit));
+      const suffix = query.size ? `?${query}` : "";
+      const reply = await request(
+        "GET",
+        `/v1/memories/${encodeURIComponent(id)}/history${suffix}`,
+      );
+      if (reply.status === 404) {
+        return "missing";
+      }
+      if (!Array.isArray(reply.data.revisions)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/memories/${printable(id, 80)}/history (HTTP ${reply.status}).`,
+        );
+      }
+      return reply.data as MemoryHistoryResponse;
+    },
+    async getNeighbors(id, limit) {
+      if (!MEMORY_ID.test(id)) {
+        throw new RejectedError(`not a memory id: ${printable(id, 80)}`);
+      }
+      const query = new URLSearchParams({ format: "page" });
+      if (limit !== undefined) query.set("limit", String(limit));
+      const reply = await request(
+        "GET",
+        `/v1/graph/${encodeURIComponent(id)}/neighbors?${query}`,
+      );
+      if (Array.isArray(reply.body)) {
+        return { items: reply.body as GraphEdgeRecord[], truncated: false };
+      }
+      if (!Array.isArray(reply.data.items)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/graph/${printable(id, 80)}/neighbors (HTTP ${reply.status}).`,
+        );
+      }
+      return {
+        items: reply.data.items as GraphEdgeRecord[],
+        truncated: Boolean(reply.data.truncated),
+      };
+    },
+    async createEdge(input) {
+      if (!MEMORY_ID.test(input.sourceId)) {
+        throw new RejectedError(
+          `not a memory id: ${printable(input.sourceId, 80)}`,
+        );
+      }
+      if (!MEMORY_ID.test(input.targetId)) {
+        throw new RejectedError(
+          `not a memory id: ${printable(input.targetId, 80)}`,
+        );
+      }
+      const reply = await request("POST", "/v1/graph/edges", input);
+      if (reply.status === 404) {
+        return "missing";
+      }
+      if (
+        !isText(reply.data.sourceId) ||
+        !isText(reply.data.targetId) ||
+        !isText(reply.data.relationship)
+      ) {
+        throw new UncertainError(
+          `the reply had no graph edge (HTTP ${reply.status})`,
+        );
+      }
+      return reply.data as GraphEdgeRecord;
+    },
+    async listLenses() {
+      const reply = await request("GET", "/v1/lenses");
+      if (!Array.isArray(reply.data.lenses)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/lenses (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.data.lenses as LensRecord[];
+    },
+    async graphStats() {
+      const reply = await request("GET", "/v1/graph/stats");
+      if (
+        typeof reply.data.totalMemories !== "number" ||
+        typeof reply.data.totalEdges !== "number"
+      ) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/graph/stats (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.data as GraphStatsResponse;
     },
     async forget(id, reason) {
       // "." and ".." survive encoding and would address another route.
