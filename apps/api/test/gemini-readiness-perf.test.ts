@@ -61,8 +61,8 @@ describe("Gemini profile/text and readiness parallelization & hot paths", () => 
       { category: "preferences", statement: "Prefers dark mode" },
       { category: "instructions", statement: "Use TypeScript" },
     ]);
-    const demoIdx = text.indexOf("Demographic Information");
-    const prefIdx = text.indexOf("Interests and Preferences");
+    const demoIdx = text.indexOf("Demographics Information");
+    const prefIdx = text.indexOf("Interests & Preferences");
     const instIdx = text.indexOf("Instructions");
     expect(demoIdx).toBeGreaterThanOrEqual(0);
     expect(prefIdx).toBeGreaterThan(demoIdx);
