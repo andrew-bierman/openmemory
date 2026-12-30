@@ -279,6 +279,19 @@ describe("dreamMachine", () => {
     expect(snapshot.context.activeRun).toBeNull();
   });
 
+  test("SET_SELECTED_OPS replaces selection with valid pending unique ids", async () => {
+    const { actor } = startActor();
+    actor.send({ nonDestructive: true, type: "ANALYZE" });
+    await waitFor(actor, (s) => s.matches("reviewing"));
+    actor.send({
+      opIds: ["op-2", "op-3", "op-2", "unknown"],
+      type: "SET_SELECTED_OPS",
+    });
+    expect(actor.getSnapshot().context.selectedOpIds).toEqual(["op-2"]);
+    actor.send({ opIds: [], type: "SET_SELECTED_OPS" });
+    expect(actor.getSnapshot().context.selectedOpIds).toEqual([]);
+  });
+
   test("pendingProposalIds ignores settled proposals", () => {
     expect(pendingProposalIds(run())).toEqual(["op-1", "op-2"]);
   });

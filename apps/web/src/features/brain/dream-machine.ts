@@ -29,6 +29,7 @@ export type DreamMachineEvent =
   | { type: "DISCARD" }
   | { type: "RESET" }
   | { runId: string; type: "REVERT" }
+  | { opIds: readonly string[]; type: "SET_SELECTED_OPS" }
   | { type: "SET_USE_AI"; value: boolean }
   | { opId: string; type: "TOGGLE_OP" };
 
@@ -140,6 +141,25 @@ export const dreamMachine = setup({
               context.selectedOpIds.includes(event.opId)
                 ? context.selectedOpIds.filter((id) => id !== event.opId)
                 : [...context.selectedOpIds, event.opId],
+          }),
+        },
+        SET_SELECTED_OPS: {
+          actions: assign({
+            selectedOpIds: ({ context, event }) => {
+              if (!context.activeRun) {
+                return [];
+              }
+              const valid = new Set(pendingProposalIds(context.activeRun));
+              const next: string[] = [];
+              const seen = new Set<string>();
+              for (const id of event.opIds) {
+                if (valid.has(id) && !seen.has(id)) {
+                  seen.add(id);
+                  next.push(id);
+                }
+              }
+              return next;
+            },
           }),
         },
         APPLY: { target: "applying", guard: "hasSelection" },
