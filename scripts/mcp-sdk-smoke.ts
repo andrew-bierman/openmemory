@@ -20,11 +20,21 @@ type ClientProfile = {
 };
 
 const EXPECTED_PROMPTS = ["context"];
-const EXPECTED_RESOURCES = ["openmemory://profile", "openmemory://recent"];
+const EXPECTED_RESOURCES = [
+  "openmemory://profile",
+  "openmemory://recent",
+  "openmemory://lenses",
+  "openmemory://stats",
+];
 const EXPECTED_TOOLS = [
   "remember",
   "recall",
   "profile",
+  "get_memory",
+  "memory_history",
+  "neighbors",
+  "link_memories",
+  "lenses",
   "forget",
   "shared_workspaces",
   "shared_list",

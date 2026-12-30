@@ -5,6 +5,10 @@ import {
   CreateMemoryFieldsSchema,
   type DreamRun,
   ForgetMemorySchema,
+  GRAPH_NEIGHBOR_DEFAULT_LIMIT,
+  GRAPH_NEIGHBOR_MAX_LIMIT,
+  GraphEdgeSchema,
+  GraphRelationshipSchema,
   LENS_HEADER,
   LENS_QUERY_PARAM,
   LensIdSchema,
@@ -12,6 +16,7 @@ import {
   MemoryTypeSchema,
   SANDBOX_HEADER,
   SANDBOX_QUERY_PARAM,
+  SearchTuningSchema,
 } from "@openmemory/core";
 import { createMcpHandler } from "agents/mcp";
 import { z } from "zod";
@@ -215,6 +220,7 @@ async function handleMcpRequest(
 
   type McpGraph = Pick<
     MemoryGraph,
+    | "addEdgeBetweenMemories"
     | "applyDreamRun"
     | "assignLens"
     | "checkRateLimit"
@@ -228,11 +234,15 @@ async function handleMcpRequest(
     | "getIngestionGeneration"
     | "getLens"
     | "getMemory"
+    | "getMemoryHistory"
+    | "getNeighborsPage"
     | "getProfile"
+    | "getStats"
     | "getUsageSnapshot"
     | "isMemoryInLens"
     | "linkRelatedMemories"
     | "listDreamRuns"
+    | "listLenses"
     | "listMemories"
     | "listProcedures"
     | "readDreamScope"
@@ -626,6 +636,12 @@ async function handleMcpRequest(
         .max(30)
         .optional()
         .describe("Maximum recalled memories, from 1 to 30. Default 8."),
+      includeProfile: z
+        .boolean()
+        .optional()
+        .describe(
+          "Include the user's profile summary. Default true; set false on follow-up recalls to save tokens.",
+        ),
       includeHistorical: z
         .boolean()
         .optional()
@@ -654,6 +670,18 @@ async function handleMcpRequest(
         .describe(
           "Optional temporal decay model: fademem (default), act_r, or none.",
         ),
+      decayHalfLifeDays: SearchTuningSchema.shape.decayHalfLifeDays.describe(
+        "Optional temporal decay half-life in days, from 7 to 365.",
+      ),
+      semanticWeight: SearchTuningSchema.shape.semanticWeight.describe(
+        "Optional vector similarity relevance weight, from 0 to 1.",
+      ),
+      keywordWeight: SearchTuningSchema.shape.keywordWeight.describe(
+        "Optional lexical BM25 relevance weight, from 0 to 1.",
+      ),
+      graphWeight: SearchTuningSchema.shape.graphWeight.describe(
+        "Optional graph PPR relevance weight, from 0 to 1.",
+      ),
       explain: z
         .boolean()
         .optional()
@@ -666,26 +694,42 @@ async function handleMcpRequest(
     async ({
       query,
       limit = 8,
+      includeProfile = true,
       includeHistorical = false,
       asOf,
       hopDepth,
       decayModel,
+      decayHalfLifeDays,
+      semanticWeight,
+      keywordWeight,
+      graphWeight,
       explain,
       lens,
     }) =>
       toolResult(async () => {
         const scope = await resolveLens(lens);
         const tuning =
-          hopDepth !== undefined || decayModel !== undefined
+          hopDepth !== undefined ||
+          decayModel !== undefined ||
+          decayHalfLifeDays !== undefined ||
+          semanticWeight !== undefined ||
+          keywordWeight !== undefined ||
+          graphWeight !== undefined
             ? {
                 ...(hopDepth !== undefined ? { hopDepth } : {}),
                 ...(decayModel !== undefined ? { decayModel } : {}),
+                ...(decayHalfLifeDays !== undefined
+                  ? { decayHalfLifeDays }
+                  : {}),
+                ...(semanticWeight !== undefined ? { semanticWeight } : {}),
+                ...(keywordWeight !== undefined ? { keywordWeight } : {}),
+                ...(graphWeight !== undefined ? { graphWeight } : {}),
               }
             : undefined;
         const input = ContextSchema.parse({
           q: query,
           limit,
-          includeProfile: true,
+          includeProfile,
           includeHistorical,
           ...(asOf ? { asOf } : {}),
           ...(explain ? { explain } : {}),
@@ -795,12 +839,210 @@ async function handleMcpRequest(
   server.tool(
     "profile",
     "Return stable and current profile context: a short summary of the user's main facts, preferences, decisions and recent activity. Recall already includes it, so use this only when you need the profile without a query.",
-    { lens: lensParam },
+    {
+      lens: lensParam,
+      asOf: z
+        .string()
+        .datetime()
+        .optional()
+        .describe(
+          "Optional UTC ISO-8601 time ending in Z to reconstruct the profile as of that moment.",
+        ),
+    },
     READ_ONLY_TOOL,
-    async ({ lens }) =>
+    async ({ lens, asOf }) =>
       toolResult(async () => {
         const scope = await resolveLens(lens);
-        return textTool((await graph.getProfile(undefined, scope)).summary);
+        return textTool((await graph.getProfile(asOf, scope)).summary);
+      }),
+  );
+
+  server.tool(
+    "get_memory",
+    "Inspect one memory by ID with its full metadata, tags, entities, utility score, and temporal validity window. Forgotten memories are not returned.",
+    {
+      id: memoryIdParam,
+    },
+    READ_ONLY_TOOL,
+    async ({ id }) =>
+      toolResult(async () => {
+        if (pinnedLens && !(await graph.isMemoryInLens(id, pinnedLens))) {
+          return errorTool("Memory not found.");
+        }
+        const memory = await graph.getMemory(id);
+        if (!memory || memory.status === "forgotten") {
+          return errorTool("Memory not found.");
+        }
+        return textTool(JSON.stringify(memory));
+      }),
+  );
+
+  server.tool(
+    "memory_history",
+    "Inspect the temporal revision history and supersedes lineage of one memory by ID.",
+    {
+      id: memoryIdParam,
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("Maximum revisions to return, from 1 to 200. Default 50."),
+    },
+    READ_ONLY_TOOL,
+    async ({ id, limit }) =>
+      toolResult(async () => {
+        if (pinnedLens && !(await graph.isMemoryInLens(id, pinnedLens))) {
+          return errorTool("Memory not found.");
+        }
+        const history = await graph.getMemoryHistory(id, limit);
+        if (!history || history.current.status === "forgotten") {
+          return errorTool("Memory not found.");
+        }
+        return textTool(JSON.stringify(history));
+      }),
+  );
+
+  server.tool(
+    "neighbors",
+    "List one-hop knowledge-graph edges connected to a memory by ID, optionally filtered by relationship type.",
+    {
+      id: memoryIdParam,
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(GRAPH_NEIGHBOR_MAX_LIMIT)
+        .optional()
+        .describe(
+          `Maximum one-hop edges to return, from 1 to ${GRAPH_NEIGHBOR_MAX_LIMIT}. Default ${GRAPH_NEIGHBOR_DEFAULT_LIMIT}.`,
+        ),
+      relationship: GraphRelationshipSchema.optional().describe(
+        "Optional relationship filter such as relates_to, depends_on, supports, updates, extends, or blocks.",
+      ),
+    },
+    READ_ONLY_TOOL,
+    async ({ id, limit, relationship }) =>
+      toolResult(async () => {
+        if (pinnedLens && !(await graph.isMemoryInLens(id, pinnedLens))) {
+          return errorTool("Memory not found.");
+        }
+        const memory = await graph.getMemory(id);
+        if (!memory || memory.status === "forgotten") {
+          return errorTool("Memory not found.");
+        }
+        const page = await graph.getNeighborsPage(id, limit);
+        let items = relationship
+          ? page.items.filter((edge) => edge.relationship === relationship)
+          : page.items;
+        if (pinnedLens) {
+          const visibleItems = [];
+          for (const edge of items) {
+            const otherId =
+              edge.sourceId === id ? edge.targetId : edge.sourceId;
+            if (await graph.isMemoryInLens(otherId, pinnedLens)) {
+              visibleItems.push(edge);
+            }
+          }
+          items = visibleItems;
+        }
+        return textTool(
+          JSON.stringify({ id, items, truncated: page.truncated }),
+        );
+      }),
+  );
+
+  server.tool(
+    "link_memories",
+    "Create or update a typed knowledge-graph edge between two existing memories. Counts against daily write quota.",
+    {
+      sourceId: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .describe("Source memory id, without the brackets."),
+      targetId: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .describe(
+          "Target memory id, without the brackets. Must differ from sourceId.",
+        ),
+      relationship: GraphRelationshipSchema.describe(
+        "Typed relationship from sourceId to targetId, such as relates_to, depends_on, supports, extends, blocks, replaces, uses, or improves.",
+      ),
+      weight: z
+        .number()
+        .min(0)
+        .max(1)
+        .optional()
+        .describe(
+          "Optional edge strength from 0 to 1. Defaults to the relationship's standard weight.",
+        ),
+      validFrom: CreateMemoryFieldsSchema.shape.validFrom.describe(
+        "Optional UTC ISO-8601 time ending in Z when this link starts to hold.",
+      ),
+      validUntil: CreateMemoryFieldsSchema.shape.validUntil.describe(
+        "Optional UTC ISO-8601 time ending in Z when this link stops holding.",
+      ),
+    },
+    ADDITIVE_TOOL,
+    async ({ sourceId, targetId, relationship, weight, validFrom, validUntil }) =>
+      toolResult(async () => {
+        const parsed = GraphEdgeSchema.safeParse({
+          sourceId,
+          targetId,
+          relationship,
+          ...(weight !== undefined ? { weight } : {}),
+          ...(validFrom !== undefined ? { validFrom } : {}),
+          ...(validUntil !== undefined ? { validUntil } : {}),
+          metadata: { source: "mcp" },
+        });
+        if (!parsed.success) {
+          return errorTool(
+            parsed.error.issues[0]?.message ?? "Invalid graph edge.",
+          );
+        }
+        if (pinnedLens) {
+          const [srcInLens, dstInLens] = await Promise.all([
+            graph.isMemoryInLens(parsed.data.sourceId, pinnedLens),
+            graph.isMemoryInLens(parsed.data.targetId, pinnedLens),
+          ]);
+          if (!srcInLens || !dstInLens) {
+            return errorTool("Memory not found.");
+          }
+        }
+        const added = await graph.addEdgeBetweenMemories(parsed.data, {
+          maxMemories: limits.maxMemories,
+          dailyWrites: limits.dailyWrites,
+        });
+        if (!added.ok) {
+          throwWriteQuotaFailure(plan, added.quota);
+        }
+        if (!added.edge) {
+          return errorTool("Memory not found.");
+        }
+        return textTool(
+          `Linked ${added.edge.sourceId} --[${added.edge.relationship} w=${added.edge.weight.toFixed(2)}]--> ${added.edge.targetId}`,
+        );
+      }),
+  );
+
+  server.tool(
+    "lenses",
+    "List configured memory lenses (saved read-only filter views) with their IDs and rules. On a lens-pinned connection, returns only the pinned lens.",
+    {},
+    READ_ONLY_TOOL,
+    async () =>
+      toolResult(async () => {
+        if (pinnedLens) {
+          const lens = await graph.getLens(pinnedLens);
+          return textTool(JSON.stringify({ lenses: lens ? [lens] : [] }));
+        }
+        return textTool(JSON.stringify({ lenses: await graph.listLenses() }));
       }),
   );
 
@@ -1010,6 +1252,68 @@ async function handleMcpRequest(
             ),
       );
       return textResource(uri, formatProceduresMarkdown(procedures));
+    },
+  );
+
+  server.registerResource(
+    "lenses",
+    "openmemory://lenses",
+    {
+      title: "OpenMemory Lenses",
+      description:
+        "Configured memory lenses and their filter rules for scoped recall and writes.",
+      mimeType: "application/json",
+      annotations: {
+        audience: ["assistant"],
+        priority: 0.6,
+      },
+    },
+    async (uri) => {
+      const lenses = await safely(async () => {
+        if (pinnedLens) {
+          const lens = await graph.getLens(pinnedLens);
+          return lens ? [lens] : [];
+        }
+        return graph.listLenses();
+      });
+      return textResource(
+        uri,
+        JSON.stringify({ lenses }, null, 2),
+        "application/json",
+      );
+    },
+  );
+
+  server.registerResource(
+    "stats",
+    "openmemory://stats",
+    {
+      title: "OpenMemory Graph Stats",
+      description:
+        "Memory, edge, entity, tag, and relationship statistics for this graph.",
+      mimeType: "application/json",
+      annotations: {
+        audience: ["assistant"],
+        priority: 0.5,
+      },
+    },
+    async (uri) => {
+      const stats = await safely(async () => {
+        if (pinnedLens) {
+          return {
+            lens: pinnedLens,
+            scoped: true,
+            message:
+              "Graph-wide stats are unavailable on a lens-pinned connection.",
+          };
+        }
+        return graph.getStats();
+      });
+      return textResource(
+        uri,
+        JSON.stringify(stats, null, 2),
+        "application/json",
+      );
     },
   );
 

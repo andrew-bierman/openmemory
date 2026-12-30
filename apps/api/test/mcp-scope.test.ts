@@ -44,6 +44,7 @@ describe("MCP OAuth scope requirements", () => {
       "remember",
       "forget",
       "reinforce",
+      "link_memories",
       "snapshot_create",
       "dream",
     ]) {
@@ -58,7 +59,14 @@ describe("MCP OAuth scope requirements", () => {
     }
   });
 
-  test.each(["snapshot_list", "dream_list"])(
+  test.each([
+    "get_memory",
+    "memory_history",
+    "neighbors",
+    "lenses",
+    "snapshot_list",
+    "dream_list",
+  ])(
     "%s only needs read scope",
     (name) => {
       expect([

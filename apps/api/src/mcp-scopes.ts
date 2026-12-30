@@ -14,6 +14,7 @@ const MCP_WRITE_TOOLS = new Set([
   "remember",
   "forget",
   "reinforce",
+  "link_memories",
   "snapshot_create",
   "dream",
 ]);
