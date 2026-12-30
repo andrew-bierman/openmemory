@@ -206,10 +206,57 @@ export {
   SourceIngestionWorkflow,
 } from "./workflow-entrypoints";
 
+const TEXT_ENCODER = new TextEncoder();
 const requestEnvs = new WeakMap<Request, Env>();
+const requestPathnames = new WeakMap<Request, string>();
 
 function getRequestEnv(request: Request): Env {
   return requestEnvs.get(request) ?? (workerEnv as unknown as Env);
+}
+
+function extractRequestPathname(url: string): string {
+  const schemeEnd = url.indexOf("://");
+  if (schemeEnd > 0) {
+    const scheme = url.slice(0, schemeEnd);
+    if (scheme === "https" || scheme === "http") {
+      const pathStart = url.indexOf("/", schemeEnd + 3);
+      if (pathStart === -1) return "/";
+      let pathEnd = url.length;
+      const queryIndex = url.indexOf("?", pathStart);
+      if (queryIndex !== -1 && queryIndex < pathEnd) pathEnd = queryIndex;
+      const hashIndex = url.indexOf("#", pathStart);
+      if (hashIndex !== -1 && hashIndex < pathEnd) pathEnd = hashIndex;
+      const rawPath = url.slice(pathStart, pathEnd);
+      if (!rawPath.includes("/.") && !rawPath.includes("\\")) {
+        let ascii = true;
+        for (let i = 0; i < rawPath.length; i += 1) {
+          if (rawPath.charCodeAt(i) > 127) {
+            ascii = false;
+            break;
+          }
+        }
+        if (ascii) return rawPath;
+      }
+    }
+  }
+  return new URL(url).pathname;
+}
+
+function getRequestPathname(request: Request): string {
+  const cached = requestPathnames.get(request);
+  if (cached !== undefined) return cached;
+  const pathname = extractRequestPathname(request.url);
+  requestPathnames.set(request, pathname);
+  return pathname;
+}
+
+function trimTrailingSlashes(pathname: string): string {
+  let end = pathname.length;
+  while (end > 0 && pathname.charCodeAt(end - 1) === 47 /* "/" */) {
+    end -= 1;
+  }
+  if (end === 0) return "/";
+  return end === pathname.length ? pathname : pathname.slice(0, end);
 }
 
 const memoryBody = t.Object({
@@ -580,7 +627,7 @@ function assertBearerAccess(
   namesSandbox: boolean,
 ) {
   const requiredScopes = requiredV1BearerScopes(
-    classifyV1BearerAccess(request.method, new URL(request.url).pathname),
+    classifyV1BearerAccess(request.method, getRequestPathname(request)),
   );
   if (!requiredScopes || namesSandbox) {
     throw new AuthGateError(errorStatus("session_required"), {
@@ -901,8 +948,8 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   })
   .onTransform(({ params, request, route }) => {
     // The router leaves an encoded "/" as it is, but ids can hold one.
-    if (!params) return;
-    const segments = new URL(request.url).pathname.split("/");
+    if (!params || !request.url.includes("%")) return;
+    const segments = getRequestPathname(request).split("/");
     for (const [index, name] of route.split("/").entries()) {
       const segment = segments[index];
       if (!name.startsWith(":") || !segment?.includes("%")) continue;
@@ -916,8 +963,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   })
   .onTransform(async ({ headers, request }) => {
     const requestEnv = getRequestEnv(request);
-    const pathname = new URL(request.url).pathname;
-    const normalizedPath = pathname.replace(/\/+$/, "") || "/";
+    const normalizedPath = trimTrailingSlashes(getRequestPathname(request));
     if (!normalizedPath.startsWith("/v1/")) return;
     if (
       normalizedPath === "/v1/account" ||
@@ -2142,7 +2188,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
 
     return status(201, {
       key,
-      bytes: new TextEncoder().encode(body).byteLength,
+      bytes: TEXT_ENCODER.encode(body).byteLength,
       memoryCount: graphExport.memories.length,
       edgeCount: graphExport.edges.length,
       writtenToR2: Boolean(requestEnv.MEMORY_EXPORTS),
@@ -2938,10 +2984,11 @@ async function handleWorkerFetch(
   // a request id and a log line.
   let rateLimited = false;
   let appliedRateLimit = RATE_LIMIT_DISABLED;
+  let pathname: string | undefined;
   let response: Response;
 
   try {
-    const pathname = new URL(request.url).pathname;
+    pathname = getRequestPathname(request);
     // Liveness answers from the isolate alone: it must not need a Durable
     // Object to report that the Worker is up.
     const isLivenessProbe =
@@ -3020,23 +3067,19 @@ async function handleWorkerFetch(
   }
 
   const finalized = await withCors(response, request, requestEnv, {
+    pathname,
     requestId,
     rateLimit: appliedRateLimit,
   });
-  logRequest({
+  const logFields = {
     durationMs: Date.now() - startedAt,
     rateLimited,
     request,
     requestId,
     response: finalized,
-  });
-  writeRequestAnalytics(requestEnv, {
-    durationMs: Date.now() - startedAt,
-    rateLimited,
-    request,
-    requestId,
-    response: finalized,
-  });
+  };
+  logRequest(logFields);
+  writeRequestAnalytics(requestEnv, logFields);
 
   return finalized;
 }
@@ -3066,11 +3109,15 @@ async function withCors(
   response: Response | Promise<Response>,
   request: Request,
   requestEnv: Env,
-  options: { requestId: string; rateLimit: RateLimitResult },
+  options: {
+    pathname?: string;
+    requestId: string;
+    rateLimit: RateLimitResult;
+  },
 ) {
   const resolved = await response;
   const headers = new Headers(resolved.headers);
-  if (new URL(request.url).pathname.startsWith("/v1/account"))
+  if ((options.pathname ?? getRequestPathname(request)).startsWith("/v1/account"))
     headers.set("cache-control", "private, no-store");
 
   headers.set("x-content-type-options", "nosniff");
@@ -3083,13 +3130,12 @@ async function withCors(
     headers.set(key, value);
   }
 
-  const hasTenantRateLimitHeaders =
-    headers.get("x-ratelimit-scope") === "tenant";
-  if (!hasTenantRateLimitHeaders) {
+  if (
+    options.rateLimit.enabled &&
+    headers.get("x-ratelimit-scope") !== "tenant"
+  ) {
     for (const [key, value] of Object.entries(options.rateLimit.headers)) {
-      if (options.rateLimit.enabled) {
-        headers.set(key, value);
-      }
+      headers.set(key, value);
     }
   }
   headers.set("x-openmemory-request-id", options.requestId);

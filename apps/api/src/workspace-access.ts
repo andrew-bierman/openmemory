@@ -164,47 +164,81 @@ function isLocalOrigin(origin: string): boolean {
   }
 }
 
+function matchesConfiguredOrigin(
+  candidate: string | undefined,
+  origin: string,
+): boolean {
+  const trimmed = candidate?.trim();
+  if (!trimmed) return false;
+  try {
+    return new URL(trimmed).origin === origin;
+  } catch {
+    return false;
+  }
+}
+
+function matchesAllowlistedOrigin(env: Env, origin: string): boolean {
+  if (
+    matchesConfiguredOrigin(env.OPENMEMORY_BASE_URL, origin) ||
+    matchesConfiguredOrigin(env.BETTER_AUTH_URL, origin)
+  ) {
+    return true;
+  }
+  const raw = env.OPENMEMORY_CORS_ALLOWED_ORIGINS;
+  if (!raw) return false;
+  let start = 0;
+  while (start <= raw.length) {
+    const comma = raw.indexOf(",", start);
+    const end = comma === -1 ? raw.length : comma;
+    if (end > start && matchesConfiguredOrigin(raw.slice(start, end), origin)) {
+      return true;
+    }
+    if (comma === -1) break;
+    start = comma + 1;
+  }
+  return false;
+}
+
+function isJsonContentType(header: string | null): boolean {
+  if (!header) return false;
+  if (header === "application/json") return true;
+  const semi = header.indexOf(";");
+  const mediaType = (semi === -1 ? header : header.slice(0, semi)).trim();
+  return (
+    mediaType === "application/json" ||
+    mediaType.toLowerCase() === "application/json"
+  );
+}
+
 export function assertWorkspaceRequestOrigin(
   env: Env,
   request: Request,
   options: { requireJson?: boolean } = {},
 ) {
-  const url = new URL(request.url);
-  const allowed = new Set([url.origin]);
-  for (const candidate of [
-    env.OPENMEMORY_BASE_URL,
-    env.BETTER_AUTH_URL,
-    ...(env.OPENMEMORY_CORS_ALLOWED_ORIGINS ?? "").split(","),
-  ]) {
-    const trimmed = candidate?.trim();
-    if (!trimmed) continue;
-    try {
-      allowed.add(new URL(trimmed).origin);
-    } catch {
-      // Ignore malformed configured origin entries.
+  if (request.headers.get("sec-fetch-site") === "cross-site")
+    throw new WorkspaceAccessError(403, "invalid_origin");
+
+  const origin = request.headers.get("origin");
+  if (origin !== null) {
+    const url = new URL(request.url);
+    if (origin !== url.origin) {
+      const isLocalRequest = isLocalHostname(url.hostname);
+      const originAllowed =
+        (isLocalRequest &&
+          (origin === "http://127.0.0.1:54152" ||
+            origin === "http://localhost:54152" ||
+            isLocalOrigin(origin))) ||
+        matchesAllowlistedOrigin(env, origin);
+      if (!originAllowed) throw new WorkspaceAccessError(403, "invalid_origin");
     }
   }
-  const isLocalRequest = isLocalHostname(url.hostname);
-  if (isLocalRequest) {
-    allowed.add("http://127.0.0.1:54152");
-    allowed.add("http://localhost:54152");
-  }
-  const origin = request.headers.get("origin");
-  const originAllowed =
-    origin === null ||
-    allowed.has(origin) ||
-    (isLocalRequest && isLocalOrigin(origin));
-  if (request.headers.get("sec-fetch-site") === "cross-site" || !originAllowed)
-    throw new WorkspaceAccessError(403, "invalid_origin");
+
   const requireJson = options.requireJson ?? true;
+  const method = request.method;
   if (
     requireJson &&
-    ["POST", "PUT", "PATCH"].includes(request.method) &&
-    request.headers
-      .get("content-type")
-      ?.split(";", 1)[0]
-      .trim()
-      .toLowerCase() !== "application/json"
+    (method === "POST" || method === "PUT" || method === "PATCH") &&
+    !isJsonContentType(request.headers.get("content-type"))
   )
     throw new WorkspaceAccessError(415, "json_required");
 }
