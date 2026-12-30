@@ -66,6 +66,28 @@ export type Api = {
   createEdge(input: CreateEdgeInput): Promise<GraphEdgeRecord | "missing">;
   /** GET /v1/lenses. Lists configured lenses. */
   listLenses(): Promise<LensRecord[]>;
+  /** PUT /v1/lenses/:lensId. Creates or updates a lens. */
+  saveLens(lensId: string, input: SaveLensInput): Promise<LensRecord>;
+  /** DELETE /v1/lenses/:lensId. Deletes a lens. */
+  deleteLens(lensId: string): Promise<"deleted" | "missing">;
+  /** POST /v1/lenses/:lensId/memories. Assigns include/exclude/clear verdicts. */
+  assignLens(
+    lensId: string,
+    input: LensAssignmentInput,
+  ): Promise<Record<string, unknown>>;
+  /** GET /v1/memories (keyset-paginated). Lists memories matching filters. */
+  listMemories(input?: ListMemoriesInput): Promise<MemoriesPage>;
+  /** PATCH /v1/memories/:id. Creates a superseding/extending/derived revision. */
+  updateMemory(
+    id: string,
+    input: UpdateMemoryInput,
+  ): Promise<MemoryDetail | "missing">;
+  /** GET /v1/snapshots. Lists manual and automatic safety snapshots. */
+  listSnapshots(): Promise<SnapshotsListResponse>;
+  /** POST /v1/snapshots. Creates a named manual safety snapshot. */
+  createSnapshot(label?: string): Promise<SnapshotRecord>;
+  /** POST /v1/exports. Runs a native or Gemini tenant export. */
+  exportGraph(options?: { profile?: "gemini" }): Promise<ExportGraphResponse>;
   /** GET /v1/graph/stats. Returns graph-level memory and edge statistics. */
   graphStats(): Promise<GraphStatsResponse>;
   readiness(): Promise<unknown>;
@@ -210,6 +232,7 @@ export type MemoryHistoryResponse = {
 export type LensRecord = {
   id: string;
   name: string;
+  description?: string;
   match?: string;
   consolidated?: boolean;
   includeTags?: string[];
@@ -217,6 +240,96 @@ export type LensRecord = {
   types?: string[];
   createdAt?: string;
   updatedAt?: string;
+};
+
+export type SaveLensInput = {
+  name?: string;
+  description?: string;
+  match?: "any" | "assigned";
+  includeTags?: string[];
+  excludeTags?: string[];
+  types?: MemoryType[];
+  consolidated?: boolean;
+};
+
+export type LensAssignmentInput = {
+  include?: string[];
+  exclude?: string[];
+  clear?: string[];
+};
+
+export type MemoryListStatus =
+  | "active"
+  | "superseded"
+  | "archived"
+  | "forgotten"
+  | "historical"
+  | "all";
+
+export type MemoryListSort = "updated" | "created" | "type" | "signals";
+export type MemoryListOrder = "asc" | "desc";
+
+export type ListMemoriesInput = {
+  limit?: number;
+  status?: MemoryListStatus;
+  type?: MemoryType;
+  tag?: string;
+  lens?: string;
+  q?: string;
+  sort?: MemoryListSort;
+  order?: MemoryListOrder;
+  cursor?: string;
+};
+
+export type MemoriesPage = {
+  items: MemoryDetail[];
+  nextCursor?: string;
+  totalEstimate?: number;
+};
+
+export type UpdateMemoryInput = {
+  content: string;
+  relationship?: "updates" | "extends" | "derives";
+  tags?: string[];
+  confidence?: number;
+  importance?: number;
+  validFrom?: string;
+  validUntil?: string;
+};
+
+export type SnapshotRecord = {
+  id: string;
+  label?: string;
+  reason?: string;
+  memoryCount?: number;
+  edgeCount?: number;
+  bytes?: number;
+  createdAt?: string;
+};
+
+export type SnapshotsListResponse = {
+  snapshots: SnapshotRecord[];
+  limits?: {
+    maxSnapshots?: number;
+    autoSnapshotRetention?: number;
+  };
+  usage?: {
+    manual?: number;
+    auto?: number;
+  };
+  storageConfigured?: boolean;
+};
+
+export type ExportGraphResponse = {
+  key: string;
+  bytes: number;
+  memoryCount: number;
+  edgeCount: number;
+  writtenToR2: boolean;
+  profile?: string;
+  omittedCount?: number;
+  archive?: string;
+  text?: string;
 };
 
 export type GraphStatsResponse = {
@@ -461,11 +574,11 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
   }
 
   async function request(
-    method: "GET" | "POST" | "DELETE",
+    method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
     body?: unknown,
   ): Promise<Reply> {
-    const idempotent = method !== "POST";
+    const idempotent = method !== "POST" && method !== "PATCH";
     let refreshed: string | undefined;
 
     for (let attempt = 1; ; attempt++) {
@@ -549,7 +662,11 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
         await wait(backoff(attempt), `Server error ${status}`);
         continue;
       }
-      if (idempotent && status === 404 && reply.data.error === "not_found") {
+      if (
+        (idempotent || method === "PATCH") &&
+        status === 404 &&
+        reply.data.error === "not_found"
+      ) {
         return reply;
       }
       if (status === 404 && reply.data.error === "memory_not_found") {
@@ -812,6 +929,130 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
         );
       }
       return reply.data.lenses as LensRecord[];
+    },
+    async saveLens(lensId, input) {
+      const reply = await request(
+        "PUT",
+        `/v1/lenses/${encodeURIComponent(lensId)}`,
+        input,
+      );
+      if (!isText(reply.data.id)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/lenses/${printable(lensId, 80)} (HTTP ${reply.status}).`,
+        );
+      }
+      return reply.data as LensRecord;
+    },
+    async deleteLens(lensId) {
+      try {
+        await request("DELETE", `/v1/lenses/${encodeURIComponent(lensId)}`);
+        return "deleted";
+      } catch (error) {
+        if (error instanceof CliError && /lens_not_found|No lens/i.test(error.message)) {
+          return "missing";
+        }
+        throw error;
+      }
+    },
+    async assignLens(lensId, input) {
+      for (const id of [
+        ...(input.include ?? []),
+        ...(input.exclude ?? []),
+        ...(input.clear ?? []),
+      ]) {
+        if (!MEMORY_ID.test(id)) {
+          throw new RejectedError(`not a memory id: ${printable(id, 80)}`);
+        }
+      }
+      const reply = await request(
+        "POST",
+        `/v1/lenses/${encodeURIComponent(lensId)}/memories`,
+        input,
+      );
+      return reply.data;
+    },
+    async listMemories(input = {}) {
+      const query = new URLSearchParams();
+      query.set("status", input.status ?? "active");
+      if (input.limit !== undefined) query.set("limit", String(input.limit));
+      if (input.type !== undefined) query.set("type", input.type);
+      if (input.tag !== undefined) query.set("tag", input.tag);
+      if (input.lens !== undefined) query.set("lens", input.lens);
+      if (input.q !== undefined) query.set("q", input.q);
+      if (input.sort !== undefined) query.set("sort", input.sort);
+      if (input.order !== undefined) query.set("order", input.order);
+      if (input.cursor !== undefined) query.set("cursor", input.cursor);
+      const reply = await request("GET", `/v1/memories?${query}`);
+      if (!Array.isArray(reply.data.items)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/memories (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return {
+        items: reply.data.items as MemoryDetail[],
+        ...(isText(reply.data.nextCursor)
+          ? { nextCursor: reply.data.nextCursor }
+          : {}),
+        ...(typeof reply.data.totalEstimate === "number"
+          ? { totalEstimate: reply.data.totalEstimate }
+          : {}),
+      };
+    },
+    async updateMemory(id, input) {
+      if (!MEMORY_ID.test(id)) {
+        throw new RejectedError(`not a memory id: ${printable(id, 80)}`);
+      }
+      const reply = await request(
+        "PATCH",
+        `/v1/memories/${encodeURIComponent(id)}`,
+        { ...input, source: "cli" },
+      );
+      if (reply.status === 404) {
+        return "missing";
+      }
+      if (!isText(reply.data.id) || !MEMORY_ID.test(reply.data.id)) {
+        throw new UncertainError(
+          `the reply had no memory id (HTTP ${reply.status})`,
+        );
+      }
+      return reply.data as MemoryDetail;
+    },
+    async listSnapshots() {
+      const reply = await request("GET", "/v1/snapshots");
+      if (!Array.isArray(reply.data.snapshots)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/snapshots (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.data as SnapshotsListResponse;
+    },
+    async createSnapshot(label) {
+      const reply = await request(
+        "POST",
+        "/v1/snapshots",
+        label ? { label } : {},
+      );
+      if (!isText(reply.data.id)) {
+        throw new UncertainError(
+          `the reply had no snapshot id (HTTP ${reply.status})`,
+        );
+      }
+      return reply.data as SnapshotRecord;
+    },
+    async exportGraph(options) {
+      const suffix = options?.profile
+        ? `?profile=${encodeURIComponent(options.profile)}`
+        : "";
+      const reply = await request("POST", `/v1/exports${suffix}`);
+      if (
+        !isText(reply.data.key) ||
+        typeof reply.data.memoryCount !== "number"
+      ) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/exports (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.data as ExportGraphResponse;
     },
     async graphStats() {
       const reply = await request("GET", "/v1/graph/stats");
