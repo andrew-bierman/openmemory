@@ -125,7 +125,7 @@ export function RecallForm({
           />
           {draft ? (
             <button
-              aria-label="Clear search text"
+              aria-label="Clear input"
               className="absolute right-1.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => setDraft("")}
               type="button"
@@ -624,7 +624,7 @@ function CopyCitationsButton({
 
   return (
     <Button
-      aria-label="Copy context with citations"
+      aria-label="Copy with citations"
       className="h-7 gap-1 px-2 text-xs text-muted-foreground"
       onClick={() => void handleCopy()}
       size="sm"
@@ -716,13 +716,13 @@ export function ContextAndProfile({
         {contextQuery.data && recalled.length > 0 ? (
           <>
             <RecallSources
-              key={recallQuery ?? ""}
+              key={`sources:${recallQuery ?? ""}`}
               memories={recalled}
               onInspect={onInspect}
               selectedMemoryId={selectedMemoryId}
             />
             <RecallReasoning
-              key={recallQuery ?? ""}
+              key={`trace:${recallQuery ?? ""}`}
               onInspect={onInspect}
               recall={contextQuery.data}
               selectedMemoryId={selectedMemoryId}
