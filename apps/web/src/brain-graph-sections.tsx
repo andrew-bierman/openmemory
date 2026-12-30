@@ -17,14 +17,21 @@ import {
   Box,
   Brain,
   Clock,
+  Compass,
+  Focus,
+  Crosshair,
   Layers,
   Maximize2,
   Network,
+  Pause,
+  Play,
   SlidersHorizontal,
 } from "lucide-react";
-import { memo } from "react";
+import { memo, useState } from "react";
 import type { BrainLayoutMode } from "./brain-graph-3d";
+import type { BrainGraphCluster } from "./brain-graph-clusters";
 import {
+  type BrainLegendEntry,
   formatShortDate,
   formatTimelineStamp,
   getCompactMemoryText,
@@ -84,6 +91,7 @@ export const GraphExplorerControls = memo(function GraphExplorerControls({
   graphRelationship,
   graphSearch,
   graphType,
+  hasActiveCluster = false,
   hasSelectedNode,
   memoryTypes,
   neighborhoodHops,
@@ -99,6 +107,7 @@ export const GraphExplorerControls = memo(function GraphExplorerControls({
   graphRelationship: string;
   graphSearch: string;
   graphType: string;
+  hasActiveCluster?: boolean;
   hasSelectedNode: boolean;
   memoryTypes: string[];
   neighborhoodHops: NeighborhoodHops;
@@ -112,10 +121,11 @@ export const GraphExplorerControls = memo(function GraphExplorerControls({
   relationshipTypes: string[];
 }>) {
   const hasActiveFilter = Boolean(
+    hasActiveCluster ||
     graphSearch.trim() ||
-      graphType !== "all" ||
-      graphRelationship !== "all" ||
-      neighborhoodHops !== 0,
+    graphType !== "all" ||
+    graphRelationship !== "all" ||
+    neighborhoodHops !== 0,
   );
 
   return (
@@ -179,25 +189,33 @@ export const GraphExplorerControls = memo(function GraphExplorerControls({
 });
 
 export const BrainVisualizerControls = memo(function BrainVisualizerControls({
+  activeTypeFilter = "all",
   colorBy,
   controlsOpen,
+  hasSelectedNode = false,
   layoutMode,
   legend,
   onColorByChange,
   onFit,
+  onFocusSelected,
   onLayoutModeChange,
   onRendererChange,
+  onSelectTypeFilter,
   onToggleControls,
   renderer,
 }: Readonly<{
+  activeTypeFilter?: string;
   colorBy: BrainColorBy;
   controlsOpen: boolean;
+  hasSelectedNode?: boolean;
   layoutMode: BrainLayoutMode;
-  legend: Array<{ color: string; label: string }>;
+  legend: BrainLegendEntry[];
   onColorByChange: (next: BrainColorBy) => void;
   onFit: () => void;
+  onFocusSelected?: () => void;
   onLayoutModeChange: (next: BrainLayoutMode) => void;
   onRendererChange: (next: BrainRenderer) => void;
+  onSelectTypeFilter?: (type: string) => void;
   onToggleControls: () => void;
   renderer: BrainRenderer;
 }>) {
@@ -298,11 +316,25 @@ export const BrainVisualizerControls = memo(function BrainVisualizerControls({
             type="button"
             variant="outline"
           >
-            <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />
+            <SlidersHorizontal
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0"
+            />
             Display
           </Button>
+          {hasSelectedNode && onFocusSelected ? (
+            <Button
+              onClick={onFocusSelected}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <Crosshair aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              Focus
+            </Button>
+          ) : null}
           <Button onClick={onFit} size="sm" type="button" variant="outline">
-            <Maximize2 aria-hidden="true" className="h-3.5 w-3.5" />
+            <Maximize2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             Reset zoom
           </Button>
         </div>
@@ -310,23 +342,124 @@ export const BrainVisualizerControls = memo(function BrainVisualizerControls({
 
       <div
         aria-label="Brain color legend"
-        className="mb-2.5 flex flex-wrap items-center gap-3 text-xs text-muted-foreground"
+        className="mb-2.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
       >
-        {legend.map((entry) => (
-          <span
-            className="inline-flex items-center gap-1.5 font-medium"
-            key={entry.label}
-          >
-            <i
-              aria-hidden="true"
-              className="inline-block h-2.5 w-2.5 rounded-full"
-              style={{ backgroundColor: entry.color }}
-            />
-            {entry.label}
-          </span>
-        ))}
+        {legend.map((entry) => {
+          const filterValue = entry.filterValue;
+          if (filterValue && onSelectTypeFilter) {
+            const isActive = activeTypeFilter === filterValue;
+            return (
+              <button
+                aria-pressed={isActive}
+                className={
+                  isActive
+                    ? "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-primary bg-muted px-2 py-0.5 font-semibold text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    : "inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-1.5 py-0.5 font-medium text-muted-foreground transition-colors hover:border-border hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                }
+                key={entry.label}
+                onClick={() =>
+                  onSelectTypeFilter(isActive ? "all" : filterValue)
+                }
+                title={
+                  isActive
+                    ? `Clear ${entry.label} filter`
+                    : `Filter graph to ${entry.label} memories`
+                }
+                type="button"
+              >
+                <i
+                  aria-hidden="true"
+                  className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: entry.color }}
+                />
+                {entry.label}
+              </button>
+            );
+          }
+          return (
+            <span
+              className="inline-flex items-center gap-1.5 font-medium"
+              key={entry.label}
+            >
+              <i
+                aria-hidden="true"
+                className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: entry.color }}
+              />
+              {entry.label}
+            </span>
+          );
+        })}
       </div>
     </>
+  );
+});
+
+export const BrainClusterStrip = memo(function BrainClusterStrip({
+  activeClusterId,
+  clusters,
+  onSelectCluster,
+  orphanCount,
+  totalNodes,
+}: Readonly<{
+  activeClusterId: string | null;
+  clusters: readonly BrainGraphCluster[];
+  onSelectCluster: (cluster: BrainGraphCluster | null) => void;
+  orphanCount: number;
+  totalNodes: number;
+}>) {
+  if (clusters.length === 0) return null;
+
+  return (
+    <div
+      aria-label="Graph community clusters"
+      className="mb-2.5 flex min-w-0 flex-wrap items-center gap-1.5"
+      role="group"
+    >
+      <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+        <Compass aria-hidden="true" className="h-3.5 w-3.5" />
+        Clusters
+      </span>
+      <button
+        aria-pressed={activeClusterId === null}
+        className={
+          activeClusterId === null
+            ? "inline-flex cursor-pointer items-center gap-1 rounded-full border border-primary bg-muted px-2.5 py-0.5 text-xs font-semibold text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            : "inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        }
+        onClick={() => onSelectCluster(null)}
+        type="button"
+      >
+        All ({totalNodes})
+      </button>
+      {clusters.slice(0, 8).map((cluster) => {
+        const isActive = activeClusterId === cluster.id;
+        return (
+          <button
+            aria-pressed={isActive}
+            className={
+              isActive
+                ? "inline-flex max-w-[220px] cursor-pointer items-center gap-1.5 rounded-full border border-primary bg-muted px-2.5 py-0.5 text-xs font-semibold text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "inline-flex max-w-[220px] cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            }
+            key={cluster.id}
+            onClick={() => onSelectCluster(isActive ? null : cluster)}
+            title={`${cluster.label} · ${cluster.size} memories · ${cluster.linkCount} links · hub: ${cluster.hubLabel}`}
+            type="button"
+          >
+            <span className="truncate">{cluster.label}</span>
+            <span className="shrink-0 text-[11px] tabular-nums opacity-75">
+              {cluster.size}
+            </span>
+          </button>
+        );
+      })}
+      {orphanCount > 0 ? (
+        <span className="text-[11px] text-muted-foreground tabular-nums">
+          +{orphanCount} unlinked
+        </span>
+      ) : null}
+    </div>
   );
 });
 
@@ -442,17 +575,21 @@ export const BrainTimeTravelScrubber = memo(function BrainTimeTravelScrubber({
   asOfTimestamp,
   effectiveTimelineStep,
   filteredCount,
+  isPlaying = false,
   isTimeTravelActive,
   onResetLive,
   onStepChange,
+  onTogglePlay,
   totalCount,
 }: Readonly<{
   asOfTimestamp: string | null;
   effectiveTimelineStep: number;
   filteredCount: number;
+  isPlaying?: boolean;
   isTimeTravelActive: boolean;
   onResetLive: () => void;
   onStepChange: (nextStep: number | null) => void;
+  onTogglePlay?: () => void;
   totalCount: number;
 }>) {
   return (
@@ -464,7 +601,7 @@ export const BrainTimeTravelScrubber = memo(function BrainTimeTravelScrubber({
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <Clock
             aria-hidden="true"
-            className="h-3.5 w-3.5 text-muted-foreground"
+            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
           />
           Time-Travel
         </span>
@@ -477,6 +614,27 @@ export const BrainTimeTravelScrubber = memo(function BrainTimeTravelScrubber({
           <span className="text-xs text-muted-foreground tabular-nums">
             {filteredCount} of {totalCount} memories
           </span>
+          {onTogglePlay ? (
+            <Button
+              aria-label={
+                isPlaying
+                  ? "Pause time-travel playback"
+                  : "Play time-travel playback"
+              }
+              aria-pressed={isPlaying}
+              onClick={onTogglePlay}
+              size="sm"
+              type="button"
+              variant={isPlaying ? "default" : "outline"}
+            >
+              {isPlaying ? (
+                <Pause aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <Play aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              )}
+              {isPlaying ? "Pause" : "Play"}
+            </Button>
+          ) : null}
           {isTimeTravelActive ? (
             <Button
               onClick={onResetLive}
@@ -541,9 +699,56 @@ export const BrainEmptyTimeTravelBanner = memo(
   },
 );
 
+const SIDEBAR_RELATIONSHIP_PREVIEW = 4;
+
+function SelectedNodeSummary({
+  neighborhoodHops,
+  onNeighborhoodChange,
+  selectedNode,
+}: Readonly<{
+  neighborhoodHops: NeighborhoodHops;
+  onNeighborhoodChange: (hops: NeighborhoodHops) => void;
+  selectedNode: KnowledgeNode | null;
+}>) {
+  return (
+    <div className="grid gap-0.5 border-b border-border pb-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Selected node
+        </span>
+        {selectedNode ? (
+          <Button
+            aria-pressed={neighborhoodHops === 1}
+            className="h-6 px-2 text-[11px]"
+            onClick={() => onNeighborhoodChange(neighborhoodHops === 1 ? 0 : 1)}
+            size="sm"
+            type="button"
+            variant={neighborhoodHops === 1 ? "default" : "outline"}
+          >
+            <Focus aria-hidden="true" className="h-3 w-3" />
+            {neighborhoodHops === 1 ? "1-hop on" : "1-hop"}
+          </Button>
+        ) : null}
+      </div>
+      <strong className="text-base font-bold text-foreground">
+        {selectedNode?.memory.type ?? "None"}
+      </strong>
+      <small className="truncate text-xs text-muted-foreground">
+        {selectedNode?.label ?? "Select a node to inspect"}
+      </small>
+    </div>
+  );
+}
+
 export const BrainGraphSidebar = memo(function BrainGraphSidebar({
+  activeRelationshipFilter = "all",
   linkCount,
+  neighborhoodHops,
   nodeCount,
+  onInspect,
+  onNeighborhoodChange,
+  onPrefetch,
+  onToggleRelationshipFilter,
   relationshipDistribution,
   relationshipLabelById,
   selectedNode,
@@ -551,8 +756,14 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
   selectedSignals,
   visibleRelationshipCount,
 }: Readonly<{
+  activeRelationshipFilter?: string;
   linkCount: number;
+  neighborhoodHops: NeighborhoodHops;
   nodeCount: number;
+  onInspect?: (id: string) => Promise<void>;
+  onNeighborhoodChange: (hops: NeighborhoodHops) => void;
+  onPrefetch?: (id: string) => void;
+  onToggleRelationshipFilter?: (relationship: string) => void;
   relationshipDistribution: DistributionPoint[];
   relationshipLabelById: Map<string, string>;
   selectedNode: KnowledgeNode | null;
@@ -560,6 +771,14 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
   selectedSignals: string[];
   visibleRelationshipCount: number;
 }>) {
+  const [expandedNodeId, setExpandedNodeId] = useState<string | null>(null);
+  const showAllLinks = Boolean(
+    selectedNode && expandedNodeId === selectedNode.id,
+  );
+  const visibleSelectedRelationships = showAllLinks
+    ? selectedRelationships
+    : selectedRelationships.slice(0, SIDEBAR_RELATIONSHIP_PREVIEW);
+
   return (
     <aside
       aria-label="Graph relationship summary"
@@ -576,17 +795,11 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
           {linkCount} links · {visibleRelationshipCount} types
         </small>
       </div>
-      <div className="grid gap-0.5 border-b border-border pb-2.5">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-          Selected node
-        </span>
-        <strong className="text-base font-bold text-foreground">
-          {selectedNode?.memory.type ?? "None"}
-        </strong>
-        <small className="truncate text-xs text-muted-foreground">
-          {selectedNode?.label ?? "Select a node to inspect"}
-        </small>
-      </div>
+      <SelectedNodeSummary
+        neighborhoodHops={neighborhoodHops}
+        onNeighborhoodChange={onNeighborhoodChange}
+        selectedNode={selectedNode}
+      />
       {selectedNode ? (
         <article
           aria-label="Selected memory graph detail"
@@ -626,35 +839,66 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
       ) : null}
       <ul
         aria-label="Visible relationship types"
-        className="m-0 grid list-none gap-2 p-0"
+        className="m-0 grid list-none gap-1.5 p-0"
       >
         {relationshipDistribution.length === 0 ? (
           <li className="text-xs text-muted-foreground">No visible links</li>
         ) : (
-          relationshipDistribution.slice(0, 5).map((relationship) => (
-            <li
-              className="grid grid-cols-[minmax(70px,1fr)_minmax(44px,0.8fr)_auto] items-center gap-2 text-xs"
-              key={relationship.label}
-            >
-              <span className="min-w-0 truncate font-medium text-foreground">
-                {relationship.label}
-              </span>
-              <div
-                aria-hidden="true"
-                className="h-1.5 overflow-hidden rounded-full bg-border"
-              >
-                <i
-                  className="block h-full rounded-full bg-primary"
-                  style={{
-                    inlineSize: `${Math.max(8, relationship.percent)}%`,
-                  }}
-                />
-              </div>
-              <strong className="text-xs font-semibold text-muted-foreground tabular-nums">
-                {relationship.count}
-              </strong>
-            </li>
-          ))
+          relationshipDistribution.slice(0, 5).map((relationship) => {
+            const isActive = activeRelationshipFilter === relationship.label;
+            const row = (
+              <>
+                <span className="min-w-0 truncate font-medium text-foreground">
+                  {relationship.label}
+                </span>
+                <div
+                  aria-hidden="true"
+                  className="h-1.5 overflow-hidden rounded-full bg-border"
+                >
+                  <i
+                    className="block h-full rounded-full bg-primary"
+                    style={{
+                      inlineSize: `${Math.max(8, relationship.percent)}%`,
+                    }}
+                  />
+                </div>
+                <strong className="text-xs font-semibold text-muted-foreground tabular-nums">
+                  {relationship.count}
+                </strong>
+              </>
+            );
+            return (
+              <li key={relationship.label}>
+                {onToggleRelationshipFilter ? (
+                  <button
+                    aria-pressed={isActive}
+                    className={
+                      isActive
+                        ? "grid w-full cursor-pointer grid-cols-[minmax(70px,1fr)_minmax(44px,0.8fr)_auto] items-center gap-2 rounded-md border border-primary bg-background px-1.5 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        : "grid w-full cursor-pointer grid-cols-[minmax(70px,1fr)_minmax(44px,0.8fr)_auto] items-center gap-2 rounded-md border border-transparent px-1.5 py-1 text-left text-xs transition-colors hover:bg-background/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    }
+                    onClick={() =>
+                      onToggleRelationshipFilter(
+                        isActive ? "all" : relationship.label,
+                      )
+                    }
+                    title={
+                      isActive
+                        ? `Clear ${relationship.label} filter`
+                        : `Filter graph by ${relationship.label}`
+                    }
+                    type="button"
+                  >
+                    {row}
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-[minmax(70px,1fr)_minmax(44px,0.8fr)_auto] items-center gap-2 text-xs">
+                    {row}
+                  </div>
+                )}
+              </li>
+            );
+          })
         )}
       </ul>
       <ul
@@ -666,26 +910,62 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
             Select a memory to inspect links.
           </li>
         ) : (
-          selectedRelationships.slice(0, 4).map((relationship) => (
-            <li
-              className="grid gap-0.5 rounded-lg border border-border bg-card p-2.5"
-              key={`${relationship.direction}:${relationship.relationship}:${relationship.memory.id}`}
-            >
-              <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                {relationshipLabelById.get(relationship.relationship) ??
-                  relationship.relationship}
-              </span>
-              <strong className="text-xs font-semibold text-foreground">
-                {relationship.memory.type}
-              </strong>
-              <small className="line-clamp-2 wrap-anywhere text-xs text-muted-foreground">
-                {relationship.direction === "incoming" ? "From" : "To"} ·{" "}
-                {getCompactMemoryText(relationship.memory.content)}
-              </small>
-            </li>
-          ))
+          visibleSelectedRelationships.map((relationship) => {
+            const cardBody = (
+              <>
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  {relationshipLabelById.get(relationship.relationship) ??
+                    relationship.relationship}
+                </span>
+                <strong className="text-xs font-semibold text-foreground">
+                  {relationship.memory.type}
+                </strong>
+                <small className="line-clamp-2 wrap-anywhere text-xs text-muted-foreground">
+                  {relationship.direction === "incoming" ? "From" : "To"} ·{" "}
+                  {getCompactMemoryText(relationship.memory.content)}
+                </small>
+              </>
+            );
+            return (
+              <li
+                key={`${relationship.direction}:${relationship.relationship}:${relationship.memory.id}`}
+              >
+                {onInspect ? (
+                  <button
+                    className="grid w-full cursor-pointer gap-0.5 rounded-lg border border-border bg-card p-2.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => void onInspect(relationship.memory.id)}
+                    onFocus={() => onPrefetch?.(relationship.memory.id)}
+                    onMouseEnter={() => onPrefetch?.(relationship.memory.id)}
+                    type="button"
+                  >
+                    {cardBody}
+                  </button>
+                ) : (
+                  <div className="grid gap-0.5 rounded-lg border border-border bg-card p-2.5">
+                    {cardBody}
+                  </div>
+                )}
+              </li>
+            );
+          })
         )}
       </ul>
+      {selectedNode &&
+      selectedRelationships.length > SIDEBAR_RELATIONSHIP_PREVIEW ? (
+        <Button
+          className="h-7 justify-center text-xs"
+          onClick={() =>
+            setExpandedNodeId(showAllLinks ? null : selectedNode.id)
+          }
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          {showAllLinks
+            ? "Show fewer links"
+            : `Show all ${selectedRelationships.length} links`}
+        </Button>
+      ) : null}
     </aside>
   );
 });
@@ -694,12 +974,14 @@ export const BrainNodeCardGrid = memo(function BrainNodeCardGrid({
   cardLimit,
   nodes,
   onInspect,
+  onPrefetch,
   onShowMore,
   selectedMemoryId,
 }: Readonly<{
   cardLimit: number;
   nodes: KnowledgeNode[];
   onInspect: (id: string) => Promise<void>;
+  onPrefetch?: (id: string) => void;
   onShowMore: () => void;
   selectedMemoryId: string | null;
 }>) {
@@ -716,6 +998,8 @@ export const BrainNodeCardGrid = memo(function BrainNodeCardGrid({
             }
             key={node.id}
             onClick={() => void onInspect(node.id)}
+            onFocus={() => onPrefetch?.(node.id)}
+            onMouseEnter={() => onPrefetch?.(node.id)}
             type="button"
           >
             <span className="grid min-w-0 gap-0.5">

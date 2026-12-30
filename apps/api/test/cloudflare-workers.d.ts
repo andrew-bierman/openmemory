@@ -8,3 +8,15 @@ declare module "cloudflare:workers" {
     constructor(ctx: DurableObjectState<Props>, env: Env);
   }
 }
+
+// The queue shapes the ingestion handlers read; also workerd-only.
+interface MessageBatch<Body = unknown> {
+  readonly queue: string;
+  readonly messages: readonly {
+    readonly id: string;
+    readonly body: Body;
+    readonly attempts: number;
+    ack(): void;
+    retry(options?: { delaySeconds?: number }): void;
+  }[];
+}

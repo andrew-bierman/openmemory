@@ -18,6 +18,7 @@ export {
   type RememberInput,
   type SearchTuningInput,
 } from "./api";
+export { chatExportItems, detectChatExport } from "./chat-exports";
 export {
   itemKey,
   loadItems,

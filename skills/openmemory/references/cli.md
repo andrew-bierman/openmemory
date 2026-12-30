@@ -43,4 +43,19 @@ openmemory dream apply <run-id>
 openmemory dream revert <run-id>
 ```
 
+### Import chat history
+
+Request a data export from ChatGPT or Claude, unzip it, then pass its `conversations.json` or the unzipped directory:
+
+```sh
+openmemory ingest ~/Downloads/chatgpt-export/conversations.json --dry-run
+openmemory ingest ~/Downloads/chatgpt-export/conversations.json --tag chat-history
+openmemory undo ~/Downloads/chatgpt-export/conversations.json
+```
+
+- Each conversation becomes one transcript, split into parts when it is long, tagged `chatgpt-export` or `claude-export`. Only text from the user and the assistant is kept: no tool calls, attachments or images.
+- Lines that may hold a secret are removed and email addresses are masked before anything is uploaded. Preview with `--dry-run` and ask the user first: an export is their whole chat history.
+- A rerun skips every part already imported, even if the conversation has grown since. To refresh, run `undo` first. Progress is kept per path, so pass the same `--ledger <file>` when a newer export is in another place.
+- A directory is searched only for the exact name `conversations.json`. Give an export file with another name directly. Any other `.json` file is refused.
+
 Use `--dry-run` on `ingest`, `backfill`, `undo`, `dream apply`, and `dream revert` to preview changes without modifying the graph.

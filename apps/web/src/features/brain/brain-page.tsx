@@ -36,6 +36,7 @@ import {
   useNeighborMemories,
   useNeighborsQuery,
   useOAuthConnectionsQuery,
+  usePrefetchMemory,
 } from "../workspace/queries";
 import {
   type BrainSearch,
@@ -262,6 +263,7 @@ export function BrainPage({
     async (id: string) => selectMemory(id),
     [selectMemory],
   );
+  const prefetchMemory = usePrefetchMemory();
   const filters = useGraphFilterHandlers(updateFilters);
 
   if (lensMissing) {
@@ -295,6 +297,7 @@ export function BrainPage({
           onGraphSearchChange={filters.onSearchChange}
           onGraphTypeChange={filters.onTypeChange}
           onInspect={inspect}
+          onPrefetch={prefetchMemory}
           onUpdateMemoryLabConfig={memoryLab.updateConfig}
           relationshipCatalog={relationships}
           selectedMemoryId={selectedMemory?.id ?? memoryId ?? null}

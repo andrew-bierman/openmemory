@@ -240,6 +240,122 @@ describe("loadItems", () => {
     }
   });
 
+  const chatExport = JSON.stringify([
+    {
+      uuid: "u1",
+      name: "Garden",
+      created_at: "2026-01-01T00:00:00Z",
+      chat_messages: [
+        { sender: "human", text: "When do I plant?" },
+        { sender: "assistant", text: "In May." },
+      ],
+    },
+    { uuid: "u2", name: "Empty", chat_messages: [] },
+  ]);
+  const chatItem = {
+    kind: "source",
+    title: "Garden",
+    content: "User: When do I plant?\n\nAssistant: In May.",
+    identity: "claude:u1:1",
+  };
+
+  test("reads a chat export given directly, whatever its name", async () => {
+    const path = join(directory(), "claude-2026.JSON");
+    writeFileSync(path, chatExport);
+    const notes: string[] = [];
+    expect(
+      await loadItems([path], {
+        tags: ["history", "claude-export"],
+        log: (line) => notes.push(line),
+      }),
+    ).toMatchObject([{ ...chatItem, tags: ["claude-export", "history"] }]);
+    expect(notes).toEqual([
+      `${path}: 1 Claude conversation, 1 skipped (malformed or without text from you)`,
+    ]);
+  });
+
+  test("reads a ChatGPT export and says what it left out", async () => {
+    const turn = (role: string, text: string, parent: string | null) => ({
+      parent,
+      message: {
+        author: { role },
+        content: { content_type: "text", parts: [text] },
+      },
+    });
+    const conversation = (id: string) => ({
+      conversation_id: id,
+      title: "Deploy",
+      current_node: "b",
+      mapping: {
+        a: turn("user", `How do I deploy ${id}?\npassword: hunter2`, null),
+        b: turn("assistant", "Run the script.", "a"),
+      },
+    });
+    const path = join(directory(), "conversations.json");
+    writeFileSync(
+      path,
+      JSON.stringify([conversation("c1"), conversation("c2")]),
+    );
+    const notes: string[] = [];
+    const items = await loadItems([path], { log: (line) => notes.push(line) });
+    expect(items).toMatchObject([
+      { title: "Deploy", tags: ["chatgpt-export"], identity: "chatgpt:c1:1" },
+      { title: "Deploy", tags: ["chatgpt-export"], identity: "chatgpt:c2:1" },
+    ]);
+    expect(items.map((item) => item.content).join("\n")).not.toContain(
+      "hunter2",
+    );
+    expect(notes).toEqual([
+      `${path}: 2 ChatGPT conversations, 2 passages removed because of a possible secret`,
+    ]);
+  });
+
+  test("a directory walk reads conversations.json and no other JSON", async () => {
+    const dir = directory();
+    mkdirSync(join(dir, "export"));
+    mkdirSync(join(dir, "project"));
+    writeFileSync(join(dir, "export", "conversations.json"), chatExport);
+    writeFileSync(join(dir, "export", "users.json"), chatExport);
+    writeFileSync(join(dir, "project", "conversations.json"), "{nope");
+    writeFileSync(join(dir, "a.md"), "a");
+    const notes: string[] = [];
+    expect(
+      await loadItems([dir], { log: (line) => notes.push(line) }),
+    ).toMatchObject([{ title: "a.md" }, chatItem]);
+    expect(notes).toHaveLength(2);
+    expect(notes[1]).toContain("not a ChatGPT or Claude");
+    expect(notes[1]).toContain("skipped");
+  });
+
+  test("refuses other JSON given directly", async () => {
+    for (const text of ['{"name":"package"}', "[]", "{nope"]) {
+      const path = join(directory(), "package.json");
+      writeFileSync(path, text);
+      const error = await failure(loadItems([path], {}));
+      expect(error).toBeInstanceOf(CliError);
+      expect(error.message).toContain(`${path}: not a ChatGPT or Claude`);
+    }
+  });
+
+  test("a rerun of a chat export skips what is stored", async () => {
+    const dir = directory();
+    const path = join(dir, "conversations.json");
+    writeFileSync(path, chatExport);
+    const { runtime, api, calls } = setup(() =>
+      json(201, { sourceId: "s", memories: [{ id: "m1" }] }),
+    );
+    const ledgerPath = join(dir, "ledger");
+    const run = async () =>
+      runIngest(runtime, api, await loadItems([path], { log: () => {} }), {
+        ledgerPath,
+      });
+    expect(await run()).toMatchObject({ imported: 1, skipped: 0 });
+    expect(await run()).toMatchObject({ imported: 0, skipped: 1 });
+    expect(calls.map((call) => call.path)).toEqual(["/v1/sources"]);
+    // The identity is only for the ledger.
+    expect(calls[0]?.body).not.toHaveProperty("identity");
+  });
+
   test("splits long documents without losing text", () => {
     const paragraphs = documentItems("doc.md", "aaaa\n\nbbb\n\ncc", 11);
     expect(paragraphs.map(({ content }) => content)).toEqual([
