@@ -37,10 +37,16 @@ const mayBeStored = (entry: LedgerEntry | undefined) =>
   Boolean(entry?.uncertain && !entry.ids.length);
 
 /** One server can hold several accounts, and each has its own memories. */
+/**
+ * Whose graph a ledger entry is in: the server, the account when known, and the
+ * sandbox. What is stored in one graph is not stored in another.
+ */
 const ownerOf = (runtime: Runtime, account?: string) =>
-  account
-    ? `${runtime.baseUrl}#${encodeURIComponent(account)}`
-    : runtime.baseUrl;
+  [
+    runtime.baseUrl,
+    ...(account ? [encodeURIComponent(account)] : []),
+    ...(runtime.sandboxId ? [`sandbox=${runtime.sandboxId}`] : []),
+  ].join("#");
 
 function reportUnknownServer(
   runtime: Runtime,
