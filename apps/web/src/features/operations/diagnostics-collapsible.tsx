@@ -7,6 +7,7 @@ import {
   CollapsibleTrigger,
 } from "@openmemory/ui";
 import { ChevronDown } from "lucide-react";
+import { memo } from "react";
 import type { LoadState } from "../workspace/load-state";
 import { PendingValue } from "../workspace/pending-value";
 import { DefinitionRow } from "./definition-row";
@@ -124,7 +125,7 @@ function RerankSection({
 }
 
 /** Collapsed-by-default semantic index and rerank diagnostics. */
-export function DiagnosticsCollapsible({
+export const DiagnosticsCollapsible = memo(function DiagnosticsCollapsible({
   readiness,
   readinessState = readiness ? "ready" : "loading",
   rerankStatus,
@@ -161,4 +162,4 @@ export function DiagnosticsCollapsible({
       </CollapsibleContent>
     </Collapsible>
   );
-}
+});

@@ -1,6 +1,9 @@
 import { Button, Card, InfoTooltip } from "@openmemory/ui";
+import { RefreshCw } from "lucide-react";
+import { useCallback, useMemo } from "react";
 import { getReadinessSummary } from "../../dashboard-model";
 import { cleanBaseUrl } from "../../lib/urls";
+import { CopyTextButton } from "../workspace/copy-text-button";
 import {
   useGraphStatsQuery,
   useReadinessQuery,
@@ -10,6 +13,7 @@ import { useTenantLoadState } from "../workspace/use-load-state";
 import { useWorkspace } from "../workspace/workspace-context";
 import { BindingsSection, WarningsSection } from "./bindings-warnings";
 import { DiagnosticsCollapsible } from "./diagnostics-collapsible";
+import { formatReadinessDiagnosticsJson } from "./operations-model";
 import { ReadinessGrid } from "./readiness-grid";
 import { TenantMcpSummary } from "./tenant-mcp-summary";
 
@@ -21,9 +25,17 @@ export function OperationsPage() {
   const graphStatsQuery = useGraphStatsQuery();
   const { invalidateIndexHealth } = useWorkspaceInvalidation();
   const readiness = readinessQuery.data ?? null;
-  const summary = getReadinessSummary(readiness);
+  const summary = useMemo(() => getReadinessSummary(readiness), [readiness]);
+  const diagnosticsJson = useMemo(
+    () => formatReadinessDiagnosticsJson(readiness),
+    [readiness],
+  );
+  const baseUrl = useMemo(() => cleanBaseUrl(apiUrl), [apiUrl]);
   const loadState = useTenantLoadState();
   const readinessState = loadState(readinessQuery);
+  const refreshReadiness = useCallback(() => {
+    void invalidateIndexHealth();
+  }, [invalidateIndexHealth]);
 
   return (
     <Card className="panel min-w-0 overflow-hidden p-4 sm:p-5">
@@ -38,18 +50,47 @@ export function OperationsPage() {
               label="Worker readiness details"
             />
           </div>
-          {/* Focus refetches keep this live; Retry is only for a failed load. */}
-          {readinessQuery.isError ? (
-            <Button
-              disabled={readinessQuery.isFetching}
-              onClick={() => void invalidateIndexHealth()}
-              size="sm"
-              type="button"
-              variant="outline"
-            >
-              Retry
-            </Button>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {readinessState === "ready" ? (
+              <>
+                <CopyTextButton
+                  label="Copy readiness diagnostics JSON"
+                  text={diagnosticsJson}
+                />
+                <Button
+                  aria-label="Refresh operations readiness"
+                  className="h-7 gap-1 px-2 text-xs"
+                  disabled={readinessQuery.isFetching}
+                  onClick={refreshReadiness}
+                  size="sm"
+                  type="button"
+                  variant="outline"
+                >
+                  <RefreshCw
+                    aria-hidden="true"
+                    className={
+                      readinessQuery.isFetching
+                        ? "size-3 shrink-0 animate-spin"
+                        : "size-3 shrink-0"
+                    }
+                  />
+                  Refresh
+                </Button>
+              </>
+            ) : null}
+            {/* Focus refetches keep this live; Retry is only for a failed load. */}
+            {readinessQuery.isError ? (
+              <Button
+                disabled={readinessQuery.isFetching}
+                onClick={refreshReadiness}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                Retry
+              </Button>
+            ) : null}
+          </div>
         </div>
         <ReadinessGrid
           graphStats={graphStatsQuery.data ?? null}
@@ -59,7 +100,7 @@ export function OperationsPage() {
           summary={summary}
         />
         <TenantMcpSummary
-          baseUrl={cleanBaseUrl(apiUrl)}
+          baseUrl={baseUrl}
           mcpStatus={summary.mcpStatus}
           readiness={readiness}
           readinessState={readinessState}
