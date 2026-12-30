@@ -1,4 +1,4 @@
-import type { Memory } from "@openmemory/client";
+import type { Memory, SearchResult } from "@openmemory/client";
 import {
   Button,
   Card,
@@ -10,9 +10,27 @@ import {
   Suggestions,
 } from "@openmemory/ui";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Send, ThumbsDown, ThumbsUp } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import {
+  Check,
+  Clock,
+  History,
+  Quote,
+  Send,
+  ThumbsDown,
+  ThumbsUp,
+  X,
+} from "lucide-react";
+import {
+  type FormEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
+import { useMinuteClock } from "../../lib/clock";
 import { formatError } from "../../lib/format";
 import { lensLabel } from "../lenses/lens-model";
 import {
@@ -21,18 +39,24 @@ import {
   useLensesQuery,
 } from "../lenses/lens-queries";
 import { CopyTextButton } from "../workspace/copy-text-button";
+import type { LoadState } from "../workspace/load-state";
 import {
   useContextQuery,
   usePrefetchMemory,
   useProfileQuery,
 } from "../workspace/queries";
-import { toAsOfIsoTimestamp } from "./memories-search";
-import type { LoadState } from "../workspace/load-state";
 import { useTenantLoadState } from "../workspace/use-load-state";
 import { useWorkspace } from "../workspace/workspace-context";
+import { toAsOfIsoTimestamp } from "./memories-search";
+import { useRecallHistory } from "./recall-history";
 import {
   CONTEXT_PRE_CLASS,
+  estimateTokenCount,
+  formatContextWithCitations,
+  formatRelativeDateInput,
   isRecallLimitError,
+  normalizeTraceScoreWidth,
+  RECALL_DATE_PRESETS,
   RECALL_LIMIT_MESSAGE,
   RECALL_SUGGESTIONS,
   REASON_LABELS,
@@ -54,10 +78,36 @@ export function RecallForm({
 }>) {
   const [draft, setDraft] = useState(initialQuery ?? "recent project context");
   const [asOfDate, setAsOfDate] = useState(initialAsOf ?? "");
+  const now = useMinuteClock();
+  const { clear: clearHistory, history, record } = useRecallHistory();
+
+  function runRecall(query: string, nextAsOf: string | undefined) {
+    const trimmed = query.trim();
+    if (trimmed) {
+      record(trimmed);
+    }
+    onSubmit(query, nextAsOf);
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    onSubmit(draft, asOfDate.trim() || undefined);
+    runRecall(draft, asOfDate.trim() || undefined);
   }
+
+  const activeQueryKey = initialQuery?.trim().toLowerCase() ?? "";
+  const recentQueries = useMemo(
+    () => history.filter((item) => item.toLowerCase() !== activeQueryKey),
+    [activeQueryKey, history],
+  );
+  const datePresets = useMemo(
+    () =>
+      RECALL_DATE_PRESETS.map((preset) => ({
+        dateValue: formatRelativeDateInput(preset.daysAgo, now),
+        label: preset.label,
+      })),
+    [now],
+  );
+
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <form
@@ -65,13 +115,25 @@ export function RecallForm({
         className="toolbar flex min-w-0 flex-wrap items-center gap-2.5"
         onSubmit={submit}
       >
-        <Input
-          aria-label="Recall query"
-          className="min-w-[180px] flex-1"
-          onChange={(event) => setDraft(event.target.value)}
-          placeholder="Ask for context"
-          value={draft}
-        />
+        <div className="relative flex min-w-[180px] flex-1 items-center">
+          <Input
+            aria-label="Recall query"
+            className={draft ? "pr-8" : undefined}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder="Ask for context"
+            value={draft}
+          />
+          {draft ? (
+            <button
+              aria-label="Clear input"
+              className="absolute right-1.5 inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => setDraft("")}
+              type="button"
+            >
+              <X aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+            </button>
+          ) : null}
+        </div>
         <Input
           aria-label="Recall as of date"
           className="sm:w-40"
@@ -86,7 +148,7 @@ export function RecallForm({
             onClick={() => {
               setAsOfDate("");
               if (initialQuery) {
-                onSubmit(draft, undefined);
+                runRecall(draft, undefined);
               }
             }}
             type="button"
@@ -96,15 +158,83 @@ export function RecallForm({
           </Button>
         ) : null}
         <Button disabled={!draft.trim()} type="submit">
-          <Send aria-hidden="true" className="h-3.5 w-3.5" />
+          <Send aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           Recall
         </Button>
       </form>
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+        <div
+          aria-label="Point-in-time presets"
+          className="inline-flex flex-wrap items-center gap-1"
+          role="group"
+        >
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+            <Clock aria-hidden="true" className="h-3 w-3 shrink-0" />
+            As of
+          </span>
+          {datePresets.map((preset) => {
+            const isActive = asOfDate === preset.dateValue;
+            return (
+              <button
+                aria-pressed={isActive}
+                className={
+                  isActive
+                    ? "cursor-pointer rounded-full border border-primary bg-muted px-2 py-0.5 text-[11px] font-semibold text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    : "cursor-pointer rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                }
+                key={preset.label}
+                onClick={() => {
+                  const nextDate = isActive ? "" : preset.dateValue;
+                  setAsOfDate(nextDate);
+                  if (draft.trim() && initialQuery) {
+                    runRecall(draft, nextDate || undefined);
+                  }
+                }}
+                title={`Recall memories as of ${preset.dateValue}`}
+                type="button"
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+        {recentQueries.length > 0 ? (
+          <div
+            aria-label="Recent recall queries"
+            className="flex min-w-0 flex-wrap items-center gap-1.5"
+            role="group"
+          >
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+              <History aria-hidden="true" className="h-3 w-3 shrink-0" />
+              Recent
+            </span>
+            {recentQueries.map((query) => (
+              <button
+                className="max-w-[200px] cursor-pointer truncate rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                key={query}
+                onClick={() => runRecall(query, asOfDate.trim() || undefined)}
+                title={query}
+                type="button"
+              >
+                {query}
+              </button>
+            ))}
+            <button
+              aria-label="Clear recent recall queries"
+              className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={clearHistory}
+              type="button"
+            >
+              Clear
+            </button>
+          </div>
+        ) : null}
+      </div>
       {initialQuery ? null : (
         <Suggestions
           items={RECALL_SUGGESTIONS}
           label="Recall suggestions"
-          onSelect={(query) => onSubmit(query, asOfDate.trim() || undefined)}
+          onSelect={(query) => runRecall(query, asOfDate.trim() || undefined)}
         />
       )}
     </div>
@@ -148,11 +278,51 @@ function BreakdownBadges({
   );
 }
 
+type TraceReasonFilter = "all" | SearchResult["reason"];
+
 /** What this recall was asked for and what the API said about each memory. */
-function RecallReasoning({ recall }: Readonly<{ recall: Recall }>) {
+const RecallReasoning = memo(function RecallReasoning({
+  onInspect,
+  recall,
+  selectedMemoryId,
+}: Readonly<{
+  onInspect: (memoryId: string) => void;
+  recall: Recall;
+  selectedMemoryId: string | undefined;
+}>) {
   const { asked, memories, rerank } = recall;
   const lenses = useLensesQuery().data ?? EMPTY_LENSES;
+  const prefetchMemory = usePrefetchMemory();
+  const [reasonFilter, setReasonFilter] = useState<TraceReasonFilter>("all");
   const lens = lenses.find((item) => item.id === asked.lensId);
+  const distinctReasons = useMemo(() => {
+    const found = new Set<SearchResult["reason"]>();
+    for (const memory of memories) {
+      found.add(memory.reason);
+    }
+    return Array.from(found);
+  }, [memories]);
+  const effectiveFilter =
+    reasonFilter !== "all" && distinctReasons.includes(reasonFilter)
+      ? reasonFilter
+      : "all";
+  const visibleMemories = useMemo(
+    () =>
+      effectiveFilter === "all"
+        ? memories
+        : memories.filter((memory) => memory.reason === effectiveFilter),
+    [effectiveFilter, memories],
+  );
+  const maxScore = useMemo(() => {
+    let highest = 0;
+    for (const memory of memories) {
+      if (Number.isFinite(memory.score) && memory.score > highest) {
+        highest = memory.score;
+      }
+    }
+    return highest;
+  }, [memories]);
+
   return (
     <Reasoning summary={`${memories.length} recalled`} title="Retrieval trace">
       <div className="grid min-w-0 gap-2.5" data-testid="recall-trace">
@@ -176,16 +346,76 @@ function RecallReasoning({ recall }: Readonly<{ recall: Recall }>) {
             />
           ) : null}
         </div>
+        {distinctReasons.length > 1 ? (
+          <div
+            aria-label="Filter trace by match reason"
+            className="flex min-w-0 flex-wrap items-center gap-1"
+            role="group"
+          >
+            <button
+              aria-pressed={effectiveFilter === "all"}
+              className={
+                effectiveFilter === "all"
+                  ? "cursor-pointer rounded-full border border-primary bg-muted px-2 py-0.5 text-[11px] font-semibold text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  : "cursor-pointer rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              }
+              onClick={() => setReasonFilter("all")}
+              type="button"
+            >
+              All
+            </button>
+            {distinctReasons.map((reason) => {
+              const active = effectiveFilter === reason;
+              return (
+                <button
+                  aria-pressed={active}
+                  className={
+                    active
+                      ? "cursor-pointer rounded-full border border-primary bg-muted px-2 py-0.5 text-[11px] font-semibold text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      : "cursor-pointer rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  }
+                  key={reason}
+                  onClick={() => setReasonFilter(active ? "all" : reason)}
+                  type="button"
+                >
+                  {REASON_LABELS[reason]}
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
         <ol className="m-0 grid min-w-0 list-none gap-2 p-0">
-          {memories.map((memory) => {
-            const breakdown = (
-              memory as { breakdown?: RecallMemoryBreakdown }
-            ).breakdown;
+          {visibleMemories.map((memory) => {
+            const breakdown = (memory as { breakdown?: RecallMemoryBreakdown })
+              .breakdown;
+            const barWidth = normalizeTraceScoreWidth(memory.score, maxScore);
+            const isSelected = memory.id === selectedMemoryId;
             return (
               <li className="grid min-w-0 gap-1" key={memory.id}>
-                <span className="truncate text-foreground">
+                <button
+                  aria-pressed={isSelected}
+                  className={
+                    isSelected
+                      ? "min-w-0 cursor-pointer truncate rounded border-0 bg-muted/70 px-1.5 py-0.5 text-left font-medium text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      : "min-w-0 cursor-pointer truncate rounded border-0 bg-transparent px-0 py-0.5 text-left text-foreground transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  }
+                  onClick={() => onInspect(memory.id)}
+                  onFocus={() => prefetchMemory(memory.id)}
+                  onMouseEnter={() => prefetchMemory(memory.id)}
+                  title={memory.content}
+                  type="button"
+                >
                   {memory.content}
-                </span>
+                </button>
+                <div
+                  aria-hidden="true"
+                  className="h-1 w-full overflow-hidden rounded-full bg-border/60"
+                >
+                  <span
+                    className="block h-full rounded-full bg-primary/70"
+                    style={{ inlineSize: `${barWidth}%` }}
+                  />
+                </div>
                 <span className="flex flex-wrap gap-1.5">
                   <SignalBadge
                     label="Found by"
@@ -213,41 +443,40 @@ function RecallReasoning({ recall }: Readonly<{ recall: Recall }>) {
       </div>
     </Reasoning>
   );
-}
+});
 
 function useMemoryFeedback() {
   const { api } = useWorkspace();
   const queryClient = useQueryClient();
   const [votes, setVotes] = useState<Readonly<Record<string, boolean>>>({});
-  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
+  const votesRef = useRef(votes);
+  const pendingIdsRef = useRef<Set<string>>(new Set());
   const feedback = useMutation({
     mutationFn: ({ helpful, id }: { helpful: boolean; id: string }) =>
       api.feedbackMemory(id, { helpful }),
     onMutate: ({ helpful, id }) => {
-      const previous = votes[id];
-      setVotes((current) => ({ ...current, [id]: helpful }));
-      setPendingIds((current) => new Set(current).add(id));
+      const previous = votesRef.current[id];
+      const next = { ...votesRef.current, [id]: helpful };
+      votesRef.current = next;
+      setVotes(next);
+      pendingIdsRef.current.add(id);
       return { previous };
     },
     onError: (caught, { id }, context) => {
-      setVotes((current) => {
-        const { [id]: _removed, ...rest } = current;
-        return context?.previous === undefined
+      // `votesRef` always holds the latest votes, so no state updater is needed.
+      const { [id]: _removed, ...rest } = votesRef.current;
+      const next =
+        context?.previous === undefined
           ? rest
           : { ...rest, [id]: context.previous };
-      });
+      votesRef.current = next;
+      setVotes(next);
       toast.error(formatError(caught));
     },
     // Feedback updates the memory's MemRL utility; refresh memory records
     // without re-running recall (which would reshuffle the citations).
     onSettled: (_memory, _error, { id }) => {
-      setPendingIds((current) => {
-        const next = new Set(current);
-        next.delete(id);
-        return next;
-      });
+      pendingIdsRef.current.delete(id);
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: ["openmemory", "memories"] }),
         queryClient.invalidateQueries({ queryKey: ["openmemory", "memory"] }),
@@ -257,14 +486,21 @@ function useMemoryFeedback() {
       toast.success(helpful ? "Marked helpful" : "Marked not helpful");
     },
   });
+  const mutate = feedback.mutate;
   // Feedback reinforcement is not idempotent: ignore repeat votes and
   // clicks while a vote for the same memory is still in flight.
-  const submit = (input: { helpful: boolean; id: string }) => {
-    if (pendingIds.has(input.id) || votes[input.id] === input.helpful) {
-      return;
-    }
-    feedback.mutate(input);
-  };
+  const submit = useCallback(
+    (input: { helpful: boolean; id: string }) => {
+      if (
+        pendingIdsRef.current.has(input.id) ||
+        votesRef.current[input.id] === input.helpful
+      ) {
+        return;
+      }
+      mutate(input);
+    },
+    [mutate],
+  );
   return { submit, votes };
 }
 
@@ -315,7 +551,7 @@ function FeedbackButtons({
 }
 
 /** Clickable citations for recalled memories, with MemRL feedback. */
-function RecallSources({
+const RecallSources = memo(function RecallSources({
   memories,
   onInspect,
   selectedMemoryId,
@@ -350,6 +586,61 @@ function RecallSources({
         </span>
       ))}
     </Sources>
+  );
+});
+
+function CopyCitationsButton({
+  context,
+  memories,
+}: Readonly<{
+  context: string | undefined;
+  memories: readonly Memory[];
+}>) {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) {
+      return;
+    }
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  if (!context?.trim() || memories.length === 0) {
+    return null;
+  }
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(
+        formatContextWithCitations(context, memories),
+      );
+      setCopied(true);
+      toast.success("Copied context with citations");
+    } catch {
+      toast.error("Couldn’t copy to clipboard");
+    }
+  }
+
+  return (
+    <Button
+      aria-label="Copy with citations"
+      className="h-7 gap-1 px-2 text-xs text-muted-foreground"
+      onClick={() => void handleCopy()}
+      size="sm"
+      type="button"
+      variant="ghost"
+    >
+      {copied ? (
+        <Check
+          aria-hidden="true"
+          className="h-3.5 w-3.5 shrink-0 text-primary"
+        />
+      ) : (
+        <Quote aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+      )}
+      {copied ? "Copied" : "Cite"}
+    </Button>
   );
 }
 
@@ -393,17 +684,31 @@ export function ContextAndProfile({
       ? RECALL_LIMIT_MESSAGE
       : CONTEXT_MESSAGES[contextState];
   const recalled = contextQuery.data?.memories ?? [];
+  const contextTokens = estimateTokenCount(contextQuery.data?.context);
   return (
     <>
       <Card className="flex min-w-0 flex-col gap-2.5 overflow-hidden p-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
-            Context
-          </h2>
-          <CopyTextButton
-            label="Copy context"
-            text={contextQuery.data?.context}
-          />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-baseline gap-2">
+            <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
+              Context
+            </h2>
+            {contextTokens > 0 ? (
+              <span className="text-[11px] font-medium text-muted-foreground tabular-nums">
+                ~{contextTokens.toLocaleString("en-US")} tok
+              </span>
+            ) : null}
+          </div>
+          <div className="flex items-center gap-1">
+            <CopyCitationsButton
+              context={contextQuery.data?.context}
+              memories={recalled}
+            />
+            <CopyTextButton
+              label="Copy context"
+              text={contextQuery.data?.context}
+            />
+          </div>
         </div>
         <pre className={CONTEXT_PRE_CLASS}>
           {contextQuery.data?.context || contextMessage}
@@ -411,12 +716,17 @@ export function ContextAndProfile({
         {contextQuery.data && recalled.length > 0 ? (
           <>
             <RecallSources
-              key={recallQuery ?? ""}
+              key={`sources:${recallQuery ?? ""}`}
               memories={recalled}
               onInspect={onInspect}
               selectedMemoryId={selectedMemoryId}
             />
-            <RecallReasoning recall={contextQuery.data} />
+            <RecallReasoning
+              key={`trace:${recallQuery ?? ""}`}
+              onInspect={onInspect}
+              recall={contextQuery.data}
+              selectedMemoryId={selectedMemoryId}
+            />
           </>
         ) : null}
       </Card>
