@@ -562,6 +562,29 @@ describe("runIngest", () => {
     expect((await run(one)).imported).toBe(1);
   });
 
+  test("entries belong to one graph: Main or one sandbox", async () => {
+    const ledgerPath = join(directory(), "ledger");
+    const main = setup(accept);
+    const sandbox = setup(accept);
+    sandbox.runtime.sandboxId = "abcdefghij12";
+    const other = setup(accept);
+    other.runtime.sandboxId = "zzzzzzzzzz99";
+    const items = [memory("a")];
+    const run = ({ runtime, api }: typeof main, account?: string) =>
+      runIngest(runtime, api, items, { ledgerPath, account });
+    for (const account of [undefined, "user-1"]) {
+      expect((await run(sandbox, account)).imported).toBe(1);
+      expect((await run(main, account)).imported).toBe(1);
+      expect((await run(other, account)).imported).toBe(1);
+      expect((await run(sandbox, account)).imported).toBe(0);
+      expect((await run(main, account)).imported).toBe(0);
+    }
+
+    await undoIngest(sandbox.runtime, sandbox.api, { ledgerPath });
+    expect((await run(main)).imported).toBe(0);
+    expect((await run(sandbox)).imported).toBe(1);
+  });
+
   test("a rejected item fails alone and its message is made printable", async () => {
     const ledgerPath = join(directory(), "ledger");
     const { runtime, api, calls, errors } = setup((call) =>
