@@ -22,9 +22,14 @@ import {
   Play,
   SlidersHorizontal,
 } from "lucide-react";
-import { memo } from "react";
+import { memo, useMemo, useState } from "react";
 import type { BrainLayoutMode } from "./brain-graph-3d";
-import type { BrainGraphCluster } from "./brain-graph-clusters";
+import {
+  type BrainGraphCluster,
+  type BrainNodeSortBy,
+  ORPHAN_CLUSTER_ID,
+  sortGraphNodes,
+} from "./brain-graph-clusters";
 import {
   type BrainLegendEntry,
   formatTimelineStamp,
@@ -389,16 +394,24 @@ export const BrainClusterStrip = memo(function BrainClusterStrip({
   activeClusterId,
   clusters,
   onSelectCluster,
+  onSelectOrphans,
   orphanCount,
   totalNodes,
 }: Readonly<{
   activeClusterId: string | null;
   clusters: readonly BrainGraphCluster[];
   onSelectCluster: (cluster: BrainGraphCluster | null) => void;
+  onSelectOrphans?: () => void;
   orphanCount: number;
   totalNodes: number;
 }>) {
-  if (clusters.length === 0) return null;
+  const [expanded, setExpanded] = useState(false);
+
+  if (clusters.length === 0 && orphanCount === 0) return null;
+
+  const visibleClusters = expanded ? clusters : clusters.slice(0, 8);
+  const hiddenClusterCount = Math.max(0, clusters.length - 8);
+  const isOrphansActive = activeClusterId === ORPHAN_CLUSTER_ID;
 
   return (
     <div
@@ -422,7 +435,7 @@ export const BrainClusterStrip = memo(function BrainClusterStrip({
       >
         All ({totalNodes})
       </button>
-      {clusters.slice(0, 8).map((cluster) => {
+      {visibleClusters.map((cluster) => {
         const isActive = activeClusterId === cluster.id;
         return (
           <button
@@ -434,7 +447,7 @@ export const BrainClusterStrip = memo(function BrainClusterStrip({
             }
             key={cluster.id}
             onClick={() => onSelectCluster(isActive ? null : cluster)}
-            title={`${cluster.label} · ${cluster.size} memories · ${cluster.linkCount} links · hub: ${cluster.hubLabel}`}
+            title={`${cluster.label} · ${cluster.size} memories · ${cluster.linkCount} links (${Math.round(cluster.density * 100)}% density) · hub: ${cluster.hubLabel}`}
             type="button"
           >
             <span className="truncate">{cluster.label}</span>
@@ -444,10 +457,40 @@ export const BrainClusterStrip = memo(function BrainClusterStrip({
           </button>
         );
       })}
+      {hiddenClusterCount > 0 ? (
+        <button
+          className="inline-flex cursor-pointer items-center rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={() => setExpanded((prev) => !prev)}
+          type="button"
+        >
+          {expanded ? "Show fewer" : `+${hiddenClusterCount} more`}
+        </button>
+      ) : null}
       {orphanCount > 0 ? (
-        <span className="text-[11px] text-muted-foreground tabular-nums">
-          +{orphanCount} unlinked
-        </span>
+        onSelectOrphans ? (
+          <button
+            aria-pressed={isOrphansActive}
+            className={
+              isOrphansActive
+                ? "inline-flex cursor-pointer items-center gap-1 rounded-full border border-primary bg-muted px-2.5 py-0.5 text-xs font-semibold text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "inline-flex cursor-pointer items-center gap-1 rounded-full border border-dashed border-border bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            }
+            onClick={() =>
+              isOrphansActive ? onSelectCluster(null) : onSelectOrphans()
+            }
+            title="Isolate unlinked orphan memories"
+            type="button"
+          >
+            Unlinked
+            <span className="text-[11px] tabular-nums opacity-75">
+              {orphanCount}
+            </span>
+          </button>
+        ) : (
+          <span className="text-[11px] text-muted-foreground tabular-nums">
+            +{orphanCount} unlinked
+          </span>
+        )
       ) : null}
     </div>
   );
@@ -691,6 +734,7 @@ export const BrainEmptyTimeTravelBanner = memo(
 
 export const BrainNodeCardGrid = memo(function BrainNodeCardGrid({
   cardLimit,
+  degreeById,
   nodes,
   onInspect,
   onPrefetch,
@@ -698,51 +742,100 @@ export const BrainNodeCardGrid = memo(function BrainNodeCardGrid({
   selectedMemoryId,
 }: Readonly<{
   cardLimit: number;
+  degreeById?: ReadonlyMap<string, number>;
   nodes: KnowledgeNode[];
   onInspect: (id: string) => Promise<void>;
   onPrefetch?: (id: string) => void;
   onShowMore: () => void;
   selectedMemoryId: string | null;
 }>) {
+  const [sortBy, setSortBy] = useState<BrainNodeSortBy>("degree");
+  const sortedNodes = useMemo(
+    () => (degreeById ? sortGraphNodes(nodes, degreeById, sortBy) : nodes),
+    [degreeById, nodes, sortBy],
+  );
+
   return (
     <>
-      <div className="mt-3 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-        {nodes.slice(0, cardLimit).map((node) => (
-          <button
-            aria-pressed={node.id === selectedMemoryId}
-            className={
-              node.id === selectedMemoryId
-                ? "graph-node-card flex min-h-[70px] min-w-0 cursor-pointer flex-col items-stretch justify-between gap-1.5 rounded-lg border border-primary bg-muted/70 p-2.5 text-left ring-1 ring-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                : "graph-node-card flex min-h-[70px] min-w-0 cursor-pointer flex-col items-stretch justify-between gap-1.5 rounded-lg border border-border bg-card p-2.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            }
-            key={node.id}
-            onClick={() => void onInspect(node.id)}
-            onFocus={() => onPrefetch?.(node.id)}
-            onMouseEnter={() => onPrefetch?.(node.id)}
-            type="button"
+      {degreeById && nodes.length > 1 ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Visible memories ({nodes.length.toLocaleString("en-US")})
+          </span>
+          <div
+            aria-label="Sort visible memories"
+            className="inline-flex items-center gap-0.5 rounded-lg border border-border bg-muted p-0.5"
+            role="group"
           >
-            <span className="grid min-w-0 gap-0.5">
-              <strong className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                {node.memory.type}
-              </strong>
-              <small className="truncate text-xs text-muted-foreground">
-                {node.memory.tags.slice(0, 3).join(", ") || "untagged"}
-              </small>
-            </span>
-            <span className="truncate text-xs font-semibold text-foreground">
-              {node.label}
-            </span>
-          </button>
-        ))}
+            {(
+              [
+                { id: "degree", label: "Connected" },
+                { id: "newest", label: "Newest" },
+                { id: "label", label: "A–Z" },
+              ] as const
+            ).map((option) => (
+              <button
+                aria-pressed={sortBy === option.id}
+                className={sortBy === option.id ? SEGMENT_ACTIVE : SEGMENT_IDLE}
+                key={option.id}
+                onClick={() => setSortBy(option.id)}
+                type="button"
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      <div className="mt-2.5 grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        {sortedNodes.slice(0, cardLimit).map((node) => {
+          const degree = degreeById?.get(node.id) ?? 0;
+          return (
+            <button
+              aria-pressed={node.id === selectedMemoryId}
+              className={
+                node.id === selectedMemoryId
+                  ? "graph-node-card flex min-h-[70px] min-w-0 cursor-pointer flex-col items-stretch justify-between gap-1.5 rounded-lg border border-primary bg-muted/70 p-2.5 text-left ring-1 ring-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  : "graph-node-card flex min-h-[70px] min-w-0 cursor-pointer flex-col items-stretch justify-between gap-1.5 rounded-lg border border-border bg-card p-2.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              }
+              key={node.id}
+              onClick={() => void onInspect(node.id)}
+              onFocus={() => onPrefetch?.(node.id)}
+              onMouseEnter={() => onPrefetch?.(node.id)}
+              type="button"
+            >
+              <span className="grid min-w-0 gap-0.5">
+                <span className="flex items-center justify-between gap-1.5">
+                  <strong className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    {node.memory.type}
+                  </strong>
+                  {degreeById ? (
+                    <span className="text-[10px] font-medium text-muted-foreground tabular-nums">
+                      {degree > 0
+                        ? `${degree} ${degree === 1 ? "link" : "links"}`
+                        : "unlinked"}
+                    </span>
+                  ) : null}
+                </span>
+                <small className="truncate text-xs text-muted-foreground">
+                  {node.memory.tags.slice(0, 3).join(", ") || "untagged"}
+                </small>
+              </span>
+              <span className="truncate text-xs font-semibold text-foreground">
+                {node.label}
+              </span>
+            </button>
+          );
+        })}
       </div>
-      {nodes.length > cardLimit ? (
+      {sortedNodes.length > cardLimit ? (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span
             className="text-xs text-muted-foreground tabular-nums"
             data-testid="node-card-count"
           >
             Listing {cardLimit.toLocaleString("en-US")} of{" "}
-            {nodes.length.toLocaleString("en-US")} nodes
+            {sortedNodes.length.toLocaleString("en-US")} nodes
           </span>
           <Button
             onClick={onShowMore}

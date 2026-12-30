@@ -29,7 +29,10 @@ import type {
   BrainGraph3DProps,
   BrainLayoutMode,
 } from "./brain-graph-3d";
-import type { BrainGraphCluster } from "./brain-graph-clusters";
+import {
+  type BrainGraphCluster,
+  ORPHAN_CLUSTER_ID,
+} from "./brain-graph-clusters";
 import {
   advanceTimelineStep,
   type ForceGraph2DComponent,
@@ -815,7 +818,10 @@ function useClusterSelection(
     },
     [onInspect, selectedMemoryId],
   );
-  return { selectCluster, selectedClusterId };
+  const selectOrphans = useCallback(() => {
+    setSelectedClusterId(ORPHAN_CLUSTER_ID);
+  }, []);
+  return { selectCluster, selectOrphans, selectedClusterId };
 }
 
 /** Resets every way the map can be narrowed. */
@@ -1046,6 +1052,7 @@ function BrainKnowledgeMapCanvasRow({
   linkParticles,
   model,
   neighborhoodHops,
+  onClearCluster,
   onGraphRelationshipChange,
   onInspect,
   onPrefetch,
@@ -1067,6 +1074,7 @@ function BrainKnowledgeMapCanvasRow({
   linkParticles: boolean;
   model: ReturnType<typeof useBrainGraphModel>;
   neighborhoodHops: NeighborhoodHops;
+  onClearCluster: () => void;
   onGraphRelationshipChange: (value: string) => void;
   onInspect: (id: string) => Promise<void>;
   onPrefetch?: (id: string) => void;
@@ -1115,6 +1123,7 @@ function BrainKnowledgeMapCanvasRow({
         webglFallbackReason={renderers.webglFallbackReason}
       />
       <BrainGraphSidebar
+        activeCluster={model.activeCluster}
         activePath={model.activePath}
         activeRelationshipFilter={graphRelationship}
         isPickingPathTarget={pathFinder.isPickingPathTarget}
@@ -1123,6 +1132,7 @@ function BrainKnowledgeMapCanvasRow({
         nodeById={model.nodeById}
         nodeCount={model.graph.nodes.length}
         nodes={model.graph.nodes}
+        onClearCluster={onClearCluster}
         onClearPath={pathFinder.clearPath}
         onInspect={onInspect}
         onNeighborhoodChange={setNeighborhoodHops}
@@ -1136,6 +1146,7 @@ function BrainKnowledgeMapCanvasRow({
         selectedNode={model.selectedNode}
         selectedRelationships={model.selectedRelationships}
         selectedSignals={model.selectedSignals}
+        topHubs={model.topHubs}
         visibleRelationshipCount={model.visibleRelationshipCount}
       />
     </div>
@@ -1216,9 +1227,13 @@ export function BrainKnowledgeMap({
   const want2D = !want3D;
 
   const focusNodeId = hoveredNodeId ?? selectedMemoryId;
-  const { selectCluster, selectedClusterId } = useClusterSelection(
+  const { selectCluster, selectOrphans, selectedClusterId } = useClusterSelection(
     selectedMemoryId,
     onInspect,
+  );
+  const handleClearCluster = useCallback(
+    () => selectCluster(null),
+    [selectCluster],
   );
   const pathFinder = useGraphPathFinder(selectedMemoryId, onInspect);
   const model = useBrainGraphModel({
@@ -1351,6 +1366,7 @@ export function BrainKnowledgeMap({
         activeClusterId={model.activeClusterId}
         clusters={model.clusters}
         onSelectCluster={selectCluster}
+        onSelectOrphans={selectOrphans}
         orphanCount={model.orphanCount}
         totalNodes={model.matchingNodes}
       />
@@ -1398,6 +1414,7 @@ export function BrainKnowledgeMap({
         linkParticles={linkParticles}
         model={model}
         neighborhoodHops={neighborhoodHops}
+        onClearCluster={handleClearCluster}
         onGraphRelationshipChange={onGraphRelationshipChange}
         onInspect={onInspect}
         onPrefetch={onPrefetch}
@@ -1411,6 +1428,7 @@ export function BrainKnowledgeMap({
       />
       <BrainNodeCardGrid
         cardLimit={cardLimit}
+        degreeById={model.degreeById}
         nodes={model.graph.nodes}
         onInspect={pathFinder.handleNodeAction}
         onPrefetch={onPrefetch}

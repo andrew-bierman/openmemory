@@ -1,7 +1,8 @@
 import { classifyBrainRegion } from "@openmemory/core";
 import { Badge, Button, Input } from "@openmemory/ui";
-import { ArrowLeftRight, Crosshair, Focus, Route, X } from "lucide-react";
+import { ArrowLeftRight, Compass, Crosshair, Focus, Route, Sparkles, X } from "lucide-react";
 import { memo, useMemo, useState } from "react";
+import type { BrainGraphCluster, BrainGraphHub } from "./brain-graph-clusters";
 import { formatShortDate, getCompactMemoryText } from "./brain-graph-model";
 import {
   filterPathTargetCandidates,
@@ -581,7 +582,138 @@ function resolvePathFinderConfig(inputs: SidebarPathInputs) {
   };
 }
 
+function ActiveClusterCard({
+  cluster,
+  onClearCluster,
+  onInspect,
+  onPrefetch,
+}: Readonly<{
+  cluster: BrainGraphCluster;
+  onClearCluster?: () => void;
+  onInspect?: (id: string) => Promise<void>;
+  onPrefetch?: (id: string) => void;
+}>) {
+  return (
+    <section
+      aria-label="Active cluster summary"
+      className="grid gap-1.5 rounded-lg border border-primary/30 bg-card p-2.5 text-xs"
+    >
+      <div className="flex items-center justify-between gap-1.5">
+        <span className="inline-flex min-w-0 items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          <Compass aria-hidden="true" className="h-3 w-3 shrink-0" />
+          <span className="truncate">{cluster.label}</span>
+        </span>
+        {onClearCluster ? (
+          <Button
+            aria-label="Clear cluster filter"
+            className="h-5 w-5 p-0"
+            onClick={onClearCluster}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            <X aria-hidden="true" className="h-3 w-3 shrink-0" />
+          </Button>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+        <span>{cluster.size} memories</span>
+        <span aria-hidden="true">·</span>
+        <span>{cluster.linkCount} links</span>
+        <span aria-hidden="true">·</span>
+        <span>{Math.round(cluster.density * 100)}% dense</span>
+      </div>
+      {cluster.topTags.length > 0 ? (
+        <div className="flex flex-wrap gap-1">
+          {cluster.topTags.map((tag) => (
+            <Badge className="text-[10px]" key={tag} variant="outline">
+              {tag}
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+      {onInspect ? (
+        <Button
+          className="h-6 justify-start px-1.5 text-[11px]"
+          onClick={() => void onInspect(cluster.hubId)}
+          onFocus={() => onPrefetch?.(cluster.hubId)}
+          onMouseEnter={() => onPrefetch?.(cluster.hubId)}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          Hub: <span className="ml-1 truncate font-semibold">{cluster.hubLabel}</span>
+        </Button>
+      ) : null}
+    </section>
+  );
+}
+
+function TopHubsList({
+  onInspect,
+  onPrefetch,
+  selectedNodeId,
+  topHubs,
+}: Readonly<{
+  onInspect?: (id: string) => Promise<void>;
+  onPrefetch?: (id: string) => void;
+  selectedNodeId: string | null;
+  topHubs: readonly BrainGraphHub[];
+}>) {
+  if (topHubs.length === 0) return null;
+
+  return (
+    <section aria-label="Top graph hubs" className="grid gap-1.5">
+      <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+        <Sparkles aria-hidden="true" className="h-3 w-3 shrink-0" />
+        Top hubs
+      </span>
+      <ul className="m-0 grid list-none gap-1 p-0">
+        {topHubs.slice(0, 4).map((hub) => {
+          const isSelected = hub.id === selectedNodeId;
+          return (
+            <li key={hub.id}>
+              {onInspect ? (
+                <button
+                  aria-pressed={isSelected}
+                  className={
+                    isSelected
+                      ? "flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-md border border-primary bg-background px-2 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      : "flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-md border border-transparent px-2 py-1 text-left text-xs transition-colors hover:border-border hover:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  }
+                  onClick={() => void onInspect(hub.id)}
+                  onFocus={() => onPrefetch?.(hub.id)}
+                  onMouseEnter={() => onPrefetch?.(hub.id)}
+                  title={`${hub.label} (${hub.type}) · ${hub.degree} links`}
+                  type="button"
+                >
+                  <span className="min-w-0 truncate font-medium text-foreground">
+                    {hub.label}
+                  </span>
+                  <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums">
+                    {hub.degree}
+                  </span>
+                </button>
+              ) : (
+                <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs">
+                  <span className="min-w-0 truncate text-foreground">
+                    {hub.label}
+                  </span>
+                  <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+                    {hub.degree}
+                  </span>
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
 export const BrainGraphSidebar = memo(function BrainGraphSidebar({
+  activeCluster = null,
   activePath = null,
   activeRelationshipFilter = "all",
   isPickingPathTarget = false,
@@ -590,6 +722,7 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
   nodeById,
   nodeCount,
   nodes,
+  onClearCluster,
   onClearPath,
   onInspect,
   onNeighborhoodChange,
@@ -603,8 +736,10 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
   selectedNode,
   selectedRelationships,
   selectedSignals,
+  topHubs = [],
   visibleRelationshipCount,
 }: Readonly<{
+  activeCluster?: BrainGraphCluster | null;
   activePath?: GraphShortestPath | null;
   activeRelationshipFilter?: string;
   isPickingPathTarget?: boolean;
@@ -613,6 +748,7 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
   nodeById?: ReadonlyMap<string, KnowledgeNode>;
   nodeCount: number;
   nodes?: readonly KnowledgeNode[];
+  onClearCluster?: () => void;
   onClearPath?: () => void;
   onInspect?: (id: string) => Promise<void>;
   onNeighborhoodChange: (hops: NeighborhoodHops) => void;
@@ -626,6 +762,7 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
   selectedNode: KnowledgeNode | null;
   selectedRelationships: SelectedNodeRelationship[];
   selectedSignals: string[];
+  topHubs?: readonly BrainGraphHub[];
   visibleRelationshipCount: number;
 }>) {
   const [pathPanelNodeId, setPathPanelNodeId] = useState<string | null>(null);
@@ -672,6 +809,14 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
           {linkCount} links · {visibleRelationshipCount} types
         </small>
       </div>
+      {activeCluster ? (
+        <ActiveClusterCard
+          cluster={activeCluster}
+          onClearCluster={onClearCluster}
+          onInspect={onInspect}
+          onPrefetch={onPrefetch}
+        />
+      ) : null}
       <SelectedNodeSummary
         neighborhoodHops={neighborhoodHops}
         onNeighborhoodChange={onNeighborhoodChange}
@@ -708,6 +853,12 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
         activeRelationshipFilter={activeRelationshipFilter}
         onToggleRelationshipFilter={onToggleRelationshipFilter}
         relationshipDistribution={relationshipDistribution}
+      />
+      <TopHubsList
+        onInspect={onInspect}
+        onPrefetch={onPrefetch}
+        selectedNodeId={selectedNode?.id ?? null}
+        topHubs={topHubs}
       />
       <SelectedRelationshipsList
         onInspect={onInspect}

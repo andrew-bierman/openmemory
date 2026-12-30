@@ -3,6 +3,8 @@ import type { Memory } from "@openmemory/client";
 import {
   computeBrainGraphClusters,
   filterGraphByCluster,
+  ORPHAN_CLUSTER_ID,
+  sortGraphNodes,
 } from "./brain-graph-clusters";
 import type { KnowledgeGraph, KnowledgeNode } from "./dashboard-model";
 
@@ -77,11 +79,19 @@ describe("computeBrainGraphClusters", () => {
     expect(first.hubId).toBe("a");
     expect(first.id).toBe("cluster:a");
     expect(first.linkCount).toBe(2);
+    expect(first.density).toBeCloseTo(0.667, 3);
     expect(first.dominantType).toBe("fact");
     expect(first.label).toBe("cloudflare · workers");
+    expect(result.orphanIds.has("orphan")).toBe(true);
+    expect(result.topHubs[0]).toMatchObject({
+      clusterId: "cluster:a",
+      degree: 2,
+      id: "a",
+    });
 
     const second = result.clusters[1]!;
     expect(second.size).toBe(2);
+    expect(second.density).toBe(1);
     expect(second.label).toBe("bun · tooling");
     expect(second.dominantType).toBe("preference");
   });
@@ -124,5 +134,56 @@ describe("filterGraphByCluster", () => {
     expect(filterGraphByCluster(graph, "cluster:missing", clusters)).toBe(
       graph,
     );
+  });
+
+  test("isolates unlinked orphans when ORPHAN_CLUSTER_ID is selected", () => {
+    const a = makeNode("a");
+    const b = makeNode("b");
+    const solo = makeNode("solo");
+    const graph: KnowledgeGraph = {
+      links: [{ relationship: "relates_to", source: a, target: b }],
+      nodes: [a, b, solo],
+    };
+    const summary = computeBrainGraphClusters(graph.nodes, graph.links);
+    const filtered = filterGraphByCluster(
+      graph,
+      ORPHAN_CLUSTER_ID,
+      summary.clusters,
+      summary.orphanIds,
+    );
+    expect(filtered.nodes.map((node) => node.id)).toEqual(["solo"]);
+    expect(filtered.links).toHaveLength(0);
+  });
+});
+
+describe("sortGraphNodes", () => {
+  test("sorts visible nodes by degree, recency, or label", () => {
+    const alpha = makeNode("a", {
+      label: "Alpha",
+      updatedAt: "2026-10-01T00:00:00Z",
+    });
+    const beta = makeNode("b", {
+      label: "Beta",
+      updatedAt: "2026-12-20T00:00:00Z",
+    });
+    const gamma = makeNode("c", {
+      label: "Gamma",
+      updatedAt: "2026-11-10T00:00:00Z",
+    });
+    const degrees = new Map([
+      ["a", 1],
+      ["b", 0],
+      ["c", 4],
+    ]);
+
+    expect(
+      sortGraphNodes([alpha, beta, gamma], degrees, "degree").map((n) => n.id),
+    ).toEqual(["c", "a", "b"]);
+    expect(
+      sortGraphNodes([alpha, beta, gamma], degrees, "newest").map((n) => n.id),
+    ).toEqual(["b", "c", "a"]);
+    expect(
+      sortGraphNodes([gamma, beta, alpha], degrees, "label").map((n) => n.id),
+    ).toEqual(["a", "b", "c"]);
   });
 });
