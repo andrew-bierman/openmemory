@@ -79,15 +79,43 @@ function tooLarge(reason: string): GeminiProfileError {
   );
 }
 
+function writeInvalid(reason: string): GeminiProfileError {
+  return new GeminiProfileError(
+    "invalid_gemini_archive",
+    `The ZIP archive could not be written: ${reason}.`,
+  );
+}
+
 /** Stored (uncompressed) ZIP. The same entries always give the same bytes. */
 export function writeZip(
   entries: ReadonlyArray<{ name: string; data: Uint8Array }>,
 ): Uint8Array<ArrayBuffer> {
-  const files = entries.map(({ name, data }) => ({
-    name: UTF8_ENCODER.encode(name),
-    data,
-    crc: crc32(data),
-  }));
+  if (entries.length > GEMINI_LIMITS.maxEntries) {
+    throw new GeminiProfileError(
+      "gemini_export_too_large",
+      `The export has more than ${GEMINI_LIMITS.maxEntries} files.`,
+    );
+  }
+  const seen = new Set<string>();
+  const files = entries.map(({ name, data }) => {
+    const problem = unsafeNameReason(name);
+    if (problem) throw writeInvalid(problem);
+    const rawName = UTF8_ENCODER.encode(name);
+    if (
+      rawName.length > 0xffff ||
+      STRICT_UTF8_DECODER.decode(rawName) !== name
+    ) {
+      throw writeInvalid("an entry name is not valid UTF-8");
+    }
+    const key = canonicalName(name);
+    if (seen.has(key)) throw writeInvalid("two entries have the same name");
+    seen.add(key);
+    return {
+      name: rawName,
+      data,
+      crc: crc32(data),
+    };
+  });
   const centralStart = files.reduce(
     (total, { name, data }) =>
       total + LOCAL_HEADER_BYTES + name.length + data.length,
@@ -345,14 +373,7 @@ function hasZip64Extra(view: DataView, start: number, end: number): boolean {
   return false;
 }
 
-function decodeName(raw: Uint8Array): string {
-  let name: string;
-  try {
-    // Some tools (macOS) write UTF-8 without the flag, so always expect it.
-    name = STRICT_UTF8_DECODER.decode(raw);
-  } catch {
-    throw invalid("an entry name is not valid UTF-8");
-  }
+function unsafeNameReason(name: string): string | undefined {
   if (
     name === "" ||
     name.startsWith("/") ||
@@ -361,8 +382,21 @@ function decodeName(raw: Uint8Array): string {
     CONTROL_CHAR_REGEX.test(name) ||
     name.split("/").includes("..")
   ) {
-    throw invalid("an entry has an unsafe name");
+    return "an entry has an unsafe name";
   }
+  return undefined;
+}
+
+function decodeName(raw: Uint8Array): string {
+  let name: string;
+  try {
+    // Some tools (macOS) write UTF-8 without the flag, so always expect it.
+    name = STRICT_UTF8_DECODER.decode(raw);
+  } catch {
+    throw invalid("an entry name is not valid UTF-8");
+  }
+  const problem = unsafeNameReason(name);
+  if (problem) throw invalid(problem);
   return name;
 }
 
