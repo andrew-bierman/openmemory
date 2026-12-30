@@ -15,6 +15,17 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from openmemory_active_learning import (
+    extract_entity_tag_cooccurrence_graph,
+    format_active_learning_markdown,
+    sample_active_learning_pairs,
+    simulate_active_learning_curve,
+)
+from openmemory_anomalies import (
+    detect_memory_anomalies,
+    format_anomalies_markdown,
+    verify_patch_roundtrip_contract,
+)
 from openmemory_benchmark import (
     format_benchmark_markdown,
     optimize_context_packing,
@@ -25,6 +36,12 @@ from openmemory_health import (
     diff_colab_patches,
     format_health_and_ablation_markdown,
     run_retrieval_ablation,
+)
+from openmemory_link_prediction import (
+    analyze_graph_resilience,
+    evaluate_link_prediction,
+    format_link_prediction_and_resilience_markdown,
+    plan_memory_distillation,
 )
 from openmemory_ml import (
     EvalCase,
@@ -314,11 +331,52 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional path to export the mined hard-negative eval pack JSON.",
     )
+    parser.add_argument(
+        "--anomalies",
+        action="store_true",
+        help="Run memory anomaly detection, tag taxonomy hygiene, and cross-cluster bridge discovery.",
+    )
+    parser.add_argument(
+        "--verify-contract",
+        action="store_true",
+        help="Verify full v1 JSON round-trip contract for CLI & Web Lab Studio compatibility.",
+    )
+    parser.add_argument(
+        "--active-learning",
+        action="store_true",
+        help="Sample uncertainty boundary pairs, simulate active-learning F1 curve, and mine NPMI concept gaps.",
+    )
+    parser.add_argument(
+        "--active-learning-out",
+        type=Path,
+        default=None,
+        help="Optional path to export the uncertainty-sampled active-learning labeling queue JSON.",
+    )
+    parser.add_argument(
+        "--resilience",
+        action="store_true",
+        help="Run 5-way holdout link prediction, Tarjan articulation/bridge resilience audit, and distillation plan.",
+    )
+    parser.add_argument(
+        "--all-audits",
+        action="store_true",
+        help="Enable the complete offline ML suite (auto-eval, silhouette calibration, packing, rerank, anomalies, active learning, resilience, and contract check).",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.all_audits:
+        args.auto_eval = True
+        args.auto_calibrate_clusters = True
+        args.pack_eval = True
+        args.rerank_eval = True
+        args.anomalies = True
+        args.active_learning = True
+        args.resilience = True
+        args.verify_contract = True
+
     if args.demo:
         export_payload = build_demo_export()
     else:
@@ -443,6 +501,58 @@ def main(argv: list[str] | None = None) -> int:
             json.dumps(hard_negatives, indent=2) + "\n", encoding="utf-8"
         )
 
+    anomalies_report = (
+        detect_memory_anomalies(export_payload, embeddings=embeddings, now=now)
+        if args.anomalies
+        else None
+    )
+    contract_result = (
+        verify_patch_roundtrip_contract(export_payload, now=now)
+        if args.verify_contract
+        else None
+    )
+    al_queue = (
+        sample_active_learning_pairs(
+            export_payload,
+            embeddings=embeddings,
+            duplicate_threshold=args.duplicate_threshold,
+            contradiction_threshold=args.contradiction_threshold,
+        )
+        if (args.active_learning or args.active_learning_out)
+        else None
+    )
+    al_curve = (
+        simulate_active_learning_curve(export_payload, embeddings=embeddings)
+        if args.active_learning
+        else None
+    )
+    cooccurrence = (
+        extract_entity_tag_cooccurrence_graph(export_payload)
+        if args.active_learning
+        else None
+    )
+    if args.active_learning_out and al_queue is not None:
+        args.active_learning_out.parent.mkdir(parents=True, exist_ok=True)
+        args.active_learning_out.write_text(
+            json.dumps(al_queue, indent=2) + "\n", encoding="utf-8"
+        )
+
+    link_pred = (
+        evaluate_link_prediction(export_payload, embeddings=embeddings)
+        if args.resilience
+        else None
+    )
+    resilience = (
+        analyze_graph_resilience(export_payload, embeddings=embeddings)
+        if args.resilience
+        else None
+    )
+    distillation = (
+        plan_memory_distillation(export_payload, embeddings=embeddings)
+        if args.resilience
+        else None
+    )
+
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         sections = [
@@ -458,6 +568,24 @@ def main(argv: list[str] | None = None) -> int:
             sections.append(
                 format_rerank_and_hard_negatives_markdown(
                     rerank_report, hard_negatives
+                )
+            )
+        if anomalies_report is not None:
+            sections.append(format_anomalies_markdown(anomalies_report))
+        if al_queue is not None and cooccurrence is not None:
+            sections.append(
+                format_active_learning_markdown(
+                    al_queue, None, al_curve, cooccurrence
+                )
+            )
+        if (
+            link_pred is not None
+            and resilience is not None
+            and distillation is not None
+        ):
+            sections.append(
+                format_link_prediction_and_resilience_markdown(
+                    link_pred, resilience, distillation
                 )
             )
         args.report.write_text("\n".join(sections), encoding="utf-8")
@@ -491,6 +619,37 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"RAG context packing best strategy={packing_report['bestStrategy']}."
         )
+    if anomalies_report is not None:
+        print(
+            f"Anomalies flagged={anomalies_report['anomalyCount']} "
+            f"(tag normalizations={len(anomalies_report['tagNormalizations'])}, "
+            f"cross-cluster bridges={len(anomalies_report['suggestedBridges'])})."
+        )
+    if al_queue is not None and cooccurrence is not None:
+        print(
+            f"Active learning queue={al_queue['selectedCount']} pairs "
+            f"(mean uncertainty={al_queue['meanUncertainty']:.3f}); "
+            f"unlinked NPMI concept gaps={len(cooccurrence['unlinkedConceptGaps'])}."
+        )
+    if resilience is not None and distillation is not None:
+        print(
+            f"Graph resilience={resilience['resilienceScore']}/100 "
+            f"(articulation points={len(resilience['articulationPoints'])}, "
+            f"bridges={len(resilience['bridgeEdges'])}); "
+            f"distillation saves {distillation['tokensSaved']} tokens ({distillation['compressionRatio']:.2f}x)."
+        )
+    if contract_result is not None:
+        status_word = "PASSED" if contract_result["ok"] else "FAILED"
+        print(
+            f"Round-trip v1 contract check: {status_word} "
+            f"({contract_result['serializedBytes']} bytes, {contract_result['edgeCount']} edges)."
+        )
+        if not contract_result["ok"]:
+            print(
+                f"Contract failures: {', '.join(contract_result['failedChecks'])}",
+                file=sys.stderr,
+            )
+            return 1
     if "evalReport" in patch:
         er = patch["evalReport"]
         print(

@@ -32,7 +32,10 @@ openmemory-colab-patch.json (validated v1 schema)
 | [`03_graph_health_and_ablation.ipynb`](./03_graph_health_and_ablation.ipynb) | Graph Health Scorecard (0–100), PageRank hub centrality, stale memory triage, 6-way retrieval signal ablation (`semantic`, `keyword`, `graph PPR`, `temporal decay`), and pre-import latent-edge MRR/NDCG lift verification. |
 | [`04_temporal_drift_and_supersession.ipynb`](./04_temporal_drift_and_supersession.ipynb) | Chronological topic drift velocity & emerging/fading terms, explicit + unlinked evolution chain reconstruction (`replaces`), stratified 3-tier eval suite + $k$-fold cross-validated `MemoryLabConfig` tuning, and pre-import patch orphan-reduction audit. |
 | [`05_rag_context_packing_eval.ipynb`](./05_rag_context_packing_eval.ipynb) | Exact cosine Silhouette cluster threshold calibration, Greedy vs MMR vs Graph-Expanded token-budget RAG context packing benchmark, and embedding-space comparator. |
+| [`06_anomaly_detection_and_tag_hygiene.ipynb`](./06_anomaly_detection_and_tag_hygiene.ipynb) | Memory anomaly detection (semantic outliers, stubs, bloat, stale PageRank hubs), tag taxonomy drift normalization, cross-cluster bridge discovery, and CLI/Web v1 contract verification. |
 | [`07_reranking_and_hard_negatives.ipynb`](./07_reranking_and_hard_negatives.ipynb) | Multi-signal reranking (Okapi BM25, 4-signal Reciprocal Rank Fusion, Rocchio pseudo-relevance feedback, learned RRF weights) and automated hard-negative distractor mining. |
+| [`08_active_learning_and_dedup_calibration.ipynb`](./08_active_learning_and_dedup_calibration.ipynb) | Uncertainty boundary sampling (`duplicate_boundary`, `contradiction_boundary`, `lexical_semantic_disagreement`), change-point ROC-AUC/PR-AUC/F1/precision-safe F0.5 threshold calibration, active-learning curve simulation, and NPMI tag/entity co-occurrence mining. |
+| [`09_link_prediction_and_graph_compression.ipynb`](./09_link_prediction_and_graph_compression.ipynb) | 5-way holdout link prediction benchmark (`common_neighbors`, `jaccard_topology`, `adamic_adar`, `semantic_cosine`, `hybrid_adamic_semantic`), $O(V+E)$ Tarjan articulation points & bridge-edge resilience auditor, and memory distillation token compression planner. |
 
 ## Core Capabilities (`openmemory_ml.py`)
 
@@ -65,6 +68,13 @@ openmemory-colab-patch.json (validated v1 schema)
 9. **Multi-Signal Reranking & Hard-Negative Mining (`openmemory_rerank.py`)**:
    - `compute_bm25_scores`, `reciprocal_rank_fusion`, `expand_query_rocchio`, and `benchmark_rerankers` (`--rerank-eval`): evaluates 6 retrieval pipelines (`dense_only`, `bm25_only`, `linear_hybrid`, `rrf_4signal`, `rrf_plus_rocchio`, `rrf_calibrated`) and optimizes RRF signal weights.
    - `mine_hard_negatives` (`--hard-negatives-out`): mines top-$k$ distractors and classifies `stale_supersession_distractor`, `lexical_overlap_trap`, and `semantic_lookalike` failure modes into a reusable eval pack.
+10. **Memory Anomalies, Tag Hygiene & Contract Verifier (`openmemory_anomalies.py`)**:
+    - `detect_memory_anomalies`, `detect_tag_taxonomy_drift`, `discover_cross_cluster_bridges` (`--anomalies`): flags semantic outliers, stubs, bloated memories, stale PageRank hubs, tag alias drift, and disconnected component bridges.
+    - `verify_patch_roundtrip_contract` (`--verify-contract`): serializes and validates the full v1 patch round-trip against CLI & Web Lab Studio invariants.
+11. **Active Learning & Concept Co-occurrence (`openmemory_active_learning.py`)**:
+    - `sample_active_learning_pairs` (`--active-learning`, `--active-learning-out`), `calibrate_decision_thresholds`, `simulate_active_learning_curve`, and `extract_entity_tag_cooccurrence_graph`: uncertainty boundary sampling, ROC-AUC/PR-AUC/F1/F0.5 calibration, and NPMI tag/entity unlinked concept gap detection.
+12. **Link Prediction, Tarjan Resilience & Memory Distillation (`openmemory_link_prediction.py`)**:
+    - `evaluate_link_prediction`, `analyze_graph_resilience`, and `plan_memory_distillation` (`--resilience`): 5-way holdout edge prediction, iterative $O(V+E)$ Tarjan cut vertices/bridges + semantic backup links, and redundant neighborhood token compression.
 
 ## Quick Start
 
@@ -74,13 +84,12 @@ Run locally with pure Python 3.10+ (no external packages required):
 # Run unit tests (including CLI and notebook validation)
 python3 -m unittest discover -s ml/colab -p "test_*.py" -v
 
-# Smoke-test the full pipeline with cluster calibration, RAG packing, and reranker/hard-negative audit
+# Run the complete offline ML audit suite in one command (--all-audits)
 python3 ml/colab/run_pipeline.py \
   --demo \
-  --auto-calibrate-clusters \
-  --pack-eval \
-  --rerank-eval \
+  --all-audits \
   --hard-negatives-out openmemory-hard-negatives.json \
+  --active-learning-out openmemory-active-learning-queue.json \
   --out openmemory-colab-patch.json \
   --report colab-report.md
 
