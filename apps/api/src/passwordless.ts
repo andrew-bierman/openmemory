@@ -26,12 +26,64 @@ import { emailDeliveryReady, sendOtpEmail } from "./email-delivery";
 import type { Env } from "./env";
 import { nextUtcMidnightIso, utcDayKey } from "./plans";
 
+const TEXT_ENCODER = new TextEncoder();
+const PASSWORD_PATH_PATTERN = /password/;
+const OTP_CODE_PATTERN = /^\d{6}$/;
+const MAX_HMAC_KEY_CACHE_ENTRIES = 16;
+const HEX_BYTE_TABLE = Array.from({ length: 256 }, (_, value) =>
+  value.toString(16).padStart(2, "0"),
+);
+
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
+
+export function clearPasswordlessKeyCache() {
+  hmacKeyCache.clear();
+}
+
+function getHmacSigningKey(secret: string): Promise<CryptoKey> {
+  const existing = hmacKeyCache.get(secret);
+  if (existing) {
+    hmacKeyCache.delete(secret);
+    hmacKeyCache.set(secret, existing);
+    return existing;
+  }
+  const pending = crypto.subtle
+    .importKey(
+      "raw",
+      TEXT_ENCODER.encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    )
+    .catch((error) => {
+      if (hmacKeyCache.get(secret) === pending) {
+        hmacKeyCache.delete(secret);
+      }
+      throw error;
+    });
+  if (hmacKeyCache.size >= MAX_HMAC_KEY_CACHE_ENTRIES) {
+    const oldest = hmacKeyCache.keys().next().value;
+    if (oldest !== undefined) hmacKeyCache.delete(oldest);
+  }
+  hmacKeyCache.set(secret, pending);
+  return pending;
+}
+
+function toHex(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let out = "";
+  for (const byte of bytes) {
+    out += HEX_BYTE_TABLE[byte];
+  }
+  return out;
+}
+
 export function isAllowedAuthEmail(env: Env, email: string) {
-  const allowed = (env.OPENMEMORY_AUTH_ALLOWED_EMAILS ?? "")
-    .split(",")
-    .map((value) => value.trim().toLowerCase())
-    .filter(Boolean);
-  return allowed.includes(email.trim().toLowerCase());
+  const raw = env.OPENMEMORY_AUTH_ALLOWED_EMAILS;
+  if (!raw) return false;
+  const target = email.trim().toLowerCase();
+  if (!target) return false;
+  return raw.split(",").some((value) => value.trim().toLowerCase() === target);
 }
 
 export async function isAllowedAuthUser(env: Env, userId: string) {
@@ -87,23 +139,17 @@ const invalid = () =>
     message: "Unable to sign in. Request a new code and try again.",
   });
 
-async function digest(env: Env, value: string) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(env.BETTER_AUTH_SECRET),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
+export async function digestPasswordlessValue(env: Env, value: string) {
+  const key = await getHmacSigningKey(env.BETTER_AUTH_SECRET ?? "");
   const hash = await crypto.subtle.sign(
     "HMAC",
     key,
-    new TextEncoder().encode(value),
+    TEXT_ENCODER.encode(value),
   );
-  return Array.from(new Uint8Array(hash), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  return toHex(hash);
 }
+
+const digest = digestPasswordlessValue;
 
 async function throttle(
   env: Env,
@@ -124,10 +170,12 @@ async function throttle(
   const window = action === "send" ? 900_000 : 300_000;
   const now = Date.now();
   const orm = drizzle(db);
-  await orm
-    .delete(passwordlessThrottle)
-    .where(lte(passwordlessThrottle.expiresAt, now));
-  await orm.delete(passwordlessOtp).where(lte(passwordlessOtp.expiresAt, now));
+  await Promise.all([
+    orm
+      .delete(passwordlessThrottle)
+      .where(lte(passwordlessThrottle.expiresAt, now)),
+    orm.delete(passwordlessOtp).where(lte(passwordlessOtp.expiresAt, now)),
+  ]);
   const buckets: Array<readonly [string, string, number, number]> = [
     ["ip", ip, action === "send" ? 10 : 30, now + window],
     ["email", email, action === "send" ? 3 : 5, now + window],
@@ -241,7 +289,7 @@ export function passwordlessGuard(env: Env) {
       }
     }
     if (
-      /password/.test(path) ||
+      PASSWORD_PATH_PATTERN.test(path) ||
       path === "/sign-up/email" ||
       path === "/sign-in/email" ||
       path === "/change-email" ||
@@ -376,7 +424,7 @@ export function passwordlessPlugin(env: Env) {
           method: "POST",
           body: z.object({
             email: z.string().email().max(254),
-            otp: z.string().regex(/^\d{6}$/),
+            otp: z.string().regex(OTP_CODE_PATTERN),
           }),
         },
         async (ctx) => {

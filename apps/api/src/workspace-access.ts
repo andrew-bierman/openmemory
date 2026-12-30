@@ -50,6 +50,21 @@ function primary(env: Env) {
   if (!env.AUTH_DB) throw new WorkspaceAccessError(503, "auth_db_unavailable");
   return env.AUTH_DB;
 }
+const TEXT_ENCODER = new TextEncoder();
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const HEX_TOKEN_PATTERN = /^[a-f0-9]{64}$/;
+const HEX_BYTE_TABLE = Array.from({ length: 256 }, (_, value) =>
+  value.toString(16).padStart(2, "0"),
+);
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (const byte of bytes) {
+    out += HEX_BYTE_TABLE[byte];
+  }
+  return out;
+}
+
 const ownerUser = alias(authUser, "owner");
 
 export async function getWorkspaceAccess(
@@ -257,37 +272,38 @@ async function countWorkspaceSeats(
   nowDate: Date,
   excludeEmail: string,
 ): Promise<number> {
-  const [memberCountRow] = await orm
-    .select({ count: count() })
-    .from(workspaceMember)
-    .where(
-      and(
-        eq(workspaceMember.workspaceId, workspaceId),
-        isNotNull(workspaceMember.acceptedAt),
+  const [[memberCountRow], [pendingCountRow]] = await Promise.all([
+    orm
+      .select({ count: count() })
+      .from(workspaceMember)
+      .where(
+        and(
+          eq(workspaceMember.workspaceId, workspaceId),
+          isNotNull(workspaceMember.acceptedAt),
+        ),
       ),
-    );
-  const [pendingCountRow] = await orm
-    .select({ count: count() })
-    .from(workspaceInvitation)
-    .where(
-      and(
-        eq(workspaceInvitation.workspaceId, workspaceId),
-        isNull(workspaceInvitation.acceptedAt),
-        gt(workspaceInvitation.expiresAt, nowDate),
-        ne(sql`lower(${workspaceInvitation.email})`, excludeEmail),
+    orm
+      .select({ count: count() })
+      .from(workspaceInvitation)
+      .where(
+        and(
+          eq(workspaceInvitation.workspaceId, workspaceId),
+          isNull(workspaceInvitation.acceptedAt),
+          gt(workspaceInvitation.expiresAt, nowDate),
+          ne(sql`lower(${workspaceInvitation.email})`, excludeEmail),
+        ),
       ),
-    );
+  ]);
   return (
     Number(memberCountRow?.count ?? 0) + Number(pendingCountRow?.count ?? 0)
   );
 }
 async function digest(token: string) {
-  return Array.from(
+  return bytesToHex(
     new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)),
+      await crypto.subtle.digest("SHA-256", TEXT_ENCODER.encode(token)),
     ),
-    (v) => v.toString(16).padStart(2, "0"),
-  ).join("");
+  );
 }
 export async function createWorkspaceInvitation(
   env: Env,
@@ -298,7 +314,7 @@ export async function createWorkspaceInvitation(
   const role = input.role ?? "member";
   requireRole(role);
   const email = input.email.trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)
+  if (!EMAIL_PATTERN.test(email) || email.length > 254)
     throw new WorkspaceAccessError(400, "invalid_email");
   const access = await requireAccess(env, actorId, workspaceId);
   if (
@@ -322,9 +338,11 @@ export async function createWorkspaceInvitation(
   if (existing) throw new WorkspaceAccessError(409, "already_member");
   const now = Math.floor(Date.now() / 1000);
   const nowDate = new Date(now * 1000);
-  const ownerPlan = await resolveWorkspaceOwnerPlan(env, workspaceId);
+  const [ownerPlan, usedSeats] = await Promise.all([
+    resolveWorkspaceOwnerPlan(env, workspaceId),
+    countWorkspaceSeats(orm, workspaceId, nowDate, email),
+  ]);
   const limits = getPlanLimits(ownerPlan);
-  const usedSeats = await countWorkspaceSeats(orm, workspaceId, nowDate, email);
   if (usedSeats >= limits.maxWorkspaceMembers) {
     throw new PlanQuotaError({
       status: 429,
@@ -336,9 +354,7 @@ export async function createWorkspaceInvitation(
     });
   }
   const invitationId = crypto.randomUUID();
-  const token = Array.from(crypto.getRandomValues(new Uint8Array(32)), (v) =>
-    v.toString(16).padStart(2, "0"),
-  ).join("");
+  const token = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
   const hash = await digest(token),
     expires = now + 7 * 86400;
   const pendingAdmin = alias(workspaceInvitation, "pending");
@@ -483,7 +499,7 @@ export async function acceptWorkspaceInvitation(
   invitationId: string,
   token: string,
 ) {
-  if (!/^[a-f0-9]{64}$/.test(token))
+  if (!HEX_TOKEN_PATTERN.test(token))
     throw new WorkspaceAccessError(404, "not_found");
   const hash = await digest(token),
     memberId = crypto.randomUUID(),

@@ -534,6 +534,14 @@ async function ensureOwnerMember(
     .limit(1);
 
   if (existing) {
+    if (
+      existing.role === "owner" &&
+      existing.status === "active" &&
+      existing.acceptedAt !== null &&
+      existing.userId === user.userId
+    ) {
+      return;
+    }
     await db
       .update(workspaceMember)
       .set({
@@ -607,58 +615,56 @@ async function readAccount(
   env: Env,
   context: Extract<AccountContext, { ok: true }>,
 ): Promise<AccountResponse> {
-  const [members, activeClients] = await Promise.all([
-    context.db
-      .select()
-      .from(workspaceMember)
-      .where(eq(workspaceMember.workspaceId, context.workspace.id)),
-    context.db
-      .select({ clientId: oauthClient.clientId })
-      .from(oauthClient)
-      .where(
-        and(
-          eq(oauthClient.userId, context.user.id),
-          eq(oauthClient.disabled, false),
-        ),
-      ),
-  ]);
   const tenantId = normalizeTenantId(context.user.id) ?? context.user.id;
-  const plan = await resolveTenantPlan(env, {
-    userId: context.user.id,
-    email: context.user.email,
-    workspacePlan: context.workspace.plan,
-  });
+  const now = new Date();
+  const [members, activeClients, plan, graphUsage, pendingInvitations] =
+    await Promise.all([
+      context.db
+        .select()
+        .from(workspaceMember)
+        .where(eq(workspaceMember.workspaceId, context.workspace.id)),
+      context.db
+        .select({ clientId: oauthClient.clientId })
+        .from(oauthClient)
+        .where(
+          and(
+            eq(oauthClient.userId, context.user.id),
+            eq(oauthClient.disabled, false),
+          ),
+        ),
+      resolveTenantPlan(env, {
+        userId: context.user.id,
+        email: context.user.email,
+        workspacePlan: context.workspace.plan,
+      }),
+      env.MEMORY_GRAPHS
+        ? getGraph(env, tenantId).getUsageSnapshot()
+        : Promise.resolve({
+            activeMemories: 0,
+            dailyWrites: 0,
+            dailyRecalls: 0,
+            dailyExports: 0,
+            dayUtc: utcDayKey(),
+            resetsAt: nextUtcMidnightIso(),
+          }),
+      context.db
+        .select({ count: count() })
+        .from(workspaceInvitation)
+        .where(
+          and(
+            eq(workspaceInvitation.workspaceId, context.workspace.id),
+            isNull(workspaceInvitation.acceptedAt),
+            gt(workspaceInvitation.expiresAt, now),
+          ),
+        )
+        .then(([pendingRow]) => Number(pendingRow?.count ?? 0))
+        .catch(() => 0),
+    ]);
   const limits = getPlanLimits(plan);
   const requestUrl = limitRequestUrl(env);
-  const graphUsage = env.MEMORY_GRAPHS
-    ? await getGraph(env, tenantId).getUsageSnapshot()
-    : {
-        activeMemories: 0,
-        dailyWrites: 0,
-        dailyRecalls: 0,
-        dailyExports: 0,
-        dayUtc: utcDayKey(),
-        resetsAt: nextUtcMidnightIso(),
-      };
   const activeMembers = members.filter(
     (member) => member.acceptedAt !== null || member.status === "active",
   ).length;
-  let pendingInvitations: number;
-  try {
-    const [pendingRow] = await context.db
-      .select({ count: count() })
-      .from(workspaceInvitation)
-      .where(
-        and(
-          eq(workspaceInvitation.workspaceId, context.workspace.id),
-          isNull(workspaceInvitation.acceptedAt),
-          gt(workspaceInvitation.expiresAt, new Date()),
-        ),
-      );
-    pendingInvitations = Number(pendingRow?.count ?? 0);
-  } catch {
-    pendingInvitations = 0;
-  }
 
   return {
     user: {
