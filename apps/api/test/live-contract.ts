@@ -17,6 +17,8 @@ export async function runUnauthenticatedContract(
   options: { isLocal?: boolean } = {},
 ) {
   const origin = new URL(baseUrl).origin;
+  // A trailing slash would otherwise request `//health` and friends.
+  baseUrl = baseUrl.replace(/\/+$/, "");
   const isLocal = options.isLocal ?? false;
 
   // O1. Health and shell

@@ -1,61 +1,56 @@
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test } from "vitest";
 import { checkDeepReadiness } from "../src/deep-readiness";
 import type { Env } from "../src/env";
 
-function makeAuthDb(options: {
-  pingFails?: boolean;
-  tables?: string[];
-  workspaceColumns?: string[];
-}): Env["AUTH_DB"] {
-  const tables = options.tables ?? [
-    "user",
-    "session",
-    "passwordless_otp",
-    "send_budget",
-    "workspace",
-    "workspace_member",
-  ];
-  const workspaceColumns = options.workspaceColumns ?? [
-    "id",
-    "owner_user_id",
-    "name",
-    "plan",
-    "created_at",
-    "updated_at",
-  ];
+const migrationsDir = new URL("../drizzle/", import.meta.url);
+const journal = JSON.parse(
+  readFileSync(new URL("meta/_journal.json", migrationsDir), "utf8"),
+) as { entries: { tag: string }[] };
+
+// The probe's real queries run on local SQLite carrying every D1 migration, so
+// `breakage` removes something the way an unapplied migration would.
+function makeAuthDb(breakage?: string): Env["AUTH_DB"] {
+  const sqlite = new DatabaseSync(":memory:");
+  for (const { tag } of journal.entries) {
+    sqlite.exec(
+      readFileSync(new URL(`${tag}.sql`, migrationsDir), "utf8"),
+    );
+  }
+  if (breakage) sqlite.exec(`PRAGMA foreign_keys = OFF; ${breakage}`);
   return {
     prepare(query: string) {
-      return {
-        bind() {
-          return this;
+      let args: (string | number | null)[] = [];
+      const statement = {
+        bind(...values: (string | number | null)[]) {
+          args = values;
+          return statement;
         },
         // Drizzle reads selected fields through `.raw()`.
         async raw() {
-          if (query.includes('from "sqlite_master"')) {
-            if (query.includes('"name" in')) {
-              return tables.map((name) => [name]);
-            }
-            if (options.pingFails) throw new Error("d1_down");
-            return [[tables.length]];
-          }
-          if (query.includes('from "workspace"')) {
-            if (!workspaceColumns.includes("plan")) {
-              throw new Error("no such column: plan");
-            }
-            return [["free"]];
-          }
-          return [];
+          return sqlite
+            .prepare(query)
+            .all(...args)
+            .map((row) => Object.values(row));
         },
       };
+      return statement;
     },
   } as unknown as Env["AUTH_DB"];
 }
+
+const unreachableAuthDb = {
+  prepare() {
+    throw new Error("d1_down");
+  },
+} as unknown as Env["AUTH_DB"];
 
 function makeHealthyEnv(overrides: Partial<Env> = {}): Env {
   return {
     MEMORY_GRAPHS: {} as Env["MEMORY_GRAPHS"],
     EMBEDDING_MODEL: "@cf/baai/bge-small-en-v1.5",
-    AUTH_DB: makeAuthDb({}),
+    AUTH_DB: makeAuthDb(),
     EMAIL: {
       send: async () => ({ messageId: "msg-1" }),
     },
@@ -94,20 +89,23 @@ describe("checkDeepReadiness", () => {
     expect(missing.body.checks.authDb).toBe(false);
 
     const broken = await checkDeepReadiness(
-      makeHealthyEnv({ AUTH_DB: makeAuthDb({ pingFails: true }) }),
+      makeHealthyEnv({ AUTH_DB: unreachableAuthDb }),
     );
     expect(broken.status).toBe(503);
     expect(broken.body.ok).toBe(false);
     expect(broken.body.checks.authDb).toBe(false);
   });
 
-  test("returns 503 when required D1 migration tables like send_budget are missing", async () => {
+  test.each([
+    "user",
+    "session",
+    "passwordless_otp",
+    "send_budget",
+    "workspace",
+    "workspace_member",
+  ])("returns 503 when the required D1 table %s is missing", async (table) => {
     const result = await checkDeepReadiness(
-      makeHealthyEnv({
-        AUTH_DB: makeAuthDb({
-          tables: ["user", "session", "passwordless_otp"],
-        }),
-      }),
+      makeHealthyEnv({ AUTH_DB: makeAuthDb(`DROP TABLE "${table}"`) }),
     );
     expect(result.status).toBe(503);
     expect(result.body.ok).toBe(false);
@@ -118,15 +116,7 @@ describe("checkDeepReadiness", () => {
   test("returns 503 when workspace.plan column from 0009 migration is missing", async () => {
     const result = await checkDeepReadiness(
       makeHealthyEnv({
-        AUTH_DB: makeAuthDb({
-          workspaceColumns: [
-            "id",
-            "owner_user_id",
-            "name",
-            "created_at",
-            "updated_at",
-          ],
-        }),
+        AUTH_DB: makeAuthDb("ALTER TABLE workspace DROP COLUMN plan"),
       }),
     );
     expect(result.status).toBe(503);

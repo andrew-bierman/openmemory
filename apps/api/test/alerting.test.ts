@@ -23,8 +23,10 @@ describe("scheduled health monitor", () => {
     );
 
     expect(result.status).toBe("healthy");
-    expect(result.checks).toHaveLength(2);
-    expect(result.checks.every((check) => check.ok)).toBe(true);
+    expect(result.checks.map(({ name, ok }) => [name, ok])).toEqual([
+      ["health", true],
+      ["oauth_protected_resource", true],
+    ]);
     expect(result.notification).toEqual({
       attempted: false,
       destinations: [],
@@ -33,6 +35,7 @@ describe("scheduled health monitor", () => {
   });
 
   test("sends configured webhook on failed checks", async () => {
+    const delivered: RequestInit[] = [];
     const fetcher = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
@@ -43,17 +46,7 @@ describe("scheduled health monitor", () => {
           );
         }
         if (url === "https://alerts.example.com/openmemory") {
-          expect(init?.method).toBe("POST");
-          expect(init?.headers).toMatchObject({
-            authorization: "Bearer alert-token",
-            "content-type": "application/json",
-          });
-          const body = JSON.parse(String(init?.body)) as {
-            event: string;
-            failedChecks: unknown[];
-          };
-          expect(body.event).toBe("openmemory.scheduled_health_failed");
-          expect(body.failedChecks).toHaveLength(1);
+          delivered.push(init ?? {});
           return Response.json({ ok: true });
         }
         return Response.json({
@@ -79,6 +72,16 @@ describe("scheduled health monitor", () => {
       attempted: true,
       destinations: ["webhook"],
       sent: true,
+    });
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]?.method).toBe("POST");
+    expect(delivered[0]?.headers).toMatchObject({
+      authorization: "Bearer alert-token",
+      "content-type": "application/json",
+    });
+    expect(JSON.parse(String(delivered[0]?.body))).toMatchObject({
+      event: "openmemory.scheduled_health_failed",
+      failedChecks: [{ name: "health", ok: false, status: 503 }],
     });
   });
 
@@ -188,7 +191,10 @@ describe("scheduled health monitor", () => {
       destinations: [],
       sent: false,
     });
-    expect(result.checks.every((check) => !check.ok)).toBe(true);
+    expect(result.checks.map(({ name, ok }) => [name, ok])).toEqual([
+      ["health", false],
+      ["oauth_protected_resource", false],
+    ]);
   });
 
   test("falls back to BETTER_AUTH_URL and then a safe local default when OPENMEMORY_BASE_URL is unset", async () => {

@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import ts from "typescript";
 import { describe, expect, test } from "vitest";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
@@ -14,23 +15,18 @@ const manifests = [
 
 function observability(manifest: string) {
   const raw = readFileSync(resolve(repoRoot, manifest), "utf8");
-  const block = /"observability":\s*\{[\s\S]*?\n {2}\},/.exec(raw)?.[0] ?? "";
-  return {
-    enabled: /"enabled":\s*true/.test(block),
-    sampling: /"head_sampling_rate":\s*1\b/.test(block),
-    logs: /"logs":\s*\{[^}]*"enabled":\s*true[^}]*"invocation_logs":\s*true[^}]*\}/.test(
-      block,
-    ),
-  };
+  const { config, error } = ts.parseConfigFileTextToJson(manifest, raw);
+  expect(error, manifest).toBeUndefined();
+  return config.observability;
 }
 
 describe("Worker observability", () => {
   test("every manifest keeps all requests and logs", () => {
     for (const manifest of manifests) {
-      expect(observability(manifest), manifest).toEqual({
+      expect(observability(manifest), manifest).toMatchObject({
         enabled: true,
-        sampling: true,
-        logs: true,
+        head_sampling_rate: 1,
+        logs: { enabled: true, invocation_logs: true },
       });
     }
   });

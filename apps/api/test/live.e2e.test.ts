@@ -6,9 +6,11 @@ import { describe, expect, test } from "vitest";
 
 const runLiveE2E = process.env.OPENMEMORY_LIVE_E2E === "true";
 const runLiveBenchmark = process.env.OPENMEMORY_LIVE_BENCHMARK === "true";
-const baseUrl =
+// No trailing slash: it is used as the Origin header and joined with paths.
+const baseUrl = (
   process.env.OPENMEMORY_LIVE_BASE_URL ??
-  "https://openmemory.biermancollective.com";
+  "https://openmemory.biermancollective.com"
+).replace(/\/+$/, "");
 const origin = baseUrl;
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const liveGraphSize = parseLiveGraphSize(
@@ -342,6 +344,8 @@ describe.runIf(runLiveE2E)("live production e2e", () => {
         "shared_list",
         "shared_read",
         "shared_search",
+        "snapshot_list",
+        "snapshot_create",
       ]);
       expect(readiness.rateLimit.enabled).toBe(true);
       expect(readiness.rateLimit.limitPerMinute).toBeGreaterThan(0);
@@ -388,7 +392,8 @@ describe.runIf(runLiveE2E)("live production e2e", () => {
           },
         }),
       );
-      expect(recallText).toContain("Live E2E");
+      // The full sentence, so the not.toContain after forget means something.
+      expect(recallText).toContain("Live E2E can write through MCP.");
 
       const profileText = mcpText(
         await mcpCall(token.access_token, {
@@ -477,6 +482,8 @@ describe.runIf(runLiveE2E)("live production e2e", () => {
           },
         }),
       );
+      // mcpText() is empty for an error response, which would pass vacuously.
+      expect(afterForgetText).not.toBe("");
       expect(afterForgetText).not.toContain("Live E2E can write through MCP.");
 
       const revoked = await authedJson<OAuthRevokeResponse>(
@@ -490,6 +497,20 @@ describe.runIf(runLiveE2E)("live production e2e", () => {
         clientId: oauthClient.client_id,
         revoked: true,
       });
+      const afterRevoke = await fetchLive("/mcp", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token.access_token}`,
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "after-revoke",
+          method: "tools/list",
+        }),
+      });
+      expect(afterRevoke.status).toBe(401);
     } finally {
       if (cookie && cleanup) {
         await cleanupLiveAccount(cookie, cleanup, "Live E2E");
@@ -982,7 +1003,7 @@ type ReadinessResponse = {
     endpoint: string;
     authorizationServer: string;
     protectedResource: string;
-    tools: Array<"remember" | "recall" | "profile" | "forget">;
+    tools: string[];
   };
   rateLimit: {
     enabled: boolean;

@@ -61,6 +61,22 @@ describe("single-worker OTP email delivery", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  // With signup closed the allowlist would reject these anyway, so open it to
+  // exercise address validation itself.
+  it.each([
+    "a\r\nb@example.test",
+    "recipient@example.test\r\nBcc: other@example.test",
+    "not-an-address",
+  ])("rejects a malformed address under open signup: %j", async (email) => {
+    const send = vi.fn(accepted);
+    const result = await sendOtpEmail(
+      { ...makeEnv(send), OPENMEMORY_ALLOW_SIGN_UP: "true" },
+      { ...payload, email },
+    );
+    expect(result).toEqual({ ok: false, status: 400 });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it.each(["EMAIL", "EMAIL_FROM", "EMAIL_MODE"] as const)(
     "fails closed for missing %s",
     async (key) => {
@@ -241,7 +257,8 @@ describe("staging send budget boundaries", () => {
     );
     expect(result).toEqual({ ok: false, status: 502 });
     complete({ attempts: 1 });
-    await Promise.resolve();
+    // Drain every continuation of the late reservation before looking.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(send).not.toHaveBeenCalled();
   });
 });

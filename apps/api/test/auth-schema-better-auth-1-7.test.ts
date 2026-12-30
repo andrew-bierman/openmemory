@@ -34,10 +34,15 @@ const tables = {
   oauthClientAssertion,
 } as const;
 
-const dataTypeFor: Record<string, string> = {
-  boolean: "boolean",
-  date: "date",
-  number: "number",
+// Drizzle dataTypes that can hold each Better Auth field type. JSON and string
+// arrays are stored as text.
+const dataTypesFor: Record<string, string[]> = {
+  boolean: ["boolean"],
+  date: ["date"],
+  json: ["string", "json"],
+  number: ["number"],
+  string: ["string"],
+  "string[]": ["string", "json", "custom"],
 };
 
 describe("auth schema satisfies Better Auth 1.7.31", () => {
@@ -58,11 +63,12 @@ describe("auth schema satisfies Better Auth 1.7.31", () => {
       const columns = getTableColumns(tables[model as keyof typeof tables]);
       const mismatched = Object.entries(fields)
         .filter(([name, field]) => {
-          const expected = dataTypeFor[field.type];
+          const expected = dataTypesFor[field.type] ?? [];
           const column = (columns as Record<string, { dataType: string }>)[
             name
           ];
-          return expected && column && column.dataType !== expected;
+          // Missing columns are reported by the test above.
+          return column && !expected.includes(column.dataType);
         })
         .map(([name]) => name);
       expect(mismatched).toEqual([]);

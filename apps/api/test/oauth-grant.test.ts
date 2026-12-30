@@ -29,6 +29,8 @@ function fixture() {
   return { state, bind, env };
 }
 const binding = { grantId: "consent-A", grantVersion: "version-A" };
+// Any thrown error would satisfy a bare toThrow(), including a broken fake.
+const invalidGrant = { body: { error: "invalid_grant" } };
 
 describe("OAuth grant binding", () => {
   test("accepts public form/JSON and Basic client identities", async () => {
@@ -93,7 +95,9 @@ describe("OAuth grant binding", () => {
         }).toString(),
       ),
     );
-    await expect(resumed.prepare("user-A", "refresh_token")).rejects.toThrow();
+    await expect(
+      resumed.prepare("user-A", "refresh_token"),
+    ).rejects.toMatchObject(invalidGrant);
   });
   test("a fresh refresh remains valid and gets rotated with the same generation", async () => {
     const f = fixture();
@@ -111,7 +115,18 @@ describe("OAuth grant binding", () => {
     await resolver.prepare("user-A", "refresh_token");
     const rotated = await resolver.generateRefreshToken();
     expect(rotated === refresh).toBe(false);
-    expect(await resolver.claims("user-A")).toEqual({
+    const next = createGrantClaimsResolver(
+      f.env,
+      request(
+        new URLSearchParams({
+          client_id: "client-A",
+          grant_type: "refresh_token",
+          refresh_token: `om_rt_${rotated}`,
+        }).toString(),
+      ),
+    );
+    await next.prepare("user-A", "refresh_token");
+    expect(await next.claims("user-A")).toEqual({
       tenantId: "user-A",
       ...binding,
     });
@@ -126,6 +141,7 @@ describe("OAuth grant binding", () => {
         query: { client_id: "client-A" },
       }),
     );
+    expect(JSON.parse(codeValue).openMemoryGrant).toEqual(binding);
     f.state.grant_version = "version-B";
     const resolver = createGrantClaimsResolver(
       f.env,
@@ -133,7 +149,7 @@ describe("OAuth grant binding", () => {
     );
     await expect(
       resolver.prepare("user-A", "authorization_code", JSON.parse(codeValue)),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject(invalidGrant);
   });
   test("legacy unbound refresh and authorization codes fail closed", async () => {
     const f = fixture();
@@ -144,12 +160,12 @@ describe("OAuth grant binding", () => {
           "client_id=client-A&grant_type=refresh_token&refresh_token=om_rt_legacy",
         ),
       ).prepare("user-A", "refresh_token"),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject(invalidGrant);
     await expect(
       createGrantClaimsResolver(
         f.env,
         request("client_id=client-A&grant_type=authorization_code"),
       ).prepare("user-A", "authorization_code", {}),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject(invalidGrant);
   });
 });

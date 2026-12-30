@@ -1,9 +1,19 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 import {
   introspectSqlite,
   openMemorySqlite,
+  resolveSafeTmpRoot,
 } from "../../../scripts/check-drizzle-migrations";
 import { checkRemoteWranglerD1Usage } from "../../../scripts/check-d1-sql-ratchet";
 import { planDown } from "../../../scripts/d1-down";
@@ -121,6 +131,11 @@ describe("generated D1 down migrations", () => {
     }
   });
 
+  test("there is at least one reversible migration to replay", () => {
+    // The per-migration tests below are generated from this list.
+    expect(reversible.length).toBeGreaterThan(0);
+  });
+
   for (const e of reversible) {
     test(`${e.tag}: down restores the N-1 schema (tables, columns, indexes)`, async () => {
       const afterDown = await schemaAfter(e.idx, e.tag);
@@ -132,27 +147,69 @@ describe("generated D1 down migrations", () => {
     });
   }
 
+  // A throwaway repo, so neither branch depends on what the latest real
+  // migration happens to be.
+  function withLatestMigration(
+    artifact: "down" | "irreversible",
+    run: (root: string) => void,
+  ) {
+    const tmp = resolveSafeTmpRoot();
+    mkdirSync(tmp, { recursive: true });
+    const root = mkdtempSync(path.join(tmp, "d1-down-"));
+    try {
+      const dirs = resolveDrizzleDirs(root);
+      const tag = "0001_latest";
+      mkdirSync(path.join(dirs.upDir, "meta"), { recursive: true });
+      mkdirSync(dirs.downDir, { recursive: true });
+      writeFileSync(
+        path.join(dirs.upDir, "meta", "_journal.json"),
+        JSON.stringify({ entries: [{ idx: 1, tag }] }),
+      );
+      if (artifact === "down") {
+        writeFileSync(path.join(dirs.downDir, downFileName(tag)), "SELECT 1;");
+      } else {
+        writeFileSync(
+          path.join(dirs.downDir, irreversibleFileName(tag)),
+          JSON.stringify({ tag, reason: "backfills rows in place" }),
+        );
+      }
+      run(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
   test("db:down plans the latest reversible migration locally and refuses remote without break-glass", () => {
-    const latest = entries.at(-1)!;
-    if (irreversible.some((e) => e.tag === latest.tag)) return;
-    const local = planDown(repoRoot, { env: {} });
-    expect(local.remote).toBe(false);
-    const flat = local.commands.map((c) => c.argv.join(" ")).join("\n");
-    expect(flat).toContain("--local");
-    expect(flat).not.toContain("--remote");
-    expect(() => planDown(repoRoot, { remote: true, env: {} })).toThrow(
-      /break-glass/,
-    );
-    const remote = planDown(repoRoot, {
-      remote: true,
-      env: { OPENMEMORY_ALLOW_MANUAL_PROD_D1_MIGRATION: "1" },
+    withLatestMigration("down", (root) => {
+      const local = planDown(root, { env: {} });
+      expect(local.remote).toBe(false);
+      const flat = local.commands.map((c) => c.argv.join(" ")).join("\n");
+      expect(flat).toContain("--local");
+      expect(flat).toContain("0001_latest.down.sql");
+      expect(flat).not.toContain("--remote");
+      expect(() => planDown(root, { remote: true, env: {} })).toThrow(
+        /break-glass/,
+      );
+      const remote = planDown(root, {
+        remote: true,
+        env: { OPENMEMORY_ALLOW_MANUAL_PROD_D1_MIGRATION: "1" },
+      });
+      expect(remote.commands[0]!.argv.join(" ")).toContain(
+        "check-d1-recovery-point.sh",
+      );
+      expect(remote.commands).toHaveLength(3);
+      expect(
+        remote.commands.slice(1).every((c) => c.argv.includes("--remote")),
+      ).toBe(true);
     });
-    expect(remote.commands[0]!.argv.join(" ")).toContain(
-      "check-d1-recovery-point.sh",
-    );
-    expect(
-      remote.commands.slice(1).every((c) => c.argv.includes("--remote")),
-    ).toBe(true);
+  });
+
+  test("db:down refuses when the latest migration is irreversible", () => {
+    withLatestMigration("irreversible", (root) => {
+      expect(() => planDown(root, { env: {} })).toThrow(
+        /0001_latest: it is irreversible\. backfills rows in place/,
+      );
+    });
   });
 
   test("the ratchet keeps rejecting remote D1 commands outside its allowlist", () => {

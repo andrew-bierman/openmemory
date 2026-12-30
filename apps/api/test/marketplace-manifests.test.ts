@@ -87,6 +87,13 @@ describe("marketplace and self-host manifests", () => {
       ),
     ).toThrow(/must not hardcode production domain/);
 
+    expect(() =>
+      validateSelfHostWranglerConfig(
+        `${validRaw}\n// c36373fd-bd51-4a56-9d8c-653a72d51fc9`,
+        JSON.parse(validRaw),
+      ),
+    ).toThrow(/production D1 database_id/);
+
     const withRoutes = {
       ...JSON.parse(validRaw),
       routes: [{ pattern: "example.com", custom_domain: true }],

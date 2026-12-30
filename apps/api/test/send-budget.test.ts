@@ -72,7 +72,7 @@ describe("send budget reservation on local SQLite", () => {
     expect(results.filter((r) => r.ok)).toHaveLength(12);
     expect(results.filter((r) => !r.ok && r.status === 429)).toHaveLength(20);
     expect(send).toHaveBeenCalledTimes(12);
-    // A different expiry cannot extend the run; a late clock is refused before the database.
+    // A spent run stays spent under a new expiry; a late clock is refused before the database.
     expect(await reserve({ expiry: 300 })).toEqual({ ok: false, status: 429 });
     expect(await reserve({ now: 201 })).toEqual({ ok: false, status: 503 });
     // A new run that is already expired never starts.
@@ -82,6 +82,16 @@ describe("send budget reservation on local SQLite", () => {
     expect(
       sqlite.prepare("SELECT attempts, expires_at FROM send_budget").all(),
     ).toEqual([{ attempts: 12, expires_at: 200_000 }]);
+  });
+
+  it("refuses a different expiry while the run still has budget", async () => {
+    const { sqlite, send, reserve } = setup();
+    expect(await reserve()).toEqual({ ok: true, status: 204 });
+    expect(await reserve({ expiry: 300 })).toEqual({ ok: false, status: 429 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(
+      sqlite.prepare("SELECT attempts, expires_at FROM send_budget").all(),
+    ).toEqual([{ attempts: 1, expires_at: 200_000 }]);
   });
 
   it("counts attempts one at a time before the cap", async () => {
