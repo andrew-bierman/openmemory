@@ -5,7 +5,12 @@ import {
   DreamMergeDuplicatePayloadSchema,
   DreamSupersedeOutdatedPayloadSchema,
 } from "./dream-schemas";
-import { GraphRelationshipSchema, MemoryTypeSchema } from "./memory-schemas";
+import {
+  GraphRelationshipSchema,
+  MEMORY_TYPES,
+  type MemoryType,
+  MemoryTypeSchema,
+} from "./memory-schemas";
 
 /**
  * Versioned contract shared by the OpenMemory API, the typed client, and
@@ -66,6 +71,8 @@ export const PLUGIN_LIMITS = {
 
 /** Ports a production webhook endpoint may use (default 443 or 8443). */
 export const PLUGIN_ALLOWED_PORTS = ["", "443", "8443"] as const;
+const PLUGIN_ALLOWED_PORT_SET = new Set<string>(PLUGIN_ALLOWED_PORTS);
+const MEMORY_TYPE_SET = new Set<string>(MEMORY_TYPES);
 
 export const PLUGIN_HEADERS = {
   signature: "X-OpenMemory-Signature-256",
@@ -296,7 +303,10 @@ export function toPluginMemorySnapshot(memory: {
 }): PluginMemorySnapshot {
   const truncated =
     memory.content.length > PLUGIN_LIMITS.maxPayloadContentChars;
-  const type = MemoryTypeSchema.safeParse(memory.type);
+  const type =
+    typeof memory.type === "string" && MEMORY_TYPE_SET.has(memory.type)
+      ? (memory.type as MemoryType)
+      : undefined;
   return {
     ...(memory.id ? { id: memory.id } : {}),
     content: truncated
@@ -304,7 +314,7 @@ export function toPluginMemorySnapshot(memory: {
       : memory.content,
     contentTruncated: truncated,
     ...(memory.source ? { source: memory.source } : {}),
-    ...(type.success ? { type: type.data } : {}),
+    ...(type ? { type } : {}),
     tags: memory.tags ?? [],
     entityIds: memory.entityIds ?? [],
     metadata: memory.metadata ?? {},
@@ -444,6 +454,15 @@ function filterItems<T>(
   return { items: out, truncated };
 }
 
+function utf8ByteLength(value: string): number {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 0x7f) {
+      return TEXT_ENCODER.encode(value).byteLength;
+    }
+  }
+  return value.length;
+}
+
 /**
  * Keeps only flat, primitive metadata with safe keys, capped by key count
  * and serialized size. Nested objects and functions are dropped.
@@ -458,6 +477,7 @@ export function sanitizePluginMetadata(
   if (!raw) return { metadata, truncated: false };
   let truncated = false;
   let bytes = 2;
+  let keyCount = 0;
   for (const [key, value] of Object.entries(raw)) {
     if (
       !PLUGIN_METADATA_KEY_PATTERN.test(key) ||
@@ -481,17 +501,16 @@ export function sanitizePluginMetadata(
       continue;
     }
     const entryBytes =
-      new TextEncoder().encode(JSON.stringify(key)).length +
-      new TextEncoder().encode(JSON.stringify(safe)).length +
-      2;
+      key.length + 2 + utf8ByteLength(JSON.stringify(safe)) + 2;
     if (
-      Object.keys(metadata).length >= PLUGIN_LIMITS.maxMetadataKeys ||
+      keyCount >= PLUGIN_LIMITS.maxMetadataKeys ||
       bytes + entryBytes > PLUGIN_LIMITS.maxMetadataBytes
     ) {
       truncated = true;
       continue;
     }
     bytes += entryBytes;
+    keyCount += 1;
     metadata[key] = safe;
   }
   return { metadata, truncated };
@@ -643,6 +662,12 @@ const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
 const TIMESTAMP_RE = /^\d{1,12}$/;
 const SIGNATURE_HEADER_RE = /^sha256=[0-9a-f]{64}$/i;
 const IPV4_OCTET_RE = /^\d{1,3}$/;
+const IPV6_GROUP_RE = /^[0-9a-f]{1,4}$/;
+const TRAILING_DOT_RE = /\.$/;
+const NUMERIC_HOST_RE = /^[0-9.]+$/;
+const HEX_PREFIX_RE = /^0x/i;
+const WORKER_PREFIX_CACHE_LIMIT = 256;
+const workerPrefixCache = new Map<string, Promise<string>>();
 
 function toHex(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -859,7 +884,7 @@ function parseIpv6(host: string): number[] | null {
     part === ""
       ? []
       : part.split(":").map((group) => {
-          if (!/^[0-9a-f]{1,4}$/.test(group)) return Number.NaN;
+          if (!IPV6_GROUP_RE.test(group)) return Number.NaN;
           return Number.parseInt(group, 16);
         });
   const head = parseGroups(halves[0]);
@@ -875,13 +900,20 @@ function parseIpv6(host: string): number[] | null {
   return groups;
 }
 
+function hasAllZeroPrefix(groups: number[], count: number): boolean {
+  for (let i = 0; i < count; i += 1) {
+    if (groups[i] !== 0) return false;
+  }
+  return true;
+}
+
 function isBlockedIpv6(groups: number[]): boolean {
-  const allZeroPrefix = (count: number) =>
-    groups.slice(0, count).every((group) => group === 0);
   // :: and ::1
-  if (allZeroPrefix(7) && (groups[7] === 0 || groups[7] === 1)) return true;
+  if (hasAllZeroPrefix(groups, 7) && (groups[7] === 0 || groups[7] === 1)) {
+    return true;
+  }
   // IPv4-mapped ::ffff:a.b.c.d and IPv4-compatible ::a.b.c.d
-  if (allZeroPrefix(5) && (groups[5] === 0xffff || groups[5] === 0)) {
+  if (hasAllZeroPrefix(groups, 5) && (groups[5] === 0xffff || groups[5] === 0)) {
     const v4 = [
       groups[6] >> 8,
       groups[6] & 0xff,
@@ -891,7 +923,7 @@ function isBlockedIpv6(groups: number[]): boolean {
     return isBlockedIpv4(v4) || groups[5] === 0;
   }
   // SIIT IPv4-translated ::ffff:0:a.b.c.d (RFC 2765) embeds IPv4
-  if (allZeroPrefix(4) && groups[4] === 0xffff && groups[5] === 0) {
+  if (hasAllZeroPrefix(groups, 4) && groups[4] === 0xffff && groups[5] === 0) {
     return true;
   }
   // Local-use NAT64 64:ff9b:1::/48 (RFC 8215) can reach private networks
@@ -933,7 +965,7 @@ function isLoopbackHost(hostname: string): boolean {
   if (v4) return v4[0] === 127;
   if (hostname.startsWith("[") && hostname.endsWith("]")) {
     const v6 = parseIpv6(hostname.slice(1, -1));
-    return Boolean(v6?.slice(0, 7).every((g) => g === 0) && v6?.[7] === 1);
+    return Boolean(v6 && hasAllZeroPrefix(v6, 7) && v6[7] === 1);
   }
   return false;
 }
@@ -964,7 +996,7 @@ export function validatePluginEndpointUrl(
   if (url.username || url.password) {
     return { ok: false, reason: "url_credentials_forbidden" };
   }
-  const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+  const hostname = url.hostname.toLowerCase().replace(TRAILING_DOT_RE, "");
   if (!hostname) return { ok: false, reason: "url_invalid" };
 
   if (options.allowLocalhost && isLoopbackHost(hostname)) {
@@ -977,10 +1009,7 @@ export function validatePluginEndpointUrl(
   if (url.protocol !== "https:") {
     return { ok: false, reason: "url_https_required" };
   }
-  if (
-    !options.allowLocalhost &&
-    !(PLUGIN_ALLOWED_PORTS as readonly string[]).includes(url.port)
-  ) {
+  if (!options.allowLocalhost && !PLUGIN_ALLOWED_PORT_SET.has(url.port)) {
     return { ok: false, reason: "url_port_forbidden" };
   }
   if (
@@ -1004,7 +1033,7 @@ export function validatePluginEndpointUrl(
   }
   // WHATWG URL already normalizes decimal/hex/octal IPv4 forms; anything that
   // still looks numeric-only is suspicious.
-  if (/^[0-9.]+$/.test(hostname) || /^0x/i.test(hostname)) {
+  if (NUMERIC_HOST_RE.test(hostname) || HEX_PREFIX_RE.test(hostname)) {
     return { ok: false, reason: "url_private_address" };
   }
   if (!hostname.includes(".")) {
@@ -1018,14 +1047,30 @@ export function validatePluginEndpointUrl(
  * authenticated tenant, so a tenant can only reach scripts deployed under
  * its own prefix in the dispatch namespace.
  */
-export async function pluginWorkerScriptPrefix(
-  tenantId: string,
-): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`openmemory-plugin:${tenantId}`),
-  );
-  return `omp-${toHex(digest).slice(0, 16)}-`;
+export function pluginWorkerScriptPrefix(tenantId: string): Promise<string> {
+  const cached = workerPrefixCache.get(tenantId);
+  if (cached) {
+    workerPrefixCache.delete(tenantId);
+    workerPrefixCache.set(tenantId, cached);
+    return cached;
+  }
+  const promise = crypto.subtle
+    .digest("SHA-256", TEXT_ENCODER.encode(`openmemory-plugin:${tenantId}`))
+    .then((digest) => `omp-${toHex(digest).slice(0, 16)}-`)
+    .catch((error) => {
+      if (workerPrefixCache.get(tenantId) === promise) {
+        workerPrefixCache.delete(tenantId);
+      }
+      throw error;
+    });
+  if (workerPrefixCache.size >= WORKER_PREFIX_CACHE_LIMIT) {
+    const oldestKey = workerPrefixCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      workerPrefixCache.delete(oldestKey);
+    }
+  }
+  workerPrefixCache.set(tenantId, promise);
+  return promise;
 }
 
 /**

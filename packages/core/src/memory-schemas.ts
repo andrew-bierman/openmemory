@@ -11,14 +11,35 @@ export const MemoryMetadataSchema = z.record(z.unknown()).default({});
  * input is held to this: graphs already stored must still export and restore.
  */
 export const MAX_METADATA_BYTES = 1_000_000;
+const CORE_TEXT_ENCODER = new TextEncoder();
+const MAX_ASCII_METADATA_SAFE_CHARS = Math.floor(MAX_METADATA_BYTES / 3);
+const GRAPH_RELATIONSHIP_SEP_RE = /[\s-]+/g;
+const NON_WHITESPACE_RE = /\S/;
+const LENS_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export function isMetadataWithinByteLimit(
+  metadata: Record<string, unknown>,
+): boolean {
+  let empty = true;
+  for (const key in metadata) {
+    if (Object.hasOwn(metadata, key)) {
+      empty = false;
+      break;
+    }
+  }
+  if (empty) return true;
+  const json = JSON.stringify(metadata);
+  // Every UTF-16 code unit encodes to 1..3 UTF-8 bytes (surrogate pairs: 2 -> 4).
+  if (json.length <= MAX_ASCII_METADATA_SAFE_CHARS) return true;
+  if (json.length > MAX_METADATA_BYTES) return false;
+  return CORE_TEXT_ENCODER.encode(json).byteLength <= MAX_METADATA_BYTES;
+}
+
 const MemoryMetadataInputSchema = z
   .record(z.unknown())
-  .refine(
-    (metadata) =>
-      new TextEncoder().encode(JSON.stringify(metadata)).byteLength <=
-      MAX_METADATA_BYTES,
-    { message: `metadata must be at most ${MAX_METADATA_BYTES} bytes of JSON` },
-  )
+  .refine(isMetadataWithinByteLimit, {
+    message: `metadata must be at most ${MAX_METADATA_BYTES} bytes of JSON`,
+  })
   .default({});
 
 export const MEMORY_TYPES = [
@@ -173,11 +194,11 @@ export const GraphRelationshipCatalog: GraphRelationshipDefinition[] =
   );
 
 export function normalizeGraphRelationship(value: string): GraphRelationship {
+  if (Object.hasOwn(GraphRelationshipDefinitions, value)) {
+    return value as GraphRelationship;
+  }
   return GraphRelationshipSchema.parse(
-    value
-      .trim()
-      .toLowerCase()
-      .replace(/[\s-]+/g, "_"),
+    value.trim().toLowerCase().replace(GRAPH_RELATIONSHIP_SEP_RE, "_"),
   );
 }
 
@@ -192,19 +213,20 @@ const MemoryContentSchema = z
   .string()
   .min(1)
   .max(200_000)
-  .regex(/\S/, "content must not be blank");
+  .regex(NON_WHITESPACE_RE, "content must not be blank");
 
 /** Search text: not empty and not only whitespace, which matches nothing. */
 const SearchQuerySchema = z
   .string()
   .min(1)
   .max(4_000)
-  .regex(/\S/, "query must not be blank");
+  .regex(NON_WHITESPACE_RE, "query must not be blank");
 
 /** Input tags are trimmed and deduplicated, keeping the caller's case. */
 const MemoryTagSchema = z.string().trim().min(1).max(80);
 const MemoryTagListSchema = z.array(MemoryTagSchema).max(50);
-const uniqueTags = (tags: string[]) => [...new Set(tags)];
+const uniqueTags = (tags: string[]) =>
+  tags.length <= 1 ? tags : [...new Set(tags)];
 export const MemoryTagsSchema = MemoryTagListSchema.transform(uniqueTags).default([]);
 const OptionalMemoryTagsSchema =
   MemoryTagListSchema.transform(uniqueTags).optional();
@@ -250,10 +272,7 @@ export const CreateMemorySchema = CreateMemoryFieldsSchema.superRefine(
 /** Names a lens. Chosen by the user; OpenMemory defines none of its own. */
 export const LensIdSchema = z
   .string()
-  .regex(
-    /^[a-z0-9][a-z0-9_-]{0,63}$/,
-    "use 1 to 64 lowercase letters, digits, - or _",
-  );
+  .regex(LENS_ID_RE, "use 1 to 64 lowercase letters, digits, - or _");
 
 export const SearchTuningSchema = z.object({
   semanticWeight: z.number().min(0).max(1).optional(),
@@ -302,10 +321,9 @@ export const GraphEdgeFieldsSchema = z.object({
     .min(1)
     .max(80)
     .transform((value) =>
-      value
-        .trim()
-        .toLowerCase()
-        .replace(/[\s-]+/g, "_"),
+      Object.hasOwn(GraphRelationshipDefinitions, value)
+        ? value
+        : value.trim().toLowerCase().replace(GRAPH_RELATIONSHIP_SEP_RE, "_"),
     )
     .pipe(GraphRelationshipSchema),
   weight: z.number().min(0).max(1).optional(),
