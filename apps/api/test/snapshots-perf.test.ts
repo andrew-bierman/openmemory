@@ -142,6 +142,7 @@ describe("snapshots/sandboxes modularization and parallel I/O", () => {
       plan: "pro",
       limits: PLAN_LIMITS.pro,
     });
+    await graph.deleteLens("work");
 
     const pluginStarted = deferred<void>();
     const lensStarted = deferred<void>();
