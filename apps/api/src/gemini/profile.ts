@@ -60,6 +60,16 @@ const CATEGORY_BY_TYPE: Partial<Record<MemoryRecord["type"], GeminiCategory>> =
 const CATEGORY_ORDER = new Map<string, number>(
   GEMINI_CATEGORIES.map(({ id }, index) => [id, index]),
 );
+const TEXT_ENCODER = new TextEncoder();
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", {
+  fatal: true,
+  ignoreBOM: false,
+});
+const WHITESPACE_PATTERN = /\s+/g;
+const CALENDAR_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const HEX_BYTE_TABLE = Array.from({ length: 256 }, (_, value) =>
+  value.toString(16).padStart(2, "0"),
+);
 
 export async function buildGeminiExport(graphExport: {
   exportedAt: string;
@@ -71,27 +81,30 @@ export async function buildGeminiExport(graphExport: {
   omittedCount: number;
 }> {
   const exportedAt = Date.parse(graphExport.exportedAt);
-  const entries = graphExport.memories
-    .filter(
-      (memory) =>
-        isActiveLatest(memory) &&
-        !isExpired(memory, exportedAt) &&
-        // Blank content has no statement to write.
-        collapseWhitespace(memory.content) !== "",
-    )
-    .map((memory) => ({ memory, item: toGeminiItem(memory) }))
-    .sort(
-      (a, b) =>
-        categoryIndex(a.item.category) - categoryIndex(b.item.category) ||
-        compareStrings(a.memory.createdAt, b.memory.createdAt) ||
-        compareStrings(a.memory.id, b.memory.id),
-    );
+  const entries: Array<{
+    memory: MemoryRecord;
+    item: GeminiItem;
+    order: number;
+  }> = [];
+  for (const memory of graphExport.memories) {
+    if (!isActiveLatest(memory) || isExpired(memory, exportedAt)) continue;
+    const statement = collapseWhitespace(memory.content);
+    // Blank content has no statement to write.
+    if (!statement) continue;
+    const item = toGeminiItem(memory, statement);
+    entries.push({ memory, item, order: categoryIndex(item.category) });
+  }
+  entries.sort(
+    (a, b) =>
+      a.order - b.order ||
+      compareStrings(a.memory.createdAt, b.memory.createdAt) ||
+      compareStrings(a.memory.id, b.memory.id),
+  );
   if (entries.length > GEMINI_LIMITS.maxMemories) throw exportTooLarge();
 
   const text = formatGeminiMemoryText(entries.map(({ item }) => item));
-  const encoder = new TextEncoder();
-  const textBytes = encoder.encode(text);
-  const sidecarBytes = encoder.encode(
+  const textBytes = TEXT_ENCODER.encode(text);
+  const sidecarBytes = TEXT_ENCODER.encode(
     JSON.stringify({
       format: "openmemory-gemini",
       version: 1,
@@ -161,16 +174,21 @@ export async function resolveGeminiImport(input: {
     throw entryTooLarge();
   }
 
-  const incoming =
+  const nowDatePrefix = input.now.slice(0, 10);
+  const [incoming, existing] = await Promise.all([
     source.origin === "sidecar"
-      ? source.memories
-      : await Promise.all(
-          source.items.map((item) => toMemoryRecord(item, input.now)),
-        );
+      ? Promise.resolve(source.memories)
+      : Promise.all(
+          source.items.map((item) =>
+            toMemoryRecord(item, input.now, nowDatePrefix),
+          ),
+        ),
+    input.loadExisting(),
+  ]);
   const { memories, forgotten } = dropKnown(
     // Sidecar memories are distinct records even when their content matches.
     source.origin === "text" ? uniqueByContent(incoming) : incoming,
-    await input.loadExisting(),
+    existing,
     input.now,
   );
   const graphExport = GraphExportPayloadSchema.safeParse({
@@ -198,15 +216,13 @@ export async function resolveGeminiImport(input: {
 
 /** Encodes in chunks: a whole archive is too long for one argument list. */
 export function encodeBase64(bytes: Uint8Array<ArrayBuffer>): string {
-  // A multiple of 3, so only the last chunk is padded.
-  const chunkSize = 0x6000;
+  // A multiple of 3 (12,288 bytes) so only the last chunk is padded and argument
+  // counts stay well below engine stack limits.
+  const chunkSize = 0x3000;
   const parts: string[] = [];
   for (let start = 0; start < bytes.length; start += chunkSize) {
-    let binary = "";
-    for (const byte of bytes.subarray(start, start + chunkSize)) {
-      binary += String.fromCharCode(byte);
-    }
-    parts.push(btoa(binary));
+    const chunk = bytes.subarray(start, start + chunkSize);
+    parts.push(btoa(String.fromCharCode(...chunk)));
   }
   return parts.join("");
 }
@@ -317,9 +333,7 @@ function findTextEntry(
 
 function decodeUtf8(bytes: Uint8Array<ArrayBuffer>): string {
   try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
-      bytes,
-    );
+    return UTF8_FATAL_DECODER.decode(bytes);
   } catch {
     throw new GeminiProfileError(
       "invalid_gemini_archive",
@@ -338,7 +352,7 @@ function parseText(text: string): GeminiParseResult {
   return parseGeminiMemoryText(text);
 }
 
-function toGeminiItem(memory: MemoryRecord): GeminiItem {
+function toGeminiItem(memory: MemoryRecord, statement: string): GeminiItem {
   const saved = isRecord(memory.metadata.gemini) ? memory.metadata.gemini : {};
   const evidence =
     typeof saved.evidence === "string"
@@ -352,7 +366,7 @@ function toGeminiItem(memory: MemoryRecord): GeminiItem {
     category: isGeminiCategory(saved.category)
       ? saved.category
       : (CATEGORY_BY_TYPE[memory.type] ?? "events"),
-    statement: collapseWhitespace(memory.content),
+    statement,
     // Never a made-up user quote.
     evidence: evidence || `OpenMemory ${memory.type} memory`,
     ...(date ? { date } : {}),
@@ -362,10 +376,11 @@ function toGeminiItem(memory: MemoryRecord): GeminiItem {
 async function toMemoryRecord(
   item: GeminiItem,
   now: string,
+  nowDatePrefix: string,
 ): Promise<MemoryRecord> {
   const { category, statement, evidence, date } = item;
   const hash = await sha256Hex(
-    new TextEncoder().encode(`${category}\n${dedupeKey(statement)}`),
+    TEXT_ENCODER.encode(`${category}\n${dedupeKey(statement)}`),
   );
   return {
     id: `mem_gemini_${hash.slice(0, 32)}`,
@@ -385,7 +400,7 @@ async function toMemoryRecord(
     confidence: 0.8,
     importance: 0.5,
     // A planned event must not hide the memory until its date arrives.
-    ...(date && date <= now.slice(0, 10)
+    ...(date && date <= nowDatePrefix
       ? { validFrom: `${date}T00:00:00.000Z` }
       : {}),
     entityIds: [],
@@ -413,21 +428,19 @@ function dropKnown(
   existing: readonly MemoryRecord[],
   now: string,
 ): { memories: MemoryRecord[]; forgotten: number } {
-  const existingIds = new Set(existing.map(({ id }) => id));
-  const activeKeys = new Set(
-    existing
-      .filter(
-        (memory) =>
-          // An expired copy is no longer usable, so it is not a duplicate.
-          isActiveLatest(memory) && !isExpired(memory, Date.parse(now)),
-      )
-      .map(({ content }) => dedupeKey(content)),
-  );
-  const forgottenKeys = new Set(
-    existing
-      .filter(({ status }) => status === "forgotten")
-      .map(({ content }) => dedupeKey(content)),
-  );
+  const nowMs = Date.parse(now);
+  const existingIds = new Set<string>();
+  const activeKeys = new Set<string>();
+  const forgottenKeys = new Set<string>();
+  for (const memory of existing) {
+    existingIds.add(memory.id);
+    if (memory.status === "forgotten") {
+      forgottenKeys.add(dedupeKey(memory.content));
+    } else if (isActiveLatest(memory) && !isExpired(memory, nowMs)) {
+      // An expired copy is no longer usable, so it is not a duplicate.
+      activeKeys.add(dedupeKey(memory.content));
+    }
+  }
   let forgotten = 0;
   const memories = incoming.filter((memory) => {
     // A known id stays in: the graph merge reports it as skipped.
@@ -446,7 +459,7 @@ function dedupeKey(content: string): string {
 }
 
 function collapseWhitespace(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
+  return value.replace(WHITESPACE_PATTERN, " ").trim();
 }
 
 function isActiveLatest(memory: MemoryRecord): boolean {
@@ -466,7 +479,7 @@ function categoryIndex(category: GeminiCategory): number {
 }
 
 function isCalendarDate(value: unknown): value is string {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+  if (typeof value !== "string" || !CALENDAR_DATE_PATTERN.test(value)) {
     return false;
   }
   const time = Date.parse(`${value}T00:00:00.000Z`);
@@ -482,9 +495,11 @@ function compareStrings(a: string, b: string): number {
 
 async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join(
-    "",
-  );
+  let out = "";
+  for (const byte of digest) {
+    out += HEX_BYTE_TABLE[byte];
+  }
+  return out;
 }
 
 function exportTooLarge() {

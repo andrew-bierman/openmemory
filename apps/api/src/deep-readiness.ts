@@ -44,41 +44,42 @@ async function checkAuthDatabase(
     return { authDb: false, authSchema: false };
   }
   const orm = drizzle(env.AUTH_DB);
-  try {
-    // Reaching the catalog proves the database answers queries.
-    const ping = await orm.select({ ok: count() }).from(sqliteMaster);
-    if (ping.length !== 1) {
-      return { authDb: false, authSchema: false };
-    }
-  } catch {
+  const [pingResult, tablesResult, planColumnResult] = await Promise.allSettled(
+    [
+      // Reaching the catalog proves the database answers queries.
+      orm.select({ ok: count() }).from(sqliteMaster),
+      orm
+        .select({ name: sqliteMaster.name })
+        .from(sqliteMaster)
+        .where(
+          and(
+            eq(sqliteMaster.type, "table"),
+            inArray(sqliteMaster.name, [...REQUIRED_AUTH_TABLES]),
+          ),
+        ),
+      // Selecting the column fails when the plan migration has not been applied.
+      // It must be table-qualified: SQLite reads an unknown double-quoted
+      // identifier as a string literal, which would make the probe always pass.
+      orm
+        .select({ plan: sql`${workspace}.${sql.identifier("plan")}` })
+        .from(workspace)
+        .limit(1),
+    ],
+  );
+  if (pingResult.status !== "fulfilled" || pingResult.value.length !== 1) {
     return { authDb: false, authSchema: false };
   }
-
-  try {
-    const rows = await orm
-      .select({ name: sqliteMaster.name })
-      .from(sqliteMaster)
-      .where(
-        and(
-          eq(sqliteMaster.type, "table"),
-          inArray(sqliteMaster.name, [...REQUIRED_AUTH_TABLES]),
-        ),
-      );
-    const present = new Set(rows.map((row) => row.name));
-    if (!REQUIRED_AUTH_TABLES.every((table) => present.has(table))) {
-      return { authDb: true, authSchema: false };
-    }
-    // Selecting the column fails when the plan migration has not been applied.
-    // It must be table-qualified: SQLite reads an unknown double-quoted
-    // identifier as a string literal, which would make the probe always pass.
-    await orm
-      .select({ plan: sql`${workspace}.${sql.identifier("plan")}` })
-      .from(workspace)
-      .limit(1);
-    return { authDb: true, authSchema: true };
-  } catch {
+  if (
+    tablesResult.status !== "fulfilled" ||
+    planColumnResult.status !== "fulfilled"
+  ) {
     return { authDb: true, authSchema: false };
   }
+  const present = new Set(tablesResult.value.map((row) => row.name));
+  if (!REQUIRED_AUTH_TABLES.every((table) => present.has(table))) {
+    return { authDb: true, authSchema: false };
+  }
+  return { authDb: true, authSchema: true };
 }
 
 export async function checkDeepReadiness(
