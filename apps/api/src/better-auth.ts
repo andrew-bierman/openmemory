@@ -58,6 +58,20 @@ const OFFERED_SCOPES = [
   "memory:write",
   "memory:shared:read",
 ];
+const OFFERED_SCOPE_SET: ReadonlySet<string> = new Set(OFFERED_SCOPES);
+const MCP_PROTECTED_RESOURCE_SCOPES = [
+  "openid",
+  "profile",
+  // MCP SDK clients request exactly these, and get no refresh token
+  // without it.
+  "offline_access",
+  "memory:read",
+  "memory:write",
+  "memory:shared:read",
+];
+const WHITESPACE_PATTERN = /\s+/;
+const SESSION_COOKIE_NAME = "better-auth.session_token";
+const SECURE_SESSION_COOKIE_NAME = "__Secure-better-auth.session_token";
 const memoryDb: MemoryDB = {};
 
 export type OpenMemoryAuthOptions = {
@@ -117,10 +131,10 @@ function beforeAuthRequest(env: Env) {
       ctx.path === "/oauth2/register" &&
       typeof ctx.body?.scope === "string"
     ) {
-      const requested: string[] = ctx.body.scope.split(/\s+/).filter(Boolean);
-      const offered = requested.filter((value) =>
-        OFFERED_SCOPES.includes(value),
-      );
+      const requested: string[] = ctx.body.scope
+        .split(WHITESPACE_PATTERN)
+        .filter(Boolean);
+      const offered = requested.filter((value) => OFFERED_SCOPE_SET.has(value));
       if (offered.length === requested.length) return;
       return {
         context: {
@@ -338,10 +352,62 @@ export function handleOpenMemoryAuthRequest(
 ) {
   const pathname = new URL(request.url).pathname;
   if (pathname === `${AUTH_BASE_PATH}/capabilities`) {
+    const socialProviders: string[] = [];
+    if (env.AUTH_DB && env.BETTER_AUTH_SECRET) {
+      if (env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET) {
+        socialProviders.push("github");
+      }
+      if (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET) {
+        socialProviders.push("google");
+      }
+    }
     return json({
       emailOTP: passwordlessReady(env),
-      socialProviders: Object.keys(createSocialProviders(env)),
+      socialProviders,
     });
+  }
+
+  // `/api/auth/get-session` and `/.well-known/oauth-protected-resource/mcp`
+  // do not use the Better Auth router; enforce secret configuration without
+  // constructing the full Better Auth instance, Drizzle adapter, and 5 plugins.
+  if (
+    pathname === `${AUTH_BASE_PATH}/get-session` ||
+    pathname === "/.well-known/oauth-protected-resource/mcp"
+  ) {
+    const authBaseUrl = resolveAuthBaseUrl(env, request);
+    try {
+      resolveAuthSecret(env, request, authBaseUrl);
+    } catch (error) {
+      if (error instanceof AuthConfigurationError) {
+        return json(
+          {
+            error: error.code,
+            message: "Authentication is not configured.",
+          },
+          error.status,
+        );
+      }
+      throw error;
+    }
+
+    if (pathname === `${AUTH_BASE_PATH}/get-session`) {
+      return handleOpenMemorySessionRequest(env, request);
+    }
+
+    const resourceBaseUrl = resolveResourceBaseUrl(authBaseUrl);
+    return json(
+      {
+        resource: `${resourceBaseUrl}/mcp`,
+        // RFC 9728: issuer identifiers, not metadata document URLs.
+        authorization_servers: [`${authBaseUrl}${AUTH_BASE_PATH}`],
+        scopes_supported: MCP_PROTECTED_RESOURCE_SCOPES,
+        bearer_methods_supported: ["header"],
+      },
+      200,
+      {
+        "cache-control": "public, max-age=300",
+      },
+    );
   }
 
   let auth: ReturnType<typeof createOpenMemoryAuth>;
@@ -360,43 +426,12 @@ export function handleOpenMemoryAuthRequest(
     throw error;
   }
 
-  if (pathname === `${AUTH_BASE_PATH}/get-session`) {
-    return handleOpenMemorySessionRequest(env, request);
-  }
-
   if (pathname.startsWith("/.well-known/oauth-authorization-server")) {
     return oauthProviderAuthServerMetadata(auth)(request);
   }
 
   if (pathname.startsWith("/.well-known/openid-configuration")) {
     return oauthProviderOpenIdConfigMetadata(auth)(request);
-  }
-
-  if (pathname === "/.well-known/oauth-protected-resource/mcp") {
-    const authBaseUrl = resolveAuthBaseUrl(env, request);
-    const resourceBaseUrl = resolveResourceBaseUrl(authBaseUrl);
-    return json(
-      {
-        resource: `${resourceBaseUrl}/mcp`,
-        // RFC 9728: issuer identifiers, not metadata document URLs.
-        authorization_servers: [`${authBaseUrl}${AUTH_BASE_PATH}`],
-        scopes_supported: [
-          "openid",
-          "profile",
-          // MCP SDK clients request exactly these, and get no refresh token
-          // without it.
-          "offline_access",
-          "memory:read",
-          "memory:write",
-          "memory:shared:read",
-        ],
-        bearer_methods_supported: ["header"],
-      },
-      200,
-      {
-        "cache-control": "public, max-age=300",
-      },
-    );
   }
 
   return auth.handler(request);
@@ -596,7 +631,11 @@ function createSocialProviders(env: Env) {
 }
 
 function trimTrailingSlash(value: string) {
-  return value.replace(/\/+$/, "");
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47 /* "/" */) {
+    end -= 1;
+  }
+  return end === value.length ? value : value.slice(0, end);
 }
 
 async function handleOpenMemorySessionRequest(env: Env, request: Request) {
@@ -608,29 +647,45 @@ async function handleOpenMemorySessionRequest(env: Env, request: Request) {
 
 export function getSessionToken(headers: Headers) {
   const cookie = headers.get("cookie");
-  if (!cookie) {
+  if (!cookie || !cookie.includes(SESSION_COOKIE_NAME)) {
     return undefined;
   }
 
   let fallbackToken: string | undefined;
-  for (const part of cookie.split(";")) {
-    const [rawName, ...rawValue] = part.trim().split("=");
-    if (
-      rawName === "better-auth.session_token" ||
-      rawName === "__Secure-better-auth.session_token"
-    ) {
-      try {
-        const value = decodeURIComponent(rawValue.join("="));
-        const token = value.split(".")[0];
-        if (!token) continue;
-        if (rawName === "__Secure-better-auth.session_token") {
-          return token;
+  let start = 0;
+  while (start <= cookie.length) {
+    const semi = cookie.indexOf(";", start);
+    const end = semi === -1 ? cookie.length : semi;
+    const part = cookie.slice(start, end).trim();
+    if (part.length > 0) {
+      const eqIdx = part.indexOf("=");
+      if (eqIdx > 0) {
+        const rawName = part.slice(0, eqIdx);
+        if (
+          rawName === SESSION_COOKIE_NAME ||
+          rawName === SECURE_SESSION_COOKIE_NAME
+        ) {
+          const encodedValue = part.slice(eqIdx + 1);
+          try {
+            const value = encodedValue.includes("%")
+              ? decodeURIComponent(encodedValue)
+              : encodedValue;
+            const dotIdx = value.indexOf(".");
+            const token = dotIdx === -1 ? value : value.slice(0, dotIdx);
+            if (token) {
+              if (rawName === SECURE_SESSION_COOKIE_NAME) {
+                return token;
+              }
+              fallbackToken ??= token;
+            }
+          } catch {
+            // Ignore malformed percent-encoded cookie values.
+          }
         }
-        fallbackToken ??= token;
-      } catch {
-        continue;
       }
     }
+    if (semi === -1) break;
+    start = semi + 1;
   }
 
   return fallbackToken;
