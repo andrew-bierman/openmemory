@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_MEMORY_LAB_CONFIG } from "@openmemory/core";
 import {
+  buildFilteredPatchJson,
+  buildMemoryLabConfigFromLeaderboard,
+  buildSemanticMapPoints,
   computeTunedConfigDiff,
   filterEdgesByMinWeight,
   formatSuggestedActionLabel,
@@ -9,7 +12,7 @@ import {
 } from "./colab-patch-model";
 
 describe("parseColabPatchJson", () => {
-  test("parses edges, reviewQueue, clusterSummaries, summary, evalReport, and tunedConfig", () => {
+  test("parses edges, reviewQueue, clusters, projections, summary, evalReport leaderboard, and tunedConfig", () => {
     const parsed = parseColabPatchJson(
       JSON.stringify({
         version: 1,
@@ -72,6 +75,12 @@ describe("parseColabPatchJson", () => {
             centroid2d: [0.25, -0.5],
           },
         ],
+        projections: {
+          mem_1: [-1, 0.5],
+          mem_2: [0, 0],
+          mem_3: [1, -0.5],
+          mem_bad: ["oops"],
+        },
         summary: {
           activeMemories: 10,
           suggestedEdges: 2,
@@ -87,8 +96,28 @@ describe("parseColabPatchJson", () => {
           bestRecallAt5: 0.89,
           baselineMrr: 0.85,
           mrrDelta: 0.07,
+          leaderboard: [
+            {
+              semanticWeight: 0.55,
+              keywordWeight: 0.2,
+              graphWeight: 0.25,
+              hopDepth: 2,
+              decayModel: "fademem",
+              decayHalfLifeDays: 45,
+              mrr: 0.92,
+              ndcgAt10: 0.94,
+              recallAt5: 0.89,
+              compositeScore: 0.9225,
+            },
+          ],
           decayComparison: {
             best: { decayModel: "fademem", halfLifeDays: 90 },
+            ageBuckets: {
+              recent_0_7d: 4,
+              mid_8_30d: 3,
+              aged_31d_plus: 3,
+              unknown: 0,
+            },
           },
         },
         tunedConfig: {
@@ -109,10 +138,17 @@ describe("parseColabPatchJson", () => {
     ]);
     expect(parsed.clusterSummaries).toHaveLength(1);
     expect(parsed.clusterSummaries[0]?.centroid2d).toEqual([0.25, -0.5]);
+    expect(Object.keys(parsed.projections)).toEqual([
+      "mem_1",
+      "mem_2",
+      "mem_3",
+    ]);
     expect(parsed.summary?.modularity).toBe(0.61);
     expect(parsed.evalReport?.mrrDelta).toBe(0.07);
     expect(parsed.evalReport?.bestDecayModel).toBe("fademem");
     expect(parsed.evalReport?.bestDecayHalfLifeDays).toBe(90);
+    expect(parsed.evalReport?.leaderboard).toHaveLength(1);
+    expect(parsed.evalReport?.ageBuckets?.recent_0_7d).toBe(4);
     expect(parsed.bestMrr).toBe(0.92);
   });
 
@@ -242,9 +278,85 @@ describe("colab patch studio helpers", () => {
       "decayHalfLifeDays",
     ]);
     expect(diff[0]).toMatchObject({
-      currentValue: DEFAULT_MEMORY_LAB_CONFIG.retrieval.semanticWeight.toFixed(2),
+      currentValue:
+        DEFAULT_MEMORY_LAB_CONFIG.retrieval.semanticWeight.toFixed(2),
       nextValue: "0.60",
     });
+  });
+
+  test("buildSemanticMapPoints normalizes 2D projections and marks cluster medoids", () => {
+    const points = buildSemanticMapPoints({
+      clusterSummaries: [
+        {
+          clusterId: "cluster_01",
+          label: "tooling · bun",
+          size: 2,
+          memberIds: ["a", "b"],
+          medoidId: "a",
+          medoidPreview: "Prefer Bun",
+          dominantType: "preference",
+          topTerms: ["bun"],
+          cohesion: 0.9,
+        },
+      ],
+      projections: {
+        a: [-1, -1],
+        b: [1, 1],
+        orphan: [0, 0],
+      },
+    });
+    expect(points).toHaveLength(3);
+    const ptA = points.find((p) => p.id === "a")!;
+    const ptB = points.find((p) => p.id === "b")!;
+    const ptO = points.find((p) => p.id === "orphan")!;
+    expect(ptA.isMedoid).toBe(true);
+    expect(ptB.isMedoid).toBe(false);
+    expect(ptO.clusterId).toBeNull();
+    expect(ptA.svgX).toBeLessThan(ptB.svgX);
+    expect(ptA.svgY).toBeGreaterThan(ptB.svgY);
+  });
+
+  test("buildMemoryLabConfigFromLeaderboard and buildFilteredPatchJson produce valid v1 payloads", () => {
+    const cfg = buildMemoryLabConfigFromLeaderboard({
+      semanticWeight: 0.55,
+      keywordWeight: 0.2,
+      graphWeight: 0.25,
+      hopDepth: 3,
+      decayModel: "fademem",
+      decayHalfLifeDays: 90,
+      mrr: 0.95,
+      ndcgAt10: 0.96,
+      recallAt5: 0.9,
+      compositeScore: 0.94,
+    });
+    expect(cfg.version).toBe(1);
+    expect((cfg.retrieval as Record<string, unknown>).hopDepth).toBe(3);
+
+    const parsed = parseColabPatchJson(
+      JSON.stringify({
+        version: 1,
+        bulkEdgesPayload: {
+          edges: [
+            { sourceId: "a", targetId: "b", relationship: "relates_to", weight: 0.9 },
+            { sourceId: "b", targetId: "c", relationship: "relates_to", weight: 0.55 },
+          ],
+        },
+        reviewQueue: {
+          mergeCandidates: [
+            { sourceId: "a", targetId: "b", similarity: 0.92, kind: "merge_duplicate" },
+          ],
+          contradictionCandidates: [],
+        },
+      }),
+    );
+
+    const filteredJson = buildFilteredPatchJson(parsed, {
+      minEdgeWeight: 0.75,
+      dismissedIds: new Set(["merge:a:b"]),
+    });
+    const reparsed = parseColabPatchJson(filteredJson);
+    expect(reparsed.edges).toHaveLength(1);
+    expect(reparsed.mergeCandidates).toHaveLength(0);
   });
 
   test("formatSuggestedActionLabel returns readable labels", () => {

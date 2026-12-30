@@ -46,6 +46,26 @@ export type ColabPatchSummary = {
   contradictionCandidateCount?: number;
 };
 
+export type ColabLeaderboardEntry = {
+  semanticWeight: number;
+  keywordWeight: number;
+  graphWeight: number;
+  hopDepth: number;
+  decayModel: string;
+  decayHalfLifeDays: number;
+  mrr: number;
+  ndcgAt10: number;
+  recallAt5: number;
+  compositeScore: number;
+};
+
+export type ColabAgeBuckets = {
+  recent_0_7d: number;
+  mid_8_30d: number;
+  aged_31d_plus: number;
+  unknown: number;
+};
+
 export type ColabEvalReport = {
   evalCaseCount?: number;
   selfSupervised?: boolean;
@@ -58,6 +78,8 @@ export type ColabEvalReport = {
   mrrDelta?: number;
   bestDecayModel?: string;
   bestDecayHalfLifeDays?: number;
+  leaderboard: ColabLeaderboardEntry[];
+  ageBuckets?: ColabAgeBuckets;
 };
 
 export type ParsedColabPatch = {
@@ -68,6 +90,7 @@ export type ParsedColabPatch = {
   contradictionCandidates: ColabReviewCandidate[];
   communities?: string[][];
   clusterSummaries: ColabClusterSummary[];
+  projections: Record<string, [number, number]>;
   summary?: ColabPatchSummary;
   evalReport?: ColabEvalReport;
   tunedConfig?: Record<string, unknown>;
@@ -89,6 +112,31 @@ export type ConfigDiffRow = {
   currentValue: string;
   nextValue: string;
 };
+
+export type SemanticMapPoint = {
+  id: string;
+  x: number;
+  y: number;
+  svgX: number;
+  svgY: number;
+  clusterId: string | null;
+  clusterLabel: string;
+  color: string;
+  isMedoid: boolean;
+};
+
+export const CLUSTER_MAP_PALETTE = [
+  "#2563eb",
+  "#7c3aed",
+  "#059669",
+  "#d97706",
+  "#db2777",
+  "#0891b2",
+  "#4f46e5",
+  "#dc2626",
+] as const;
+
+const UNCLUSTERED_COLOR = "#64748b";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -185,6 +233,26 @@ function parseClusterSummaries(raw: unknown): ColabClusterSummary[] {
   return clusters;
 }
 
+function parseProjections(raw: unknown): Record<string, [number, number]> {
+  if (!isRecord(raw)) return {};
+  const projections: Record<string, [number, number]> = {};
+  for (const [id, coords] of Object.entries(raw)) {
+    if (
+      !id ||
+      !Array.isArray(coords) ||
+      coords.length < 2 ||
+      typeof coords[0] !== "number" ||
+      !Number.isFinite(coords[0]) ||
+      typeof coords[1] !== "number" ||
+      !Number.isFinite(coords[1])
+    ) {
+      continue;
+    }
+    projections[id] = [coords[0], coords[1]];
+  }
+  return projections;
+}
+
 function parseSummary(raw: unknown): ColabPatchSummary | undefined {
   if (!isRecord(raw)) return undefined;
   const summary: ColabPatchSummary = {};
@@ -210,48 +278,119 @@ function parseSummary(raw: unknown): ColabPatchSummary | undefined {
   return hasAny ? summary : undefined;
 }
 
+function parseLeaderboard(raw: unknown): ColabLeaderboardEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const rows: ColabLeaderboardEntry[] = [];
+  for (const entry of raw) {
+    if (!isRecord(entry)) continue;
+    const semanticWeight = readFiniteNumber(entry.semanticWeight);
+    const keywordWeight = readFiniteNumber(entry.keywordWeight);
+    const graphWeight = readFiniteNumber(entry.graphWeight);
+    const hopDepth = readFiniteNumber(entry.hopDepth);
+    const decayModel = readNonEmptyString(entry.decayModel);
+    const decayHalfLifeDays = readFiniteNumber(entry.decayHalfLifeDays);
+    const mrr = readFiniteNumber(entry.mrr);
+    if (
+      semanticWeight === undefined ||
+      keywordWeight === undefined ||
+      graphWeight === undefined ||
+      hopDepth === undefined ||
+      !decayModel ||
+      decayHalfLifeDays === undefined ||
+      mrr === undefined
+    ) {
+      continue;
+    }
+    rows.push({
+      semanticWeight,
+      keywordWeight,
+      graphWeight,
+      hopDepth,
+      decayModel,
+      decayHalfLifeDays,
+      mrr,
+      ndcgAt10: readFiniteNumber(entry.ndcgAt10) ?? 0,
+      recallAt5: readFiniteNumber(entry.recallAt5) ?? 0,
+      compositeScore: readFiniteNumber(entry.compositeScore) ?? mrr,
+    });
+  }
+  return rows;
+}
+
+function parseAgeBuckets(raw: unknown): ColabAgeBuckets | undefined {
+  if (!isRecord(raw)) return undefined;
+  const recent = readFiniteNumber(raw.recent_0_7d);
+  const mid = readFiniteNumber(raw.mid_8_30d);
+  const aged = readFiniteNumber(raw.aged_31d_plus);
+  const unknown = readFiniteNumber(raw.unknown) ?? 0;
+  if (recent === undefined && mid === undefined && aged === undefined) {
+    return undefined;
+  }
+  return {
+    recent_0_7d: recent ?? 0,
+    mid_8_30d: mid ?? 0,
+    aged_31d_plus: aged ?? 0,
+    unknown,
+  };
+}
+
 function parseEvalReport(raw: unknown): ColabEvalReport | undefined {
   if (!isRecord(raw)) return undefined;
+  const decayComp = isRecord(raw.decayComparison) ? raw.decayComparison : null;
   const decayBest =
-    isRecord(raw.decayComparison) && isRecord(raw.decayComparison.best)
-      ? raw.decayComparison.best
-      : null;
-  const report: ColabEvalReport = {
-    ...(readFiniteNumber(raw.evalCaseCount) !== undefined
-      ? { evalCaseCount: readFiniteNumber(raw.evalCaseCount) }
-      : {}),
+    decayComp && isRecord(decayComp.best) ? decayComp.best : null;
+  const leaderboard = parseLeaderboard(raw.leaderboard);
+  const ageBuckets = decayComp ? parseAgeBuckets(decayComp.ageBuckets) : undefined;
+
+  const evalCaseCount = readFiniteNumber(raw.evalCaseCount);
+  const metric = readNonEmptyString(raw.metric);
+  const bestMrr = readFiniteNumber(raw.bestMrr);
+  const bestNdcgAt10 = readFiniteNumber(raw.bestNdcgAt10);
+  const bestRecallAt5 = readFiniteNumber(raw.bestRecallAt5);
+  const bestComposite = readFiniteNumber(raw.bestComposite);
+  const baselineMrr = readFiniteNumber(raw.baselineMrr);
+  const mrrDelta = readFiniteNumber(raw.mrrDelta);
+  const bestDecayModel = decayBest
+    ? readNonEmptyString(decayBest.decayModel)
+    : undefined;
+  const bestDecayHalfLifeDays = decayBest
+    ? readFiniteNumber(decayBest.halfLifeDays)
+    : undefined;
+
+  const hasFields =
+    evalCaseCount !== undefined ||
+    typeof raw.selfSupervised === "boolean" ||
+    Boolean(metric) ||
+    bestMrr !== undefined ||
+    bestNdcgAt10 !== undefined ||
+    bestRecallAt5 !== undefined ||
+    bestComposite !== undefined ||
+    baselineMrr !== undefined ||
+    mrrDelta !== undefined ||
+    Boolean(bestDecayModel) ||
+    bestDecayHalfLifeDays !== undefined ||
+    leaderboard.length > 0 ||
+    Boolean(ageBuckets);
+
+  if (!hasFields) return undefined;
+
+  return {
+    ...(evalCaseCount !== undefined ? { evalCaseCount } : {}),
     ...(typeof raw.selfSupervised === "boolean"
       ? { selfSupervised: raw.selfSupervised }
       : {}),
-    ...(readNonEmptyString(raw.metric)
-      ? { metric: readNonEmptyString(raw.metric) }
-      : {}),
-    ...(readFiniteNumber(raw.bestMrr) !== undefined
-      ? { bestMrr: readFiniteNumber(raw.bestMrr) }
-      : {}),
-    ...(readFiniteNumber(raw.bestNdcgAt10) !== undefined
-      ? { bestNdcgAt10: readFiniteNumber(raw.bestNdcgAt10) }
-      : {}),
-    ...(readFiniteNumber(raw.bestRecallAt5) !== undefined
-      ? { bestRecallAt5: readFiniteNumber(raw.bestRecallAt5) }
-      : {}),
-    ...(readFiniteNumber(raw.bestComposite) !== undefined
-      ? { bestComposite: readFiniteNumber(raw.bestComposite) }
-      : {}),
-    ...(readFiniteNumber(raw.baselineMrr) !== undefined
-      ? { baselineMrr: readFiniteNumber(raw.baselineMrr) }
-      : {}),
-    ...(readFiniteNumber(raw.mrrDelta) !== undefined
-      ? { mrrDelta: readFiniteNumber(raw.mrrDelta) }
-      : {}),
-    ...(decayBest && readNonEmptyString(decayBest.decayModel)
-      ? { bestDecayModel: readNonEmptyString(decayBest.decayModel) }
-      : {}),
-    ...(decayBest && readFiniteNumber(decayBest.halfLifeDays) !== undefined
-      ? { bestDecayHalfLifeDays: readFiniteNumber(decayBest.halfLifeDays) }
-      : {}),
+    ...(metric ? { metric } : {}),
+    ...(bestMrr !== undefined ? { bestMrr } : {}),
+    ...(bestNdcgAt10 !== undefined ? { bestNdcgAt10 } : {}),
+    ...(bestRecallAt5 !== undefined ? { bestRecallAt5 } : {}),
+    ...(bestComposite !== undefined ? { bestComposite } : {}),
+    ...(baselineMrr !== undefined ? { baselineMrr } : {}),
+    ...(mrrDelta !== undefined ? { mrrDelta } : {}),
+    ...(bestDecayModel ? { bestDecayModel } : {}),
+    ...(bestDecayHalfLifeDays !== undefined ? { bestDecayHalfLifeDays } : {}),
+    ...(ageBuckets ? { ageBuckets } : {}),
+    leaderboard,
   };
-  return Object.keys(report).length > 0 ? report : undefined;
 }
 
 export function parseColabPatchJson(rawJson: string): ParsedColabPatch {
@@ -316,6 +455,7 @@ export function parseColabPatchJson(rawJson: string): ParsedColabPatch {
     ),
     ...(communities ? { communities } : {}),
     clusterSummaries: parseClusterSummaries(parsed.clusterSummaries),
+    projections: parseProjections(parsed.projections),
     ...(summary ? { summary } : {}),
     ...(evalReport ? { evalReport } : {}),
     ...(isRecord(parsed.tunedConfig)
@@ -455,6 +595,125 @@ export function computeTunedConfigDiff(
   }
 
   return rows;
+}
+
+export function buildMemoryLabConfigFromLeaderboard(
+  entry: ColabLeaderboardEntry,
+): Record<string, unknown> {
+  return {
+    version: 1,
+    preset: "custom",
+    evolution: {
+      timeTravelEnabled: true,
+      showSuperseded: true,
+      decayModel: entry.decayModel,
+      decayHalfLifeDays: entry.decayHalfLifeDays,
+    },
+    retrieval: {
+      semanticWeight: entry.semanticWeight,
+      keywordWeight: entry.keywordWeight,
+      graphWeight: entry.graphWeight,
+      hopDepth: entry.hopDepth,
+      resultLimit: 8,
+      aiRerank: true,
+    },
+  };
+}
+
+export function buildSemanticMapPoints(
+  patch: Pick<ParsedColabPatch, "clusterSummaries" | "projections">,
+  width = 400,
+  height = 220,
+  padding = 24,
+): SemanticMapPoint[] {
+  const entries = Object.entries(patch.projections);
+  if (entries.length === 0) return [];
+
+  const clusterByMember = new Map<
+    string,
+    { clusterId: string; label: string; color: string; isMedoid: boolean }
+  >();
+  patch.clusterSummaries.forEach((cluster, idx) => {
+    const color =
+      CLUSTER_MAP_PALETTE[idx % CLUSTER_MAP_PALETTE.length] ??
+      UNCLUSTERED_COLOR;
+    for (const memberId of cluster.memberIds) {
+      clusterByMember.set(memberId, {
+        clusterId: cluster.clusterId,
+        label: cluster.label,
+        color,
+        isMedoid: memberId === cluster.medoidId,
+      });
+    }
+  });
+
+  let minX = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const [, [x, y]] of entries) {
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  }
+
+  const spanX = Math.max(1e-6, maxX - minX);
+  const spanY = Math.max(1e-6, maxY - minY);
+  const usableW = Math.max(1, width - padding * 2);
+  const usableH = Math.max(1, height - padding * 2);
+
+  return entries.map(([id, [x, y]]) => {
+    const meta = clusterByMember.get(id);
+    const normX = maxX === minX ? 0.5 : (x - minX) / spanX;
+    const normY = maxY === minY ? 0.5 : (y - minY) / spanY;
+    return {
+      id,
+      x,
+      y,
+      svgX: Math.round((padding + normX * usableW) * 10) / 10,
+      svgY: Math.round((padding + (1 - normY) * usableH) * 10) / 10,
+      clusterId: meta?.clusterId ?? null,
+      clusterLabel: meta?.label ?? "Unclustered",
+      color: meta?.color ?? UNCLUSTERED_COLOR,
+      isMedoid: meta?.isMedoid ?? false,
+    };
+  });
+}
+
+export function buildFilteredPatchJson(
+  patch: ParsedColabPatch,
+  options: Readonly<{
+    minEdgeWeight: number;
+    dismissedIds: ReadonlySet<string>;
+  }>,
+): string {
+  const edges = filterEdgesByMinWeight(patch.edges, options.minEdgeWeight);
+  const mergeCandidates = patch.mergeCandidates.filter(
+    (c) => !options.dismissedIds.has(`merge:${c.sourceId}:${c.targetId}`),
+  );
+  const contradictionCandidates = patch.contradictionCandidates.filter(
+    (c) => !options.dismissedIds.has(`contra:${c.sourceId}:${c.targetId}`),
+  );
+  return `${JSON.stringify(
+    {
+      version: 1,
+      ...(patch.generatedAt ? { generatedAt: patch.generatedAt } : {}),
+      bulkEdgesPayload: { edges },
+      reviewQueue: { mergeCandidates, contradictionCandidates },
+      ...(patch.communities ? { communities: patch.communities } : {}),
+      ...(patch.clusterSummaries.length > 0
+        ? { clusterSummaries: patch.clusterSummaries }
+        : {}),
+      ...(Object.keys(patch.projections).length > 0
+        ? { projections: patch.projections }
+        : {}),
+      ...(patch.tunedConfig ? { tunedConfig: patch.tunedConfig } : {}),
+      ...(typeof patch.bestMrr === "number" ? { bestMrr: patch.bestMrr } : {}),
+    },
+    null,
+    2,
+  )}\n`;
 }
 
 export function formatSuggestedActionLabel(action: string | undefined): string {

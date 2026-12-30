@@ -2,7 +2,7 @@ import type { MemoryLabConfig } from "@openmemory/core";
 import { Badge, Button, Card, Textarea } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Upload, X } from "lucide-react";
+import { Copy, Download, Upload, X } from "lucide-react";
 import { type ChangeEvent, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useMemoryLabConfig } from "../../memory-lab-store";
@@ -13,6 +13,11 @@ import {
 import { useWorkspaceInvalidation } from "../workspace/queries";
 import { useWorkspace } from "../workspace/workspace-context";
 import {
+  ColabEvalLeaderboardPanel,
+  ColabSemanticScatterMap,
+} from "./colab-patch-map";
+import {
+  buildFilteredPatchJson,
   computeTunedConfigDiff,
   filterEdgesByMinWeight,
   getFilteredReviewCandidates,
@@ -28,30 +33,14 @@ import {
   ColabReviewQueue,
 } from "./colab-patch-sections";
 
-export function ColabPatchCard({
-  onImportConfigJson,
-}: Readonly<{
-  onImportConfigJson: (rawJson: string) => MemoryLabConfig;
-}>) {
-  const { api, canQueryTenant } = useWorkspace();
-  const { config: currentConfig } = useMemoryLabConfig();
+const CLI_IMPORT_CMD =
+  "openmemory colab import-patch openmemory-colab-patch.json --dry-run";
+
+function useApplyLatentEdges() {
+  const { api } = useWorkspace();
   const { invalidateMemoryGraph } = useWorkspaceInvalidation();
-  const navigate = useNavigate();
-  const forgetMemory = useForgetMemory();
-  const reinforceMemory = useReinforceMemory();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [rawPatch, setRawPatch] = useState("");
-  const [patch, setPatch] = useState<ParsedColabPatch | null>(null);
-  const [parseError, setParseError] = useState<string | null>(null);
-  const [minEdgeWeight, setMinEdgeWeight] = useState(0.5);
-  const [queueFilter, setQueueFilter] = useState<ReviewQueueFilter>("all");
-  const [queueQuery, setQueueQuery] = useState("");
-  const [dismissedIds, setDismissedIds] = useState<Set<string>>(
-    () => new Set(),
-  );
-
-  const applyEdges = useMutation({
+  return useMutation({
     mutationFn: async (edges: ParsedColabPatch["edges"]) => {
       const batches = Array.from(
         { length: Math.ceil(edges.length / 100) },
@@ -79,6 +68,222 @@ export function ColabPatchCard({
       );
     },
   });
+}
+
+function ColabPatchCardHeader({
+  hasContent,
+  hasPatch,
+  onClear,
+  onCopyCli,
+  onDownloadFiltered,
+  onUploadClick,
+}: Readonly<{
+  hasContent: boolean;
+  hasPatch: boolean;
+  onClear: () => void;
+  onCopyCli: () => void;
+  onDownloadFiltered: () => void;
+  onUploadClick: () => void;
+}>) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center gap-2">
+        <h3 className="m-0 text-sm font-semibold text-foreground">
+          Colab ML Patch &amp; Review Studio
+        </h3>
+        <Badge variant="outline">Optional</Badge>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button
+          onClick={onUploadClick}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <Upload aria-hidden="true" className="h-3.5 w-3.5" />
+          Upload .json
+        </Button>
+        {hasPatch ? (
+          <>
+            <Button
+              onClick={onDownloadFiltered}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <Download aria-hidden="true" className="h-3.5 w-3.5" />
+              Export filtered
+            </Button>
+            <Button
+              onClick={onCopyCli}
+              size="sm"
+              type="button"
+              variant="ghost"
+            >
+              <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+              CLI cmd
+            </Button>
+          </>
+        ) : null}
+        {hasContent ? (
+          <Button onClick={onClear} size="sm" type="button" variant="ghost">
+            <X aria-hidden="true" className="h-3.5 w-3.5" />
+            Clear
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function ColabPatchStudioBody({
+  canQueryTenant,
+  currentConfig,
+  dismissedIds,
+  isApplyingEdges,
+  minEdgeWeight,
+  onApplyConfigObject,
+  onApplyEdges,
+  onDismissCandidate,
+  onForget,
+  onInspect,
+  onMarkNoisy,
+  onMinEdgeWeightChange,
+  onQueueFilterChange,
+  onQueueQueryChange,
+  onRestoreDismissed,
+  patch,
+  queueFilter,
+  queueQuery,
+}: Readonly<{
+  canQueryTenant: boolean;
+  currentConfig: MemoryLabConfig;
+  dismissedIds: Set<string>;
+  isApplyingEdges: boolean;
+  minEdgeWeight: number;
+  onApplyConfigObject: (
+    configObj: Record<string, unknown>,
+    label?: string,
+  ) => void;
+  onApplyEdges: (edges: ParsedColabPatch["edges"]) => void;
+  onDismissCandidate: (id: string) => void;
+  onForget: (id: string) => Promise<void>;
+  onInspect: (id: string) => void;
+  onMarkNoisy: (id: string) => Promise<void>;
+  onMinEdgeWeightChange: (next: number) => void;
+  onQueueFilterChange: (next: ReviewQueueFilter) => void;
+  onQueueQueryChange: (next: string) => void;
+  onRestoreDismissed: () => void;
+  patch: ParsedColabPatch;
+  queueFilter: ReviewQueueFilter;
+  queueQuery: string;
+}>) {
+  const filteredEdges = useMemo(
+    () => filterEdgesByMinWeight(patch.edges, minEdgeWeight),
+    [minEdgeWeight, patch.edges],
+  );
+  const configDiffRows = useMemo(
+    () => computeTunedConfigDiff(currentConfig, patch.tunedConfig),
+    [currentConfig, patch.tunedConfig],
+  );
+  const reviewItems = useMemo(
+    () =>
+      getFilteredReviewCandidates(patch, {
+        dismissedIds,
+        filter: queueFilter,
+        query: queueQuery,
+      }),
+    [dismissedIds, patch, queueFilter, queueQuery],
+  );
+
+  return (
+    <div className="grid min-w-0 gap-3.5">
+      <ColabPatchSummaryStrip patch={patch} />
+
+      <ColabSemanticScatterMap
+        clusters={patch.clusterSummaries}
+        filteredEdges={filteredEdges}
+        onInspect={onInspect}
+        projections={patch.projections}
+      />
+
+      <ColabEdgeFilterBar
+        canQueryTenant={canQueryTenant}
+        filteredEdges={filteredEdges}
+        isApplying={isApplyingEdges}
+        minEdgeWeight={minEdgeWeight}
+        onApplyEdges={() => onApplyEdges(filteredEdges)}
+        onMinEdgeWeightChange={onMinEdgeWeightChange}
+        totalEdges={patch.edges.length}
+      />
+
+      {patch.tunedConfig ? (
+        <ColabConfigDiffPanel
+          bestMrr={patch.evalReport?.bestMrr ?? patch.bestMrr}
+          diffRows={configDiffRows}
+          evalReport={patch.evalReport}
+          onApplyConfig={() => {
+            if (patch.tunedConfig) {
+              onApplyConfigObject(patch.tunedConfig);
+            }
+          }}
+        />
+      ) : null}
+
+      {patch.evalReport ? (
+        <ColabEvalLeaderboardPanel
+          ageBuckets={patch.evalReport.ageBuckets}
+          leaderboard={patch.evalReport.leaderboard}
+          onApplyConfigJson={onApplyConfigObject}
+        />
+      ) : null}
+
+      <ColabClusterExplorer
+        clusters={patch.clusterSummaries}
+        onInspect={onInspect}
+      />
+
+      <ColabReviewQueue
+        contradictionCount={patch.contradictionCandidates.length}
+        dismissedCount={dismissedIds.size}
+        filter={queueFilter}
+        items={reviewItems}
+        mergeCount={patch.mergeCandidates.length}
+        onDismiss={onDismissCandidate}
+        onFilterChange={onQueueFilterChange}
+        onForget={onForget}
+        onInspect={onInspect}
+        onMarkNoisy={onMarkNoisy}
+        onQueryChange={onQueueQueryChange}
+        onRestoreDismissed={onRestoreDismissed}
+        query={queueQuery}
+      />
+    </div>
+  );
+}
+
+export function ColabPatchCard({
+  onImportConfigJson,
+}: Readonly<{
+  onImportConfigJson: (rawJson: string) => MemoryLabConfig;
+}>) {
+  const { canQueryTenant } = useWorkspace();
+  const { config: currentConfig } = useMemoryLabConfig();
+  const navigate = useNavigate();
+  const forgetMemory = useForgetMemory();
+  const reinforceMemory = useReinforceMemory();
+  const applyEdges = useApplyLatentEdges();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [rawPatch, setRawPatch] = useState("");
+  const [patch, setPatch] = useState<ParsedColabPatch | null>(null);
+  const [parseError, setParseError] = useState<string | null>(null);
+  const [minEdgeWeight, setMinEdgeWeight] = useState(0.5);
+  const [queueFilter, setQueueFilter] = useState<ReviewQueueFilter>("all");
+  const [queueQuery, setQueueQuery] = useState("");
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(
+    () => new Set(),
+  );
 
   function parseAndLoad(jsonText: string, sourceLabel?: string) {
     try {
@@ -121,16 +326,44 @@ export function ColabPatchCard({
     setQueueQuery("");
   }
 
-  function handleApplyConfig() {
-    if (!patch?.tunedConfig) return;
+  function handleApplyConfigObject(
+    configObj: Record<string, unknown>,
+    label?: string,
+  ) {
     try {
-      onImportConfigJson(JSON.stringify(patch.tunedConfig));
-      toast.success("Applied tuned MemoryLabConfig from Colab patch");
+      onImportConfigJson(JSON.stringify(configObj));
+      toast.success(
+        label
+          ? `Applied leaderboard config ${label}`
+          : "Applied tuned MemoryLabConfig from Colab patch",
+      );
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : "Invalid tunedConfig JSON.",
       );
     }
+  }
+
+  async function handleCopyCliCommand() {
+    try {
+      await navigator.clipboard.writeText(CLI_IMPORT_CMD);
+      toast.success("Copied CLI import command");
+    } catch {
+      toast.error("Unable to copy CLI command to clipboard.");
+    }
+  }
+
+  function handleDownloadFilteredPatch() {
+    if (!patch) return;
+    const json = buildFilteredPatchJson(patch, { dismissedIds, minEdgeWeight });
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "openmemory-colab-patch-filtered.json";
+    link.click();
+    URL.revokeObjectURL(url);
+    toast.success("Downloaded filtered Colab patch JSON");
   }
 
   function handleInspect(memoryId: string) {
@@ -149,68 +382,24 @@ export function ColabPatchCard({
     });
   }
 
-  const filteredEdges = useMemo(
-    () => (patch ? filterEdgesByMinWeight(patch.edges, minEdgeWeight) : []),
-    [minEdgeWeight, patch],
-  );
-
-  const configDiffRows = useMemo(
-    () => computeTunedConfigDiff(currentConfig, patch?.tunedConfig),
-    [currentConfig, patch?.tunedConfig],
-  );
-
-  const reviewItems = useMemo(
-    () =>
-      patch
-        ? getFilteredReviewCandidates(patch, {
-            dismissedIds,
-            filter: queueFilter,
-            query: queueQuery,
-          })
-        : [],
-    [dismissedIds, patch, queueFilter, queueQuery],
-  );
-
   return (
     <Card className="grid min-w-0 gap-3 rounded-xl border border-border bg-card p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h3 className="m-0 text-sm font-semibold text-foreground">
-            Colab ML Patch &amp; Review Studio
-          </h3>
-          <Badge variant="outline">Optional</Badge>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <input
-            accept=".json,application/json"
-            aria-label="Upload Colab patch JSON file"
-            className="hidden"
-            onChange={(event) => void handleFileChange(event)}
-            ref={fileInputRef}
-            type="file"
-          />
-          <Button
-            onClick={() => fileInputRef.current?.click()}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            <Upload aria-hidden="true" className="h-3.5 w-3.5" />
-            Upload .json
-          </Button>
-          {rawPatch || patch ? (
-            <Button
-              onClick={handleClear}
-              size="sm"
-              type="button"
-              variant="ghost"
-            >
-              <X aria-hidden="true" className="h-3.5 w-3.5" />
-              Clear
-            </Button>
-          ) : null}
-        </div>
-      </div>
+      <input
+        accept=".json,application/json"
+        aria-label="Upload Colab patch JSON file"
+        className="hidden"
+        onChange={(event) => void handleFileChange(event)}
+        ref={fileInputRef}
+        type="file"
+      />
+      <ColabPatchCardHeader
+        hasContent={Boolean(rawPatch || patch)}
+        hasPatch={Boolean(patch)}
+        onClear={handleClear}
+        onCopyCli={() => void handleCopyCliCommand()}
+        onDownloadFiltered={handleDownloadFilteredPatch}
+        onUploadClick={() => fileInputRef.current?.click()}
+      />
 
       <Textarea
         aria-label="Colab ML patch JSON"
@@ -239,49 +428,26 @@ export function ColabPatchCard({
       </div>
 
       {patch ? (
-        <div className="grid min-w-0 gap-3.5">
-          <ColabPatchSummaryStrip patch={patch} />
-
-          <ColabEdgeFilterBar
-            canQueryTenant={canQueryTenant}
-            filteredEdges={filteredEdges}
-            isApplying={applyEdges.isPending}
-            minEdgeWeight={minEdgeWeight}
-            onApplyEdges={() => applyEdges.mutate(filteredEdges)}
-            onMinEdgeWeightChange={setMinEdgeWeight}
-            totalEdges={patch.edges.length}
-          />
-
-          {patch.tunedConfig ? (
-            <ColabConfigDiffPanel
-              bestMrr={patch.evalReport?.bestMrr ?? patch.bestMrr}
-              diffRows={configDiffRows}
-              evalReport={patch.evalReport}
-              onApplyConfig={handleApplyConfig}
-            />
-          ) : null}
-
-          <ColabClusterExplorer
-            clusters={patch.clusterSummaries}
-            onInspect={handleInspect}
-          />
-
-          <ColabReviewQueue
-            contradictionCount={patch.contradictionCandidates.length}
-            dismissedCount={dismissedIds.size}
-            filter={queueFilter}
-            items={reviewItems}
-            mergeCount={patch.mergeCandidates.length}
-            onDismiss={handleDismissCandidate}
-            onFilterChange={setQueueFilter}
-            onForget={forgetMemory}
-            onInspect={handleInspect}
-            onMarkNoisy={(id) => reinforceMemory(id, false)}
-            onQueryChange={setQueueQuery}
-            onRestoreDismissed={() => setDismissedIds(new Set())}
-            query={queueQuery}
-          />
-        </div>
+        <ColabPatchStudioBody
+          canQueryTenant={canQueryTenant}
+          currentConfig={currentConfig}
+          dismissedIds={dismissedIds}
+          isApplyingEdges={applyEdges.isPending}
+          minEdgeWeight={minEdgeWeight}
+          onApplyConfigObject={handleApplyConfigObject}
+          onApplyEdges={(edges) => applyEdges.mutate(edges)}
+          onDismissCandidate={handleDismissCandidate}
+          onForget={forgetMemory}
+          onInspect={handleInspect}
+          onMarkNoisy={(id) => reinforceMemory(id, false)}
+          onMinEdgeWeightChange={setMinEdgeWeight}
+          onQueueFilterChange={setQueueFilter}
+          onQueueQueryChange={setQueueQuery}
+          onRestoreDismissed={() => setDismissedIds(new Set())}
+          patch={patch}
+          queueFilter={queueFilter}
+          queueQuery={queueQuery}
+        />
       ) : null}
     </Card>
   );
