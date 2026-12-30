@@ -37,6 +37,7 @@ openmemory-colab-patch.json (validated v1 schema)
 | [`08_active_learning_and_dedup_calibration.ipynb`](./08_active_learning_and_dedup_calibration.ipynb) | Uncertainty boundary sampling (`duplicate_boundary`, `contradiction_boundary`, `lexical_semantic_disagreement`), change-point ROC-AUC/PR-AUC/F1/precision-safe F0.5 threshold calibration, active-learning curve simulation, and NPMI tag/entity co-occurrence mining. |
 | [`09_link_prediction_and_graph_compression.ipynb`](./09_link_prediction_and_graph_compression.ipynb) | 5-way holdout link prediction benchmark (`common_neighbors`, `jaccard_topology`, `adamic_adar`, `semantic_cosine`, `hybrid_adamic_semantic`), $O(V+E)$ Tarjan articulation points & bridge-edge resilience auditor, and memory distillation token compression planner. |
 | [`10_interactive_html_report_export.ipynb`](./10_interactive_html_report_export.ipynb) | Zero-dependency standalone interactive HTML5/SVG diagnostic report exporter (`openmemory-ml-report.html`) with live 2D cluster map search/filters, decay curves, eval leaderboard, review queues, and 1-click Patch JSON download. |
+| [`11_graph_rag_paths_and_counterfactual_eval.ipynb`](./11_graph_rag_paths_and_counterfactual_eval.ipynb) | Multi-hop Graph RAG spreading-activation path explainer (`seed --[rel]--> mid --[rel]--> target`), leave-one-edge-out & leave-one-relationship-out counterfactual ablation catching harmful distractor edges, and coordinate-optimized per-type temporal half-life calibration. |
 
 ## Core Capabilities (`openmemory_ml.py`)
 
@@ -78,6 +79,9 @@ openmemory-colab-patch.json (validated v1 schema)
     - `evaluate_link_prediction`, `analyze_graph_resilience`, and `plan_memory_distillation` (`--resilience`): 5-way holdout edge prediction, iterative $O(V+E)$ Tarjan cut vertices/bridges + semantic backup links, and redundant neighborhood token compression.
 13. **Interactive HTML5/SVG Diagnostic Report Exporter (`openmemory_viz.py`)**:
     - `build_report_bundle`, `render_cluster_scatter_svg`, `render_decay_curves_svg`, `export_interactive_html_report`, and `write_interactive_html_report` (`--html-report`): generates a single offline HTML5 file with interactive 2D cluster search/filtering, decay curves, review tables, strict XSS/script escaping, and 1-click Patch JSON export.
+14. **Graph RAG Path Explainability & Counterfactual Edge Ablation (`openmemory_graph_rag.py`)**:
+    - `explain_multihop_retrieval_paths`: decomposes hybrid scores into semantic, keyword, multi-hop graph spreading, and freshness while tracing top-weighted cycle-free evidence paths.
+    - `evaluate_counterfactual_edge_impact` & `calibrate_decay_half_lives_per_type`: classifies edges into `load_bearing`, `harmful`, and `neutral` via leave-one-edge-out MRR/NDCG ablation and optimizes per-type FadeMem half-lives.
 
 ## Quick Start
 
