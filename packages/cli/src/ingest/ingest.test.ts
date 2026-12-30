@@ -585,6 +585,22 @@ describe("runIngest", () => {
     expect((await run(sandbox)).imported).toBe(1);
   });
 
+  test("entries written without a server line stay in Main", async () => {
+    const items = [memory("a"), memory("b")];
+    for (const account of [undefined, "user-1"]) {
+      const ledgerPath = join(directory(), "ledger");
+      writeFileSync(ledgerPath, `${itemKey(memory("a"))} old-id\n`);
+      const sandbox = setup(accept);
+      sandbox.runtime.sandboxId = "abcdefghij12";
+      const main = setup(accept);
+      const run = ({ runtime, api }: typeof main) =>
+        runIngest(runtime, api, items, { ledgerPath, account });
+
+      expect((await run(sandbox)).imported).toBe(2);
+      expect((await run(main)).imported).toBe(1);
+    }
+  });
+
   test("a rejected item fails alone and its message is made printable", async () => {
     const ledgerPath = join(directory(), "ledger");
     const { runtime, api, calls, errors } = setup((call) =>
