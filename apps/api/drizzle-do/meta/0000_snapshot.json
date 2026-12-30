@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "14161f55-0323-4f4a-91b3-01d50196646d",
+  "id": "8637063f-9fea-4ffa-ba00-5e3762a73ac1",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "consumed_share_intents": {
@@ -1011,6 +1011,11 @@
           "columns": ["status", "is_latest", "created_at", "id"],
           "isUnique": false
         },
+        "memories_content_length_idx": {
+          "name": "memories_content_length_idx",
+          "columns": ["length(\"content\")"],
+          "isUnique": false
+        },
         "memories_active_type_idx": {
           "name": "memories_active_type_idx",
           "columns": ["status", "is_latest", "type", "id"],
@@ -1543,6 +1548,13 @@
       "graph_snapshots_reason_created_idx": {
         "columns": {
           "\"created_at\" desc": {
+            "isExpression": true
+          }
+        }
+      },
+      "memories_content_length_idx": {
+        "columns": {
+          "length(\"content\")": {
             "isExpression": true
           }
         }

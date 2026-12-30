@@ -532,7 +532,7 @@ async function handleMcpRequest(
 
   server.tool(
     "remember",
-    "Store a durable memory for future sessions. Use when the user states a preference, makes a decision, shares a lasting fact, or asks you to remember something, and when you learn a lesson or procedure worth reusing. Every call adds a new memory and never edits an existing one, so recall first if it may already be stored. To correct a memory, store the new statement, then forget the old id. Never store secrets, credentials or transient chatter.",
+    "Store a durable memory for future sessions. Use when the user states a preference, makes a decision, shares a lasting fact, or asks you to remember something, and when you learn a lesson or procedure worth reusing. It never edits an existing memory: repeating the same statement returns the stored one, but a reworded one is added, so recall first if it may already be stored. To correct a memory, store the new statement, then forget the old id. Never store secrets, credentials or transient chatter.",
     {
       content: CreateMemoryFieldsSchema.shape.content.describe(
         "One self-contained statement that names its subject. Recall returns only this text and an id, so include any date, reason or source that matters.",
@@ -586,7 +586,7 @@ async function handleMcpRequest(
     }) =>
       toolResult(async () => {
         const scope = await resolveLens(lens);
-        const { memory } = await createAndIndexMemory({
+        const { memory, duplicate } = await createAndIndexMemory({
           env,
           tenantId: effectiveTenantId,
           graph,
@@ -604,7 +604,13 @@ async function handleMcpRequest(
           },
           plan,
           limits,
+          dedupe: { lens: scope },
         });
+        if (duplicate) {
+          return textTool(
+            `Already stored as ${memory.id}: ${memory.content}\nNothing was added. Do not store it again.`,
+          );
+        }
         const stored = `Stored ${memory.id}: ${memory.content}`;
         if (scope === undefined) return textTool(stored);
         // The memory is saved by now. An error would make the agent save it

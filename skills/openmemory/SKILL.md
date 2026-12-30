@@ -41,7 +41,7 @@ Call `remember(content, type, tags, metadata)` as soon as something durable is s
 
 Write one self-contained statement per call, in the third person, naming the project or tool. Recall shows only the content and an id, not the type, tags, metadata or date, so put dates and reasons in `content`: "As of 2026-12, Acme API deploys from main because release branches drifted."
 
-Every call adds a memory, even a duplicate. Recall first if it may already be stored.
+Repeating the same statement returns the memory already stored, so retrying is safe. A reworded one is added as a second memory: recall first if it may already be stored.
 
 **Don't store** secrets, tokens, passwords, other people's private details, transient status (CI runs, today's to-dos), small talk, guesses, or anything the user asked to keep out.
 

@@ -14,7 +14,7 @@
 - `/api/auth/*` (Better Auth routes including `/api/auth/capabilities`, GitHub/optional Google social OAuth, Passwordless Email OTP, OAuth 2.1 provider endpoints)
 
 ### Personal Memory Graph & Recall
-- `POST /v1/memories`
+- `POST /v1/memories` (`?dedupe=true` returns the existing memory with `200` when a current one of the same type already has the same content; without it every call adds one and answers `201`)
 - `GET /v1/memories` (cursor pagination, search, filters and sort; see [Listing memories](#listing-memories))
 - `GET /v1/memories/:id`
 - `GET /v1/memories/:id/history` (current row, raw record and archived revisions; `limit` default 50, max 200; see [Raw memories](data-model.md#raw-memories-and-derived-views))

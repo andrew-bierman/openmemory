@@ -249,3 +249,25 @@ describe("MCP reinforce and recall tuning", () => {
     expect(missing.content[0]?.text).toBe("Memory not found.");
   });
 });
+
+describe("MCP remember", () => {
+  test("a repeated statement reports the stored memory and adds nothing", async () => {
+    const { graph } = await createLocalMemoryGraph(MemoryGraph);
+    const remember = async (content: string) => {
+      const result = (await rpc(
+        "tools/call",
+        { name: "remember", arguments: { content } },
+        graph,
+      )) as { content: Array<{ text: string }>; isError?: boolean };
+      expect(result.isError).toBeUndefined();
+      return result.content[0]?.text ?? "";
+    };
+    const first = await remember("Kestrel owns billing");
+    const id = /^Stored (mem_[\w-]+):/.exec(first)?.[1];
+    expect(id).toBeDefined();
+    expect(await remember("Kestrel owns billing.")).toContain(
+      `Already stored as ${id}: Kestrel owns billing`,
+    );
+    expect(await graph.countMemories(false)).toBe(1);
+  });
+});

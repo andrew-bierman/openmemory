@@ -164,6 +164,7 @@ CREATE INDEX `memories_type_order_idx` ON `memories` (`type`,`id`);--> statement
 CREATE INDEX `memories_signals_order_idx` ON `memories` (`signals_count`,`id`);--> statement-breakpoint
 CREATE INDEX `memories_active_updated_idx` ON `memories` (`status`,`is_latest`,`updated_at`,`id`);--> statement-breakpoint
 CREATE INDEX `memories_active_created_idx` ON `memories` (`status`,`is_latest`,`created_at`,`id`);--> statement-breakpoint
+CREATE INDEX `memories_content_length_idx` ON `memories` (length("content"));--> statement-breakpoint
 CREATE INDEX `memories_active_type_idx` ON `memories` (`status`,`is_latest`,`type`,`id`);--> statement-breakpoint
 CREATE INDEX `memories_active_signals_idx` ON `memories` (`status`,`is_latest`,`signals_count`,`id`);--> statement-breakpoint
 CREATE TABLE `memory_entities` (

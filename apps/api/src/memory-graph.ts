@@ -933,14 +933,32 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   async createMemoryWithQuota(
     input: unknown,
     generation: number | undefined,
-    quota: { maxMemories: number; dailyWrites: number; now?: number },
+    quota: {
+      maxMemories: number;
+      dailyWrites: number;
+      now?: number;
+      /** Return the memory that already says this instead of adding a copy. */
+      dedupe?: DedupeScope;
+    },
   ): Promise<
-    | { ok: true; memory: MemoryRecord }
+    | { ok: true; memory: MemoryRecord; duplicate?: true }
     | { ok: false; quota: WriteQuotaCheckResult }
   > {
     this.assertIngestionGeneration(generation);
     const data = CreateMemorySchema.parse(input);
     return this.runGraphWriteSync(() => {
+      // In the same transaction as the insert, so two agents storing the same
+      // statement at once cannot both miss it. A duplicate costs no quota.
+      const duplicate = quota.dedupe
+        ? this.findDuplicateMemory(data, quota.dedupe)
+        : undefined;
+      if (duplicate) {
+        return {
+          ok: true as const,
+          memory: duplicate,
+          duplicate: true as const,
+        };
+      }
       const check = this.consumeWriteQuotaSync({
         maxMemories: quota.maxMemories,
         dailyWrites: quota.dailyWrites,
@@ -953,6 +971,48 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       }
       return { ok: true as const, memory: this.insertParsedMemory(data) };
     });
+  }
+
+  /**
+   * The current memory of the same type that makes the same statement. Only a
+   * closing full stop is ignored: case can carry meaning in names and paths.
+   * A memory with an end date, on either side, is never a duplicate, since one
+   * that lasts must not be dropped in favour of one that expires.
+   */
+  private findDuplicateMemory(
+    data: ReturnType<typeof CreateMemorySchema.parse>,
+    scope: DedupeScope,
+  ): MemoryRecord | undefined {
+    if (data.validFrom || data.validUntil) return undefined;
+    // The lens may have been deleted since the request began.
+    if (scope.lens !== undefined && !this.readLens(scope.lens)) {
+      return undefined;
+    }
+    const statement = data.content.replace(/\.$/, "");
+    const now = new Date().toISOString();
+    // The length range seeks `memories_content_length_idx`. The unary `+` keeps
+    // SQLite off the status and type indexes, which would read every active
+    // memory.
+    const rows = this.sqlState.storage.sql
+      .exec<MemoryRow>(
+        `select * from memories
+         where length(content) between length(?) and length(?) + 1
+           and +status = 'active' and +is_latest = 1
+           and +type = ? and +valid_until is null
+           and content in (?, ? || '.')
+         order by created_at asc, id asc`,
+        statement,
+        statement,
+        data.type,
+        statement,
+        statement,
+      )
+      .toArray();
+    if (rows.length === 0) return undefined;
+    const view = this.openLensView(scope.lens);
+    return rows
+      .map(rowToMemory)
+      .find((memory) => isCurrentAt(memory, now) && view.has(memory.id));
   }
 
   private insertParsedMemory(
@@ -3194,6 +3254,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       create index if not exists memories_active_created_idx on memories(status, is_latest, created_at, id);
       create index if not exists memories_active_type_idx on memories(status, is_latest, type, id);
       create index if not exists memories_active_signals_idx on memories(status, is_latest, signals_count, id);
+      create index if not exists memories_content_length_idx on memories(length(content));
 
       create table if not exists memory_tags (
         memory_id text not null,
@@ -7225,6 +7286,11 @@ type DreamEdgeKey = {
   sourceId: string;
   relationship: string;
   targetId: string;
+};
+
+export type DedupeScope = {
+  /** Only a memory this lens shows counts, so a hidden one is never revealed. */
+  lens?: string;
 };
 
 /** A live read at `now` would return this memory. */
