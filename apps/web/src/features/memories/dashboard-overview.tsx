@@ -1,6 +1,6 @@
 import type { GraphStats, ReadinessSnapshot } from "@openmemory/client";
 import { Card } from "@openmemory/ui";
-import { lazy, type ReactNode, Suspense } from "react";
+import { lazy, memo, type ReactNode, Suspense, useMemo } from "react";
 import {
   type ActivityPoint,
   type DashboardMetrics,
@@ -13,6 +13,10 @@ import {
 } from "../../dashboard-model";
 import { type LoadState, withFallbackState } from "../workspace/load-state";
 import { PendingBlock, PendingValue } from "../workspace/pending-value";
+import {
+  isAnalyticsLifecycleActive,
+  isAnalyticsTypeActive,
+} from "./overview-filter";
 
 const ActivityChart = lazy(() =>
   import("./overview-charts").then((module) => ({
@@ -93,7 +97,7 @@ function InsightRow({
   );
 }
 
-function InsightCard({
+const InsightCard = memo(function InsightCard({
   label,
   rows,
   state,
@@ -128,9 +132,55 @@ function InsightCard({
       </ul>
     </Card>
   );
-}
+});
 
-function DistributionRow({ point }: Readonly<{ point: DistributionPoint }>) {
+const DistributionRow = memo(function DistributionRow({
+  isActive,
+  onSelect,
+  point,
+}: Readonly<{
+  isActive?: boolean;
+  onSelect?: (label: string) => void;
+  point: DistributionPoint;
+}>) {
+  const barStyle = { inlineSize: `${Math.max(8, point.percent)}%` };
+  if (onSelect) {
+    return (
+      <li className="min-w-0">
+        <button
+          aria-pressed={Boolean(isActive)}
+          className={
+            isActive
+              ? "grid w-full min-w-0 cursor-pointer grid-cols-[minmax(58px,0.9fr)_minmax(48px,1fr)_auto] items-center gap-2 rounded-md bg-primary/10 px-1.5 py-0.5 text-left text-xs ring-1 ring-primary/30 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              : "grid w-full min-w-0 cursor-pointer grid-cols-[minmax(58px,0.9fr)_minmax(48px,1fr)_auto] items-center gap-2 rounded-md px-1.5 py-0.5 text-left text-xs transition-colors hover:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          }
+          onClick={() => onSelect(point.label)}
+          title={
+            isActive
+              ? `Reset ${point.label} filter`
+              : `Filter memories by ${point.label}`
+          }
+          type="button"
+        >
+          <span className="min-w-0 truncate font-medium text-foreground">
+            {point.label}
+          </span>
+          <div
+            aria-hidden="true"
+            className="h-1.5 overflow-hidden rounded-full bg-muted"
+          >
+            <i
+              className="block h-full rounded-full bg-primary"
+              style={barStyle}
+            />
+          </div>
+          <strong className="text-xs font-semibold text-muted-foreground tabular-nums">
+            {point.count}
+          </strong>
+        </button>
+      </li>
+    );
+  }
   return (
     <li className="grid min-w-0 grid-cols-[minmax(58px,0.9fr)_minmax(48px,1fr)_auto] items-center gap-2 text-xs">
       <span className="min-w-0 truncate font-medium text-foreground">
@@ -140,26 +190,29 @@ function DistributionRow({ point }: Readonly<{ point: DistributionPoint }>) {
         aria-hidden="true"
         className="h-1.5 overflow-hidden rounded-full bg-muted"
       >
-        <i
-          className="block h-full rounded-full bg-primary"
-          style={{ inlineSize: `${Math.max(8, point.percent)}%` }}
-        />
+        <i className="block h-full rounded-full bg-primary" style={barStyle} />
       </div>
       <strong className="text-xs font-semibold text-muted-foreground tabular-nums">
         {point.count}
       </strong>
     </li>
   );
-}
+});
 
 /** Ranking rows, or same-height placeholders while they load. */
-function DistributionList({
+const DistributionList = memo(function DistributionList({
+  activeLabel,
+  isRowActive,
   label,
+  onSelect,
   placeholderCount,
   points,
   state,
 }: Readonly<{
+  activeLabel?: string;
+  isRowActive?: (activeValue: string | undefined, rowLabel: string) => boolean;
   label: string;
+  onSelect?: (value: string) => void;
   placeholderCount: number;
   points: DistributionPoint[];
   state: LoadState;
@@ -179,13 +232,18 @@ function DistributionList({
     return null;
   }
   return (
-    <ul aria-label={label} className="mt-2 mb-0 grid list-none gap-1.5 p-0">
+    <ul aria-label={label} className="mt-2 mb-0 grid list-none gap-1 p-0">
       {points.map((point) => (
-        <DistributionRow key={point.label} point={point} />
+        <DistributionRow
+          isActive={isRowActive ? isRowActive(activeLabel, point.label) : false}
+          key={point.label}
+          onSelect={onSelect}
+          point={point}
+        />
       ))}
     </ul>
   );
-}
+});
 
 function ChartCard({
   chart,
@@ -211,11 +269,11 @@ function ChartCard({
   );
 }
 
-function ActivityCard({
+const ActivityCard = memo(function ActivityCard({
   activity,
   state,
 }: Readonly<{ activity: ActivityPoint[]; state: LoadState }>) {
-  const summary = getActivitySummary(activity);
+  const summary = useMemo(() => getActivitySummary(activity), [activity]);
   return (
     <ChartCard
       chart={
@@ -241,13 +299,27 @@ function ActivityCard({
       value="Last 7 days"
     />
   );
-}
+});
 
-function TypeMixCard({
+const TypeMixCard = memo(function TypeMixCard({
+  activeTypeFilter,
   distribution,
+  onSelectType,
   state,
-}: Readonly<{ distribution: DistributionPoint[]; state: LoadState }>) {
-  const summary = getTypeDistributionSummary(distribution);
+}: Readonly<{
+  activeTypeFilter?: string;
+  distribution: DistributionPoint[];
+  onSelectType?: (type: string) => void;
+  state: LoadState;
+}>) {
+  const summary = useMemo(
+    () => getTypeDistributionSummary(distribution),
+    [distribution],
+  );
+  const topDistribution = useMemo(
+    () => distribution.slice(0, 4),
+    [distribution],
+  );
   return (
     <ChartCard
       chart={
@@ -277,9 +349,12 @@ function TypeMixCard({
             </PendingValue>
           </small>
           <DistributionList
+            activeLabel={activeTypeFilter}
+            isRowActive={isAnalyticsTypeActive}
             label="Memory type ranking"
+            onSelect={onSelectType}
             placeholderCount={4}
-            points={distribution.slice(0, 4)}
+            points={topDistribution}
             state={state}
           />
         </>
@@ -291,17 +366,21 @@ function TypeMixCard({
       }
     />
   );
-}
+});
 
-function LifecycleCard({
+const LifecycleCard = memo(function LifecycleCard({
+  activeLifecycleFilter,
   distribution,
   index,
   indexState,
+  onSelectLifecycle,
   state,
 }: Readonly<{
+  activeLifecycleFilter?: string;
   distribution: DistributionPoint[];
   index: ReturnType<typeof getIndexReadinessSummary>;
   indexState: LoadState;
+  onSelectLifecycle?: (status: string) => void;
   state: LoadState;
 }>) {
   return (
@@ -326,7 +405,10 @@ function LifecycleCard({
             </PendingValue>
           </small>
           <DistributionList
+            activeLabel={activeLifecycleFilter}
+            isRowActive={isAnalyticsLifecycleActive}
             label="Memory lifecycle ranking"
+            onSelect={onSelectLifecycle}
             placeholderCount={3}
             points={distribution}
             state={state}
@@ -340,13 +422,17 @@ function LifecycleCard({
       }
     />
   );
-}
+});
 
 /** Analytics cards; the bar charts stream in from a lazily loaded chunk. */
-export function DashboardOverview({
+export const DashboardOverview = memo(function DashboardOverview({
+  activeLifecycleFilter,
+  activeTypeFilter,
   graphStats,
   lifecycleDistribution,
   metrics,
+  onSelectLifecycle,
+  onSelectType,
   readiness,
   readinessState,
   recentActivity,
@@ -355,9 +441,13 @@ export function DashboardOverview({
   typeDistribution,
   typesState,
 }: Readonly<{
+  activeLifecycleFilter?: string;
+  activeTypeFilter?: string;
   graphStats: GraphStats | null;
   lifecycleDistribution: DistributionPoint[];
   metrics: DashboardMetrics;
+  onSelectLifecycle?: (status: string) => void;
+  onSelectType?: (type: string) => void;
   readiness: ReadinessSnapshot | null;
   readinessState: LoadState;
   recentActivity: ActivityPoint[];
@@ -366,10 +456,59 @@ export function DashboardOverview({
   typeDistribution: DistributionPoint[];
   typesState: LoadState;
 }>) {
-  const graphHealth = getGraphHealthSummary(metrics);
-  const indexReadiness = getIndexReadinessSummary(graphStats, readiness);
+  const graphHealth = useMemo(() => getGraphHealthSummary(metrics), [metrics]);
+  const indexReadiness = useMemo(
+    () => getIndexReadinessSummary(graphStats, readiness),
+    [graphStats, readiness],
+  );
   const indexState = withFallbackState(readinessState, statsState);
-  const relationshipReadiness = getRelationshipReadinessSummary(metrics);
+  const relationshipReadiness = useMemo(
+    () => getRelationshipReadinessSummary(metrics),
+    [metrics],
+  );
+  const graphHealthRows = useMemo<
+    ReadonlyArray<readonly [string, number | string]>
+  >(
+    () => [
+      ["Edge density", graphHealth.edgeDensity],
+      ["Signal coverage", `${graphHealth.signalCoverage}%`],
+      ["Active nodes", metrics.activeMemories],
+    ],
+    [
+      graphHealth.edgeDensity,
+      graphHealth.signalCoverage,
+      metrics.activeMemories,
+    ],
+  );
+  const relationshipRows = useMemo<
+    ReadonlyArray<readonly [string, number | string]>
+  >(
+    () => [
+      [
+        "Relationship diversity",
+        `${relationshipReadiness.relationshipDiversity}%`,
+      ],
+      ["Types indexed", metrics.relationshipCount],
+      ["Total edges", metrics.totalEdges],
+    ],
+    [
+      metrics.relationshipCount,
+      metrics.totalEdges,
+      relationshipReadiness.relationshipDiversity,
+    ],
+  );
+  const indexRows = useMemo<ReadonlyArray<readonly [string, number | string]>>(
+    () => [
+      ["Current share", `${indexReadiness.currentShare}%`],
+      ["Current records", indexReadiness.currentMemories],
+      ["Stale records", indexReadiness.staleMemories],
+    ],
+    [
+      indexReadiness.currentMemories,
+      indexReadiness.currentShare,
+      indexReadiness.staleMemories,
+    ],
+  );
 
   return (
     <section
@@ -379,44 +518,36 @@ export function DashboardOverview({
       <ActivityCard activity={recentActivity} state={recentState} />
       <InsightCard
         label="Graph health"
-        rows={[
-          ["Edge density", graphHealth.edgeDensity],
-          ["Signal coverage", `${graphHealth.signalCoverage}%`],
-          ["Active nodes", metrics.activeMemories],
-        ]}
+        rows={graphHealthRows}
         state={statsState}
         status={graphHealth.status}
       />
-      <TypeMixCard distribution={typeDistribution} state={typesState} />
+      <TypeMixCard
+        activeTypeFilter={activeTypeFilter}
+        distribution={typeDistribution}
+        onSelectType={onSelectType}
+        state={typesState}
+      />
       <InsightCard
         label="Relationship readiness"
-        rows={[
-          [
-            "Relationship diversity",
-            `${relationshipReadiness.relationshipDiversity}%`,
-          ],
-          ["Types indexed", metrics.relationshipCount],
-          ["Total edges", metrics.totalEdges],
-        ]}
+        rows={relationshipRows}
         state={statsState}
         status={relationshipReadiness.status}
       />
       <LifecycleCard
+        activeLifecycleFilter={activeLifecycleFilter}
         distribution={lifecycleDistribution}
         index={indexReadiness}
         indexState={indexState}
+        onSelectLifecycle={onSelectLifecycle}
         state={statsState}
       />
       <InsightCard
         label="Index readiness"
-        rows={[
-          ["Current share", `${indexReadiness.currentShare}%`],
-          ["Current records", indexReadiness.currentMemories],
-          ["Stale records", indexReadiness.staleMemories],
-        ]}
+        rows={indexRows}
         state={indexState}
         status={indexReadiness.status}
       />
     </section>
   );
-}
+});

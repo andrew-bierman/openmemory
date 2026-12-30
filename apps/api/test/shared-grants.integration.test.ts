@@ -256,6 +256,68 @@ test("owner grants isolate selected versions and survive revocation, restore and
   }
 }, 60_000);
 
+test("a shared memory stops being readable once it expires", async () => {
+  const state = await mkdtemp(`${tmpdir()}/openmemory-shares-expiry-`);
+  const worker = await start(state);
+  try {
+    const call = async (operation: string, input?: unknown, extra = {}) => {
+      const response = await worker.call({
+        tenant: "a",
+        operation,
+        input,
+        ...extra,
+      });
+      return {
+        status: response.status,
+        body: (await response.json()) as TestRecord,
+      };
+    };
+    const intent = {
+      workspaceId: "workspace",
+      ownerMembershipId: "member-1",
+      generation: 0,
+    };
+    const expired = (
+      await call("create", {
+        content: "already over",
+        validUntil: new Date(Date.now() - 1000).toISOString(),
+      })
+    ).body;
+    expect(
+      (
+        await call("share", {
+          ...intent,
+          memoryId: expired.id,
+          requestId: "expired",
+        })
+      ).status,
+    ).toBe(409);
+
+    const validUntil = Date.now() + 4000;
+    const expiring = (
+      await call("create", {
+        content: "until then",
+        validUntil: new Date(validUntil).toISOString(),
+      })
+    ).body;
+    const shared = await call("share", {
+      ...intent,
+      memoryId: expiring.id,
+      requestId: "expiring",
+    });
+    expect(shared.status).toBe(200);
+    const key = { shareId: shared.body.shareId, workspaceId: "workspace" };
+    expect((await call("read-share", undefined, key)).body.content).toBe(
+      "until then",
+    );
+    await delay(validUntil - Date.now() + 100);
+    expect((await call("read-share", undefined, key)).body).toBeNull();
+  } finally {
+    await worker.stop();
+    await rm(state, { recursive: true, force: true });
+  }
+}, 60_000);
+
 async function start(state: string) {
   const socket = net.createServer();
   socket.listen(0, "127.0.0.1");
