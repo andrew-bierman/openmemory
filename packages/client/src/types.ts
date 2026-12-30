@@ -9,6 +9,9 @@ export type Memory = {
   validFrom?: string;
   validUntil?: string;
   supersededAt?: string;
+  /** The older version this memory replaced. */
+  supersedesId?: string;
+  importance?: number;
   accessCount?: number;
   lastAccessedAt?: string;
   utilityQ?: number;
@@ -609,6 +612,29 @@ export type CreateMemoryInput = {
   tags?: string[];
   type?: string;
   source?: string;
+  validFrom?: string;
+  validUntil?: string;
+};
+
+/**
+ * A new version of a memory. Whatever is left out comes from the memory being
+ * updated, except `source`, and for `updates` the validity window: that starts
+ * now and has no end unless set here.
+ */
+export type UpdateMemoryInput = {
+  content: string;
+  /**
+   * `updates` (default) replaces the memory. `extends` and `derives` keep it
+   * and link the new one to it.
+   */
+  relationship?: "updates" | "extends" | "derives";
+  source?: string;
+  /** Replaces the tags; leave out to keep them. */
+  tags?: string[];
+  /** Merged into the current metadata. */
+  metadata?: Record<string, unknown>;
+  confidence?: number;
+  importance?: number;
   validFrom?: string;
   validUntil?: string;
 };

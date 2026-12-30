@@ -35,6 +35,13 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- A memory can be edited from the dashboard: **Edit** in the memory inspector
+  changes its text, tags and importance. Saving stores a new version that
+  supersedes the old one, and the inspector moves to it. An expiry still ahead
+  is kept.
+- The memory inspector has a "Version history" section with the text a memory
+  had before, when it changed and why, and the earlier versions it replaced.
+- The client SDK has `updateMemory(id, input)` for `PATCH /v1/memories/:id`.
 - The Brain page's import / restore form takes an export file by picking it or
   dropping it on the form. The file is checked in the browser first (valid
   JSON, memory and edge counts, size, export date) and shown as a one-line
