@@ -11,6 +11,10 @@ import {
 import { type ComponentType, type Ref, useCallback, useMemo } from "react";
 import type { Brain3DLink, Brain3DNode } from "./brain-graph-3d";
 import {
+  computeBrainGraphClusters,
+  filterGraphByCluster,
+} from "./brain-graph-clusters";
+import {
   filterNeighborhoodGraph,
   getKnowledgeMap,
   getRelationshipDistribution,
@@ -73,10 +77,13 @@ export function getBrainNodeColor(
     : "#2563eb";
 }
 
-export function getBrainColorLegend(colorBy: BrainColorBy): Array<{
+export type BrainLegendEntry = {
   color: string;
+  filterValue?: string;
   label: string;
-}> {
+};
+
+export function getBrainColorLegend(colorBy: BrainColorBy): BrainLegendEntry[] {
   if (colorBy === "region") {
     return [
       { color: REGION_COLORS.episodic, label: "Episodic" },
@@ -94,13 +101,21 @@ export function getBrainColorLegend(colorBy: BrainColorBy): Array<{
   }
 
   return [
-    { color: TYPE_COLORS.fact, label: "Fact" },
-    { color: TYPE_COLORS.decision, label: "Decision" },
-    { color: TYPE_COLORS.insight, label: "Insight" },
-    { color: TYPE_COLORS.preference, label: "Preference" },
-    { color: TYPE_COLORS.episode, label: "Episode" },
-    { color: TYPE_COLORS.profile, label: "Profile" },
-    { color: TYPE_COLORS.procedure, label: "Procedure" },
+    { color: TYPE_COLORS.fact, filterValue: "fact", label: "Fact" },
+    { color: TYPE_COLORS.decision, filterValue: "decision", label: "Decision" },
+    { color: TYPE_COLORS.insight, filterValue: "insight", label: "Insight" },
+    {
+      color: TYPE_COLORS.preference,
+      filterValue: "preference",
+      label: "Preference",
+    },
+    { color: TYPE_COLORS.episode, filterValue: "episode", label: "Episode" },
+    { color: TYPE_COLORS.profile, filterValue: "profile", label: "Profile" },
+    {
+      color: TYPE_COLORS.procedure,
+      filterValue: "procedure",
+      label: "Procedure",
+    },
   ];
 }
 
@@ -324,29 +339,108 @@ function computeDegreeMap(
   return counts;
 }
 
-function computeHighlightSets(
-  focusNodeId: string | null,
+export type LinkAdjacencyEntry = {
+  linkKeys: string[];
+  neighborIds: string[];
+};
+
+const EMPTY_HIGHLIGHT_SETS = {
+  highlightedLinkKeys: new Set<string>(),
+  highlightedNodeIds: new Set<string>(),
+};
+
+const EMPTY_2D_DATA: {
   links: Array<{
+    relationship: string;
+    source: string;
+    target: string;
+    weight: number;
+  }>;
+  nodes: KnowledgeNode[];
+} = { links: [], nodes: [] };
+const EMPTY_3D_NODES: Brain3DNode[] = [];
+const EMPTY_3D_LINKS: Brain3DLink[] = [];
+
+/**
+ * Indexes incident edges per node once per topology change so hover/focus
+ * highlight lookups run in O(deg(v)) instead of scanning every edge in O(E).
+ */
+export function buildLinkAdjacencyIndex(
+  links: ReadonlyArray<{
     relationship: string;
     source: { id: string };
     target: { id: string };
   }>,
-) {
-  const nodeIds = new Set<string>();
-  const linkKeys = new Set<string>();
-  if (!focusNodeId) {
-    return { highlightedNodeIds: nodeIds, highlightedLinkKeys: linkKeys };
-  }
-
-  nodeIds.add(focusNodeId);
+): Map<string, LinkAdjacencyEntry> {
+  const index = new Map<string, LinkAdjacencyEntry>();
   for (const link of links) {
-    if (link.source.id === focusNodeId || link.target.id === focusNodeId) {
-      nodeIds.add(link.source.id);
-      nodeIds.add(link.target.id);
-      linkKeys.add(`${link.source.id}:${link.target.id}:${link.relationship}`);
+    const sourceId = link.source.id;
+    const targetId = link.target.id;
+    const linkKey = `${sourceId}:${targetId}:${link.relationship}`;
+    let sourceEntry = index.get(sourceId);
+    if (!sourceEntry) {
+      sourceEntry = { linkKeys: [], neighborIds: [] };
+      index.set(sourceId, sourceEntry);
+    }
+    sourceEntry.neighborIds.push(targetId);
+    sourceEntry.linkKeys.push(linkKey);
+
+    if (targetId !== sourceId) {
+      let targetEntry = index.get(targetId);
+      if (!targetEntry) {
+        targetEntry = { linkKeys: [], neighborIds: [] };
+        index.set(targetId, targetEntry);
+      }
+      targetEntry.neighborIds.push(sourceId);
+      targetEntry.linkKeys.push(linkKey);
     }
   }
-  return { highlightedNodeIds: nodeIds, highlightedLinkKeys: linkKeys };
+  return index;
+}
+
+export function computeHighlightSetsFromIndex(
+  focusNodeId: string | null,
+  adjacency: ReadonlyMap<string, LinkAdjacencyEntry>,
+): {
+  highlightedLinkKeys: Set<string>;
+  highlightedNodeIds: Set<string>;
+} {
+  if (!focusNodeId) {
+    return EMPTY_HIGHLIGHT_SETS;
+  }
+
+  const nodeIds = new Set<string>([focusNodeId]);
+  const linkKeys = new Set<string>();
+  const entry = adjacency.get(focusNodeId);
+  if (entry) {
+    for (const neighborId of entry.neighborIds) {
+      nodeIds.add(neighborId);
+    }
+    for (const linkKey of entry.linkKeys) {
+      linkKeys.add(linkKey);
+    }
+  }
+  return { highlightedLinkKeys: linkKeys, highlightedNodeIds: nodeIds };
+}
+
+/**
+ * Advances time-travel playback by a graph-scaled stride (~36 steps across
+ * any timeline size) and parks cleanly at Live (`step: null`) upon reaching
+ * the latest memory.
+ */
+export function advanceTimelineStep(
+  step: number | null,
+  totalCount: number,
+): { playing: boolean; step: number | null } {
+  if (totalCount <= 1) {
+    return { playing: false, step: null };
+  }
+  const stride = Math.max(1, Math.ceil(totalCount / 36));
+  const next = (step ?? 0) + stride;
+  if (next >= totalCount) {
+    return { playing: false, step: null };
+  }
+  return { playing: true, step: next };
 }
 
 function computeRecencyRange(nodes: KnowledgeNode[]) {
@@ -380,9 +474,12 @@ export function useBrainGraphModel({
   neighbors,
   nodeSizing,
   relationshipCatalog,
+  selectedClusterId = null,
   selectedMemoryId,
   showOrphans,
   timelineStep,
+  want2D = true,
+  want3D = true,
 }: Readonly<{
   colorBy: BrainColorBy;
   focusNodeId: string | null;
@@ -396,9 +493,12 @@ export function useBrainGraphModel({
   neighbors: GraphEdge[];
   nodeSizing: VisualizationSettings["nodeSizing"];
   relationshipCatalog: GraphRelationshipDefinition[];
+  selectedClusterId?: string | null;
   selectedMemoryId: string | null;
   showOrphans: boolean;
   timelineStep: number | null;
+  want2D?: boolean;
+  want3D?: boolean;
 }>) {
   const activeTimelineMemories = useMemo(
     () =>
@@ -501,6 +601,17 @@ export function useBrainGraphModel({
     [rawGraph.links],
   );
 
+  const clusterSummary = useMemo(
+    () => computeBrainGraphClusters(rawGraph.nodes, rawGraph.links),
+    [rawGraph.links, rawGraph.nodes],
+  );
+
+  const activeClusterId =
+    selectedClusterId &&
+    clusterSummary.clusters.some((cluster) => cluster.id === selectedClusterId)
+      ? selectedClusterId
+      : null;
+
   const graph = useMemo(() => {
     let filtered = rawGraph;
     if (!showOrphans && rawGraph.links.length > 0) {
@@ -517,16 +628,35 @@ export function useBrainGraphModel({
       };
     }
 
+    filtered = filterGraphByCluster(
+      filtered,
+      activeClusterId,
+      clusterSummary.clusters,
+    );
+
     return filterNeighborhoodGraph(
       filtered,
       selectedMemoryId,
       neighborhoodHops,
     );
-  }, [degreeById, neighborhoodHops, rawGraph, selectedMemoryId, showOrphans]);
+  }, [
+    activeClusterId,
+    clusterSummary.clusters,
+    degreeById,
+    neighborhoodHops,
+    rawGraph,
+    selectedMemoryId,
+    showOrphans,
+  ]);
+
+  const adjacencyByNodeId = useMemo(
+    () => buildLinkAdjacencyIndex(graph.links),
+    [graph.links],
+  );
 
   const { highlightedNodeIds, highlightedLinkKeys } = useMemo(
-    () => computeHighlightSets(focusNodeId, graph.links),
-    [focusNodeId, graph.links],
+    () => computeHighlightSetsFromIndex(focusNodeId, adjacencyByNodeId),
+    [adjacencyByNodeId, focusNodeId],
   );
 
   const edgeWeightByKey = useMemo(() => {
@@ -580,55 +710,62 @@ export function useBrainGraphModel({
   );
 
   const graph2DData = useMemo(
-    () => ({
-      nodes: graph.nodes.map((node) => ({ ...node })),
-      links: graph.links.map((link) => ({
-        source: link.source.id,
-        target: link.target.id,
-        relationship: link.relationship,
-        weight:
-          edgeWeightByKey.get(
-            `${link.source.id}:${link.target.id}:${link.relationship}`,
-          ) ?? 0.5,
-      })),
-    }),
-    [edgeWeightByKey, graph],
+    () =>
+      want2D
+        ? {
+            nodes: graph.nodes.map((node) => ({ ...node })),
+            links: graph.links.map((link) => ({
+              source: link.source.id,
+              target: link.target.id,
+              relationship: link.relationship,
+              weight:
+                edgeWeightByKey.get(
+                  `${link.source.id}:${link.target.id}:${link.relationship}`,
+                ) ?? 0.5,
+            })),
+          }
+        : EMPTY_2D_DATA,
+    [edgeWeightByKey, graph, want2D],
   );
 
   const graph3DNodes = useMemo<Brain3DNode[]>(
     () =>
-      graph.nodes.map((node) => ({
-        accessCount: node.memory.accessCount,
-        color: getBrainNodeColor(node.memory, colorBy),
-        degree: degreeById.get(node.id) ?? 0,
-        id: node.id,
-        isLatest: node.memory.isLatest,
-        label: node.label,
-        radius: computeNodeRadius(node),
-        region: classifyBrainRegion(node.memory.type),
-        status: node.memory.status,
-        tags: node.memory.tags,
-        title: node.title,
-        type: node.memory.type,
-        updatedAt: node.memory.updatedAt,
-        utilityQ: node.memory.utilityQ,
-      })),
-    [colorBy, computeNodeRadius, degreeById, graph.nodes],
+      want3D
+        ? graph.nodes.map((node) => ({
+            accessCount: node.memory.accessCount,
+            color: getBrainNodeColor(node.memory, colorBy),
+            degree: degreeById.get(node.id) ?? 0,
+            id: node.id,
+            isLatest: node.memory.isLatest,
+            label: node.label,
+            radius: computeNodeRadius(node),
+            region: classifyBrainRegion(node.memory.type),
+            status: node.memory.status,
+            tags: node.memory.tags,
+            title: node.title,
+            type: node.memory.type,
+            updatedAt: node.memory.updatedAt,
+            utilityQ: node.memory.utilityQ,
+          }))
+        : EMPTY_3D_NODES,
+    [colorBy, computeNodeRadius, degreeById, graph.nodes, want3D],
   );
 
   const graph3DLinks = useMemo<Brain3DLink[]>(
     () =>
-      graph.links.map((link) => {
-        const key = `${link.source.id}:${link.target.id}:${link.relationship}`;
-        return {
-          key,
-          relationship: link.relationship,
-          source: link.source.id,
-          target: link.target.id,
-          weight: edgeWeightByKey.get(key) ?? 0.5,
-        };
-      }),
-    [edgeWeightByKey, graph.links],
+      want3D
+        ? graph.links.map((link) => {
+            const key = `${link.source.id}:${link.target.id}:${link.relationship}`;
+            return {
+              key,
+              relationship: link.relationship,
+              source: link.source.id,
+              target: link.target.id,
+              weight: edgeWeightByKey.get(key) ?? 0.5,
+            };
+          })
+        : EMPTY_3D_LINKS,
+    [edgeWeightByKey, graph.links, want3D],
   );
 
   // Label priority: the best-connected nodes are named first, so a dense graph
@@ -640,13 +777,18 @@ export function useBrainGraphModel({
     return new Map(ranked.map((node, index) => [node.id, index]));
   }, [degreeById, graph.nodes]);
 
+  const nodeById = useMemo(
+    () => new Map(graph.nodes.map((node) => [node.id, node])),
+    [graph.nodes],
+  );
+
   const relationshipDistribution = useMemo(
     () => getRelationshipDistribution(graph.links),
     [graph.links],
   );
   const selectedNode = useMemo(
-    () => graph.nodes.find((node) => node.id === selectedMemoryId) ?? null,
-    [graph.nodes, selectedMemoryId],
+    () => (selectedMemoryId ? (nodeById.get(selectedMemoryId) ?? null) : null),
+    [nodeById, selectedMemoryId],
   );
   const selectedRelationships = useMemo(
     () => getSelectedNodeRelationships(graph, selectedMemoryId),
@@ -668,8 +810,10 @@ export function useBrainGraphModel({
   const legend = useMemo(() => getBrainColorLegend(colorBy), [colorBy]);
 
   return {
+    activeClusterId,
     activeTimelineMemories,
     asOfTimestamp,
+    clusters: clusterSummary.clusters,
     effectiveTimelineStep,
     graph,
     graph2DData,
@@ -685,6 +829,7 @@ export function useBrainGraphModel({
     matchingNodes,
     memoryTypes,
     nodeStyleById,
+    orphanCount: clusterSummary.orphanCount,
     relationshipDistribution,
     relationshipLabelById,
     relationshipTypes,

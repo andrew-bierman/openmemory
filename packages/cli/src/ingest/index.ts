@@ -6,6 +6,7 @@ export {
   type RecallInput,
   type RememberInput,
 } from "./api";
+export { chatExportItems, detectChatExport } from "./chat-exports";
 export {
   itemKey,
   loadItems,
