@@ -14,6 +14,8 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   (including a stored password) and OAuth clients. Reconnect AI tools after
   that sign-in. Memories and workspaces are unchanged. Accounts are matched
   by email address regardless of capitals (A to Z).
+- A shared memory is no longer readable by teammates after its `validUntil`
+  passes, and a memory that is expired or not yet valid cannot be shared.
 
 ### Added
 
