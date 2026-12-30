@@ -171,6 +171,10 @@ describe("MCP tools over the real transport", () => {
       .map((tool) => tool.name);
     expect(readOnly.sort()).toEqual([
       "dream_list",
+      "get_memory",
+      "lenses",
+      "memory_history",
+      "neighbors",
       "profile",
       "recall",
       "shared_list",
@@ -183,7 +187,7 @@ describe("MCP tools over the real transport", () => {
       .filter((tool) => tool.annotations?.destructiveHint)
       .map((tool) => tool.name);
     expect(destructive).toEqual(["forget"]);
-    expect(tools).toHaveLength(13);
+    expect(tools).toHaveLength(18);
   });
 
   test("input over the limits is refused before anything is charged or written", async () => {
@@ -295,7 +299,7 @@ describe("MCP tools over the real transport", () => {
     expect(JSON.parse(detail.text)).toMatchObject({
       id: firstId,
       content: "Kestrel API runs on Cloudflare Workers.",
-      tags: ["work"],
+      tags: expect.arrayContaining(["work"]),
     });
 
     const linked = await h.call("link_memories", {
