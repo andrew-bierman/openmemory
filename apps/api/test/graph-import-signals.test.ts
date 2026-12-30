@@ -8,7 +8,6 @@ import type { Env } from "../src/env";
 import { createLocalMemoryGraph } from "./support/local-memory-graph";
 import {
   clampMemoryLists,
-  enrichMemoryInput,
   entityId,
   extractMemorySignals,
   MEMORY_TAG_LIMIT,
