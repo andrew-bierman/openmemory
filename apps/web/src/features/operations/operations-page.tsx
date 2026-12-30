@@ -58,7 +58,7 @@ export function OperationsPage() {
                   text={diagnosticsJson}
                 />
                 <Button
-                  aria-label="Refresh operations readiness"
+                  aria-label="Refresh diagnostics"
                   className="h-7 gap-1 px-2 text-xs"
                   disabled={readinessQuery.isFetching}
                   onClick={refreshReadiness}
