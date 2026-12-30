@@ -328,6 +328,11 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Changed
 
+- Imports, snapshot restores, sandbox seeding, index repair, dream applies and
+  chunked ingestion embed and store vectors 50 memories at a time. Each memory
+  used to cost about eight subrequests of its own, so an index repair of a few
+  hundred memories could exceed the Worker's subrequest limit. A new sandbox now
+  has up to 500 memories semantically indexed at once, up from 50.
 - Memory Lab says what each setting does. Settings that recall does not use yet
   (weights, hop depth, AI rerank, decay, consolidation, enabled types and default
   tags) moved to a closed group, "Saved, not used yet". Saved configs and the

@@ -1561,16 +1561,37 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     };
   }
 
-  async listIndexableMemories() {
-    const rows = this.sqlState.storage.sql
-      .exec<MemoryRow>(
-        `select * from memories
-         where status = 'active' and is_latest = 1
-         order by created_at desc`,
-      )
-      .toArray();
-
-    return rows.map(rowToMemory);
+  /**
+   * What semantic indexing needs of each memory, with the generation it was
+   * read in, so a purge between the two reads cannot go unnoticed.
+   */
+  async getIndexSnapshot(ids: string[]) {
+    const memories: Array<
+      Pick<MemoryRecord, "id" | "content" | "source" | "status" | "isLatest">
+    > = [];
+    const batchSize = 90;
+    for (let index = 0; index < ids.length; index += batchSize) {
+      const batch = ids.slice(index, index + batchSize);
+      const rows = this.sqlState.storage.sql
+        .exec<
+          Pick<MemoryRow, "id" | "content" | "source" | "status" | "is_latest">
+        >(
+          `select id, content, source, status, is_latest from memories
+           where id in (${batch.map(() => "?").join(",")})`,
+          ...batch,
+        )
+        .toArray();
+      for (const row of rows) {
+        memories.push({
+          id: row.id,
+          content: row.content,
+          source: row.source,
+          status: parseMemoryStatus(row.status),
+          isLatest: row.is_latest === 1,
+        });
+      }
+    }
+    return { generation: this.currentIngestionGeneration(), memories };
   }
 
   async getIndexInventory(sampleLimit = 25) {

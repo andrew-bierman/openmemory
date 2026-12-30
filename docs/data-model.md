@@ -167,6 +167,13 @@ Vectorize metadata is deliberately limited to scalar routing fields:
 relationships, source offsets, and confidence signals remain canonical graph
 data and are hydrated from the Durable Object after candidate retrieval.
 
+Imports, sandbox seeding, index repair, dream applies and chunked ingestion
+index memories in batches of 50: one embedding call and one upsert per batch.
+The graph is read before the embedding, after it and after the upsert, so a
+memory that is edited, forgotten or purged meanwhile does not keep a vector. If
+Workers AI rejects a batch, its memories are embedded one at a time, so one bad
+text does not keep the others out of the index.
+
 The search path uses semantic candidates when available and falls back to
 deterministic keyword/graph ranking when embeddings are not configured.
 

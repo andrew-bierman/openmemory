@@ -92,7 +92,10 @@ describe("semantic generation partitions", () => {
           idFromName: (id: string) => id,
           get: () => ({
             getIngestionGeneration: async () => generation,
-            getMemory: async () => canonical,
+            getIndexSnapshot: async () => ({
+              generation,
+              memories: [canonical],
+            }),
           }),
         },
         AI: { run: embed },
@@ -157,8 +160,10 @@ describe("semantic generation partitions", () => {
       MEMORY_GRAPHS: {
         idFromName: (id: string) => id,
         get: () => ({
-          getIngestionGeneration: async () => 2,
-          getMemory: async () => memory("current restored content"),
+          getIndexSnapshot: async () => ({
+            generation: 2,
+            memories: [memory("current restored content")],
+          }),
         }),
       },
       AI: { run },

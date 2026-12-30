@@ -160,7 +160,7 @@ import { buildRecallContext, searchMemories } from "./recall";
 import {
   deleteTenantVectors,
   getSemanticIndexDiagnostic,
-  indexMemory,
+  indexMemories,
 } from "./semantic-index";
 import { CONSENT_HTML, DEVICE_HTML, LOGIN_HTML } from "./auth-pages";
 import {
@@ -185,7 +185,6 @@ import {
   loggableErrorMessage,
   ServiceUnavailableError,
 } from "./service-errors";
-import { mapBoundedConcurrency } from "./utils";
 import {
   classifyV1BearerAccess,
   requiredV1BearerScopes,
@@ -2417,17 +2416,17 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         memoryDelta: 0,
         writeCost: Math.max(1, before.indexableMemories),
       });
-      const [staleVectors, memories] = await Promise.all([
-        deleteTenantVectors(
-          requestEnv,
-          tenantId,
-          before.purgeableMemoryIds,
-          repairGeneration,
-        ),
-        graph.listIndexableMemories(),
-      ]);
-      const indexResults = await mapBoundedConcurrency(memories, 6, (memory) =>
-        indexMemory(requestEnv, tenantId, memory),
+      const staleVectors = await deleteTenantVectors(
+        requestEnv,
+        tenantId,
+        before.purgeableMemoryIds,
+        repairGeneration,
+      );
+      const indexResults = await indexMemories(
+        requestEnv,
+        tenantId,
+        before.indexableMemoryIds,
+        repairGeneration,
       );
       const after = await getSemanticIndexDiagnostic(
         requestEnv,
@@ -2443,7 +2442,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         .slice(0, 5);
 
       return status(202, {
-        attempted: memories.length,
+        attempted: indexResults.length,
         expectedVectors: before.indexableMemories,
         indexed: indexResults.filter((result) => result.indexed).length,
         failed: indexResults.filter(

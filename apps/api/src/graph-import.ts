@@ -11,8 +11,7 @@ import {
   PlanQuotaError,
 } from "./plans";
 import type { SafetySnapshotOutcome } from "./snapshots";
-import { deleteTenantVectors, indexMemory } from "./semantic-index";
-import { mapBoundedConcurrency } from "./utils";
+import { deleteTenantVectors, indexMemories } from "./semantic-index";
 
 export type GraphImportMode = "replace" | "merge";
 export type GraphImportConflictPolicy = "skip" | "overwrite" | "semantic_merge";
@@ -213,8 +212,11 @@ export async function executeGraphImport(
               (memory) =>
                 indexedMemoryIds.has(memory.id) && isActiveLatestMemory(memory),
             );
-      await mapBoundedConcurrency(activeMemories, 6, (memory) =>
-        indexMemory(env, tenantId, memory, generation),
+      await indexMemories(
+        env,
+        tenantId,
+        activeMemories.map((memory) => memory.id),
+        generation,
       );
 
       return {
@@ -244,13 +246,11 @@ export async function executeGraphImport(
       restored.purged.purgedGeneration,
     );
     const activeMemories = graphExport.memories.filter(isActiveLatestMemory);
-    await mapBoundedConcurrency(activeMemories, 6, (memory) =>
-      indexMemory(
-        env,
-        tenantId,
-        memory,
-        restored.purged.purgedGeneration,
-      ),
+    await indexMemories(
+      env,
+      tenantId,
+      activeMemories.map((memory) => memory.id),
+      restored.purged.purgedGeneration,
     );
 
     return {

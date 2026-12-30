@@ -44,7 +44,7 @@ import {
   assertWriteQuotaLimits,
 } from "./quota-limits";
 import { isRecord, mapBoundedConcurrency } from "./utils";
-import { deleteTenantVectors, indexMemory } from "./semantic-index";
+import { deleteTenantVectors, indexMemories } from "./semantic-index";
 
 /**
  * Automatic snapshots within this window are reused instead of retaken, but
@@ -68,7 +68,7 @@ export const DREAM_SNAPSHOT_PROPOSAL_THRESHOLD = 10;
  * stay lexically searchable; `POST /v1/index/repair` with the sandbox header
  * finishes semantic indexing.
  */
-export const SANDBOX_SEED_INDEX_LIMIT = 50;
+export const SANDBOX_SEED_INDEX_LIMIT = 500;
 /** Import/restore payload bounds enforced by `GraphExportPayloadSchema`. */
 const MAX_RESTORABLE_MEMORIES = 10_000;
 const MAX_RESTORABLE_EDGES = 50_000;
@@ -1053,8 +1053,10 @@ export async function createSandbox(input: {
     (memory) => memory.status === "active" && memory.isLatest,
   );
   const seeded = indexable.slice(0, SANDBOX_SEED_INDEX_LIMIT);
-  await mapBoundedConcurrency(seeded, 6, (memory) =>
-    indexMemory(env, childTenantId, memory),
+  await indexMemories(
+    env,
+    childTenantId,
+    seeded.map((memory) => memory.id),
   );
 
   return {
