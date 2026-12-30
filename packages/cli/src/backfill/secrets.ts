@@ -98,44 +98,125 @@ const NAMED_PATTERNS: RegExp[] = [
 ].map((source) => new RegExp(source, "gi"));
 
 const RULES = [...PATTERNS, ...NAMED_PATTERNS];
+const OPAQUE_TOKEN_RE = /[\w+/-]{32,}/g;
+const CRLF_RE = /\r\n?/g;
+const INVISIBLE_OR_SURROGATE_RE = /(?![\n\t\u200D])[\p{Cc}\p{Cf}]|\p{Cs}/gu;
+const TRAILING_SURROGATE_RE = /\p{Cs}$/u;
+const WHITESPACE_RUN_RE = /\s+/g;
+
+/**
+ * Single-pass char-class check equivalent to testing `[a-z]`, `[A-Z]`, `\d`
+ * and counting `(?<=[a-z])[A-Z\d]|(?<=[A-Z])\d|(?<=\d)[A-Za-z]` transitions.
+ */
+function isOpaqueToken(token: string): boolean {
+  let hasLower = false;
+  let hasUpper = false;
+  let hasDigit = false;
+  let prev = 0; // 0=other, 1=lower, 2=upper, 3=digit
+  let changes = 0;
+  for (let i = 0; i < token.length; i += 1) {
+    const code = token.charCodeAt(i);
+    let kind = 0;
+    if (code >= 97 && code <= 122) {
+      kind = 1;
+      hasLower = true;
+    } else if (code >= 65 && code <= 90) {
+      kind = 2;
+      hasUpper = true;
+    } else if (code >= 48 && code <= 57) {
+      kind = 3;
+      hasDigit = true;
+    }
+    if (
+      (prev === 1 && (kind === 2 || kind === 3)) ||
+      (prev === 2 && kind === 3) ||
+      (prev === 3 && (kind === 1 || kind === 2))
+    ) {
+      changes += 1;
+    }
+    prev = kind;
+  }
+  return (
+    hasLower &&
+    hasUpper &&
+    hasDigit &&
+    changes >= Math.max(6, token.length * 0.15)
+  );
+}
 
 /**
  * Random strings in the base64 and token alphabets, which `-`, `_`, `/` and `+`
  * split too finely for the rules above. Random text changes between lower case,
  * upper case and digits far more often than paths and branch names do.
  */
-function opaqueStrings(text: string) {
-  return [...text.matchAll(/[\w+/-]{32,}/g)].filter(([token]) => {
-    if (!/[a-z]/.test(token) || !/[A-Z]/.test(token) || !/\d/.test(token))
-      return false;
-    const changes =
-      token.match(/(?<=[a-z])[A-Z\d]|(?<=[A-Z])\d|(?<=\d)[A-Za-z]/g) ?? [];
-    return changes.length >= Math.max(6, token.length * 0.15);
-  });
+function hasOpaqueString(text: string): boolean {
+  OPAQUE_TOKEN_RE.lastIndex = 0;
+  for (
+    let match = OPAQUE_TOKEN_RE.exec(text);
+    match;
+    match = OPAQUE_TOKEN_RE.exec(text)
+  ) {
+    if (isOpaqueToken(match[0])) {
+      OPAQUE_TOKEN_RE.lastIndex = 0;
+      return true;
+    }
+  }
+  OPAQUE_TOKEN_RE.lastIndex = 0;
+  return false;
+}
+
+function opaqueStringOffsets(text: string): number[] {
+  const offsets: number[] = [];
+  OPAQUE_TOKEN_RE.lastIndex = 0;
+  for (
+    let match = OPAQUE_TOKEN_RE.exec(text);
+    match;
+    match = OPAQUE_TOKEN_RE.exec(text)
+  ) {
+    if (isOpaqueToken(match[0])) {
+      offsets.push(match.index);
+    }
+  }
+  OPAQUE_TOKEN_RE.lastIndex = 0;
+  return offsets;
 }
 
 const ESCAPE = String.fromCharCode(27);
 const ANSI = new RegExp(`${ESCAPE}\\[[0-9;?]*[ -/]*[@-~]`, "g");
 
-/** Drops terminal codes, control and invisible characters, and broken surrogates. */
-export function clean(text: string) {
-  return text
-    .replace(/\r\n?/g, "\n")
-    .replace(ANSI, "")
-    .replace(/(?![\n\t\u200D])[\p{Cc}\p{Cf}]|\p{Cs}/gu, "");
+function needsClean(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if ((code < 0x20 && code !== 10 && code !== 9) || code >= 0x7f) {
+      return true;
+    }
+  }
+  return false;
 }
 
-/** What the rules see. Lines stay aligned with `clean`, so ranges can be mapped back. */
-function visible(text: string) {
-  return clean(text).replaceAll("\u200D", "");
+/** Drops terminal codes, control and invisible characters, and broken surrogates. */
+export function clean(text: string) {
+  if (!needsClean(text)) return text;
+  return text
+    .replace(CRLF_RE, "\n")
+    .replace(ANSI, "")
+    .replace(INVISIBLE_OR_SURROGATE_RE, "");
+}
+
+function stripJoiners(cleaned: string) {
+  return cleaned.includes("\u200D") ? cleaned.replaceAll("\u200D", "") : cleaned;
+}
+
+function hasSecretClean(cleaned: string) {
+  const scanned = stripJoiners(cleaned);
+  for (const rule of RULES) {
+    if (scanned.search(rule) !== -1) return true;
+  }
+  return hasOpaqueString(scanned);
 }
 
 export function hasSecret(text: string) {
-  const scanned = visible(text);
-  return (
-    RULES.some((rule) => scanned.search(rule) !== -1) ||
-    opaqueStrings(scanned).length > 0
-  );
+  return hasSecretClean(clean(text));
 }
 
 const EMAIL =
@@ -143,13 +224,14 @@ const EMAIL =
 
 /** `git@host:owner/repo` is an SSH remote, not a person. */
 export function redactEmails(text: string) {
+  if (!text.includes("@") && !text.includes("%")) return text;
   return text.replace(EMAIL, "[email]");
 }
 
 /** Text that may be uploaded, or undefined when it may hold a secret. */
 export function safeText(text: string) {
   const cleaned = clean(text);
-  return hasSecret(cleaned) ? undefined : redactEmails(cleaned);
+  return hasSecretClean(cleaned) ? undefined : redactEmails(cleaned);
 }
 
 export const REMOVED = "[removed by OpenMemory backfill]";
@@ -182,7 +264,7 @@ function secretLines(text: string) {
     }
     rule.lastIndex = 0;
   }
-  for (const { index } of opaqueStrings(text))
+  for (const index of opaqueStringOffsets(text))
     ranges.push([lineAt(index), lineAt(index)]);
   ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   const merged: [number, number][] = [];
@@ -200,9 +282,9 @@ export function removeSecretLines(text: string) {
   let removed = 0;
   // Removing one block can expose another, so repeat until nothing matches.
   for (let pass = 0; pass < 5; pass++) {
-    const ranges = secretLines(visible(lines.join("\n")));
-    if (!ranges.length)
-      return { text: redactEmails(lines.join("\n")), removed };
+    const joined = lines.join("\n");
+    const ranges = secretLines(stripJoiners(joined));
+    if (!ranges.length) return { text: redactEmails(joined), removed };
     removed += ranges.length;
     const kept: string[] = [];
     let next = 0;
@@ -223,11 +305,11 @@ export function truncate(text: string, max: number) {
   return (
     text
       .slice(0, max - TRUNCATED.length)
-      .replace(/\p{Cs}$/u, "")
+      .replace(TRAILING_SURROGATE_RE, "")
       .trimEnd() + TRUNCATED
   );
 }
 
 export function oneLine(text: string) {
-  return text.replace(/\s+/g, " ").trim();
+  return text.replace(WHITESPACE_RUN_RE, " ").trim();
 }
