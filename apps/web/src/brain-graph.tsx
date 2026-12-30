@@ -14,11 +14,13 @@ import {
   type ComponentType,
   type Dispatch,
   type ErrorInfo,
+  memo,
   type ReactNode,
   type RefObject,
   type SetStateAction,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -332,6 +334,12 @@ function draw2DLinkLabel(
   ctx.fillText(link.relationship, (sx + tx) / 2, (sy + ty) / 2);
 }
 
+type NodeStyleEntry = {
+  color: string;
+  radius: number;
+  truncatedLabel: string;
+};
+
 function draw2DNode(
   rawNode: object,
   ctx: CanvasRenderingContext2D,
@@ -342,7 +350,7 @@ function draw2DNode(
     hoveredNodeId: string | null;
     isDark: boolean;
     labelRankById: Map<string, number>;
-    nodeStyleById: Map<string, { color: string; radius: number }>;
+    nodeStyleById: Map<string, NodeStyleEntry>;
     selectedMemoryId: string | null;
   }>,
 ) {
@@ -350,7 +358,7 @@ function draw2DNode(
   const style = options.nodeStyleById.get(graphNode.id);
   const color = style?.color ?? "#2563eb";
   const isSelected = graphNode.id === options.selectedMemoryId;
-  const label = truncateGraphLabel(graphNode.label);
+  const label = style?.truncatedLabel ?? truncateGraphLabel(graphNode.label);
   const radius = isSelected ? 13 : (style?.radius ?? graphNode.size);
   const x = graphNode.x ?? 0;
   const y = graphNode.y ?? 0;
@@ -447,7 +455,7 @@ function CanvasStatusMessage({ message }: Readonly<{ message: string }>) {
   );
 }
 
-function BrainGraphCanvas({
+const BrainGraphCanvas = memo(function BrainGraphCanvas({
   ForceGraph2D,
   ForceGraph3DView,
   fitGraph,
@@ -511,7 +519,7 @@ function BrainGraphCanvas({
   layoutMode: BrainLayoutMode;
   linkDistance: number;
   linkParticles: boolean;
-  nodeStyleById: Map<string, { color: string; radius: number }>;
+  nodeStyleById: Map<string, NodeStyleEntry>;
   onHoverNode: (nodeId: string | null) => void;
   onInspect: (id: string) => Promise<void>;
   onWebGLError: (reason: string) => void;
@@ -546,17 +554,16 @@ function BrainGraphCanvas({
     [focusNodeId, highlightedLinkKeys, isDenseGraph, linkParticles],
   );
 
-  const handle2DNodeCanvasObject = useCallback(
-    (rawNode: object, ctx: CanvasRenderingContext2D, globalScale: number) =>
-      draw2DNode(rawNode, ctx, globalScale, {
-        focusNodeId,
-        highlightedNodeIds,
-        hoveredNodeId,
-        isDark,
-        labelRankById,
-        nodeStyleById,
-        selectedMemoryId,
-      }),
+  const draw2DNodeOptions = useMemo(
+    () => ({
+      focusNodeId,
+      highlightedNodeIds,
+      hoveredNodeId,
+      isDark,
+      labelRankById,
+      nodeStyleById,
+      selectedMemoryId,
+    }),
     [
       focusNodeId,
       highlightedNodeIds,
@@ -566,6 +573,12 @@ function BrainGraphCanvas({
       nodeStyleById,
       selectedMemoryId,
     ],
+  );
+
+  const handle2DNodeCanvasObject = useCallback(
+    (rawNode: object, ctx: CanvasRenderingContext2D, globalScale: number) =>
+      draw2DNode(rawNode, ctx, globalScale, draw2DNodeOptions),
+    [draw2DNodeOptions],
   );
 
   const handle2DNodeColor = useCallback(
@@ -666,7 +679,7 @@ function BrainGraphCanvas({
       {content}
     </div>
   );
-}
+});
 
 /** Lab visualization settings plus this view's temporary overrides. */
 function useBrainVisualization(
@@ -741,6 +754,11 @@ function useVisualizerHandlers({
     [onUpdateMemoryLabConfig, overrideVisualization],
   );
 
+  const node2DById = useMemo(
+    () => new Map(nodes.map((node) => [node.id, node])),
+    [nodes],
+  );
+
   const handleFocusSelected = useCallback(() => {
     if (!selectedMemoryId) {
       return;
@@ -749,7 +767,7 @@ function useVisualizerHandlers({
       triggerFocusSelected();
       return;
     }
-    const target = nodes.find((node) => node.id === selectedMemoryId);
+    const target = node2DById.get(selectedMemoryId);
     if (
       target &&
       typeof target.x === "number" &&
@@ -760,7 +778,7 @@ function useVisualizerHandlers({
     }
   }, [
     graph2DRef,
-    nodes,
+    node2DById,
     selectedMemoryId,
     shouldRender3D,
     triggerFocusSelected,
@@ -1227,10 +1245,8 @@ export function BrainKnowledgeMap({
   const want2D = !want3D;
 
   const focusNodeId = hoveredNodeId ?? selectedMemoryId;
-  const { selectCluster, selectOrphans, selectedClusterId } = useClusterSelection(
-    selectedMemoryId,
-    onInspect,
-  );
+  const { selectCluster, selectOrphans, selectedClusterId } =
+    useClusterSelection(selectedMemoryId, onInspect);
   const handleClearCluster = useCallback(
     () => selectCluster(null),
     [selectCluster],

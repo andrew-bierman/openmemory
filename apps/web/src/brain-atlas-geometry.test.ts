@@ -20,6 +20,7 @@ import {
   getAtlasCameraPosition,
   getAtlasRadius,
   getLobeAnchor,
+  getLobeCameraPosition,
   getSynapticParticleCount,
   haveSameEntries,
   mixHexColor,
@@ -425,5 +426,31 @@ describe("createBrainCortexGroup and disposeObject3D", () => {
     disposeObject3D(group);
     expect(textureDisposed).toBe(true);
     expect(geometryDisposed).toBe(false);
+  });
+});
+
+describe("getLobeCameraPosition", () => {
+  test("frames every lobe from a closer distinct vantage outside the cortex", () => {
+    const overview = getAtlasCameraPosition(DEFAULT_ATLAS_RADIUS);
+    const overviewDist = Math.hypot(
+      overview.position.x,
+      overview.position.y,
+      overview.position.z,
+    );
+    for (const lobe of BRAIN_LOBES) {
+      const view = getLobeCameraPosition(lobe, DEFAULT_ATLAS_RADIUS);
+      const offsetDist = Math.hypot(
+        view.position.x - view.lookAt.x,
+        view.position.y - view.lookAt.y,
+        view.position.z - view.lookAt.z,
+      );
+      expect(offsetDist).toBeCloseTo(2.15 * DEFAULT_ATLAS_RADIUS, 4);
+      expect(offsetDist).toBeLessThan(overviewDist);
+      expect(view.lookAt.x).toBe(0);
+    }
+    const frontal = getLobeCameraPosition("frontal", DEFAULT_ATLAS_RADIUS);
+    const occipital = getLobeCameraPosition("occipital", DEFAULT_ATLAS_RADIUS);
+    expect(frontal.position.z).toBeGreaterThan(0);
+    expect(occipital.position.z).toBeLessThan(0);
   });
 });

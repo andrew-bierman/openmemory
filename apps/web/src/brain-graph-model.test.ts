@@ -9,6 +9,7 @@ import {
   getBrainColorLegend,
   getBrainNodeColor,
   getCompactMemoryText,
+  resolveNeighborhoodRootId,
   resolveVisualization,
   truncateGraphLabel,
   type VisualizationSettings,
@@ -289,5 +290,23 @@ describe("legend filter values", () => {
         (entry) => entry.filterValue === undefined,
       ),
     ).toBe(true);
+    expect(getBrainColorLegend("type")).toBe(getBrainColorLegend("type"));
+    expect(getBrainColorLegend("region")).toBe(getBrainColorLegend("region"));
+    expect(getBrainColorLegend("lifecycle")).toBe(
+      getBrainColorLegend("lifecycle"),
+    );
+  });
+});
+
+describe("resolveNeighborhoodRootId", () => {
+  test("returns null in All-hops mode so selection keeps graph topology stable", () => {
+    expect(resolveNeighborhoodRootId("mem-1", 0)).toBeNull();
+    expect(resolveNeighborhoodRootId(null, 0)).toBeNull();
+  });
+
+  test("returns selected memory id when neighborhood hop filter is active", () => {
+    expect(resolveNeighborhoodRootId("mem-1", 1)).toBe("mem-1");
+    expect(resolveNeighborhoodRootId("mem-2", 2)).toBe("mem-2");
+    expect(resolveNeighborhoodRootId(null, 1)).toBeNull();
   });
 });
