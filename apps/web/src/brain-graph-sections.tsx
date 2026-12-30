@@ -17,6 +17,8 @@ import {
   Box,
   Brain,
   Clock,
+  Compass,
+  Focus,
   Crosshair,
   Layers,
   Maximize2,
@@ -27,6 +29,7 @@ import {
 } from "lucide-react";
 import { memo, useState } from "react";
 import type { BrainLayoutMode } from "./brain-graph-3d";
+import type { BrainGraphCluster } from "./brain-graph-clusters";
 import {
   type BrainLegendEntry,
   formatShortDate,
@@ -88,6 +91,7 @@ export const GraphExplorerControls = memo(function GraphExplorerControls({
   graphRelationship,
   graphSearch,
   graphType,
+  hasActiveCluster = false,
   hasSelectedNode,
   memoryTypes,
   neighborhoodHops,
@@ -103,6 +107,7 @@ export const GraphExplorerControls = memo(function GraphExplorerControls({
   graphRelationship: string;
   graphSearch: string;
   graphType: string;
+  hasActiveCluster?: boolean;
   hasSelectedNode: boolean;
   memoryTypes: string[];
   neighborhoodHops: NeighborhoodHops;
@@ -116,6 +121,7 @@ export const GraphExplorerControls = memo(function GraphExplorerControls({
   relationshipTypes: string[];
 }>) {
   const hasActiveFilter = Boolean(
+    hasActiveCluster ||
     graphSearch.trim() ||
     graphType !== "all" ||
     graphRelationship !== "all" ||
@@ -389,6 +395,74 @@ export const BrainVisualizerControls = memo(function BrainVisualizerControls({
   );
 });
 
+export const BrainClusterStrip = memo(function BrainClusterStrip({
+  activeClusterId,
+  clusters,
+  onSelectCluster,
+  orphanCount,
+  totalNodes,
+}: Readonly<{
+  activeClusterId: string | null;
+  clusters: readonly BrainGraphCluster[];
+  onSelectCluster: (cluster: BrainGraphCluster | null) => void;
+  orphanCount: number;
+  totalNodes: number;
+}>) {
+  if (clusters.length === 0) return null;
+
+  return (
+    <div
+      aria-label="Graph community clusters"
+      className="mb-2.5 flex min-w-0 flex-wrap items-center gap-1.5"
+      role="group"
+    >
+      <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+        <Compass aria-hidden="true" className="h-3.5 w-3.5" />
+        Clusters
+      </span>
+      <button
+        aria-pressed={activeClusterId === null}
+        className={
+          activeClusterId === null
+            ? "inline-flex cursor-pointer items-center gap-1 rounded-full border border-primary bg-muted px-2.5 py-0.5 text-xs font-semibold text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            : "inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        }
+        onClick={() => onSelectCluster(null)}
+        type="button"
+      >
+        All ({totalNodes})
+      </button>
+      {clusters.slice(0, 8).map((cluster) => {
+        const isActive = activeClusterId === cluster.id;
+        return (
+          <button
+            aria-pressed={isActive}
+            className={
+              isActive
+                ? "inline-flex max-w-[220px] cursor-pointer items-center gap-1.5 rounded-full border border-primary bg-muted px-2.5 py-0.5 text-xs font-semibold text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "inline-flex max-w-[220px] cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            }
+            key={cluster.id}
+            onClick={() => onSelectCluster(isActive ? null : cluster)}
+            title={`${cluster.label} · ${cluster.size} memories · ${cluster.linkCount} links · hub: ${cluster.hubLabel}`}
+            type="button"
+          >
+            <span className="truncate">{cluster.label}</span>
+            <span className="shrink-0 text-[11px] tabular-nums opacity-75">
+              {cluster.size}
+            </span>
+          </button>
+        );
+      })}
+      {orphanCount > 0 ? (
+        <span className="text-[11px] text-muted-foreground tabular-nums">
+          +{orphanCount} unlinked
+        </span>
+      ) : null}
+    </div>
+  );
+});
+
 export const BrainDisplayControlsPanel = memo(
   function BrainDisplayControlsPanel({
     linkDistance,
@@ -627,11 +701,52 @@ export const BrainEmptyTimeTravelBanner = memo(
 
 const SIDEBAR_RELATIONSHIP_PREVIEW = 4;
 
+function SelectedNodeSummary({
+  neighborhoodHops,
+  onNeighborhoodChange,
+  selectedNode,
+}: Readonly<{
+  neighborhoodHops: NeighborhoodHops;
+  onNeighborhoodChange: (hops: NeighborhoodHops) => void;
+  selectedNode: KnowledgeNode | null;
+}>) {
+  return (
+    <div className="grid gap-0.5 border-b border-border pb-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Selected node
+        </span>
+        {selectedNode ? (
+          <Button
+            aria-pressed={neighborhoodHops === 1}
+            className="h-6 px-2 text-[11px]"
+            onClick={() => onNeighborhoodChange(neighborhoodHops === 1 ? 0 : 1)}
+            size="sm"
+            type="button"
+            variant={neighborhoodHops === 1 ? "default" : "outline"}
+          >
+            <Focus aria-hidden="true" className="h-3 w-3" />
+            {neighborhoodHops === 1 ? "1-hop on" : "1-hop"}
+          </Button>
+        ) : null}
+      </div>
+      <strong className="text-base font-bold text-foreground">
+        {selectedNode?.memory.type ?? "None"}
+      </strong>
+      <small className="truncate text-xs text-muted-foreground">
+        {selectedNode?.label ?? "Select a node to inspect"}
+      </small>
+    </div>
+  );
+}
+
 export const BrainGraphSidebar = memo(function BrainGraphSidebar({
   activeRelationshipFilter = "all",
   linkCount,
+  neighborhoodHops,
   nodeCount,
   onInspect,
+  onNeighborhoodChange,
   onPrefetch,
   onToggleRelationshipFilter,
   relationshipDistribution,
@@ -643,8 +758,10 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
 }: Readonly<{
   activeRelationshipFilter?: string;
   linkCount: number;
+  neighborhoodHops: NeighborhoodHops;
   nodeCount: number;
   onInspect?: (id: string) => Promise<void>;
+  onNeighborhoodChange: (hops: NeighborhoodHops) => void;
   onPrefetch?: (id: string) => void;
   onToggleRelationshipFilter?: (relationship: string) => void;
   relationshipDistribution: DistributionPoint[];
@@ -678,17 +795,11 @@ export const BrainGraphSidebar = memo(function BrainGraphSidebar({
           {linkCount} links · {visibleRelationshipCount} types
         </small>
       </div>
-      <div className="grid gap-0.5 border-b border-border pb-2.5">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-          Selected node
-        </span>
-        <strong className="text-base font-bold text-foreground">
-          {selectedNode?.memory.type ?? "None"}
-        </strong>
-        <small className="truncate text-xs text-muted-foreground">
-          {selectedNode?.label ?? "Select a node to inspect"}
-        </small>
-      </div>
+      <SelectedNodeSummary
+        neighborhoodHops={neighborhoodHops}
+        onNeighborhoodChange={onNeighborhoodChange}
+        selectedNode={selectedNode}
+      />
       {selectedNode ? (
         <article
           aria-label="Selected memory graph detail"
