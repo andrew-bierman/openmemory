@@ -79,6 +79,36 @@ export function resolveOAuthResource(env: Env, request: Request) {
   };
 }
 
+const WHITESPACE_PATTERN = /\s+/;
+
+function parseGrantedScopes(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return [""];
+  }
+  const first = trimmed.charCodeAt(0);
+  // RFC 8259 JSON values can only begin with [, {, ", -, 0-9, t, f, or n.
+  // Skip JSON.parse on ordinary space-delimited scope lists (e.g. "memory:read")
+  // to avoid throwing SyntaxError on every authenticated request.
+  const maybeJson =
+    first === 91 || // [
+    first === 123 || // {
+    first === 34 || // "
+    first === 45 || // -
+    (first >= 48 && first <= 57) || // 0-9
+    trimmed === "true" ||
+    trimmed === "false" ||
+    trimmed === "null";
+  if (maybeJson) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return raw.split(WHITESPACE_PATTERN);
+    }
+  }
+  return raw.split(WHITESPACE_PATTERN);
+}
+
 async function hasCurrentOAuthGrant(env: Env, payload: JWTPayload) {
   if (
     !env.AUTH_DB ||
@@ -94,28 +124,33 @@ async function hasCurrentOAuthGrant(env: Env, payload: JWTPayload) {
     return false;
   }
 
-  if (!(await isAllowedAuthUser(env, payload.sub))) return false;
-
+  // Overlap the allowlist/verified-user check with the consent lookup so
+  // every verified bearer request pays one D1 round-trip latency instead of two.
   // Check the consenting user, not the client owner: public OAuth clients can
   // legitimately be used by multiple users. Do not cache this revocation check.
-  const [grant] = await drizzle(env.AUTH_DB)
-    .select({
-      id: oauthConsent.id,
-      grantVersion: oauthConsent.grantVersion,
-      disabled: oauthClient.disabled,
-      scopes: oauthConsent.scopes,
-      createdAt: oauthConsent.createdAt,
-    })
-    .from(oauthConsent)
-    .innerJoin(oauthClient, eq(oauthClient.clientId, oauthConsent.clientId))
-    .innerJoin(authUser, eq(authUser.id, oauthConsent.userId))
-    .where(
-      and(
-        eq(oauthConsent.userId, payload.sub),
-        eq(oauthConsent.clientId, payload.azp),
-      ),
-    )
-    .limit(1);
+  const [allowedUser, grants] = await Promise.all([
+    isAllowedAuthUser(env, payload.sub),
+    drizzle(env.AUTH_DB)
+      .select({
+        id: oauthConsent.id,
+        grantVersion: oauthConsent.grantVersion,
+        disabled: oauthClient.disabled,
+        scopes: oauthConsent.scopes,
+        createdAt: oauthConsent.createdAt,
+      })
+      .from(oauthConsent)
+      .innerJoin(oauthClient, eq(oauthClient.clientId, oauthConsent.clientId))
+      .innerJoin(authUser, eq(authUser.id, oauthConsent.userId))
+      .where(
+        and(
+          eq(oauthConsent.userId, payload.sub),
+          eq(oauthConsent.clientId, payload.azp),
+        ),
+      )
+      .limit(1),
+  ]);
+  if (!allowedUser) return false;
+  const [grant] = grants;
   if (
     !grant ||
     grant.disabled ||
@@ -126,18 +161,15 @@ async function hasCurrentOAuthGrant(env: Env, payload: JWTPayload) {
     return false;
   }
 
-  let grantedScopes: unknown;
-  try {
-    grantedScopes = JSON.parse(grant.scopes);
-  } catch {
-    grantedScopes = grant.scopes.split(/\s+/);
-  }
+  const grantedScopes = parseGrantedScopes(grant.scopes);
   if (!Array.isArray(grantedScopes)) return false;
-  const scopes = new Set(grantedScopes);
-  return String(payload.scope ?? "")
-    .split(/\s+/)
-    .filter(Boolean)
-    .every((scope) => scopes.has(scope));
+  const tokenScopeText = String(payload.scope ?? "");
+  if (!tokenScopeText) return true;
+  const scopes = new Set<unknown>(grantedScopes);
+  for (const scope of tokenScopeText.split(WHITESPACE_PATTERN)) {
+    if (scope && !scopes.has(scope)) return false;
+  }
+  return true;
 }
 
 async function readJwks(env: Env, issuer: string): Promise<JSONWebKeySet> {
@@ -146,6 +178,7 @@ async function readJwks(env: Env, issuer: string): Promise<JSONWebKeySet> {
       headers: { accept: "application/json" },
     });
     if (!response.ok) {
+      await response.body?.cancel();
       throw new Error(`JWKS fetch failed with ${response.status}`);
     }
     return (await response.json()) as JSONWebKeySet;

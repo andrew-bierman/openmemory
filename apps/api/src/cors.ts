@@ -1,4 +1,3 @@
-import { isLocalDevelopmentRequest } from "./auth";
 import type { Env } from "./env";
 import {
   OPERATOR_LOCAL_EMAIL_HEADER,
@@ -58,23 +57,38 @@ function normalizeOrigin(value: string | undefined): string | null {
   }
 }
 
+function matchesConfiguredOrigins(raw: string | undefined, origin: string) {
+  if (!raw) return false;
+  let start = 0;
+  while (start <= raw.length) {
+    const comma = raw.indexOf(",", start);
+    const end = comma === -1 ? raw.length : comma;
+    const candidate = raw.slice(start, end);
+    if (candidate && normalizeOrigin(candidate) === origin) {
+      return true;
+    }
+    if (comma === -1) break;
+    start = comma + 1;
+  }
+  return false;
+}
+
 function isAllowedCorsOrigin(
-  request: Request,
+  requestUrl: URL,
   requestEnv: Env,
   origin: string,
 ): boolean {
-  const allowed = new Set<string>([new URL(request.url).origin]);
-  for (const candidate of [
-    requestEnv.BETTER_AUTH_URL,
-    requestEnv.OPENMEMORY_BASE_URL,
-    ...(requestEnv.OPENMEMORY_CORS_ALLOWED_ORIGINS ?? "").split(","),
-  ]) {
-    const normalized = normalizeOrigin(candidate);
-    if (normalized) allowed.add(normalized);
+  if (!origin || origin === "null") return false;
+  if (origin === requestUrl.origin) return true;
+  if (
+    normalizeOrigin(requestEnv.BETTER_AUTH_URL) === origin ||
+    normalizeOrigin(requestEnv.OPENMEMORY_BASE_URL) === origin ||
+    matchesConfiguredOrigins(requestEnv.OPENMEMORY_CORS_ALLOWED_ORIGINS, origin)
+  ) {
+    return true;
   }
-  if (allowed.has(origin)) return true;
 
-  if (isLocalDevelopmentRequest(request)) {
+  if (isLocalHostname(requestUrl.hostname)) {
     try {
       const parsed = new URL(origin);
       return (
@@ -104,6 +118,10 @@ const PUBLIC_OAUTH_PATHS = new Set([
   "/api/auth/jwks",
 ]);
 
+function mayBePublicOAuthUrl(url: string): boolean {
+  return url.includes("/.well-known/") || url.includes("/api/auth/");
+}
+
 export function isPublicOAuthPath(pathname: string) {
   return (
     PUBLIC_OAUTH_PATHS.has(pathname) ||
@@ -116,9 +134,28 @@ export function isPublicOAuthPath(pathname: string) {
 export function corsHeaders(request: Request, requestEnv: Env) {
   const headers = new Headers({ vary: "Origin" });
   const origin = request.headers.get("origin");
+  let requestUrl: URL | undefined;
+  const getRequestUrl = () => {
+    requestUrl ??= new URL(request.url);
+    return requestUrl;
+  };
+  const allowedOrigin = origin
+    ? isAllowedCorsOrigin(getRequestUrl(), requestEnv, origin)
+    : false;
+  if (allowedOrigin && origin) {
+    headers.set("access-control-allow-origin", origin);
+    headers.set("access-control-allow-credentials", "true");
+    headers.set("access-control-allow-headers", CORS_ALLOW_HEADERS);
+    headers.set(
+      "access-control-allow-methods",
+      "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    );
+    headers.set("access-control-expose-headers", CORS_EXPOSE_HEADERS);
+    return headers;
+  }
   if (
-    !(origin && isAllowedCorsOrigin(request, requestEnv, origin)) &&
-    isPublicOAuthPath(new URL(request.url).pathname)
+    mayBePublicOAuthUrl(request.url) &&
+    isPublicOAuthPath(getRequestUrl().pathname)
   ) {
     headers.set("access-control-allow-origin", "*");
     headers.set("access-control-allow-methods", "GET, POST, OPTIONS");
@@ -130,17 +167,6 @@ export function corsHeaders(request: Request, requestEnv: Env) {
     // custom list has to keep it for browser clients reading challenges.
     headers.set("access-control-expose-headers", "www-authenticate");
     headers.set("access-control-max-age", "86400");
-    return headers;
-  }
-  if (origin && isAllowedCorsOrigin(request, requestEnv, origin)) {
-    headers.set("access-control-allow-origin", origin);
-    headers.set("access-control-allow-credentials", "true");
-    headers.set("access-control-allow-headers", CORS_ALLOW_HEADERS);
-    headers.set(
-      "access-control-allow-methods",
-      "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    );
-    headers.set("access-control-expose-headers", CORS_EXPOSE_HEADERS);
   }
   return headers;
 }

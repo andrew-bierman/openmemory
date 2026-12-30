@@ -12,6 +12,8 @@ import {
 import { isLocalHostname } from "./utils";
 
 const USER_HEADER = "x-openmemory-user-id";
+const TEXT_ENCODER = new TextEncoder();
+const BEARER_TOKEN_PATTERN = /^Bearer +(.*)$/i;
 
 export type HeaderSource = Headers | Record<string, string | undefined>;
 
@@ -49,10 +51,9 @@ export async function constantTimeEqual(
   a: string,
   b: string,
 ): Promise<boolean> {
-  const encoder = new TextEncoder();
   const [digestA, digestB] = await Promise.all([
-    crypto.subtle.digest("SHA-256", encoder.encode(a)),
-    crypto.subtle.digest("SHA-256", encoder.encode(b)),
+    crypto.subtle.digest("SHA-256", TEXT_ENCODER.encode(a)),
+    crypto.subtle.digest("SHA-256", TEXT_ENCODER.encode(b)),
   ]);
   const bytesA = new Uint8Array(digestA);
   const bytesB = new Uint8Array(digestB);
@@ -65,7 +66,7 @@ export async function constantTimeEqual(
 
 /** The token of a bearer header. The scheme may be written in any letter case. */
 export function readBearerToken(authorization: string | null | undefined) {
-  return authorization?.match(/^Bearer +(.*)$/i)?.[1]?.trim();
+  return authorization?.match(BEARER_TOKEN_PATTERN)?.[1]?.trim();
 }
 
 /** `WWW-Authenticate` for a token that is valid but lacks a scope. A new grant
@@ -219,9 +220,12 @@ function getHeader(headers: HeaderSource, name: string) {
   if (target in headers) {
     return headers[target];
   }
-  for (const [key, value] of Object.entries(headers)) {
-    if (key.toLowerCase() === target) {
-      return value;
+  for (const key in headers) {
+    if (
+      Object.prototype.hasOwnProperty.call(headers, key) &&
+      key.toLowerCase() === target
+    ) {
+      return headers[key];
     }
   }
   return undefined;
