@@ -14,6 +14,11 @@ const SECRET =
   /token|password|passwd|secret|api[_-]?key|bearer|ghp_|gho_|sk-[a-z0-9]|-p[A-Z0-9]|AKIA[0-9A-Z]/i;
 const AUTOMATED =
   /conversation title generator|^\[(factory|city)\]|heartbeat|hook --claim|scratchpad\.md/i;
+const HOME_PREFIX_RE = /^\/(home|Users)\/[^/]+\//;
+const VOLUMES_PREFIX_RE = /^\/Volumes\/[^/]+\//;
+const HOME_ONLY_RE = /^\/(home|Users)\/[^/]+\/?$/;
+const PROJECT_RE = /^~\/Code\/([^/]+)/;
+const WORKTREE_SUFFIX_RE = /([.-]worktrees?|-wt.*)$/;
 const SHARD_SIZE = 140;
 /** Each session is uploaded once, so wait until its last reply has settled. */
 const SETTLE_MS = 24 * 60 * 60 * 1000;
@@ -44,9 +49,7 @@ export const DEFAULT_THEMES: Theme[] = [
 ];
 
 export function normalizeCwd(cwd = "") {
-  return cwd
-    .replace(/^\/(home|Users)\/[^/]+\//, "~/")
-    .replace(/^\/Volumes\/[^/]+\//, "~/");
+  return cwd.replace(HOME_PREFIX_RE, "~/").replace(VOLUMES_PREFIX_RE, "~/");
 }
 
 /** The digest filter: drops any line that mentions a credential at all. Uploads use ./secrets. */
@@ -56,24 +59,30 @@ export function redact(line: string) {
 
 /** Keep human-started sessions: drop empty prompts, automation boilerplate, and prompts repeated more than `maxRepeats` times. */
 export function humanThreads(rows: ThreadRow[], maxRepeats = 3) {
-  const prefix = (row: ThreadRow) => (row.preview ?? "").slice(0, 60);
   const counts = new Map<string, number>();
-  for (const row of rows)
-    counts.set(prefix(row), (counts.get(prefix(row)) ?? 0) + 1);
-  return rows.filter((row) => {
+  const prefixes: string[] = [];
+  for (const row of rows) {
+    const key = (row.preview ?? "").slice(0, 60);
+    prefixes.push(key);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const kept: ThreadRow[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
     const preview = row.preview?.trim();
-    return (
+    if (
       preview &&
-      (counts.get(prefix(row)) ?? 0) <= maxRepeats &&
+      (counts.get(prefixes[i]!) ?? 0) <= maxRepeats &&
       !AUTOMATED.test(preview.slice(0, 200))
-    );
-  });
+    ) {
+      kept.push(row);
+    }
+  }
+  return kept;
 }
 
 function projectOf(cwd: string) {
-  return cwd
-    .match(/^~\/Code\/([^/]+)/)?.[1]
-    ?.replace(/([.-]worktrees?|-wt.*)$/, "");
+  return cwd.match(PROJECT_RE)?.[1]?.replace(WORKTREE_SUFFIX_RE, "");
 }
 
 export function groupThreads(
@@ -96,13 +105,32 @@ export function groupThreads(
       ask: (row.preview ?? "").slice(0, 500),
       outcome: (row.last_reply ?? "").slice(0, 300),
     };
-    if (Object.values(entry).some((value) => SECRET.test(value))) continue;
-    groups.set(name, [...(groups.get(name) ?? []), entry]);
+    if (
+      SECRET.test(entry.date) ||
+      SECRET.test(entry.harness) ||
+      SECRET.test(entry.cwd) ||
+      SECRET.test(entry.title) ||
+      SECRET.test(entry.ask) ||
+      SECRET.test(entry.outcome)
+    ) {
+      continue;
+    }
+    let bucket = groups.get(name);
+    if (!bucket) {
+      bucket = [];
+      groups.set(name, bucket);
+    }
+    bucket.push(entry);
   }
   // Fold tiny project groups into misc so each shard is worth an extractor.
+  let misc = groups.get("misc");
   for (const [name, entries] of groups) {
     if (name.startsWith("project-") && entries.length < 15) {
-      groups.set("misc", [...(groups.get("misc") ?? []), ...entries]);
+      if (!misc) {
+        misc = [];
+        groups.set("misc", misc);
+      }
+      misc.push(...entries);
       groups.delete(name);
     }
   }
@@ -180,26 +208,27 @@ export function collectThreads(
 function toMemory(row: ThreadRow): Candidate | undefined {
   const date = row.started_at.slice(0, 10);
   // The home directory itself has no trailing slash for normalizeCwd to match.
-  const home = (row.cwd ?? "").replace(/^\/(home|Users)\/[^/]+\/?$/, "~");
-  const fields = {
-    harness: safeText(row.harness),
-    cwd: safeText(normalizeCwd(home)),
-    title: safeText(row.title ?? ""),
-    ask: safeText(row.preview ?? ""),
-    outcome: safeText(row.last_reply ?? ""),
-  };
-  if (Object.values(fields).some((field) => field === undefined)) return;
-  const short = (field: string | undefined, max: number) =>
-    truncate(oneLine(field ?? ""), max);
-  const harness = short(fields.harness, 40);
-  const cwd = short(fields.cwd, 200);
-  const title = short(fields.title, 120);
-  const outcome = short(fields.outcome, 600);
+  const home = (row.cwd ?? "").replace(HOME_ONLY_RE, "~");
+  const safeHarness = safeText(row.harness);
+  if (safeHarness === undefined) return;
+  const safeCwd = safeText(normalizeCwd(home));
+  if (safeCwd === undefined) return;
+  const safeTitle = safeText(row.title ?? "");
+  if (safeTitle === undefined) return;
+  const safeAsk = safeText(row.preview ?? "");
+  if (safeAsk === undefined) return;
+  const safeOutcome = safeText(row.last_reply ?? "");
+  if (safeOutcome === undefined) return;
+  const short = (field: string, max: number) => truncate(oneLine(field), max);
+  const harness = short(safeHarness, 40);
+  const cwd = short(safeCwd, 200);
+  const title = short(safeTitle, 120);
+  const outcome = short(safeOutcome, 600);
   const project = projectOf(cwd);
   const content = [
     `On ${date}, the user started a ${harness} agent session${cwd ? ` in ${cwd}` : ""}${project ? ` (project ${project})` : ""}.`,
     title && `Session title: ${title}`,
-    `The user asked: ${short(fields.ask, 900)}`,
+    `The user asked: ${short(safeAsk, 900)}`,
     outcome
       ? `The agent's last reply: ${outcome}`
       : "No outcome was recorded for the session.",

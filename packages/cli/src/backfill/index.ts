@@ -72,17 +72,26 @@ export async function collect(options: {
   if (wanted.has("instructions")) collectInstructions(home, log, write);
 }
 
-function strings(value: unknown): string[] {
-  if (typeof value === "string") return [value];
-  if (typeof value !== "object" || value === null) return [];
-  return Object.values(value).flatMap(strings);
+/** The last check before an item can leave: no field, tag or title may hold a secret or an address. */
+function isSafeValue(value: unknown): boolean {
+  if (typeof value === "string") {
+    return !hasSecret(value) && redactEmails(value) === value;
+  }
+  if (typeof value !== "object" || value === null) return true;
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      if (!isSafeValue(entry)) return false;
+    }
+    return true;
+  }
+  for (const entry of Object.values(value)) {
+    if (!isSafeValue(entry)) return false;
+  }
+  return true;
 }
 
-/** The last check before an item can leave: no field, tag or title may hold a secret or an address. */
 function isSafe(item: IngestItem) {
-  return strings(item).every(
-    (text) => !hasSecret(text) && redactEmails(text) === text,
-  );
+  return isSafeValue(item);
 }
 
 export async function planBackfill(options: {
