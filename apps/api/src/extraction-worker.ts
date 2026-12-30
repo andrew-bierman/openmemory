@@ -74,11 +74,16 @@ export async function processMemoryExtractionMessage(
     env.MEMORY_GRAPHS.idFromName(message.tenantId),
   );
   const generation = parseWorkGeneration(message.generation);
-  const [currentGeneration, memory] = await Promise.all([
-    graph.getIngestionGeneration(),
-    graph.getMemory(message.memoryId),
-  ]);
-  if (currentGeneration !== generation || !memory) {
+  if ((await graph.getIngestionGeneration()) !== generation) {
+    return {
+      applied: false,
+      edgeCount: 0,
+      memoryId: message.memoryId,
+      reason: "not_found" as const,
+    };
+  }
+  const memory = await graph.getMemory(message.memoryId);
+  if (!memory) {
     return {
       applied: false,
       edgeCount: 0,
