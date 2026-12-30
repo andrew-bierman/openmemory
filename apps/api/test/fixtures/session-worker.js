@@ -21,6 +21,7 @@ const invited = new Set();
 const proEmails = new Set();
 let allowSignUp = true;
 let failEmailDelivery = false;
+let r2DeleteFailure = null;
 const mailbox = new Map();
 const delivery = {
   async send(message) {
@@ -115,8 +116,56 @@ export default {
       failEmailDelivery = Boolean(fail);
       return Response.json({ success: true, fail: failEmailDelivery });
     }
+    if (url.pathname === "/api/__test/r2-delete-failure") {
+      if (request.method === "DELETE") {
+        r2DeleteFailure = null;
+        return Response.json({ success: true });
+      }
+      const { prefix, failures = 1 } = await request.json();
+      r2DeleteFailure = { prefix, remaining: failures };
+      return Response.json({ success: true, prefix, failures });
+    }
+    if (url.pathname === "/api/__test/r2-list") {
+      const prefix = url.searchParams.get("prefix") ?? "";
+      const keys = [];
+      let cursor;
+      do {
+        const page = await env.MEMORY_EXPORTS.list({
+          prefix,
+          ...(cursor ? { cursor } : {}),
+        });
+        keys.push(...page.objects.map((object) => object.key));
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor);
+      return Response.json({ keys });
+    }
+    const realExports = env.MEMORY_EXPORTS;
+    const memoryExports =
+      realExports && r2DeleteFailure
+        ? new Proxy(realExports, {
+            get(target, property) {
+              if (property === "delete") {
+                return async (keys) => {
+                  const list = Array.isArray(keys) ? keys : [keys];
+                  if (
+                    r2DeleteFailure &&
+                    r2DeleteFailure.remaining > 0 &&
+                    list.some((key) => key.startsWith(r2DeleteFailure.prefix))
+                  ) {
+                    r2DeleteFailure.remaining -= 1;
+                    throw new Error("Simulated R2 delete failure");
+                  }
+                  return target.delete(keys);
+                };
+              }
+              const value = Reflect.get(target, property, target);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          })
+        : realExports;
     const fixtureEnv = {
       ...env,
+      MEMORY_EXPORTS: memoryExports,
       EMAIL: delivery,
       EMAIL_FROM: env.EMAIL_FROM ?? "login@biermancollective.com",
       EMAIL_MODE: env.EMAIL_MODE ?? "production",
