@@ -40,9 +40,9 @@ export function createFakeSemanticProviders() {
     modes,
     vectors,
     AI: {
-      run: async (_model: string, input: { text: string }) => {
+      run: async (_model: string, input: { text: string | string[] }) => {
         assertAvailable("ai");
-        return { data: [embedText(input.text)] };
+        return { data: [input.text].flat().map(embedText) };
       },
     },
     MEMORY_VECTORS: {

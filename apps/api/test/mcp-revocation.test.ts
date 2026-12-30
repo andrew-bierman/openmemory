@@ -584,6 +584,10 @@ test("MCP remember and forget synchronize Vectorize, graph links, and extraction
     }),
     createMemory: vi.fn(),
     getMemory: vi.fn(async (id: string) => stored.get(id)),
+    getIndexSnapshot: vi.fn(async (ids: string[]) => ({
+      generation: 3,
+      memories: ids.flatMap((id) => stored.get(id) ?? []),
+    })),
     linkRelatedMemories,
     forgetMemory: vi.fn(async (id: string) => {
       const memory = stored.get(id);

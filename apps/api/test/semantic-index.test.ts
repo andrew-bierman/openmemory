@@ -425,13 +425,15 @@ function fakeEnv({
       idFromName: (id: string) => id,
       get: () => ({
         getIngestionGeneration,
-        getMemory: async (id: string) => ({
-          id,
-          content: "Graph memory uses Vectorize.",
-          source: "api",
-          tags: ["graph"],
-          status: "active",
-          isLatest: true,
+        getIndexSnapshot: async (ids: string[]) => ({
+          generation: await getIngestionGeneration(),
+          memories: ids.map((id) => ({
+            id,
+            content: "Graph memory uses Vectorize.",
+            source: "api",
+            status: "active",
+            isLatest: true,
+          })),
         }),
       }),
     },
@@ -471,14 +473,28 @@ describe("autoLinkSemanticNeighbors parameter guards", () => {
     };
 
     expect(
-      await autoLinkSemanticNeighbors(env, "tenant-a", graph, { id: "m1" }, [0.1, 0.2], {
-        maxLinks: Number.NaN,
-      }),
+      await autoLinkSemanticNeighbors(
+        env,
+        "tenant-a",
+        graph,
+        { id: "m1" },
+        [0.1, 0.2],
+        {
+          maxLinks: Number.NaN,
+        },
+      ),
     ).toEqual([]);
     expect(
-      await autoLinkSemanticNeighbors(env, "tenant-a", graph, { id: "m1" }, [0.1, 0.2], {
-        topK: 0,
-      }),
+      await autoLinkSemanticNeighbors(
+        env,
+        "tenant-a",
+        graph,
+        { id: "m1" },
+        [0.1, 0.2],
+        {
+          topK: 0,
+        },
+      ),
     ).toEqual([]);
     expect(vectorQuery).not.toHaveBeenCalled();
   });

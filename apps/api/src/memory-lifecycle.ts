@@ -24,11 +24,11 @@ import {
 import {
   autoLinkSemanticNeighbors,
   deleteTenantVectors,
+  indexMemories,
   indexMemory,
   type SemanticIndexResult,
 } from "./semantic-index";
 import { indexMemoryWithGeneration } from "./source-ingestion";
-import { mapBoundedConcurrency } from "./utils";
 
 export type CreateMemoryLifecycleGraph = Pick<MemoryGraph, "createMemory"> &
   Partial<
@@ -287,17 +287,20 @@ export async function syncDreamVectorChanges(options: {
           generation,
         )
       : Promise.resolve(undefined),
-    Promise.all(uniqueIndex.map((memoryId) => options.graph.getMemory(memoryId))),
+    Promise.all(
+      uniqueIndex.map((memoryId) => options.graph.getMemory(memoryId)),
+    ),
   ]);
 
   const indexableMemories = loadedMemories.filter(
     (memory): memory is NonNullable<typeof memory> =>
       memory !== undefined && isMemoryIndexableNow(memory),
   );
-  const indexResults = await mapBoundedConcurrency(
-    indexableMemories,
-    6,
-    (memory) => indexMemory(options.env, options.tenantId, memory, generation),
+  const indexResults = await indexMemories(
+    options.env,
+    options.tenantId,
+    indexableMemories.map((memory) => memory.id),
+    generation,
   );
   const indexed = indexResults.filter((result) => result.indexed).length;
 

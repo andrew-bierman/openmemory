@@ -81,7 +81,10 @@ function harness(stage: "create" | "embedding" | "upsert" | "complete") {
   };
   const graph = {
     getIngestionGeneration: vi.fn(async () => generation),
-    getMemory: vi.fn(async (id: string) => memories.get(id)),
+    getIndexSnapshot: vi.fn(async (ids: string[]) => ({
+      generation,
+      memories: ids.flatMap((id) => memories.get(id) ?? []),
+    })),
     startIngestionJob: vi.fn(async (_id: string, expected = 0) => {
       if (expected !== generation || !status || status === "completed")
         return undefined;

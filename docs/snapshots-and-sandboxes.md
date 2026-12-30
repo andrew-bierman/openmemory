@@ -298,7 +298,7 @@ its Vectorize partition, and its R2 prefix.
   `(1 + maxSandboxes) × maxMemories` (2 × 250 on Free).
 - Creating a sandbox uses one daily export, which limits how often the graph
   can be copied and re-embedded.
-- Seeding embeds at most 50 active memories inline, to keep sandbox creation
+- Seeding embeds at most 500 active memories inline, to keep sandbox creation
   well inside the Worker subrequest budget. The rest stay searchable lexically
   and are reported as `semanticIndex.pending`, with a `repair` hint. Run
   `POST /v1/index/repair` with the sandbox header to finish semantic indexing;

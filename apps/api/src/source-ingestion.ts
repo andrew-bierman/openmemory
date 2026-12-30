@@ -19,7 +19,13 @@ import {
   mergeCapped,
 } from "./memory-signals";
 import { stripPluginEnrichment } from "./plugins";
-import { deleteTenantVectors, indexMemory } from "./semantic-index";
+import {
+  deleteTenantVectors,
+  indexMemories,
+  indexMemory,
+  SEMANTIC_INDEX_BATCH_SIZE,
+  type SemanticIndexResult,
+} from "./semantic-index";
 import { ServiceUnavailableError } from "./service-errors";
 
 export const SOURCE_INGESTION_QUEUE_NAME = "openmemory-source-ingestion";
@@ -112,8 +118,47 @@ function extractionEnqueuer({ retried }: { retried?: boolean }) {
 }
 
 /**
- * Parallelizes post-create indexing, extraction enqueueing, and chunk/related
- * graph edge creation for a single ingested chunk.
+ * Runs `ingest`, indexing the memory ids it reports in batches rather than one
+ * provider round trip per chunk. When `ingest` fails, the chunks it already
+ * wrote are still indexed: a direct request is not retried.
+ */
+async function withBatchedIndexing(
+  target: {
+    env: Env;
+    graph: MemoryGraph;
+    tenantId: string;
+    generation: number;
+  },
+  ingest: (index: (memoryId: string) => Promise<void>) => Promise<void>,
+) {
+  let pending: string[] = [];
+  const flush = async () => {
+    const memoryIds = pending;
+    pending = [];
+    if (memoryIds.length === 0) return;
+    await indexMemoriesWithGeneration(
+      target.env,
+      target.tenantId,
+      target.graph,
+      memoryIds,
+      target.generation,
+    );
+  };
+  try {
+    await ingest(async (memoryId) => {
+      pending.push(memoryId);
+      if (pending.length >= SEMANTIC_INDEX_BATCH_SIZE) await flush();
+    });
+  } catch (error) {
+    await flush().catch(() => undefined);
+    throw error;
+  }
+  await flush();
+}
+
+/**
+ * Parallelizes extraction enqueueing and chunk/related graph edge creation for
+ * a single ingested chunk.
  */
 async function finalizeIngestedChunk(options: {
   env: Env;
@@ -158,14 +203,7 @@ async function finalizeIngestedChunk(options: {
         .then((edge) => [edge]),
     );
   }
-  const [, , ...edgeGroups] = await Promise.all([
-    indexMemoryWithGeneration(
-      options.env,
-      options.tenantId,
-      options.graph,
-      options.memory,
-      options.generation,
-    ),
+  const [, ...edgeGroups] = await Promise.all([
     options.enqueueExtraction(options.env, {
       generation: options.generation,
       memoryId: options.memory.id,
@@ -199,55 +237,66 @@ export async function ingestSourceDocument(options: {
   const memories: SourceIngestionResult["memories"] = [];
   const edges: SourceIngestionResult["edges"] = [];
 
-  for (const chunk of chunks) {
-    const memory = await options.graph.createMemory(
-      CreateMemorySchema.parse(
-        enrichMemoryInput({
-          content: chunk.content,
-          source: input.source,
-          conversationId: input.conversationId,
-          tags: input.tags,
-          metadata: {
-            ...stripPluginEnrichment({ metadata: input.metadata }).metadata,
-            sourceId: options.sourceId,
-            title: input.title,
-            chunkIndex: chunk.index,
-            chunkCount: chunks.length,
-            chunkStart: chunk.start,
-            chunkEnd: chunk.end,
-            ingestion: {
-              strategy: "chunked-source-v1",
-              mode: "source-ingestion-pipeline",
-              chunkSize: input.chunkSize,
-              overlap: input.overlap,
-            },
-          },
-          type: "insight",
-        }),
-      ),
+  await withBatchedIndexing(
+    {
+      env: options.env,
+      graph: options.graph,
+      tenantId: options.tenantId,
       generation,
-      await chunkMemoryId(options.sourceId, generation, chunk.index),
-    );
-    memories.push(memory);
-    const previous = memories.at(-2);
-    edges.push(
-      ...(await finalizeIngestedChunk({
-        env: options.env,
-        graph: options.graph,
-        tenantId: options.tenantId,
-        generation,
-        extractionReason: options.extractionReason ?? "source",
-        enqueueExtraction,
-        memory,
-        previousMemoryId: previous?.id,
-        chunkEdgeWeight: 0.9,
-        chunkEdgeMetadata: {
-          sourceId: options.sourceId,
-          createdBy: "ingestSource",
-        },
-      })),
-    );
-  }
+    },
+    async (index) => {
+      for (const chunk of chunks) {
+        const memory = await options.graph.createMemory(
+          CreateMemorySchema.parse(
+            enrichMemoryInput({
+              content: chunk.content,
+              source: input.source,
+              conversationId: input.conversationId,
+              tags: input.tags,
+              metadata: {
+                ...stripPluginEnrichment({ metadata: input.metadata }).metadata,
+                sourceId: options.sourceId,
+                title: input.title,
+                chunkIndex: chunk.index,
+                chunkCount: chunks.length,
+                chunkStart: chunk.start,
+                chunkEnd: chunk.end,
+                ingestion: {
+                  strategy: "chunked-source-v1",
+                  mode: "source-ingestion-pipeline",
+                  chunkSize: input.chunkSize,
+                  overlap: input.overlap,
+                },
+              },
+              type: "insight",
+            }),
+          ),
+          generation,
+          await chunkMemoryId(options.sourceId, generation, chunk.index),
+        );
+        memories.push(memory);
+        await index(memory.id);
+        const previous = memories.at(-2);
+        edges.push(
+          ...(await finalizeIngestedChunk({
+            env: options.env,
+            graph: options.graph,
+            tenantId: options.tenantId,
+            generation,
+            extractionReason: options.extractionReason ?? "source",
+            enqueueExtraction,
+            memory,
+            previousMemoryId: previous?.id,
+            chunkEdgeWeight: 0.9,
+            chunkEdgeMetadata: {
+              sourceId: options.sourceId,
+              createdBy: "ingestSource",
+            },
+          })),
+        );
+      }
+    },
+  );
 
   return {
     sourceId: options.sourceId,
@@ -279,61 +328,72 @@ export async function ingestConversationTranscript(options: {
   const memories: SourceIngestionResult["memories"] = [];
   const edges: SourceIngestionResult["edges"] = [];
 
-  for (const [chunkIndex, chunk] of chunks.entries()) {
-    const memory = await options.graph.createMemory(
-      CreateMemorySchema.parse(
-        enrichMemoryInput({
-          content: chunk.content,
-          source: input.source,
-          conversationId: input.conversationId,
-          // A caller may already use every tag a memory can hold.
-          tags: mergeCapped(input.tags, ["conversation"], MEMORY_TAG_LIMIT),
-          metadata: {
-            ...stripPluginEnrichment({ metadata: input.metadata }).metadata,
-            sourceId: options.sourceId,
-            title: input.title,
-            conversationId: input.conversationId,
-            messageStartIndex: chunk.messageStartIndex,
-            messageEndIndex: chunk.messageEndIndex,
-            messageCount: input.messages.length,
-            roles: chunk.roles,
-            startedAt: chunk.startedAt,
-            endedAt: chunk.endedAt,
-            ingestion: {
-              strategy: "conversation-transcript-v1",
-              mode: "conversation-ingestion-pipeline",
-              chunkSize: input.chunkSize,
-              overlap: input.overlap,
-            },
-          },
-          type: "episode",
-          importance: 0.64,
-        }),
-      ),
+  await withBatchedIndexing(
+    {
+      env: options.env,
+      graph: options.graph,
+      tenantId: options.tenantId,
       generation,
-      await chunkMemoryId(options.sourceId, generation, chunkIndex),
-    );
-    memories.push(memory);
-    const previous = memories.at(-2);
-    edges.push(
-      ...(await finalizeIngestedChunk({
-        env: options.env,
-        graph: options.graph,
-        tenantId: options.tenantId,
-        generation,
-        extractionReason: options.extractionReason ?? "source",
-        enqueueExtraction,
-        memory,
-        previousMemoryId: previous?.id,
-        chunkEdgeWeight: 0.92,
-        chunkEdgeMetadata: {
-          sourceId: options.sourceId,
-          conversationId: input.conversationId,
-          createdBy: "ingestConversation",
-        },
-      })),
-    );
-  }
+    },
+    async (index) => {
+      for (const [chunkIndex, chunk] of chunks.entries()) {
+        const memory = await options.graph.createMemory(
+          CreateMemorySchema.parse(
+            enrichMemoryInput({
+              content: chunk.content,
+              source: input.source,
+              conversationId: input.conversationId,
+              // A caller may already use every tag a memory can hold.
+              tags: mergeCapped(input.tags, ["conversation"], MEMORY_TAG_LIMIT),
+              metadata: {
+                ...stripPluginEnrichment({ metadata: input.metadata }).metadata,
+                sourceId: options.sourceId,
+                title: input.title,
+                conversationId: input.conversationId,
+                messageStartIndex: chunk.messageStartIndex,
+                messageEndIndex: chunk.messageEndIndex,
+                messageCount: input.messages.length,
+                roles: chunk.roles,
+                startedAt: chunk.startedAt,
+                endedAt: chunk.endedAt,
+                ingestion: {
+                  strategy: "conversation-transcript-v1",
+                  mode: "conversation-ingestion-pipeline",
+                  chunkSize: input.chunkSize,
+                  overlap: input.overlap,
+                },
+              },
+              type: "episode",
+              importance: 0.64,
+            }),
+          ),
+          generation,
+          await chunkMemoryId(options.sourceId, generation, chunkIndex),
+        );
+        memories.push(memory);
+        await index(memory.id);
+        const previous = memories.at(-2);
+        edges.push(
+          ...(await finalizeIngestedChunk({
+            env: options.env,
+            graph: options.graph,
+            tenantId: options.tenantId,
+            generation,
+            extractionReason: options.extractionReason ?? "source",
+            enqueueExtraction,
+            memory,
+            previousMemoryId: previous?.id,
+            chunkEdgeWeight: 0.92,
+            chunkEdgeMetadata: {
+              sourceId: options.sourceId,
+              conversationId: input.conversationId,
+              createdBy: "ingestConversation",
+            },
+          })),
+        );
+      }
+    },
+  );
 
   return {
     sourceId: options.sourceId,
@@ -354,16 +414,52 @@ export async function indexMemoryWithGeneration(
   memory: { id: string },
   generation: number,
 ) {
+  return fenceIndexing(env, tenantId, graph, [memory.id], generation, () =>
+    indexMemory(env, tenantId, memory, generation),
+  );
+}
+
+async function indexMemoriesWithGeneration(
+  env: Env,
+  tenantId: string,
+  graph: Pick<MemoryGraph, "getIngestionGeneration">,
+  memoryIds: string[],
+  generation: number,
+) {
+  return fenceIndexing(env, tenantId, graph, memoryIds, generation, () =>
+    indexMemories(env, tenantId, memoryIds, generation),
+  );
+}
+
+async function fenceIndexing<
+  T extends SemanticIndexResult | SemanticIndexResult[],
+>(
+  env: Env,
+  tenantId: string,
+  graph: Pick<MemoryGraph, "getIngestionGeneration">,
+  memoryIds: string[],
+  generation: number,
+  index: () => Promise<T>,
+): Promise<T> {
   if ((await graph.getIngestionGeneration()) !== generation) {
     throw new Error("ingestion_cancelled_by_purge");
   }
-  const result = await indexMemory(env, tenantId, memory, generation);
+  const indexed = await index();
   if ((await graph.getIngestionGeneration()) !== generation) {
-    if (result.error !== "stale_memory_generation")
-      await deleteTenantVectors(env, tenantId, [memory.id], generation);
+    // A stale result already deleted its own vector.
+    const results = [indexed].flat() as SemanticIndexResult[];
+    await deleteTenantVectors(
+      env,
+      tenantId,
+      memoryIds.filter(
+        (_id, position) =>
+          results[position]?.error !== "stale_memory_generation",
+      ),
+      generation,
+    );
     throw new Error("ingestion_cancelled_by_purge");
   }
-  return result;
+  return indexed;
 }
 
 export async function processSourceIngestionMessage(

@@ -1003,7 +1003,7 @@ describe("review hardening", () => {
       limits: PRO,
       name: "big",
     });
-    expect(SANDBOX_SEED_INDEX_LIMIT).toBe(50);
+    expect(SANDBOX_SEED_INDEX_LIMIT).toBe(500);
     expect(h.upserts).toHaveLength(SANDBOX_SEED_INDEX_LIMIT);
     expect(created.semanticIndex).toEqual({
       indexed: SANDBOX_SEED_INDEX_LIMIT,
