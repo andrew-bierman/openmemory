@@ -15,6 +15,11 @@ from pathlib import Path
 import sys
 from typing import Any
 
+from openmemory_benchmark import (
+    format_benchmark_markdown,
+    optimize_context_packing,
+    sweep_cluster_thresholds,
+)
 from openmemory_health import (
     analyze_graph_health,
     diff_colab_patches,
@@ -27,6 +32,11 @@ from openmemory_ml import (
     export_colab_patch,
     format_patch_markdown_report,
     generate_eval_cases_from_graph,
+)
+from openmemory_rerank import (
+    benchmark_rerankers,
+    format_rerank_and_hard_negatives_markdown,
+    mine_hard_negatives,
 )
 from openmemory_temporal import (
     analyze_temporal_drift,
@@ -283,6 +293,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=0,
         help="Optional k-fold cross-validation folds (e.g. 3) to validate MemoryLabConfig generalization.",
     )
+    parser.add_argument(
+        "--auto-calibrate-clusters",
+        action="store_true",
+        help="Sweep Silhouette cluster thresholds first and apply the recommended threshold to patch export.",
+    )
+    parser.add_argument(
+        "--pack-eval",
+        action="store_true",
+        help="Run RAG token-budget context packing benchmark (Greedy vs MMR vs Graph-Expanded).",
+    )
+    parser.add_argument(
+        "--rerank-eval",
+        action="store_true",
+        help="Run 6-way BM25/RRF/Rocchio reranker benchmark and mine hard-negative distractors.",
+    )
+    parser.add_argument(
+        "--hard-negatives-out",
+        type=Path,
+        default=None,
+        help="Optional path to export the mined hard-negative eval pack JSON.",
+    )
     return parser.parse_args(argv)
 
 
@@ -298,12 +329,22 @@ def main(argv: list[str] | None = None) -> int:
     embeddings = encode_memories(
         export_payload, encoder=args.encoder, model_name=args.model_name
     )
+    silhouette_sweep = (
+        sweep_cluster_thresholds(export_payload, embeddings=embeddings)
+        if (args.auto_calibrate_clusters or args.pack_eval)
+        else None
+    )
+    effective_cluster_threshold = (
+        float(silhouette_sweep["recommendedThreshold"])
+        if args.auto_calibrate_clusters and silhouette_sweep is not None
+        else args.cluster_threshold
+    )
     patch = export_colab_patch(
         export_payload,
         embeddings=embeddings,
         eval_cases=eval_cases,
         max_edges=args.max_edges,
-        cluster_threshold=args.cluster_threshold,
+        cluster_threshold=effective_cluster_threshold,
         duplicate_threshold=args.duplicate_threshold,
         contradiction_threshold=args.contradiction_threshold,
         min_edge_similarity=args.min_edge_similarity,
@@ -366,17 +407,60 @@ def main(argv: list[str] | None = None) -> int:
         if args.diff_against
         else None
     )
+    packing_report = (
+        optimize_context_packing(
+            export_payload,
+            effective_cases,
+            embeddings=embeddings,
+            now=now,
+        )
+        if args.pack_eval and effective_cases
+        else None
+    )
+    rerank_report = (
+        benchmark_rerankers(
+            export_payload,
+            effective_cases,
+            embeddings=embeddings,
+            now=now,
+        )
+        if args.rerank_eval and effective_cases
+        else None
+    )
+    hard_negatives = (
+        mine_hard_negatives(
+            export_payload,
+            effective_cases,
+            embeddings=embeddings,
+            now=now,
+        )
+        if (args.rerank_eval or args.hard_negatives_out) and effective_cases
+        else None
+    )
+    if args.hard_negatives_out and hard_negatives is not None:
+        args.hard_negatives_out.parent.mkdir(parents=True, exist_ok=True)
+        args.hard_negatives_out.write_text(
+            json.dumps(hard_negatives, indent=2) + "\n", encoding="utf-8"
+        )
 
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
-        full_report = (
-            format_patch_markdown_report(patch, export_payload)
-            + "\n"
-            + format_health_and_ablation_markdown(health, ablation, patch_diff)
-            + "\n"
-            + format_temporal_and_cv_markdown(drift, chains, cv_result, patch_audit)
-        )
-        args.report.write_text(full_report, encoding="utf-8")
+        sections = [
+            format_patch_markdown_report(patch, export_payload),
+            format_health_and_ablation_markdown(health, ablation, patch_diff),
+            format_temporal_and_cv_markdown(drift, chains, cv_result, patch_audit),
+        ]
+        if silhouette_sweep is not None and packing_report is not None:
+            sections.append(
+                format_benchmark_markdown(silhouette_sweep, packing_report)
+            )
+        if rerank_report is not None and hard_negatives is not None:
+            sections.append(
+                format_rerank_and_hard_negatives_markdown(
+                    rerank_report, hard_negatives
+                )
+            )
+        args.report.write_text("\n".join(sections), encoding="utf-8")
 
     summary = patch["summary"]
     print(
@@ -396,6 +480,16 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"Diff vs {args.diff_against}: +{len(patch_diff['addedEdges'])}/-{len(patch_diff['removedEdges'])} edges, "
             f"modularity {patch_diff['modularityDelta']:+.4f}."
+        )
+    if rerank_report is not None:
+        lift = rerank_report["liftOverLinearHybrid"]
+        print(
+            f"Reranker best={rerank_report['bestStrategy']} "
+            f"(MRR {lift['mrrDelta']:+.4f}, NDCG@10 {lift['ndcgDelta']:+.4f} vs linear_hybrid)."
+        )
+    if packing_report is not None:
+        print(
+            f"RAG context packing best strategy={packing_report['bestStrategy']}."
         )
     if "evalReport" in patch:
         er = patch["evalReport"]

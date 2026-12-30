@@ -31,6 +31,8 @@ openmemory-colab-patch.json (validated v1 schema)
 | [`02_temporal_decay_and_retrieval_eval.ipynb`](./02_temporal_decay_and_retrieval_eval.ipynb) | Deep dive into FadeMem vs ACT-R vs None retention curves by memory type, MRR / NDCG@10 / Recall@5 retrieval evaluation, per-query failure analysis, and `MemoryLabConfig` grid search. |
 | [`03_graph_health_and_ablation.ipynb`](./03_graph_health_and_ablation.ipynb) | Graph Health Scorecard (0–100), PageRank hub centrality, stale memory triage, 6-way retrieval signal ablation (`semantic`, `keyword`, `graph PPR`, `temporal decay`), and pre-import latent-edge MRR/NDCG lift verification. |
 | [`04_temporal_drift_and_supersession.ipynb`](./04_temporal_drift_and_supersession.ipynb) | Chronological topic drift velocity & emerging/fading terms, explicit + unlinked evolution chain reconstruction (`replaces`), stratified 3-tier eval suite + $k$-fold cross-validated `MemoryLabConfig` tuning, and pre-import patch orphan-reduction audit. |
+| [`05_rag_context_packing_eval.ipynb`](./05_rag_context_packing_eval.ipynb) | Exact cosine Silhouette cluster threshold calibration, Greedy vs MMR vs Graph-Expanded token-budget RAG context packing benchmark, and embedding-space comparator. |
+| [`07_reranking_and_hard_negatives.ipynb`](./07_reranking_and_hard_negatives.ipynb) | Multi-signal reranking (Okapi BM25, 4-signal Reciprocal Rank Fusion, Rocchio pseudo-relevance feedback, learned RRF weights) and automated hard-negative distractor mining. |
 
 ## Core Capabilities (`openmemory_ml.py`)
 
@@ -57,6 +59,12 @@ openmemory-colab-patch.json (validated v1 schema)
    - `reconstruct_evolution_chains`: reconstructs explicit `replaces`/`supersedes` histories and flags unlinked active temporal replacements.
    - `build_stratified_eval_suite` & `cross_validate_memory_lab_config` (`--cv-folds`): 3-tier stratified benchmark (`temporal_recency`, `graph_bridge`, `direct`) and $k$-fold cross-validation reporting out-of-sample stability and generalization gap.
    - `audit_patch_quality`: verifies edge hygiene (self-loops, duplicates, missing IDs) and simulates exact orphan reduction before import.
+8. **Silhouette Cluster Calibration & RAG Context Packing (`openmemory_benchmark.py`)**:
+   - `compute_cluster_silhouette` & `sweep_cluster_thresholds` (`--auto-calibrate-clusters`): finds the cluster similarity threshold maximizing cosine separation and coverage.
+   - `optimize_context_packing` (`--pack-eval`) & `compare_embedding_spaces`: benchmarks `greedy`, `mmr`, and `graph_expanded` packing across LLM token budgets and compares two embedding spaces via kNN overlap + retrieval MRR/NDCG.
+9. **Multi-Signal Reranking & Hard-Negative Mining (`openmemory_rerank.py`)**:
+   - `compute_bm25_scores`, `reciprocal_rank_fusion`, `expand_query_rocchio`, and `benchmark_rerankers` (`--rerank-eval`): evaluates 6 retrieval pipelines (`dense_only`, `bm25_only`, `linear_hybrid`, `rrf_4signal`, `rrf_plus_rocchio`, `rrf_calibrated`) and optimizes RRF signal weights.
+   - `mine_hard_negatives` (`--hard-negatives-out`): mines top-$k$ distractors and classifies `stale_supersession_distractor`, `lexical_overlap_trap`, and `semantic_lookalike` failure modes into a reusable eval pack.
 
 ## Quick Start
 
@@ -66,8 +74,15 @@ Run locally with pure Python 3.10+ (no external packages required):
 # Run unit tests (including CLI and notebook validation)
 python3 -m unittest discover -s ml/colab -p "test_*.py" -v
 
-# Smoke-test the full pipeline on the built-in synthetic graph
-python3 ml/colab/run_pipeline.py --demo --out openmemory-colab-patch.json --report colab-report.md
+# Smoke-test the full pipeline with cluster calibration, RAG packing, and reranker/hard-negative audit
+python3 ml/colab/run_pipeline.py \
+  --demo \
+  --auto-calibrate-clusters \
+  --pack-eval \
+  --rerank-eval \
+  --hard-negatives-out openmemory-hard-negatives.json \
+  --out openmemory-colab-patch.json \
+  --report colab-report.md
 
 # Run on your own exported graph with self-supervised eval auto-tuning
 openmemory export > openmemory-export.json
