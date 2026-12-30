@@ -338,6 +338,9 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   memory of the same type already says the same thing, it returns that memory
   and uses no daily write, so agents can retry safely. `POST /v1/memories`
   does the same with `?dedupe=true`; without it nothing changes.
+- Merging a graph file, and previewing that merge, reads only the stored
+  memories the file names. Both used to load every memory in the graph, even to
+  add one. A memory's tags and entities are each written in one statement.
 - Imports, snapshot restores, sandbox seeding, index repair, dream applies and
   chunked ingestion embed and store vectors 50 memories at a time. Each memory
   used to cost about eight subrequests of its own, so an index repair of a few

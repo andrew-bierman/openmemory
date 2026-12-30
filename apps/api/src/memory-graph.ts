@@ -2801,30 +2801,23 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   ) {
     this.assertTenantActive();
     const graphExport = GraphExportPayloadSchema.parse(input);
-    const existingMemories = this.sqlState.storage.sql
-      .exec<MemoryRow>(`select * from memories order by created_at asc`)
-      .toArray()
-      .map(rowToMemory);
-    const existingMemoryIds = existingMemories.map((memory) => memory.id);
-    const existingMemoryById = new Map(
-      existingMemories.map((memory) => [memory.id, memory]),
-    );
-    const existingMemoryIdSet = new Set(existingMemoryIds);
     const incomingMemoryIds = graphExport.memories.map((memory) => memory.id);
-    const incomingMemoryIdSet = new Set(incomingMemoryIds);
-    const allowedMemoryIds =
+    assertNoDanglingEdges(
+      graphExport,
       mode === "merge"
-        ? new Set([...existingMemoryIds, ...incomingMemoryIds])
-        : incomingMemoryIdSet;
-    assertNoDanglingEdges(graphExport, allowedMemoryIds);
+        ? this.readMergeEndpointIds(graphExport)
+        : new Set(incomingMemoryIds),
+    );
     assertUniqueMemoryIds(graphExport);
+    const existingMemoryById = new Map<string, MemoryRecord>();
+    this.readMemoryRecordsBatch(incomingMemoryIds, existingMemoryById);
 
     const existingCounts = this.getImportPreviewExistingCounts();
     const skippedExistingMemoryIds = incomingMemoryIds.filter((id) =>
-      existingMemoryIdSet.has(id),
+      existingMemoryById.has(id),
     );
     const newMemoryIds = incomingMemoryIds.filter(
-      (id) => !existingMemoryIdSet.has(id),
+      (id) => !existingMemoryById.has(id),
     );
     const duplicateDiffs = getDuplicateMemoryDiffs(
       graphExport.memories,
@@ -2915,22 +2908,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   ) {
     this.assertTenantActive();
     const graphExport = GraphExportPayloadSchema.parse(input);
-    const existingMemories = this.sqlState.storage.sql
-      .exec<MemoryRow>(`select * from memories`)
-      .toArray()
-      .map(rowToMemory);
-    const existingMemoryIds = new Set(
-      existingMemories.map((memory) => memory.id),
-    );
-    const existingMemoryById = new Map(
-      existingMemories.map((memory) => [memory.id, memory]),
-    );
-    const allowedMemoryIds = new Set([
-      ...existingMemoryIds,
-      ...graphExport.memories.map((memory) => memory.id),
-    ]);
-    assertNoDanglingEdges(graphExport, allowedMemoryIds);
+    assertNoDanglingEdges(graphExport, this.readMergeEndpointIds(graphExport));
     assertUniqueMemoryIds(graphExport);
+    const existingMemoryById = new Map<string, MemoryRecord>();
+    this.readMemoryRecordsBatch(
+      graphExport.memories.map((memory) => memory.id),
+      existingMemoryById,
+    );
 
     let memoriesImported = 0;
     let memoriesSkipped = 0;
@@ -2941,11 +2925,9 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const mergedMemoryIds: string[] = [];
     this.runGraphWriteSync(() => {
       for (const memory of graphExport.memories) {
-        if (existingMemoryIds.has(memory.id)) {
-          const existingMemory = existingMemoryById.get(memory.id);
-          const changedFields = existingMemory
-            ? diffMemoryFields(existingMemory, memory)
-            : [];
+        const existingMemory = existingMemoryById.get(memory.id);
+        if (existingMemory) {
+          const changedFields = diffMemoryFields(existingMemory, memory);
           if (conflictPolicy === "overwrite" && changedFields.length > 0) {
             this.archiveMemory(memory.id, "import_overwrite");
             this.upsertMemory(memory);
@@ -2956,10 +2938,6 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
             continue;
           }
           if (conflictPolicy === "semantic_merge" && changedFields.length > 0) {
-            if (!existingMemory) {
-              memoriesSkipped += 1;
-              continue;
-            }
             const mergedMemory = mergeDuplicateMemory(
               existingMemory,
               memory,
@@ -2980,7 +2958,6 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
         this.insertMemory(memory);
         this.upsertTags(memory.id, memory.tags);
         this.upsertEntities(memory.id, memory.entityIds);
-        existingMemoryIds.add(memory.id);
         memoriesImported += 1;
         importedMemoryIds.push(memory.id);
       }
@@ -4146,13 +4123,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       `delete from memory_tags where memory_id = ?`,
       memoryId,
     );
-    for (const tag of tags) {
-      this.sqlState.storage.sql.exec(
-        `insert or ignore into memory_tags (memory_id, tag) values (?, ?)`,
-        memoryId,
-        tag,
-      );
-    }
+    if (tags.length === 0) return;
+    this.sqlState.storage.sql.exec(
+      `insert or ignore into memory_tags (memory_id, tag)
+       select ?, value from json_each(?)`,
+      memoryId,
+      JSON.stringify(tags),
+    );
   }
 
   private upsertEntities(memoryId: string, entityIds: string[]) {
@@ -4160,13 +4137,13 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       `delete from memory_entities where memory_id = ?`,
       memoryId,
     );
-    for (const entityId of entityIds) {
-      this.sqlState.storage.sql.exec(
-        `insert or ignore into memory_entities (memory_id, entity_id) values (?, ?)`,
-        memoryId,
-        entityId,
-      );
-    }
+    if (entityIds.length === 0) return;
+    this.sqlState.storage.sql.exec(
+      `insert or ignore into memory_entities (memory_id, entity_id)
+       select ?, value from json_each(?)`,
+      memoryId,
+      JSON.stringify(entityIds),
+    );
   }
 
   private readMemoryRecord(id: string): MemoryRecord | undefined {
@@ -4174,6 +4151,43 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       .exec<MemoryRow>(`select * from memories where id = ? limit 1`, id)
       .toArray()[0];
     return row ? rowToMemory(row) : undefined;
+  }
+
+  /**
+   * Which of `ids` are stored, forgotten ones included, without reading the
+   * memories themselves.
+   */
+  private readStoredMemoryIds(ids: Iterable<string>): Set<string> {
+    const wanted = [...new Set(ids)];
+    const found = new Set<string>();
+    // Batched so the bound list stays far below the 2 MB value limit.
+    const batchSize = 1_000;
+    for (let index = 0; index < wanted.length; index += batchSize) {
+      const rows = this.sqlState.storage.sql
+        .exec<{ id: string }>(
+          `select id from memories
+           where id in (select value from json_each(?))`,
+          JSON.stringify(wanted.slice(index, index + batchSize)),
+        )
+        .toArray();
+      for (const row of rows) found.add(row.id);
+    }
+    return found;
+  }
+
+  /**
+   * Every id an edge of a merge may name: the incoming memories, and those
+   * already stored. Only endpoints the file does not bring itself are looked up.
+   */
+  private readMergeEndpointIds(graphExport: GraphExportPayload): Set<string> {
+    const allowed = new Set(graphExport.memories.map((memory) => memory.id));
+    const outside = graphExport.edges
+      .flatMap((edge) => [edge.sourceId, edge.targetId])
+      .filter((id) => !allowed.has(id));
+    for (const id of this.readStoredMemoryIds(outside)) {
+      allowed.add(id);
+    }
+    return allowed;
   }
 
   private readMemoryRecordsBatch(
