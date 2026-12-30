@@ -1,8 +1,15 @@
 import { normalizeTenantId } from "@openmemory/core";
-import { and, asc, eq, gt, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { workspaceMember, workspaceShareDirectory } from "./db/schema";
+import { alias } from "drizzle-orm/sqlite-core";
+import {
+  authUser,
+  workspace,
+  workspaceMember,
+  workspaceShareDirectory,
+} from "./db/schema";
 import type { Env } from "./env";
+import { mapBoundedConcurrency } from "./utils";
 import { getWorkspaceAccess, WorkspaceAccessError } from "./workspace-access";
 
 export type SharedMemory = {
@@ -23,6 +30,9 @@ type DirectoryRow = {
 };
 const SHARE_CHECK_CONCURRENCY = 6;
 const SHARE_SCAN_BATCH = 25;
+const D1_MEMBER_CHUNK_SIZE = 80;
+const WHITESPACE_PATTERN = /\s+/;
+const shareOwnerUser = alias(authUser, "owner");
 type SharedPageInput = { limit?: number; cursor?: string; q?: string };
 function database(env: Env) {
   if (!env.AUTH_DB) throw new WorkspaceAccessError(503, "auth_db_unavailable");
@@ -43,32 +53,63 @@ function ownerGraph(env: Env, ownerId: string) {
   return env.MEMORY_GRAPHS.get(env.MEMORY_GRAPHS.idFromName(tenantId));
 }
 
-async function mapBounded<T, R>(
-  items: T[],
-  run: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await run(items[index] as T, index);
-    }
-  };
-  await Promise.all(
-    Array.from(
-      { length: Math.min(SHARE_CHECK_CONCURRENCY, items.length) },
-      () => worker(),
+/**
+ * Reads active membership ids for all `userIds` in a workspace using batched
+ * `IN` queries instead of one D1 round-trip per user. Uses the same predicates
+ * as `getWorkspaceAccess`.
+ */
+async function readActiveMemberIds(
+  env: Env,
+  workspaceId: string,
+  userIds: readonly string[],
+): Promise<Map<string, string | undefined>> {
+  const members = new Map<string, string | undefined>();
+  if (userIds.length === 0) return members;
+  const orm = drizzle(database(env));
+  const chunks: string[][] = [];
+  for (let i = 0; i < userIds.length; i += D1_MEMBER_CHUNK_SIZE) {
+    chunks.push(userIds.slice(i, i + D1_MEMBER_CHUNK_SIZE));
+  }
+  const chunkRows = await Promise.all(
+    chunks.map((chunk) =>
+      orm
+        .select({
+          userId: workspaceMember.userId,
+          memberId: workspaceMember.id,
+        })
+        .from(workspace)
+        .innerJoin(shareOwnerUser, eq(shareOwnerUser.id, workspace.ownerUserId))
+        .innerJoin(workspaceMember, eq(workspaceMember.workspaceId, workspace.id))
+        .innerJoin(authUser, eq(authUser.id, workspaceMember.userId))
+        .where(
+          and(
+            inArray(workspaceMember.userId, chunk),
+            eq(workspace.id, workspaceId),
+            eq(workspaceMember.status, "active"),
+            isNotNull(workspaceMember.acceptedAt),
+            or(
+              eq(workspaceMember.userId, workspace.ownerUserId),
+              inArray(workspaceMember.role, ["admin", "member"]),
+            ),
+          ),
+        ),
     ),
   );
-  return results;
+  for (const rows of chunkRows) {
+    for (const row of rows) {
+      if (row.userId && !members.has(row.userId)) {
+        members.set(row.userId, row.memberId);
+      }
+    }
+  }
+  return members;
 }
 
 /**
  * Authorizes directory rows of one workspace. Order matters: membership, then
  * grant, then membership again, then grant again, so a removal or revocation
  * that lands while the rows load still hides the content. Each step runs for
- * all rows at once, and checks each member once rather than once per row.
+ * all rows at once, and checks all distinct members in a batched D1 query.
  */
 async function authorizeRows(
   env: Env,
@@ -79,17 +120,7 @@ async function authorizeRows(
   const denied = rows.map(() => undefined);
   if (rows.length === 0) return denied;
   const userIds = [...new Set([actorId, ...rows.map((r) => r.ownerUserId)])];
-  const readMembers = async () =>
-    new Map(
-      await mapBounded(
-        userIds,
-        async (userId) =>
-          [
-            userId,
-            (await getWorkspaceAccess(env, userId, workspaceId))?.memberId,
-          ] as const,
-      ),
-    );
+  const readMembers = () => readActiveMemberIds(env, workspaceId, userIds);
   const readGrant = async (row: DirectoryRow, ownerMemberId: string) => {
     const grant = await ownerGraph(env, row.ownerUserId).readMemoryShare(
       row.shareId,
@@ -104,34 +135,42 @@ async function authorizeRows(
 
   const members = await readMembers();
   if (!members.get(actorId)) return denied;
-  const grants = await mapBounded(rows, async (row) => {
-    const ownerMemberId = members.get(row.ownerUserId);
-    return ownerMemberId ? readGrant(row, ownerMemberId) : undefined;
-  });
+  const grants = await mapBoundedConcurrency(
+    rows,
+    SHARE_CHECK_CONCURRENCY,
+    async (row) => {
+      const ownerMemberId = members.get(row.ownerUserId);
+      return ownerMemberId ? readGrant(row, ownerMemberId) : undefined;
+    },
+  );
 
   const currentMembers = await readMembers();
   if (currentMembers.get(actorId) !== members.get(actorId)) return denied;
-  return mapBounded(rows, async (row, index) => {
-    const grant = grants[index];
-    const ownerMemberId = members.get(row.ownerUserId);
-    if (
-      !grant ||
-      !ownerMemberId ||
-      currentMembers.get(row.ownerUserId) !== ownerMemberId
-    )
-      return undefined;
-    const current = await readGrant(row, ownerMemberId);
-    if (!current || current.generation !== grant.generation) return undefined;
-    return {
-      shareId: current.shareId,
-      workspaceId: current.workspaceId,
-      ownerUserId: row.ownerUserId,
-      memoryId: current.memoryId,
-      content: current.content,
-      type: current.type,
-      tags: current.tags,
-    } satisfies SharedMemory;
-  });
+  return mapBoundedConcurrency(
+    rows.map((row, index) => ({ row, index })),
+    SHARE_CHECK_CONCURRENCY,
+    async ({ row, index }) => {
+      const grant = grants[index];
+      const ownerMemberId = members.get(row.ownerUserId);
+      if (
+        !grant ||
+        !ownerMemberId ||
+        currentMembers.get(row.ownerUserId) !== ownerMemberId
+      )
+        return undefined;
+      const current = await readGrant(row, ownerMemberId);
+      if (!current || current.generation !== grant.generation) return undefined;
+      return {
+        shareId: current.shareId,
+        workspaceId: current.workspaceId,
+        ownerUserId: row.ownerUserId,
+        memoryId: current.memoryId,
+        content: current.content,
+        type: current.type,
+        tags: current.tags,
+      } satisfies SharedMemory;
+    },
+  );
 }
 
 export async function createSharedMemory(
@@ -297,7 +336,7 @@ export async function listSharedMemories(
   const candidates: DirectoryRow[] = [];
   const terms = (input.q ?? "")
     .toLocaleLowerCase()
-    .split(/\s+/)
+    .split(WHITESPACE_PATTERN)
     .filter(Boolean);
   let processed = 0;
   const scannable = rows.slice(0, 100);
@@ -332,16 +371,34 @@ export async function listSharedMemories(
           ]),
         )
       : undefined;
-  if (terms.length)
-    fresh.sort((a, b) => lexicalScore(b, terms) - lexicalScore(a, terms));
+  if (terms.length > 0 && fresh.length > 1) {
+    const scores = new Map<string, number>();
+    for (const item of fresh) {
+      scores.set(item.shareId, lexicalScore(item, terms));
+    }
+    fresh.sort(
+      (a, b) => (scores.get(b.shareId) ?? 0) - (scores.get(a.shareId) ?? 0),
+    );
+  }
   return { items: fresh, nextCursor, ranking: "page-local" as const };
 }
 function matches(item: SharedMemory, terms: string[]) {
+  if (terms.length === 0) return true;
   const text = `${item.content} ${item.tags.join(" ")}`.toLocaleLowerCase();
   return terms.every((term) => text.includes(term));
 }
 
 function lexicalScore(item: SharedMemory, terms: string[]) {
   const text = `${item.content} ${item.tags.join(" ")}`.toLocaleLowerCase();
-  return terms.reduce((score, term) => score + text.split(term).length - 1, 0);
+  let score = 0;
+  for (const term of terms) {
+    let from = 0;
+    while (true) {
+      const idx = text.indexOf(term, from);
+      if (idx === -1) break;
+      score += 1;
+      from = idx + term.length;
+    }
+  }
+  return score;
 }

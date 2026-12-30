@@ -28,6 +28,8 @@ const ALLOWED_MCP_SCOPES = [
   "memory:shared:read",
   "offline_access",
 ];
+const ALLOWED_MCP_SCOPE_SET: ReadonlySet<string> = new Set(ALLOWED_MCP_SCOPES);
+const WHITESPACE_PATTERN = /\s+/;
 const MAX_REDIRECT_URIS = 10;
 const MAX_CLIENT_NAME_LENGTH = 120;
 const CLIENT_ID_PREFIX = "om_mcp";
@@ -253,15 +255,17 @@ export async function disableOAuthClient(
     return { status: 404, body: { error: "not_found" as const } };
   }
 
-  await revokeOAuthTokens(db, clientId, session.user.id);
-  await db
-    .delete(oauthConsent)
-    .where(
-      and(
-        eq(oauthConsent.clientId, clientId),
-        eq(oauthConsent.userId, session.user.id),
+  await Promise.all([
+    revokeOAuthTokens(db, clientId, session.user.id),
+    db
+      .delete(oauthConsent)
+      .where(
+        and(
+          eq(oauthConsent.clientId, clientId),
+          eq(oauthConsent.userId, session.user.id),
+        ),
       ),
-    );
+  ]);
 
   return {
     status: 200,
@@ -325,16 +329,18 @@ export async function revokeOAuthConnection(
   }
 
   const db = drizzle(env.AUTH_DB);
-  await revokeOAuthTokens(db, clientId, session.user.id);
-  const result = await db
-    .delete(oauthConsent)
-    .where(
-      and(
-        eq(oauthConsent.clientId, clientId),
-        eq(oauthConsent.userId, session.user.id),
-      ),
-    )
-    .returning({ clientId: oauthConsent.clientId });
+  const [, result] = await Promise.all([
+    revokeOAuthTokens(db, clientId, session.user.id),
+    db
+      .delete(oauthConsent)
+      .where(
+        and(
+          eq(oauthConsent.clientId, clientId),
+          eq(oauthConsent.userId, session.user.id),
+        ),
+      )
+      .returning({ clientId: oauthConsent.clientId }),
+  ]);
 
   if (result.length === 0) {
     return { status: 404, body: { error: "not_found" as const } };
@@ -354,30 +360,32 @@ async function revokeOAuthTokens(
   clientId: string,
   userId: string,
 ) {
-  await db
-    .delete(deviceCode)
-    .where(
-      and(
-        eq(deviceCode.oauthClientId, clientId),
-        eq(deviceCode.userId, userId),
+  await Promise.all([
+    db
+      .delete(deviceCode)
+      .where(
+        and(
+          eq(deviceCode.oauthClientId, clientId),
+          eq(deviceCode.userId, userId),
+        ),
       ),
-    );
-  await db
-    .delete(oauthAccessToken)
-    .where(
-      and(
-        eq(oauthAccessToken.clientId, clientId),
-        eq(oauthAccessToken.userId, userId),
+    db
+      .delete(oauthAccessToken)
+      .where(
+        and(
+          eq(oauthAccessToken.clientId, clientId),
+          eq(oauthAccessToken.userId, userId),
+        ),
       ),
-    );
-  await db
-    .delete(oauthRefreshToken)
-    .where(
-      and(
-        eq(oauthRefreshToken.clientId, clientId),
-        eq(oauthRefreshToken.userId, userId),
+    db
+      .delete(oauthRefreshToken)
+      .where(
+        and(
+          eq(oauthRefreshToken.clientId, clientId),
+          eq(oauthRefreshToken.userId, userId),
+        ),
       ),
-    );
+  ]);
 }
 
 function parseOAuthClientInput(value: unknown) {
@@ -423,7 +431,7 @@ function parseOAuthClientInput(value: unknown) {
   const scopes = Array.from(
     new Set(requestedScopes.map((scope) => scope.trim()).filter(Boolean)),
   );
-  if (!scopes.every((scope) => ALLOWED_MCP_SCOPES.includes(scope))) {
+  if (!scopes.every((scope) => ALLOWED_MCP_SCOPE_SET.has(scope))) {
     return {
       error: "invalid_scope" as const,
       message: `Scopes must be limited to: ${ALLOWED_MCP_SCOPES.join(" ")}.`,
@@ -483,16 +491,23 @@ function splitScope(value: string | null) {
     return [];
   }
 
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    if (Array.isArray(parsed)) {
-      return parsed.filter((item): item is string => typeof item === "string");
-    }
-  } catch {
-    // Fall back to OAuth's standard space-delimited scope string format.
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return [];
   }
 
-  return value.split(/\s+/).filter(Boolean);
+  if (trimmed.charCodeAt(0) === 91 /* "[" */) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is string => typeof item === "string");
+      }
+    } catch {
+      // Fall back to OAuth's standard space-delimited scope string format.
+    }
+  }
+
+  return trimmed.split(WHITESPACE_PATTERN).filter(Boolean);
 }
 
 function parseJsonStringArray(value: string | null) {
