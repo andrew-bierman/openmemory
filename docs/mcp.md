@@ -81,7 +81,7 @@ The public OAuth endpoints answer any origin with `access-control-allow-origin: 
 
 ### Personal Memory Graph (`memory:read` / `memory:write`)
 
-- `remember`: stores a `fact`, `preference`, `decision`, `episode`, `insight`, `profile`, or `procedure` memory in the authenticated user's Durable Object graph (`content`, optional `type`, `tags` and `metadata`; `type` defaults to `fact`). Every call adds a memory; it never edits an existing one.
+- `remember`: stores a `fact`, `preference`, `decision`, `episode`, `insight`, `profile`, or `procedure` memory in the authenticated user's Durable Object graph (`content`, optional `type`, `tags` and `metadata`; `type` defaults to `fact`). It never edits an existing memory. Repeating a statement that is already stored with the same type returns the existing ID (`Already stored as …`) and uses no daily write, so a retry is safe; tags and other fields of the repeat are ignored. A reworded statement, or one with `validFrom` or `validUntil`, is always added.
 - `recall`: returns the profile plus hybrid keyword, graph, and semantic matches for a query (`query`, optional `limit` from 1 to 30, `includeHistorical` and `asOf`). `includeHistorical` adds superseded and expired memories; `asOf` takes a UTC timestamp and returns what was valid then. An optional `lens` limits it to one of your [lenses](#lenses). There are no tag or type filters.
 - `profile`: returns stable and current profile context.
 - `forget`: soft-forgets a memory by ID (`id`, optional `reason`). A forgotten memory is hidden from every recall, including historical ones. An ID that matches no memory returns a tool error (`isError: true`).

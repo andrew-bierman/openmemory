@@ -226,3 +226,25 @@ test("the bearer scheme is matched without regard to case", async () => {
     invalidWithCookie: await status("bearer aaa.bbb.ccc", other.cookie),
   }).toEqual({ valid: 200, invalidWithCookie: 401 });
 }, 60_000);
+
+test("POST /v1/memories returns the existing memory only with dedupe=true", async () => {
+  const { cookie } = await signUp("dedupe");
+  const store = async (path: string) => {
+    const response = await request(path, {
+      method: "POST",
+      cookie,
+      body: { content: "Kestrel owns billing" },
+    });
+    const { id } = (await response.json()) as { id: string };
+    return { status: response.status, id };
+  };
+  const first = await store("/v1/memories");
+  expect(first.status).toBe(201);
+  expect(await store("/v1/memories?dedupe=true")).toEqual({
+    status: 200,
+    id: first.id,
+  });
+  const copy = await store("/v1/memories");
+  expect(copy.status).toBe(201);
+  expect(copy.id).not.toBe(first.id);
+});

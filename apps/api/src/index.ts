@@ -1212,7 +1212,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
   )
   .post(
     "/v1/memories",
-    async ({ body, headers, request, requestEnv, status }) => {
+    async ({ body, headers, query, request, requestEnv, status }) => {
       const { tenant, graph, plan, limits } = await withTenant(
         requestEnv,
         request,
@@ -1224,7 +1224,7 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
 
       const tenantId = "tenantId" in tenant ? tenant.tenantId : "";
       // on_remember plugins run inside createAndIndexMemory and fail open.
-      const { memory } = await createAndIndexMemory({
+      const { memory, duplicate } = await createAndIndexMemory({
         env: requestEnv,
         tenantId,
         graph,
@@ -1236,8 +1236,9 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         },
         plan,
         limits,
+        ...(query.dedupe === "true" ? { dedupe: {} } : {}),
       });
-      return status(201, memory);
+      return status(duplicate ? 200 : 201, memory);
     },
     { body: memoryBody },
   )

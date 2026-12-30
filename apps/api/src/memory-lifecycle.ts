@@ -8,7 +8,7 @@ import {
 import type { Env } from "./env";
 import { isVisibleAtTime } from "./frontier-ranking";
 import { enqueueSavedMemoryExtraction } from "./extraction-worker";
-import type { MemoryGraph } from "./memory-graph";
+import type { DedupeScope, MemoryGraph } from "./memory-graph";
 import { enrichMemoryInput } from "./memory-signals";
 import {
   assertMemoryContentLength,
@@ -63,6 +63,8 @@ export async function createAndIndexMemory(options: {
   input: Record<string, unknown> & { content: string };
   plan: OpenMemoryPlan;
   limits: PlanLimits;
+  /** Return an existing memory that makes the same statement, not a copy. */
+  dedupe?: DedupeScope;
   /** Test seam for `on_remember` webhook plugins. */
   pluginFetch?: typeof fetch;
 }) {
@@ -98,6 +100,7 @@ export async function createAndIndexMemory(options: {
   const generation = await readIngestionGeneration(options.graph);
 
   let memory: MemoryRecord;
+  let duplicate = false;
   if (typeof options.graph.createMemoryWithQuota === "function") {
     const created = await options.graph.createMemoryWithQuota(
       parsed,
@@ -105,12 +108,17 @@ export async function createAndIndexMemory(options: {
       {
         maxMemories: options.limits.maxMemories,
         dailyWrites: options.limits.dailyWrites,
+        ...(options.dedupe ? { dedupe: options.dedupe } : {}),
       },
     );
     if (!created.ok) {
       throwWriteQuotaFailure(options.plan, created.quota);
     }
     memory = created.memory;
+    duplicate = created.duplicate === true;
+    if (duplicate && !isRetryCandidate(memory)) {
+      return { memory, edges: [], generation, duplicate };
+    }
   } else {
     if (typeof options.graph.consumeWriteQuota === "function") {
       await enforceWriteQuota(
@@ -177,7 +185,18 @@ export async function createAndIndexMemory(options: {
     }),
   ]);
 
-  return { memory, edges, generation };
+  return { memory, edges, generation, duplicate };
+}
+
+const RETRY_WINDOW_MS = 10 * 60_000;
+
+/**
+ * A duplicate of a memory this new may be a client retrying a request that
+ * stored the row and then died, so it is indexed and linked again. Every step
+ * after the insert is safe to repeat.
+ */
+function isRetryCandidate(memory: MemoryRecord) {
+  return Date.now() - Date.parse(memory.createdAt) < RETRY_WINDOW_MS;
 }
 
 /** Read-only quota check used before invoking third-party plugins. */

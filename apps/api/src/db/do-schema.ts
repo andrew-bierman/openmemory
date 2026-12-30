@@ -82,6 +82,8 @@ export const memories = sqliteTable(
       t.createdAt,
       t.id,
     ),
+    // Narrows the duplicate check on write to memories of about the same length.
+    index("memories_content_length_idx").on(sql`length(${t.content})`),
     index("memories_active_type_idx").on(t.status, t.isLatest, t.type, t.id),
     index("memories_active_signals_idx").on(
       t.status,

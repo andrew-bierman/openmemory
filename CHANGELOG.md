@@ -334,6 +334,10 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Changed
 
+- MCP `remember` no longer stores a second copy of a statement. When a current
+  memory of the same type already says the same thing, it returns that memory
+  and uses no daily write, so agents can retry safely. `POST /v1/memories`
+  does the same with `?dedupe=true`; without it nothing changes.
 - Imports, snapshot restores, sandbox seeding, index repair, dream applies and
   chunked ingestion embed and store vectors 50 memories at a time. Each memory
   used to cost about eight subrequests of its own, so an index repair of a few
