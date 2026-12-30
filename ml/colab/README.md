@@ -39,6 +39,7 @@ openmemory-colab-patch.json (validated v1 schema)
 | [`10_interactive_html_report_export.ipynb`](./10_interactive_html_report_export.ipynb) | Zero-dependency standalone interactive HTML5/SVG diagnostic report exporter (`openmemory-ml-report.html`) with live 2D cluster map search/filters, decay curves, eval leaderboard, review queues, and 1-click Patch JSON download. |
 | [`11_graph_rag_paths_and_counterfactual_eval.ipynb`](./11_graph_rag_paths_and_counterfactual_eval.ipynb) | Multi-hop Graph RAG spreading-activation path explainer (`seed --[rel]--> mid --[rel]--> target`), leave-one-edge-out & leave-one-relationship-out counterfactual ablation catching harmful distractor edges, and coordinate-optimized per-type temporal half-life calibration. |
 | [`12_synthetic_benchmark_and_bias_audit.ipynb`](./12_synthetic_benchmark_and_bias_audit.ipynb) | Deterministic synthetic ground-truth benchmark generator, exact NMI & Adjusted Rand Index (ARI) clustering evaluation, duplicate/contradiction P/R/F1 scoring, and Gini exposure inequality / hub-monopoly / recency-bias fairness auditor. |
+| [`13_embedding_geometry_and_quantization_eval.ipynb`](./13_embedding_geometry_and_quantization_eval.ipynb) | Embedding-space isotropy & Radovanović k-NN hubness skewness auditor, All-but-the-Top mean-centering & top-PC whitening repair, and 5-tier vector quantization benchmark (`float32`, `float16`, `int8_sq`, `binary_1bit`, `binary_rerank`). |
 
 ## Core Capabilities (`openmemory_ml.py`)
 
@@ -86,6 +87,9 @@ openmemory-colab-patch.json (validated v1 schema)
 15. **Ground-Truth Benchmark & Retrieval Fairness Studio (`openmemory_eval_studio.py`)**:
     - `generate_synthetic_memory_graph`, `compute_clustering_nmi_and_ari`, and `evaluate_pipeline_against_ground_truth`: seeded multi-topic benchmark with exact NMI/ARI clustering scores and duplicate/contradiction P/R/F1.
     - `audit_retrieval_fairness_and_coverage`: computes top-K catalog coverage, Gini exposure inequality, top-3 hub dominance, per-type recall parity, and recency-bias alerts.
+16. **Embedding Geometry & Vector Quantization Auditor (`openmemory_embeddings_audit.py`)**:
+    - `audit_embedding_geometry` & `apply_all_but_the_top`: diagnoses cosine anisotropy and Radovanović $k$-NN hubness skewness, then repairs collapsed embedding cones via mean-centering + top-$D$ principal-component removal.
+    - `benchmark_vector_quantization`: benchmarks `float32`, `float16`, `int8_sq` (4×), `binary_1bit` (32× Hamming), and `binary_rerank` (oversampled rescore) across memory footprint, compression ratio, and k-NN Recall@K.
 
 ## Quick Start
 
