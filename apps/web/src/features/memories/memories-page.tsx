@@ -2,13 +2,7 @@ import { Card } from "@openmemory/ui";
 import { Link, useNavigate } from "@tanstack/react-router";
 import type { Updater } from "@tanstack/react-table";
 import { Network, X } from "lucide-react";
-import {
-  useCallback,
-  useEffect,
-  useEffectEvent,
-  useMemo,
-  useRef,
-} from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef } from "react";
 import { getDashboardMetrics } from "../../dashboard-model";
 import { formatError } from "../../lib/format";
 import { ErrorBanner } from "../workspace/error-banner";
@@ -54,6 +48,10 @@ import {
   validateMemoriesSearch,
 } from "./memories-search";
 import { OnboardingEmptyState } from "./onboarding-empty-state";
+import {
+  toggleAnalyticsLifecycleFilter,
+  toggleAnalyticsTypeFilter,
+} from "./overview-filter";
 import { ContextAndProfile, RecallForm } from "./recall-panel";
 
 const carryMemoriesSearch = (previous: Record<string, unknown>) =>
@@ -366,6 +364,23 @@ export function MemoriesPage({
       ),
     [updateSearch],
   );
+  const toggleAnalyticsType = useCallback(
+    (type: string) =>
+      updateSearch({
+        memoryType: toggleAnalyticsTypeFilter(search.memoryType, type),
+      }),
+    [search.memoryType, updateSearch],
+  );
+  const toggleAnalyticsLifecycle = useCallback(
+    (status: string) =>
+      updateSearch({
+        memoryStatus: toggleAnalyticsLifecycleFilter(
+          search.memoryStatus,
+          status,
+        ),
+      }),
+    [search.memoryStatus, updateSearch],
+  );
   const navigate = useNavigate();
   // Citation chips open the memory inspector without jumping the page.
   const inspectSource = useCallback(
@@ -389,8 +404,12 @@ export function MemoriesPage({
         statsState={statsState}
       />
       <AnalyticsPanel
+        activeLifecycleFilter={search.memoryStatus}
+        activeTypeFilter={search.memoryType}
         graphStats={graphStats}
         metrics={metrics}
+        onSelectLifecycle={toggleAnalyticsLifecycle}
+        onSelectType={toggleAnalyticsType}
         readiness={readiness}
         readinessState={tenantState(readinessQuery)}
         statsState={statsState}
