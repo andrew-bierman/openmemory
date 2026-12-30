@@ -13,6 +13,7 @@ import type { Brain3DLink, Brain3DNode } from "./brain-graph-3d";
 import {
   computeBrainGraphClusters,
   filterGraphByCluster,
+  ORPHAN_CLUSTER_ID,
 } from "./brain-graph-clusters";
 import { buildPathAdjacency, findShortestPath } from "./brain-graph-path";
 import {
@@ -609,15 +610,30 @@ export function useBrainGraphModel({
     [rawGraph.links, rawGraph.nodes],
   );
 
+  const activeCluster = useMemo(
+    () =>
+      selectedClusterId && selectedClusterId !== ORPHAN_CLUSTER_ID
+        ? (clusterSummary.clusters.find(
+            (cluster) => cluster.id === selectedClusterId,
+          ) ?? null)
+        : null,
+    [clusterSummary.clusters, selectedClusterId],
+  );
+
   const activeClusterId =
-    selectedClusterId &&
-    clusterSummary.clusters.some((cluster) => cluster.id === selectedClusterId)
-      ? selectedClusterId
-      : null;
+    selectedClusterId === ORPHAN_CLUSTER_ID
+      ? clusterSummary.orphanCount > 0
+        ? ORPHAN_CLUSTER_ID
+        : null
+      : (activeCluster?.id ?? null);
 
   const graph = useMemo(() => {
     let filtered = rawGraph;
-    if (!showOrphans && rawGraph.links.length > 0) {
+    if (
+      !showOrphans &&
+      activeClusterId !== ORPHAN_CLUSTER_ID &&
+      rawGraph.links.length > 0
+    ) {
       const connectedNodes = rawGraph.nodes.filter(
         (node) => (degreeById.get(node.id) ?? 0) > 0,
       );
@@ -635,6 +651,7 @@ export function useBrainGraphModel({
       filtered,
       activeClusterId,
       clusterSummary.clusters,
+      clusterSummary.orphanIds,
     );
 
     return filterNeighborhoodGraph(
@@ -645,6 +662,7 @@ export function useBrainGraphModel({
   }, [
     activeClusterId,
     clusterSummary.clusters,
+    clusterSummary.orphanIds,
     degreeById,
     neighborhoodHops,
     rawGraph,
@@ -847,11 +865,13 @@ export function useBrainGraphModel({
   const legend = useMemo(() => getBrainColorLegend(colorBy), [colorBy]);
 
   return {
+    activeCluster,
     activeClusterId,
     activePath,
     activeTimelineMemories,
     asOfTimestamp,
     clusters: clusterSummary.clusters,
+    degreeById,
     effectiveTimelineStep,
     graph,
     graph2DData,
@@ -876,6 +896,7 @@ export function useBrainGraphModel({
     selectedRelationships,
     selectedSignals,
     timeFilteredMemories,
+    topHubs: clusterSummary.topHubs,
     visibleRelationshipCount: relationshipDistribution.length,
   };
 }
