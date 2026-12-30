@@ -7,56 +7,72 @@ import {
   InfoTooltip,
 } from "@openmemory/ui";
 import { ExternalLink, Gauge } from "lucide-react";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { safeGitHubIssueUrl } from "../../lib/urls";
 import type { LoadState } from "../workspace/load-state";
 import { PendingValue } from "../workspace/pending-value";
+import {
+  computeUsageMeterState,
+  formatQuotaResetUtc,
+  type UsageMeterTone,
+} from "./settings-model";
 
-function formatIsoText(value: unknown): string {
-  return value instanceof Date ? value.toISOString() : String(value);
-}
-
-function meterColor(ratio: number) {
-  if (ratio >= 0.95) {
-    return "bg-red-600 dark:bg-red-500";
-  }
-  return ratio >= 0.8 ? "bg-amber-500" : "bg-primary";
-}
+const METER_TONE_CLASS: Readonly<Record<UsageMeterTone, string>> = {
+  critical: "bg-red-600 dark:bg-red-500",
+  normal: "bg-primary",
+  warn: "bg-amber-500",
+};
 
 /** Omit `current` and `limit` while they load. */
-function UsageMeter({
+const UsageMeter = memo(function UsageMeter({
   current = 0,
   label,
   limit,
 }: Readonly<{ current?: number; label: string; limit?: number }>) {
-  const ratio =
-    limit !== undefined && limit > 0 ? Math.min(1, current / limit) : 0;
-  const percent = Math.round(ratio * 100);
+  const { barWidthPercent, percent, remaining, tone } = computeUsageMeterState(
+    current,
+    limit,
+  );
+  const isReady = limit !== undefined;
   return (
-    <div className="grid gap-1.5">
+    <div
+      className="grid gap-1.5"
+      title={
+        isReady
+          ? `${current.toLocaleString("en-US")} used · ${remaining.toLocaleString("en-US")} remaining (${percent}%)`
+          : undefined
+      }
+    >
       <div className="flex items-baseline justify-between gap-2 text-xs">
         <span className="font-medium text-muted-foreground">{label}</span>
-        <strong className="font-semibold text-foreground tabular-nums">
-          <PendingValue
-            className="w-16"
-            state={limit === undefined ? "loading" : "ready"}
-          >
-            {current} / {limit}
-          </PendingValue>
-        </strong>
+        <span className="inline-flex items-baseline gap-1.5 tabular-nums">
+          <strong className="font-semibold text-foreground">
+            <PendingValue
+              className="w-16"
+              state={isReady ? "ready" : "loading"}
+            >
+              {current} / {limit}
+            </PendingValue>
+          </strong>
+          {isReady ? (
+            <span className="text-[11px] text-muted-foreground">
+              ({percent}%)
+            </span>
+          ) : null}
+        </span>
       </div>
       <div
         aria-hidden="true"
         className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
       >
         <div
-          className={`h-full rounded-full transition-all ${meterColor(ratio)}`}
-          style={{ width: `${Math.max(current > 0 ? 4 : 0, percent)}%` }}
+          className={`h-full rounded-full transition-all ${METER_TONE_CLASS[tone]}`}
+          style={{ width: `${barWidthPercent}%` }}
         />
       </div>
     </div>
   );
-}
+});
 
 function CompactQuotaStat({
   label,
@@ -200,7 +216,7 @@ function QuotaDetails({
   );
 }
 
-export function UsageTierCard({
+export const UsageTierCard = memo(function UsageTierCard({
   account,
   state,
 }: Readonly<{ account: Account | null; state: LoadState }>) {
@@ -214,7 +230,7 @@ export function UsageTierCard({
           </h2>
           {account?.usage ? (
             <InfoTooltip
-              content={`Daily quotas reset at midnight UTC (${formatIsoText(account.usage.resetsAt)}).`}
+              content={`Daily quotas reset at midnight UTC (${formatQuotaResetUtc(account.usage.resetsAt)}).`}
               label="Quota reset schedule"
             />
           ) : null}
@@ -244,4 +260,4 @@ export function UsageTierCard({
       </CardContent>
     </Card>
   );
-}
+});
