@@ -730,3 +730,246 @@ export function formatSuggestedActionLabel(action: string | undefined): string {
       return action ? action.replace(/_/g, " ") : "Review";
   }
 }
+
+export type ColabEdgeWeightBuckets = {
+  high: number;
+  medium: number;
+  low: number;
+};
+
+export type ColabPatchQualityAudit = {
+  totalEdges: number;
+  validEdgeCount: number;
+  selfLoopCount: number;
+  duplicateEdgeCount: number;
+  outOfRangeWeightCount: number;
+  uniqueNodesTouched: number;
+  crossClusterBridgeCount: number;
+  meanEdgeWeight: number;
+  weightBuckets: ColabEdgeWeightBuckets;
+  relationshipCounts: Array<{ relationship: string; count: number }>;
+  hygieneStatus: "clean" | "warnings";
+  issues: string[];
+};
+
+export type ColabPatchDiffSummary = {
+  addedEdges: ColabEdgeInput[];
+  removedEdges: ColabEdgeInput[];
+  retainedEdgeCount: number;
+  resolvedMergeCount: number;
+  newMergeCount: number;
+  resolvedContradictionCount: number;
+  newContradictionCount: number;
+  modularityDelta: number | null;
+  mrrDelta: number | null;
+  clusterCountDelta: number;
+};
+
+function canonicalPairKey(sourceId: string, targetId: string): string {
+  return sourceId <= targetId
+    ? `${sourceId}\u0000${targetId}`
+    : `${targetId}\u0000${sourceId}`;
+}
+
+function canonicalEdgeKey(edge: ColabEdgeInput): string {
+  return `${canonicalPairKey(edge.sourceId, edge.targetId)}\u0000${edge.relationship}`;
+}
+
+export function auditColabPatchQuality(
+  patch: Pick<ParsedColabPatch, "clusterSummaries">,
+  edges: readonly ColabEdgeInput[],
+): ColabPatchQualityAudit {
+  const clusterByMember = new Map<string, string>();
+  for (const cluster of patch.clusterSummaries) {
+    for (const memberId of cluster.memberIds) {
+      clusterByMember.set(memberId, cluster.clusterId);
+    }
+  }
+
+  const seenEdges = new Set<string>();
+  const touchedNodes = new Set<string>();
+  const relMap = new Map<string, number>();
+  const weightBuckets: ColabEdgeWeightBuckets = { high: 0, medium: 0, low: 0 };
+
+  let selfLoopCount = 0;
+  let duplicateEdgeCount = 0;
+  let outOfRangeWeightCount = 0;
+  let validEdgeCount = 0;
+  let crossClusterBridgeCount = 0;
+  let weightSum = 0;
+
+  for (const edge of edges) {
+    const isSelfLoop = edge.sourceId === edge.targetId;
+    if (isSelfLoop) selfLoopCount += 1;
+
+    const key = canonicalEdgeKey(edge);
+    const isDuplicate = seenEdges.has(key);
+    if (isDuplicate) duplicateEdgeCount += 1;
+    seenEdges.add(key);
+
+    const weight = edge.weight ?? 1;
+    const isOutOfRange = weight < 0 || weight > 1;
+    if (isOutOfRange) outOfRangeWeightCount += 1;
+
+    if (!isSelfLoop && !isDuplicate && !isOutOfRange) {
+      validEdgeCount += 1;
+    }
+
+    touchedNodes.add(edge.sourceId);
+    touchedNodes.add(edge.targetId);
+    relMap.set(edge.relationship, (relMap.get(edge.relationship) ?? 0) + 1);
+    weightSum += weight;
+
+    if (weight >= 0.8) {
+      weightBuckets.high += 1;
+    } else if (weight >= 0.65) {
+      weightBuckets.medium += 1;
+    } else {
+      weightBuckets.low += 1;
+    }
+
+    const srcCluster = clusterByMember.get(edge.sourceId);
+    const tgtCluster = clusterByMember.get(edge.targetId);
+    if (srcCluster && tgtCluster && srcCluster !== tgtCluster) {
+      crossClusterBridgeCount += 1;
+    }
+  }
+
+  const issues: string[] = [];
+  if (selfLoopCount > 0) {
+    issues.push(`${selfLoopCount} self-loop edge(s) detected`);
+  }
+  if (duplicateEdgeCount > 0) {
+    issues.push(`${duplicateEdgeCount} duplicate undirected edge(s) detected`);
+  }
+  if (outOfRangeWeightCount > 0) {
+    issues.push(`${outOfRangeWeightCount} edge weight(s) outside [0, 1]`);
+  }
+
+  const relationshipCounts = [...relMap.entries()]
+    .map(([relationship, count]) => ({ count, relationship }))
+    .sort(
+      (a, b) =>
+        b.count - a.count || a.relationship.localeCompare(b.relationship),
+    );
+
+  return {
+    crossClusterBridgeCount,
+    duplicateEdgeCount,
+    hygieneStatus: issues.length === 0 ? "clean" : "warnings",
+    issues,
+    meanEdgeWeight:
+      edges.length > 0 ? Math.round((weightSum / edges.length) * 1000) / 1000 : 0,
+    outOfRangeWeightCount,
+    relationshipCounts,
+    selfLoopCount,
+    totalEdges: edges.length,
+    uniqueNodesTouched: touchedNodes.size,
+    validEdgeCount,
+    weightBuckets,
+  };
+}
+
+function getPatchMrr(patch: ParsedColabPatch): number | undefined {
+  return patch.evalReport?.bestMrr ?? patch.bestMrr;
+}
+
+function getPatchClusterCount(patch: ParsedColabPatch): number {
+  return (
+    patch.summary?.clusterCount ??
+    (patch.clusterSummaries.length || patch.communities?.length || 0)
+  );
+}
+
+export function diffColabPatches(
+  baseline: ParsedColabPatch,
+  current: ParsedColabPatch,
+): ColabPatchDiffSummary {
+  const baselineEdges = new Map<string, ColabEdgeInput>();
+  for (const edge of baseline.edges) {
+    baselineEdges.set(canonicalEdgeKey(edge), edge);
+  }
+  const currentEdges = new Map<string, ColabEdgeInput>();
+  for (const edge of current.edges) {
+    currentEdges.set(canonicalEdgeKey(edge), edge);
+  }
+
+  const addedEdges: ColabEdgeInput[] = [];
+  const removedEdges: ColabEdgeInput[] = [];
+  let retainedEdgeCount = 0;
+
+  for (const [key, edge] of currentEdges) {
+    if (baselineEdges.has(key)) {
+      retainedEdgeCount += 1;
+    } else {
+      addedEdges.push(edge);
+    }
+  }
+  for (const [key, edge] of baselineEdges) {
+    if (!currentEdges.has(key)) {
+      removedEdges.push(edge);
+    }
+  }
+
+  const baseMerges = new Set(
+    baseline.mergeCandidates.map((c) => canonicalPairKey(c.sourceId, c.targetId)),
+  );
+  const curMerges = new Set(
+    current.mergeCandidates.map((c) => canonicalPairKey(c.sourceId, c.targetId)),
+  );
+  let resolvedMergeCount = 0;
+  let newMergeCount = 0;
+  for (const key of baseMerges) {
+    if (!curMerges.has(key)) resolvedMergeCount += 1;
+  }
+  for (const key of curMerges) {
+    if (!baseMerges.has(key)) newMergeCount += 1;
+  }
+
+  const baseContras = new Set(
+    baseline.contradictionCandidates.map((c) =>
+      canonicalPairKey(c.sourceId, c.targetId),
+    ),
+  );
+  const curContras = new Set(
+    current.contradictionCandidates.map((c) =>
+      canonicalPairKey(c.sourceId, c.targetId),
+    ),
+  );
+  let resolvedContradictionCount = 0;
+  let newContradictionCount = 0;
+  for (const key of baseContras) {
+    if (!curContras.has(key)) resolvedContradictionCount += 1;
+  }
+  for (const key of curContras) {
+    if (!baseContras.has(key)) newContradictionCount += 1;
+  }
+
+  const baseMod = baseline.summary?.modularity;
+  const curMod = current.summary?.modularity;
+  const modularityDelta =
+    typeof baseMod === "number" && typeof curMod === "number"
+      ? Math.round((curMod - baseMod) * 10000) / 10000
+      : null;
+
+  const baseMrr = getPatchMrr(baseline);
+  const curMrr = getPatchMrr(current);
+  const mrrDelta =
+    typeof baseMrr === "number" && typeof curMrr === "number"
+      ? Math.round((curMrr - baseMrr) * 10000) / 10000
+      : null;
+
+  return {
+    addedEdges,
+    clusterCountDelta:
+      getPatchClusterCount(current) - getPatchClusterCount(baseline),
+    modularityDelta,
+    mrrDelta,
+    newContradictionCount,
+    newMergeCount,
+    removedEdges,
+    resolvedContradictionCount,
+    resolvedMergeCount,
+    retainedEdgeCount,
+  };
+}
