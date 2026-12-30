@@ -33,6 +33,10 @@ import { isJsonl } from "./items";
 const SERVER_PREFIX = "#server=";
 const UNCERTAIN = "?";
 const KEY = /^(?:src_)?[0-9a-f]{32}$/;
+const WHITESPACE_RE = /\s/;
+const SPLIT_WHITESPACE_RE = /\s+/;
+const TRAILING_SLASHES_RE = /\/+$/;
+const ALL_WHITESPACE_RE = /\s/g;
 const ABANDONED_GUARD_MS = 10_000;
 const SANDBOX_SUFFIX = /#sandbox=[a-z0-9]+$/;
 
@@ -51,7 +55,9 @@ export type LedgerView = {
 
 export function serverName(baseUrl: string) {
   const trimmed = URL.canParse(baseUrl) ? new URL(baseUrl).href : baseUrl;
-  return trimmed.replace(/\/+$/, "").replace(/\s/g, "%20");
+  return trimmed
+    .replace(TRAILING_SLASHES_RE, "")
+    .replace(ALL_WHITESPACE_RE, "%20");
 }
 
 export function defaultLedgerPath(paths: string[], runtime: Runtime): string {
@@ -94,38 +100,88 @@ function readEntries(path: string) {
   return isTorn(text) ? text + TORN_SUFFIX : text;
 }
 
+function parseServerMarker(line: string): string | undefined {
+  return line.startsWith(SERVER_PREFIX) && !WHITESPACE_RE.test(line)
+    ? line.slice(SERVER_PREFIX.length)
+    : undefined;
+}
+
+function findFirstServerMarker(rawLines: string[]): string | undefined {
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    const server = parseServerMarker(line);
+    if (server !== undefined) return server;
+  }
+  return undefined;
+}
+
+function findLastServerMarker(text: string): string | undefined {
+  const rawLines = text.split("\n");
+  for (let i = rawLines.length - 1; i >= 0; i -= 1) {
+    const line = rawLines[i]!.trim();
+    if (line.length === 0) continue;
+    const server = parseServerMarker(line);
+    if (server !== undefined) return server;
+  }
+  return undefined;
+}
+
 /** Each line with the server it belongs to. */
 function ownedLines(text: string, current: string) {
-  const lines = text.split("\n").map((line) => line.trim());
-  const marker = (line: string) =>
-    line.startsWith(SERVER_PREFIX) && !/\s/.test(line)
-      ? line.slice(SERVER_PREFIX.length)
-      : undefined;
-  const first = lines.map(marker).find((server) => server !== undefined);
+  const rawLines = text.split("\n");
+  const first = findFirstServerMarker(rawLines);
   let owner = serverName((first ?? current).replace(SANDBOX_SUFFIX, ""));
-  return {
-    recorded: first !== undefined,
-    lines: lines.filter(Boolean).map((line) => {
-      const server = marker(line);
-      if (server !== undefined) owner = server;
-      return { line, owner, isMarker: server !== undefined };
-    }),
-  };
+  const lines: Array<{ line: string; owner: string; isMarker: boolean }> = [];
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    const server = parseServerMarker(line);
+    if (server !== undefined) owner = server;
+    lines.push({ line, owner, isMarker: server !== undefined });
+  }
+  return { recorded: first !== undefined, lines };
 }
 
 function parse(text: string, server: string): LedgerView {
   const entries = new Map<string, LedgerEntry>();
-  const { lines, recorded } = ownedLines(text, server);
-  for (const { line, owner, isMarker } of lines) {
-    const [key = "", ...values] = line.split(/\s+/);
-    // A line torn inside its key matches nothing and is left alone.
-    if (isMarker || owner !== server || !KEY.test(key)) continue;
-    const entry = entries.get(key) ?? { key, ids: [], uncertain: false };
-    for (const value of values) {
-      if (value === UNCERTAIN) entry.uncertain = true;
-      else if (!entry.ids.includes(value)) entry.ids.push(value);
+  if (!text) return { entries, serverUnknown: false };
+  const rawLines = text.split("\n");
+  const first = findFirstServerMarker(rawLines);
+  const recorded = first !== undefined;
+  let owner = serverName((first ?? server).replace(SANDBOX_SUFFIX, ""));
+  const idSets = new Map<string, Set<string>>();
+
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    const markerServer = parseServerMarker(line);
+    if (markerServer !== undefined) {
+      owner = markerServer;
+      continue;
     }
-    entries.set(key, entry);
+    if (owner !== server) continue;
+    const parts = line.split(SPLIT_WHITESPACE_RE);
+    const key = parts[0] ?? "";
+    // A line torn inside its key matches nothing and is left alone.
+    if (!KEY.test(key)) continue;
+    let entry = entries.get(key);
+    let seenIds = idSets.get(key);
+    if (!entry) {
+      entry = { key, ids: [], uncertain: false };
+      entries.set(key, entry);
+      seenIds = new Set<string>();
+      idSets.set(key, seenIds);
+    }
+    for (let j = 1; j < parts.length; j += 1) {
+      const value = parts[j]!;
+      if (value === UNCERTAIN) {
+        entry.uncertain = true;
+      } else if (seenIds && !seenIds.has(value)) {
+        seenIds.add(value);
+        entry.ids.push(value);
+      }
+    }
   }
   return { entries, serverUnknown: entries.size > 0 && !recorded };
 }
@@ -259,9 +315,7 @@ export function openLedger(path: string, baseUrl: string): Ledger {
       if (section === undefined) {
         const text = readIfPresent(file);
         if (isTorn(text)) prefix += TORN_SUFFIX;
-        for (const { isMarker, owner: marked } of ownedLines(text, "").lines) {
-          if (isMarker) section = marked;
-        }
+        section = findLastServerMarker(text);
       }
       if (section !== owner) prefix += `${SERVER_PREFIX}${owner}\n`;
       const descriptor = openSync(file, "a", 0o600);
@@ -322,7 +376,8 @@ export function openLedger(path: string, baseUrl: string): Ledger {
           if (!keys.size) return;
           const kept = ownedLines(readEntries(file), server).lines.filter(
             ({ line, owner }) =>
-              owner !== server || !keys.has(line.split(/\s+/)[0] ?? ""),
+              owner !== server ||
+              !keys.has(line.split(SPLIT_WHITESPACE_RE)[0] ?? ""),
           );
           const text = kept.some(({ isMarker }) => !isMarker)
             ? kept.map(({ line }) => `${line}\n`).join("")
