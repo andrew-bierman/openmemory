@@ -20,7 +20,11 @@ export type SemanticIndexResult = {
 export type SemanticAutoLinkGraph = Partial<
   Pick<
     MemoryGraph,
-    "addEdge" | "getIngestionGeneration" | "getMemory" | "getNeighbors"
+    | "addEdge"
+    | "getIndexSnapshot"
+    | "getIngestionGeneration"
+    | "getMemory"
+    | "getNeighbors"
   >
 >;
 
@@ -58,8 +62,12 @@ export type SemanticIndexDiagnostic = {
  */
 export const SEMANTIC_INDEX_BATCH_SIZE = 50;
 const SEMANTIC_INDEX_BATCH_CONCURRENCY = 3;
+/** Concurrent Vectorize batch delete/lookup requests (100 IDs per batch). */
+const VECTOR_BATCH_CONCURRENCY = 4;
 /** In-flight calls when a rejected batch is embedded one text at a time. */
 const EMBED_FALLBACK_CONCURRENCY = 6;
+const TENANT_HASH_CACHE_MAX = 256;
+const tenantHashCache = new Map<string, string>();
 
 type IndexSnapshot = Awaited<ReturnType<MemoryGraph["getIndexSnapshot"]>>;
 type IndexableRow = IndexSnapshot["memories"][number];
@@ -290,7 +298,8 @@ export async function autoLinkSemanticNeighbors(
     !Array.isArray(embedding) ||
     embedding.length === 0 ||
     typeof graph.addEdge !== "function" ||
-    typeof graph.getMemory !== "function"
+    (typeof graph.getMemory !== "function" &&
+      typeof graph.getIndexSnapshot !== "function")
   ) {
     return [];
   }
@@ -334,17 +343,17 @@ export async function autoLinkSemanticNeighbors(
       "semantic_autolink_timeout",
     );
 
-    if (
-      typeof graph.getIngestionGeneration === "function" &&
-      (await graph.getIngestionGeneration()) !== generation
-    ) {
+    const [postGeneration, existingNeighbors] = await Promise.all([
+      typeof graph.getIngestionGeneration === "function"
+        ? graph.getIngestionGeneration()
+        : Promise.resolve(generation),
+      typeof graph.getNeighbors === "function"
+        ? graph.getNeighbors(memory.id)
+        : Promise.resolve([]),
+    ]);
+    if (postGeneration !== generation) {
       return [];
     }
-
-    const existingNeighbors =
-      typeof graph.getNeighbors === "function"
-        ? await graph.getNeighbors(memory.id)
-        : [];
     const linkedMemoryIds = new Set<string>();
     for (const edge of existingNeighbors) {
       if (edge.sourceId === memory.id) {
@@ -387,27 +396,41 @@ export async function autoLinkSemanticNeighbors(
       candidateMatches.push({ candidateId, score });
     }
 
-    const resolvedCandidates = await Promise.all(
-      candidateMatches.map(async (item) => ({
-        ...item,
-        memory: await graph.getMemory?.(item.candidateId),
-      })),
-    );
-
-    const selectedCandidates = resolvedCandidates
-      .filter(
-        (
-          item,
-        ): item is typeof item & {
-          memory: NonNullable<typeof item.memory>;
-        } =>
+    let selectedCandidates: Array<{ candidateId: string; score: number }>;
+    if (candidateMatches.length === 0) {
+      selectedCandidates = [];
+    } else if (typeof graph.getIndexSnapshot === "function") {
+      const snapshot = await graph.getIndexSnapshot(
+        candidateMatches.map((item) => item.candidateId),
+      );
+      if (snapshot.generation !== generation) {
+        return [];
+      }
+      const activeIds = new Set(
+        snapshot.memories
+          .filter((row) => isIndexableRow(row))
+          .map((row) => row.id),
+      );
+      selectedCandidates = candidateMatches
+        .filter((item) => activeIds.has(item.candidateId))
+        .slice(0, maxLinks);
+    } else {
+      const resolvedCandidates = await Promise.all(
+        candidateMatches.map(async (item) => ({
+          ...item,
+          memory: await graph.getMemory?.(item.candidateId),
+        })),
+      );
+      selectedCandidates = resolvedCandidates
+        .filter((item) =>
           Boolean(
             item.memory &&
-            item.memory.status === "active" &&
-            item.memory.isLatest,
+              item.memory.status === "active" &&
+              item.memory.isLatest,
           ),
-      )
-      .slice(0, maxLinks);
+        )
+        .slice(0, maxLinks);
+    }
 
     const addEdge = graph.addEdge?.bind(graph);
     if (!addEdge) {
@@ -465,12 +488,15 @@ export async function semanticSearchMatches(
     }
 
     const graph = env.MEMORY_GRAPHS.get(env.MEMORY_GRAPHS.idFromName(tenantId));
-    const generation =
-      expectedGeneration ?? (await graph.getIngestionGeneration());
     const queryVectors = async () => {
-      const embedding = await embed(env, q);
+      const [embedding, generation] = await Promise.all([
+        embed(env, q),
+        expectedGeneration !== undefined
+          ? Promise.resolve(expectedGeneration)
+          : graph.getIngestionGeneration(),
+      ]);
       if (!embedding) return undefined;
-      return vectors.query(embedding, {
+      const matches = await vectors.query(embedding, {
         topK: Math.min(limit * 3, 50),
         filter: {
           tenantId: semanticTenantPartition(tenantId, generation),
@@ -479,15 +505,17 @@ export async function semanticSearchMatches(
         },
         returnMetadata: true,
       });
+      return { generation, matches };
     };
-    const matches = await raceVectorTimeout(
+    const result = await raceVectorTimeout(
       queryVectors(),
       SEMANTIC_SEARCH_TIMEOUT_MS,
       "semantic_search_timeout",
     );
-    if (!matches) {
+    if (!result) {
       return [];
     }
+    const { generation, matches } = result;
 
     if ((await graph.getIngestionGeneration()) !== generation) return [];
     const results: Array<{ id: string; score?: number }> = [];
@@ -543,25 +571,36 @@ export async function deleteTenantVectors(
     };
   }
 
-  let deleted = 0;
+  const vectors = env.MEMORY_VECTORS;
+  const batches: string[][] = [];
   for (let index = 0; index < memoryIds.length; index += 100) {
-    const ids = memoryIds
-      .slice(index, index + 100)
-      .map((memoryId) => semanticVectorId(tenantId, memoryId, generation));
-    try {
-      const result = await env.MEMORY_VECTORS.deleteByIds(ids);
-      deleted += deleteCount(result, ids.length);
-    } catch (error) {
-      // Vectorize is an eventually consistent index. Canonical graph deletion already succeeded.
-      console.error(
-        JSON.stringify({
-          event: "openmemory.semantic_delete_error",
-          batchSize: ids.length,
-          message: error instanceof Error ? error.message : "unknown_error",
-        }),
-      );
-    }
+    batches.push(
+      memoryIds
+        .slice(index, index + 100)
+        .map((memoryId) => semanticVectorId(tenantId, memoryId, generation)),
+    );
   }
+  const counts = await mapBoundedConcurrency(
+    batches,
+    VECTOR_BATCH_CONCURRENCY,
+    async (ids) => {
+      try {
+        const result = await vectors.deleteByIds(ids);
+        return deleteCount(result, ids.length);
+      } catch (error) {
+        // Vectorize is an eventually consistent index. Canonical graph deletion already succeeded.
+        console.error(
+          JSON.stringify({
+            event: "openmemory.semantic_delete_error",
+            batchSize: ids.length,
+            message: error instanceof Error ? error.message : "unknown_error",
+          }),
+        );
+        return 0;
+      }
+    },
+  );
+  const deleted = counts.reduce((sum, count) => sum + count, 0);
 
   return {
     attempted: memoryIds.length,
@@ -663,19 +702,25 @@ async function getVectorsByMemoryIds(
   memoryIds: string[],
   generation = 0,
 ) {
-  if (!env.MEMORY_VECTORS || memoryIds.length === 0) {
+  const vectorsBinding = env.MEMORY_VECTORS;
+  if (!vectorsBinding || memoryIds.length === 0) {
     return [];
   }
 
-  const vectors = [];
+  const batches: string[][] = [];
   for (let index = 0; index < memoryIds.length; index += 100) {
-    const ids = memoryIds
-      .slice(index, index + 100)
-      .map((memoryId) => semanticVectorId(tenantId, memoryId, generation));
-    vectors.push(...(await env.MEMORY_VECTORS.getByIds(ids)));
+    batches.push(
+      memoryIds
+        .slice(index, index + 100)
+        .map((memoryId) => semanticVectorId(tenantId, memoryId, generation)),
+    );
   }
-
-  return vectors;
+  const chunks = await mapBoundedConcurrency(
+    batches,
+    VECTOR_BATCH_CONCURRENCY,
+    (ids) => vectorsBinding.getByIds(ids),
+  );
+  return chunks.flat();
 }
 
 // Reuse the existing tenantId metadata index; no new remote metadata index is required.
@@ -703,6 +748,9 @@ function semanticMemoryIdFromVectorId(
 }
 
 function hashTenantId(tenantId: string) {
+  const cached = tenantHashCache.get(tenantId);
+  if (cached !== undefined) return cached;
+
   let hash = 0xcbf29ce484222325n;
   for (let index = 0; index < tenantId.length; index += 1) {
     hash ^= BigInt(tenantId.charCodeAt(index));
@@ -710,7 +758,13 @@ function hashTenantId(tenantId: string) {
     hash &= 0xffffffffffffffffn;
   }
 
-  return hash.toString(16).padStart(16, "0");
+  const encoded = hash.toString(16).padStart(16, "0");
+  if (tenantHashCache.size >= TENANT_HASH_CACHE_MAX) {
+    const oldest = tenantHashCache.keys().next().value;
+    if (oldest !== undefined) tenantHashCache.delete(oldest);
+  }
+  tenantHashCache.set(tenantId, encoded);
+  return encoded;
 }
 
 export async function embed(env: Env, text: string) {
