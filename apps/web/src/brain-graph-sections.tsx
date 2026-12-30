@@ -1,8 +1,4 @@
-import {
-  type BrainColorBy,
-  type BrainRenderer,
-  classifyBrainRegion,
-} from "@openmemory/core";
+import type { BrainColorBy, BrainRenderer } from "@openmemory/core";
 import {
   Badge,
   Button,
@@ -18,7 +14,6 @@ import {
   Brain,
   Clock,
   Compass,
-  Focus,
   Crosshair,
   Layers,
   Maximize2,
@@ -27,22 +22,17 @@ import {
   Play,
   SlidersHorizontal,
 } from "lucide-react";
-import { memo, useState } from "react";
+import { memo } from "react";
 import type { BrainLayoutMode } from "./brain-graph-3d";
 import type { BrainGraphCluster } from "./brain-graph-clusters";
 import {
   type BrainLegendEntry,
-  formatShortDate,
   formatTimelineStamp,
-  getCompactMemoryText,
   type VisualizationSettings,
 } from "./brain-graph-model";
-import type {
-  DistributionPoint,
-  KnowledgeNode,
-  NeighborhoodHops,
-  SelectedNodeRelationship,
-} from "./dashboard-model";
+import type { KnowledgeNode, NeighborhoodHops } from "./dashboard-model";
+
+export { BrainGraphSidebar } from "./brain-graph-sidebar";
 
 const SEGMENT_BASE =
   "inline-flex cursor-pointer items-center pointer-coarse:min-h-10 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -698,277 +688,6 @@ export const BrainEmptyTimeTravelBanner = memo(
     );
   },
 );
-
-const SIDEBAR_RELATIONSHIP_PREVIEW = 4;
-
-function SelectedNodeSummary({
-  neighborhoodHops,
-  onNeighborhoodChange,
-  selectedNode,
-}: Readonly<{
-  neighborhoodHops: NeighborhoodHops;
-  onNeighborhoodChange: (hops: NeighborhoodHops) => void;
-  selectedNode: KnowledgeNode | null;
-}>) {
-  return (
-    <div className="grid gap-0.5 border-b border-border pb-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-          Selected node
-        </span>
-        {selectedNode ? (
-          <Button
-            aria-pressed={neighborhoodHops === 1}
-            className="h-6 px-2 text-[11px]"
-            onClick={() => onNeighborhoodChange(neighborhoodHops === 1 ? 0 : 1)}
-            size="sm"
-            type="button"
-            variant={neighborhoodHops === 1 ? "default" : "outline"}
-          >
-            <Focus aria-hidden="true" className="h-3 w-3" />
-            {neighborhoodHops === 1 ? "1-hop on" : "1-hop"}
-          </Button>
-        ) : null}
-      </div>
-      <strong className="text-base font-bold text-foreground">
-        {selectedNode?.memory.type ?? "None"}
-      </strong>
-      <small className="truncate text-xs text-muted-foreground">
-        {selectedNode?.label ?? "Select a node to inspect"}
-      </small>
-    </div>
-  );
-}
-
-export const BrainGraphSidebar = memo(function BrainGraphSidebar({
-  activeRelationshipFilter = "all",
-  linkCount,
-  neighborhoodHops,
-  nodeCount,
-  onInspect,
-  onNeighborhoodChange,
-  onPrefetch,
-  onToggleRelationshipFilter,
-  relationshipDistribution,
-  relationshipLabelById,
-  selectedNode,
-  selectedRelationships,
-  selectedSignals,
-  visibleRelationshipCount,
-}: Readonly<{
-  activeRelationshipFilter?: string;
-  linkCount: number;
-  neighborhoodHops: NeighborhoodHops;
-  nodeCount: number;
-  onInspect?: (id: string) => Promise<void>;
-  onNeighborhoodChange: (hops: NeighborhoodHops) => void;
-  onPrefetch?: (id: string) => void;
-  onToggleRelationshipFilter?: (relationship: string) => void;
-  relationshipDistribution: DistributionPoint[];
-  relationshipLabelById: Map<string, string>;
-  selectedNode: KnowledgeNode | null;
-  selectedRelationships: SelectedNodeRelationship[];
-  selectedSignals: string[];
-  visibleRelationshipCount: number;
-}>) {
-  const [expandedNodeId, setExpandedNodeId] = useState<string | null>(null);
-  const showAllLinks = Boolean(
-    selectedNode && expandedNodeId === selectedNode.id,
-  );
-  const visibleSelectedRelationships = showAllLinks
-    ? selectedRelationships
-    : selectedRelationships.slice(0, SIDEBAR_RELATIONSHIP_PREVIEW);
-
-  return (
-    <aside
-      aria-label="Graph relationship summary"
-      className="grid min-w-0 content-start gap-2.5 rounded-lg border border-border bg-muted/50 p-3"
-    >
-      <div className="grid gap-0.5 border-b border-border pb-2.5">
-        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-          Visible graph
-        </span>
-        <strong className="text-xl font-bold text-foreground tabular-nums">
-          {nodeCount}
-        </strong>
-        <small className="truncate text-xs text-muted-foreground tabular-nums">
-          {linkCount} links · {visibleRelationshipCount} types
-        </small>
-      </div>
-      <SelectedNodeSummary
-        neighborhoodHops={neighborhoodHops}
-        onNeighborhoodChange={onNeighborhoodChange}
-        selectedNode={selectedNode}
-      />
-      {selectedNode ? (
-        <article
-          aria-label="Selected memory graph detail"
-          className="grid gap-2 rounded-lg border border-border bg-card p-2.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex flex-wrap items-center gap-1">
-              <Badge>{selectedNode.memory.type}</Badge>
-              <Badge variant="outline">
-                {classifyBrainRegion(selectedNode.memory.type)}
-              </Badge>
-            </div>
-            <time
-              className="text-xs font-medium text-muted-foreground tabular-nums"
-              dateTime={selectedNode.memory.updatedAt}
-            >
-              {formatShortDate(selectedNode.memory.updatedAt)}
-            </time>
-          </div>
-          <p className="m-0 line-clamp-2 wrap-anywhere text-xs font-medium leading-snug text-foreground">
-            {selectedNode.memory.content}
-          </p>
-          <ul
-            aria-label="Selected memory signals"
-            className="m-0 flex list-none flex-wrap gap-1.5 p-0"
-          >
-            {selectedSignals.map((signal) => (
-              <li
-                className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
-                key={signal}
-              >
-                {signal}
-              </li>
-            ))}
-          </ul>
-        </article>
-      ) : null}
-      <ul
-        aria-label="Visible relationship types"
-        className="m-0 grid list-none gap-1.5 p-0"
-      >
-        {relationshipDistribution.length === 0 ? (
-          <li className="text-xs text-muted-foreground">No visible links</li>
-        ) : (
-          relationshipDistribution.slice(0, 5).map((relationship) => {
-            const isActive = activeRelationshipFilter === relationship.label;
-            const row = (
-              <>
-                <span className="min-w-0 truncate font-medium text-foreground">
-                  {relationship.label}
-                </span>
-                <div
-                  aria-hidden="true"
-                  className="h-1.5 overflow-hidden rounded-full bg-border"
-                >
-                  <i
-                    className="block h-full rounded-full bg-primary"
-                    style={{
-                      inlineSize: `${Math.max(8, relationship.percent)}%`,
-                    }}
-                  />
-                </div>
-                <strong className="text-xs font-semibold text-muted-foreground tabular-nums">
-                  {relationship.count}
-                </strong>
-              </>
-            );
-            return (
-              <li key={relationship.label}>
-                {onToggleRelationshipFilter ? (
-                  <button
-                    aria-pressed={isActive}
-                    className={
-                      isActive
-                        ? "grid w-full cursor-pointer grid-cols-[minmax(70px,1fr)_minmax(44px,0.8fr)_auto] items-center gap-2 rounded-md border border-primary bg-background px-1.5 py-1 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        : "grid w-full cursor-pointer grid-cols-[minmax(70px,1fr)_minmax(44px,0.8fr)_auto] items-center gap-2 rounded-md border border-transparent px-1.5 py-1 text-left text-xs transition-colors hover:bg-background/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    }
-                    onClick={() =>
-                      onToggleRelationshipFilter(
-                        isActive ? "all" : relationship.label,
-                      )
-                    }
-                    title={
-                      isActive
-                        ? `Clear ${relationship.label} filter`
-                        : `Filter graph by ${relationship.label}`
-                    }
-                    type="button"
-                  >
-                    {row}
-                  </button>
-                ) : (
-                  <div className="grid grid-cols-[minmax(70px,1fr)_minmax(44px,0.8fr)_auto] items-center gap-2 text-xs">
-                    {row}
-                  </div>
-                )}
-              </li>
-            );
-          })
-        )}
-      </ul>
-      <ul
-        aria-label="Selected memory relationships"
-        className="m-0 grid list-none gap-2 p-0"
-      >
-        {selectedRelationships.length === 0 ? (
-          <li className="rounded-lg border border-border bg-card p-2.5 text-xs text-muted-foreground">
-            Select a memory to inspect links.
-          </li>
-        ) : (
-          visibleSelectedRelationships.map((relationship) => {
-            const cardBody = (
-              <>
-                <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  {relationshipLabelById.get(relationship.relationship) ??
-                    relationship.relationship}
-                </span>
-                <strong className="text-xs font-semibold text-foreground">
-                  {relationship.memory.type}
-                </strong>
-                <small className="line-clamp-2 wrap-anywhere text-xs text-muted-foreground">
-                  {relationship.direction === "incoming" ? "From" : "To"} ·{" "}
-                  {getCompactMemoryText(relationship.memory.content)}
-                </small>
-              </>
-            );
-            return (
-              <li
-                key={`${relationship.direction}:${relationship.relationship}:${relationship.memory.id}`}
-              >
-                {onInspect ? (
-                  <button
-                    className="grid w-full cursor-pointer gap-0.5 rounded-lg border border-border bg-card p-2.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    onClick={() => void onInspect(relationship.memory.id)}
-                    onFocus={() => onPrefetch?.(relationship.memory.id)}
-                    onMouseEnter={() => onPrefetch?.(relationship.memory.id)}
-                    type="button"
-                  >
-                    {cardBody}
-                  </button>
-                ) : (
-                  <div className="grid gap-0.5 rounded-lg border border-border bg-card p-2.5">
-                    {cardBody}
-                  </div>
-                )}
-              </li>
-            );
-          })
-        )}
-      </ul>
-      {selectedNode &&
-      selectedRelationships.length > SIDEBAR_RELATIONSHIP_PREVIEW ? (
-        <Button
-          className="h-7 justify-center text-xs"
-          onClick={() =>
-            setExpandedNodeId(showAllLinks ? null : selectedNode.id)
-          }
-          size="sm"
-          type="button"
-          variant="ghost"
-        >
-          {showAllLinks
-            ? "Show fewer links"
-            : `Show all ${selectedRelationships.length} links`}
-        </Button>
-      ) : null}
-    </aside>
-  );
-});
 
 export const BrainNodeCardGrid = memo(function BrainNodeCardGrid({
   cardLimit,

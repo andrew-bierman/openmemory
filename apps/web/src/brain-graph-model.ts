@@ -14,6 +14,7 @@ import {
   computeBrainGraphClusters,
   filterGraphByCluster,
 } from "./brain-graph-clusters";
+import { buildPathAdjacency, findShortestPath } from "./brain-graph-path";
 import {
   filterNeighborhoodGraph,
   getKnowledgeMap,
@@ -473,6 +474,7 @@ export function useBrainGraphModel({
   neighborhoodHops,
   neighbors,
   nodeSizing,
+  pathTargetId = null,
   relationshipCatalog,
   selectedClusterId = null,
   selectedMemoryId,
@@ -492,6 +494,7 @@ export function useBrainGraphModel({
   neighborhoodHops: NeighborhoodHops;
   neighbors: GraphEdge[];
   nodeSizing: VisualizationSettings["nodeSizing"];
+  pathTargetId?: string | null;
   relationshipCatalog: GraphRelationshipDefinition[];
   selectedClusterId?: string | null;
   selectedMemoryId: string | null;
@@ -654,10 +657,44 @@ export function useBrainGraphModel({
     [graph.links],
   );
 
-  const { highlightedNodeIds, highlightedLinkKeys } = useMemo(
-    () => computeHighlightSetsFromIndex(focusNodeId, adjacencyByNodeId),
-    [adjacencyByNodeId, focusNodeId],
+  const pathAdjacency = useMemo(
+    () => buildPathAdjacency(graph.links),
+    [graph.links],
   );
+
+  const activePath = useMemo(
+    () => findShortestPath(selectedMemoryId, pathTargetId, pathAdjacency),
+    [pathAdjacency, pathTargetId, selectedMemoryId],
+  );
+
+  const { highlightedNodeIds, highlightedLinkKeys } = useMemo(() => {
+    const focusHighlights = computeHighlightSetsFromIndex(
+      focusNodeId,
+      adjacencyByNodeId,
+    );
+    if (!activePath?.found) {
+      return focusHighlights;
+    }
+    // When tracing a path without active hover, spotlight the exact path.
+    if (!focusNodeId || focusNodeId === selectedMemoryId) {
+      return {
+        highlightedLinkKeys: activePath.linkKeys,
+        highlightedNodeIds: activePath.nodeIdSet,
+      };
+    }
+    const mergedNodes = new Set(focusHighlights.highlightedNodeIds);
+    for (const id of activePath.nodeIdSet) {
+      mergedNodes.add(id);
+    }
+    const mergedLinks = new Set(focusHighlights.highlightedLinkKeys);
+    for (const key of activePath.linkKeys) {
+      mergedLinks.add(key);
+    }
+    return {
+      highlightedLinkKeys: mergedLinks,
+      highlightedNodeIds: mergedNodes,
+    };
+  }, [activePath, adjacencyByNodeId, focusNodeId, selectedMemoryId]);
 
   const edgeWeightByKey = useMemo(() => {
     const map = new Map<string, number>();
@@ -811,6 +848,7 @@ export function useBrainGraphModel({
 
   return {
     activeClusterId,
+    activePath,
     activeTimelineMemories,
     asOfTimestamp,
     clusters: clusterSummary.clusters,
@@ -828,6 +866,7 @@ export function useBrainGraphModel({
     legend,
     matchingNodes,
     memoryTypes,
+    nodeById,
     nodeStyleById,
     orphanCount: clusterSummary.orphanCount,
     relationshipDistribution,

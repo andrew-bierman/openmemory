@@ -335,7 +335,7 @@ function draw2DNode(
   globalScale: number,
   options: Readonly<{
     focusNodeId: string | null;
-    highlightedNodeIds: Set<string>;
+    highlightedNodeIds: ReadonlySet<string>;
     hoveredNodeId: string | null;
     isDark: boolean;
     labelRankById: Map<string, number>;
@@ -398,7 +398,7 @@ function draw2DNode(
 function get2DLinkColor(
   rawLink: object,
   focusNodeId: string | null,
-  highlightedLinkKeys: Set<string>,
+  highlightedLinkKeys: ReadonlySet<string>,
   isDark: boolean,
 ): string {
   if (!focusNodeId) {
@@ -415,7 +415,7 @@ function get2DLinkParticles(
   linkParticles: boolean,
   focusNodeId: string | null,
   isDenseGraph: boolean,
-  highlightedLinkKeys: Set<string>,
+  highlightedLinkKeys: ReadonlySet<string>,
 ): number {
   if (!linkParticles) {
     return 0;
@@ -499,8 +499,8 @@ function BrainGraphCanvas({
   graph3DLinks: Brain3DLink[];
   graph3DNodes: Brain3DNode[];
   graphWidth: number;
-  highlightedLinkKeys: Set<string>;
-  highlightedNodeIds: Set<string>;
+  highlightedLinkKeys: ReadonlySet<string>;
+  highlightedNodeIds: ReadonlySet<string>;
   hoveredNodeId: string | null;
   isDark: boolean;
   isDenseGraph: boolean;
@@ -820,12 +820,14 @@ function useClusterSelection(
 
 /** Resets every way the map can be narrowed. */
 function useClearFilters({
+  onClearPath,
   onGraphRelationshipChange,
   onGraphSearchChange,
   onGraphTypeChange,
   selectCluster,
   setNeighborhoodHops,
 }: Readonly<{
+  onClearPath: () => void;
   onGraphRelationshipChange: (value: string) => void;
   onGraphSearchChange: (value: string) => void;
   onGraphTypeChange: (value: string) => void;
@@ -838,13 +840,106 @@ function useClearFilters({
     onGraphRelationshipChange("all");
     setNeighborhoodHops(0);
     selectCluster(null);
+    onClearPath();
   }, [
+    onClearPath,
     onGraphRelationshipChange,
     onGraphSearchChange,
     onGraphTypeChange,
     selectCluster,
     setNeighborhoodHops,
   ]);
+}
+
+/** Manages shortest-path target selection and pick-on-graph mode cleanly. */
+function useGraphPathFinder(
+  selectedMemoryId: string | null,
+  onInspect: (id: string) => Promise<void>,
+) {
+  const [pathState, setPathState] = useState<{
+    picking: boolean;
+    targetId: string | null;
+  }>({ picking: false, targetId: null });
+
+  const pathTargetId =
+    selectedMemoryId && pathState.targetId !== selectedMemoryId
+      ? pathState.targetId
+      : null;
+  const isPickingPathTarget = Boolean(selectedMemoryId && pathState.picking);
+
+  const clearPath = useCallback(() => {
+    setPathState({ picking: false, targetId: null });
+  }, []);
+
+  const selectPathTarget = useCallback((targetId: string) => {
+    setPathState({ picking: false, targetId });
+  }, []);
+
+  const togglePickPathTarget = useCallback(() => {
+    setPathState((current) => ({
+      ...current,
+      picking: !current.picking,
+    }));
+  }, []);
+
+  const swapPathEnds = useCallback(() => {
+    if (!selectedMemoryId || !pathTargetId) {
+      return;
+    }
+    const nextOrigin = pathTargetId;
+    setPathState({ picking: false, targetId: selectedMemoryId });
+    void onInspect(nextOrigin);
+  }, [onInspect, pathTargetId, selectedMemoryId]);
+
+  const handleNodeAction = useCallback(
+    async (nodeId: string) => {
+      if (
+        isPickingPathTarget &&
+        selectedMemoryId &&
+        nodeId !== selectedMemoryId
+      ) {
+        setPathState({ picking: false, targetId: nodeId });
+        return;
+      }
+      await onInspect(nodeId);
+    },
+    [isPickingPathTarget, onInspect, selectedMemoryId],
+  );
+
+  return {
+    clearPath,
+    handleNodeAction,
+    isPickingPathTarget,
+    pathTargetId,
+    selectPathTarget,
+    swapPathEnds,
+    togglePickPathTarget,
+  };
+}
+
+function PathPickModeNotice({
+  onCancel,
+  originLabel,
+}: Readonly<{ onCancel: () => void; originLabel: string }>) {
+  return (
+    <div
+      aria-live="polite"
+      className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-xs text-foreground"
+      role="status"
+    >
+      <span>
+        Pick any node on the graph to trace the shortest path from{" "}
+        <strong className="font-semibold">{originLabel}</strong>.
+      </span>
+      <button
+        className="cursor-pointer rounded-md border border-border bg-background px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={onCancel}
+        type="button"
+      >
+        Cancel pick
+      </button>
+    </div>
+  );
 }
 
 function useControlsDisclosure() {
@@ -940,6 +1035,113 @@ function useTimelinePlayback({
   };
 }
 
+function BrainKnowledgeMapCanvasRow({
+  focusNodeId,
+  graphRelationship,
+  handleHoverNode,
+  hoveredNodeId,
+  isDark,
+  layoutMode,
+  linkDistance,
+  linkParticles,
+  model,
+  neighborhoodHops,
+  onGraphRelationshipChange,
+  onInspect,
+  onPrefetch,
+  pathFinder,
+  renderer,
+  renderers,
+  repulsionStrength,
+  selectedMemoryId,
+  setNeighborhoodHops,
+  showEdgeLabels,
+}: Readonly<{
+  focusNodeId: string | null;
+  graphRelationship: string;
+  handleHoverNode: (nodeId: string | null) => void;
+  hoveredNodeId: string | null;
+  isDark: boolean;
+  layoutMode: BrainLayoutMode;
+  linkDistance: number;
+  linkParticles: boolean;
+  model: ReturnType<typeof useBrainGraphModel>;
+  neighborhoodHops: NeighborhoodHops;
+  onGraphRelationshipChange: (value: string) => void;
+  onInspect: (id: string) => Promise<void>;
+  onPrefetch?: (id: string) => void;
+  pathFinder: ReturnType<typeof useGraphPathFinder>;
+  renderer: BrainRenderer;
+  renderers: ReturnType<typeof useBrainRenderers>;
+  repulsionStrength: number;
+  selectedMemoryId: string | null;
+  setNeighborhoodHops: (hops: NeighborhoodHops) => void;
+  showEdgeLabels: boolean;
+}>) {
+  return (
+    <div className="grid min-w-0 grid-cols-1 items-stretch gap-3 xl:grid-cols-[minmax(0,1fr)_300px]">
+      <BrainGraphCanvas
+        ForceGraph2D={renderers.ForceGraph2D}
+        ForceGraph3DView={renderers.ForceGraph3DView}
+        fitGraph={renderers.fitGraph}
+        fitSignal={renderers.fitSignal}
+        focusNodeId={focusNodeId}
+        focusSelectedSignal={renderers.focusSelectedSignal}
+        frameRef={renderers.frameRef}
+        graph2DData={model.graph2DData}
+        graph2DError={renderers.graph2DError}
+        graph2DRef={renderers.graph2DRef}
+        graph3DLinks={model.graph3DLinks}
+        graph3DNodes={model.graph3DNodes}
+        graphWidth={renderers.graphWidth}
+        highlightedLinkKeys={model.highlightedLinkKeys}
+        highlightedNodeIds={model.highlightedNodeIds}
+        hoveredNodeId={hoveredNodeId}
+        isDark={isDark}
+        isDenseGraph={model.isDenseGraph}
+        labelRankById={model.labelRankById}
+        layoutMode={layoutMode}
+        linkDistance={linkDistance}
+        linkParticles={linkParticles}
+        nodeStyleById={model.nodeStyleById}
+        onHoverNode={handleHoverNode}
+        onInspect={pathFinder.handleNodeAction}
+        onWebGLError={renderers.handleWebGLError}
+        renderer={renderer}
+        repulsionStrength={repulsionStrength}
+        selectedMemoryId={selectedMemoryId}
+        shouldRender3D={renderers.shouldRender3D}
+        showEdgeLabels={showEdgeLabels}
+        webglFallbackReason={renderers.webglFallbackReason}
+      />
+      <BrainGraphSidebar
+        activePath={model.activePath}
+        activeRelationshipFilter={graphRelationship}
+        isPickingPathTarget={pathFinder.isPickingPathTarget}
+        linkCount={model.graph.links.length}
+        neighborhoodHops={neighborhoodHops}
+        nodeById={model.nodeById}
+        nodeCount={model.graph.nodes.length}
+        nodes={model.graph.nodes}
+        onClearPath={pathFinder.clearPath}
+        onInspect={onInspect}
+        onNeighborhoodChange={setNeighborhoodHops}
+        onPrefetch={onPrefetch}
+        onSelectPathTarget={pathFinder.selectPathTarget}
+        onSwapPathEnds={pathFinder.swapPathEnds}
+        onTogglePickPathTarget={pathFinder.togglePickPathTarget}
+        onToggleRelationshipFilter={onGraphRelationshipChange}
+        relationshipDistribution={model.relationshipDistribution}
+        relationshipLabelById={model.relationshipLabelById}
+        selectedNode={model.selectedNode}
+        selectedRelationships={model.selectedRelationships}
+        selectedSignals={model.selectedSignals}
+        visibleRelationshipCount={model.visibleRelationshipCount}
+      />
+    </div>
+  );
+}
+
 export function BrainKnowledgeMap({
   graphRelationship,
   graphSearch,
@@ -1018,6 +1220,7 @@ export function BrainKnowledgeMap({
     selectedMemoryId,
     onInspect,
   );
+  const pathFinder = useGraphPathFinder(selectedMemoryId, onInspect);
   const model = useBrainGraphModel({
     colorBy,
     focusNodeId,
@@ -1030,6 +1233,7 @@ export function BrainKnowledgeMap({
     neighborhoodHops,
     neighbors,
     nodeSizing,
+    pathTargetId: pathFinder.pathTargetId,
     relationshipCatalog,
     selectedClusterId,
     selectedMemoryId,
@@ -1077,6 +1281,7 @@ export function BrainKnowledgeMap({
   const handleHoverNode = useHoverWithPrefetch(setHoveredNodeId, onPrefetch);
 
   const handleClearFilters = useClearFilters({
+    onClearPath: pathFinder.clearPath,
     onGraphRelationshipChange,
     onGraphSearchChange,
     onGraphTypeChange,
@@ -1160,8 +1365,7 @@ export function BrainKnowledgeMap({
           showOrphans={showOrphans}
         />
       ) : null}
-      {memoryLabConfig.evolution.timeTravelEnabled &&
-      model.activeTimelineMemories.length > 1 ? (
+      {canPlayTimeline ? (
         <BrainTimeTravelScrubber
           asOfTimestamp={model.asOfTimestamp}
           effectiveTimelineStep={model.effectiveTimelineStep}
@@ -1171,68 +1375,44 @@ export function BrainKnowledgeMap({
           onResetLive={handleResetTimeline}
           onStepChange={handleTimelineStepChange}
           onTogglePlay={handleToggleTimelinePlay}
-          totalCount={model.activeTimelineMemories.length}
+          totalCount={totalTimelineCount}
         />
       ) : null}
       {renderer === "3d" && renderers.webglFallbackReason ? (
         <WebGLFallbackNotice reason={renderers.webglFallbackReason} />
       ) : null}
-      <div className="grid min-w-0 grid-cols-1 items-stretch gap-3 xl:grid-cols-[minmax(0,1fr)_300px]">
-        <BrainGraphCanvas
-          ForceGraph2D={renderers.ForceGraph2D}
-          ForceGraph3DView={renderers.ForceGraph3DView}
-          fitGraph={renderers.fitGraph}
-          fitSignal={renderers.fitSignal}
-          focusNodeId={focusNodeId}
-          focusSelectedSignal={renderers.focusSelectedSignal}
-          frameRef={renderers.frameRef}
-          graph2DData={model.graph2DData}
-          graph2DError={renderers.graph2DError}
-          graph2DRef={renderers.graph2DRef}
-          graph3DLinks={model.graph3DLinks}
-          graph3DNodes={model.graph3DNodes}
-          graphWidth={renderers.graphWidth}
-          highlightedLinkKeys={model.highlightedLinkKeys}
-          highlightedNodeIds={model.highlightedNodeIds}
-          hoveredNodeId={hoveredNodeId}
-          isDark={isDark}
-          isDenseGraph={model.isDenseGraph}
-          labelRankById={model.labelRankById}
-          layoutMode={layoutMode}
-          linkDistance={linkDistance}
-          linkParticles={linkParticles}
-          nodeStyleById={model.nodeStyleById}
-          onHoverNode={handleHoverNode}
-          onInspect={onInspect}
-          onWebGLError={renderers.handleWebGLError}
-          renderer={renderer}
-          repulsionStrength={repulsionStrength}
-          selectedMemoryId={selectedMemoryId}
-          shouldRender3D={renderers.shouldRender3D}
-          showEdgeLabels={showEdgeLabels}
-          webglFallbackReason={renderers.webglFallbackReason}
+      {pathFinder.isPickingPathTarget && model.selectedNode ? (
+        <PathPickModeNotice
+          onCancel={pathFinder.togglePickPathTarget}
+          originLabel={model.selectedNode.label}
         />
-        <BrainGraphSidebar
-          activeRelationshipFilter={graphRelationship}
-          linkCount={model.graph.links.length}
-          neighborhoodHops={neighborhoodHops}
-          nodeCount={model.graph.nodes.length}
-          onInspect={onInspect}
-          onNeighborhoodChange={setNeighborhoodHops}
-          onPrefetch={onPrefetch}
-          onToggleRelationshipFilter={onGraphRelationshipChange}
-          relationshipDistribution={model.relationshipDistribution}
-          relationshipLabelById={model.relationshipLabelById}
-          selectedNode={model.selectedNode}
-          selectedRelationships={model.selectedRelationships}
-          selectedSignals={model.selectedSignals}
-          visibleRelationshipCount={model.visibleRelationshipCount}
-        />
-      </div>
+      ) : null}
+      <BrainKnowledgeMapCanvasRow
+        focusNodeId={focusNodeId}
+        graphRelationship={graphRelationship}
+        handleHoverNode={handleHoverNode}
+        hoveredNodeId={hoveredNodeId}
+        isDark={isDark}
+        layoutMode={layoutMode}
+        linkDistance={linkDistance}
+        linkParticles={linkParticles}
+        model={model}
+        neighborhoodHops={neighborhoodHops}
+        onGraphRelationshipChange={onGraphRelationshipChange}
+        onInspect={onInspect}
+        onPrefetch={onPrefetch}
+        pathFinder={pathFinder}
+        renderer={renderer}
+        renderers={renderers}
+        repulsionStrength={repulsionStrength}
+        selectedMemoryId={selectedMemoryId}
+        setNeighborhoodHops={setNeighborhoodHops}
+        showEdgeLabels={showEdgeLabels}
+      />
       <BrainNodeCardGrid
         cardLimit={cardLimit}
         nodes={model.graph.nodes}
-        onInspect={onInspect}
+        onInspect={pathFinder.handleNodeAction}
         onPrefetch={onPrefetch}
         onShowMore={handleShowMoreCards}
         selectedMemoryId={selectedMemoryId}
