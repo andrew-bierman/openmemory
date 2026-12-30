@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test, vi } from "vitest";
 import { getAccount } from "../src/account";
@@ -34,13 +34,14 @@ function database(migrate = true) {
     "../drizzle/0006_team_accounts.sql",
     import.meta.url,
   );
-  if (migrate && existsSync(migration))
-    db.exec(readFileSync(migration, "utf8"));
-  const planMigration = new URL(
-    "../drizzle/0009_workspace_plan.sql",
-    import.meta.url,
+  // A renamed or missing migration must fail loudly, not be skipped.
+  if (migrate) db.exec(readFileSync(migration, "utf8"));
+  db.exec(
+    readFileSync(
+      new URL("../drizzle/0009_workspace_plan.sql", import.meta.url),
+      "utf8",
+    ),
   );
-  if (existsSync(planMigration)) db.exec(readFileSync(planMigration, "utf8"));
   return db;
 }
 
@@ -435,11 +436,9 @@ describe("workspace invitation authority on actual SQLite", () => {
       JSON.stringify(sqlite.prepare("SELECT * FROM workspace_audit").all()),
     ).not.toContain(invite.token);
     expect(await listWorkspaces(env, "member")).toHaveLength(1);
-    expect(
-      (await listWorkspaceMembers(env, "member", "team")).every(
-        (row) => !("email" in row),
-      ),
-    ).toBe(true);
+    const visibleToMember = await listWorkspaceMembers(env, "member", "team");
+    expect(visibleToMember).toHaveLength(2);
+    expect(visibleToMember.every((row) => !("email" in row))).toBe(true);
     expect(
       (await listWorkspaceMembers(env, "owner", "team")).some(
         (row) => row.email === "member@example.com",

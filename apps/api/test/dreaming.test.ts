@@ -391,6 +391,15 @@ describe("zero-LLM semantic auto-linking", () => {
     });
 
     expect(aiRun).toHaveBeenCalledTimes(2);
+    // The failing query really ran, and produced no auto-link edge.
+    expect(vectorQuery).toHaveBeenCalledTimes(2);
+    expect(
+      second.edges.filter(
+        (edge) =>
+          (edge.metadata as Record<string, unknown>).origin ===
+          "semantic_autolink",
+      ),
+    ).toEqual([]);
     expect(second.memory.id).toMatch(/^mem_/);
     expect(await graph.getMemory(second.memory.id)).toBeDefined();
   });
@@ -401,12 +410,8 @@ describe("zero-LLM semantic auto-linking", () => {
       content: "Timeout resilience check for semantic auto-link.",
       tags: ["resilience"],
     });
-    const hangingQuery = vi.fn(
-      () =>
-        new Promise((resolve) => {
-          setTimeout(() => resolve({ matches: [] }), 5_000);
-        }),
-    );
+    // Never settles: only the timeout can finish the call.
+    const hangingQuery = vi.fn(() => new Promise(() => {}));
     const env = {
       EMBEDDING_MODEL: "@cf/test/embed",
       MEMORY_VECTORS: { query: hangingQuery },
@@ -420,6 +425,7 @@ describe("zero-LLM semantic auto-linking", () => {
       [0.1, 0.2, 0.3],
       { generation: 0, timeoutMs: 20 },
     );
+    expect(hangingQuery).toHaveBeenCalledTimes(1);
     expect(edges).toEqual([]);
   });
 });
@@ -631,11 +637,18 @@ describe("Workers AI dreaming pass validation & resilience", () => {
           entityIds: string[];
           content: string;
         }>;
-        expect(serialized.length).toBeLessThanOrEqual(MAX_DREAM_AI_MEMORIES);
+        // Exactly the newest memories: mem_7..mem_30.
+        expect(MAX_DREAM_AI_MEMORIES).toBe(24);
+        expect(serialized.map((item) => item.id).sort()).toEqual(
+          memories
+            .slice(-24)
+            .map((memory) => memory.id)
+            .sort(),
+        );
         const mem30 = serialized.find((item) => item.id === "mem_30");
         expect(mem30).toBeDefined();
-        expect(mem30?.tags.length).toBeLessThanOrEqual(8);
-        expect(mem30?.entityIds.length).toBeLessThanOrEqual(8);
+        expect(mem30?.tags).toHaveLength(8);
+        expect(mem30?.entityIds).toHaveLength(8);
         expect(
           mem30?.tags.every((tag) => tag.length <= 43 && !/[\r\n]/.test(tag)),
         ).toBe(true);
@@ -780,12 +793,7 @@ describe("Workers AI dreaming pass validation & resilience", () => {
       entityIds: ["cloudflare-worker", "wrangler"],
     });
 
-    const hangingAi = vi.fn(
-      () =>
-        new Promise((resolve) => {
-          setTimeout(() => resolve({ response: "{}" }), 5_000);
-        }),
-    );
+    const hangingAi = vi.fn(() => new Promise(() => {}));
 
     const env = {
       EMBEDDING_MODEL: "@cf/test/embed",
@@ -1358,9 +1366,12 @@ describe("reversible dream journal apply -> revert round-trip", () => {
     expect(computeDreamApplyQuota(reverted!.run).writeCost).toBe(0);
 
     // Retention pruning: saving 28 dream runs retains only the latest 25
+    const savedIds: string[] = [];
     for (let i = 0; i < 28; i += 1) {
       const id = createDreamRunId();
-      const createdAt = new Date(Date.UTC(2026, 6, 1, 0, i)).toISOString();
+      savedIds.push(id);
+      // All newer than the run above, so pruning order is independent of today.
+      const createdAt = new Date(Date.UTC(2099, 6, 1, 0, i)).toISOString();
       await graph.saveDreamRun(
         DreamRunSchema.parse({
           id,
@@ -1381,6 +1392,8 @@ describe("reversible dream journal apply -> revert round-trip", () => {
       );
     }
     const retainedRuns = await graph.listDreamRuns(100);
-    expect(retainedRuns).toHaveLength(25);
+    expect(retainedRuns.map((item) => item.id)).toEqual(
+      savedIds.slice(-25).reverse(),
+    );
   });
 });

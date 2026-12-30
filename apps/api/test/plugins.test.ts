@@ -358,7 +358,10 @@ describe("plugin registry in the MemoryGraph Durable Object", () => {
         endpointUrl,
         hooks: ["on_remember"],
       });
-      expect(result.status).toBe(400);
+      expect(result, endpointUrl).toMatchObject({
+        status: 400,
+        body: { error: "invalid_plugin_endpoint" },
+      });
     }
     expect(await graph.listPlugins()).toEqual([]);
   });
@@ -422,20 +425,24 @@ describe("plugin registry in the MemoryGraph Durable Object", () => {
   });
 
   test("only the oldest maxPlugins enabled plugins run after a plan downgrade", async () => {
-    const { graph } = await createLocalMemoryGraph();
-    const first = await registerPlugin(graph, { name: "First" });
-    await new Promise((resolve) => setTimeout(resolve, 2));
-    const second = await registerPlugin(graph, { name: "Second" });
-    await new Promise((resolve) => setTimeout(resolve, 2));
-    await registerPlugin(graph, { name: "Third" });
+    const { graph, sql } = await createLocalMemoryGraph();
+    const ids: string[] = [];
+    for (const name of ["First", "Second", "Third"])
+      ids.push((await registerPlugin(graph, { name })).stored.id);
+    // Make age the reverse of insertion order so only created_at can explain
+    // the selection (and no clock resolution is involved).
+    ids.forEach((id, index) => {
+      sql.exec(
+        `update memory_plugins set created_at = ? where id = ?`,
+        `2026-01-0${3 - index}T00:00:00.000Z`,
+        id,
+      );
+    });
     const active = await graph.listActivePluginsForHook(
       "on_remember",
       PLAN_LIMITS.free.maxPlugins,
     );
-    expect(active.map((plugin) => plugin.id)).toEqual([
-      first.stored.id,
-      second.stored.id,
-    ]);
+    expect(active.map((plugin) => plugin.id)).toEqual([ids[2], ids[1]]);
     expect(await graph.listActivePluginsForHook("on_remember")).toHaveLength(3);
   });
 });
@@ -512,6 +519,7 @@ describe("sandboxed webhook invocation", () => {
   test("clamps stored timeouts to the 3s ceiling", async () => {
     const { graph } = await createLocalMemoryGraph();
     const { stored } = await registerPlugin(graph);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
     let observedSignal: AbortSignal | undefined;
     const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) => {
       observedSignal = init?.signal ?? undefined;
@@ -524,8 +532,10 @@ describe("sandboxed webhook invocation", () => {
       { env: pluginEnv, fetchImpl },
     );
     expect(result.ok).toBe(true);
-    expect(observedSignal).toBeDefined();
     expect(PLUGIN_LIMITS.maxTimeoutMs).toBe(3_000);
+    expect(timeout.mock.calls).toEqual([[3_000]]);
+    expect(observedSignal).toBe(timeout.mock.results[0]?.value);
+    timeout.mockRestore();
   });
 
   test("rejects oversized responses (declared and streamed)", async () => {
@@ -917,7 +927,17 @@ describe("on_remember enrichment", () => {
 
     // The valid link proposal was applied; the dangling one was skipped.
     const neighbors = await graph.getNeighbors(memory.id);
-    expect(JSON.stringify(neighbors)).toContain(existing.id);
+    const pluginEdges = neighbors.filter(
+      (edge) => (edge.metadata as Record<string, unknown>).origin === "plugin",
+    );
+    expect(pluginEdges).toEqual([
+      expect.objectContaining({
+        sourceId: memory.id,
+        targetId: existing.id,
+        relationship: "relates_to",
+        metadata: { origin: "plugin", pluginId: good.stored.id },
+      }),
+    ]);
 
     const plugins = await graph.listPlugins();
     const byId = new Map(plugins.map((plugin) => [plugin.id, plugin]));
@@ -965,7 +985,7 @@ describe("on_remember enrichment", () => {
     expect(memory.tags.slice(0, 45)).toEqual(
       Array.from({ length: 45 }, (_, i) => `caller-${i}`),
     );
-    expect(memory.entityIds.length).toBeLessThanOrEqual(50);
+    expect(memory.entityIds).toHaveLength(50);
   });
 
   test("strips caller-forged pluginEnrichment even with no plugins (ingest/MCP path)", async () => {

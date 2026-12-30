@@ -153,7 +153,7 @@ describe("named snapshots", () => {
       label: "before cleanup",
       reason: "manual",
       memoryCount: 2,
-      edgeCount: expect.any(Number),
+      edgeCount: 0,
     });
     expect(snapshot).not.toHaveProperty("r2Key");
     expect(h.r2.objects.has(`user-a/snapshots/${snapshot.id}.json`)).toBe(true);

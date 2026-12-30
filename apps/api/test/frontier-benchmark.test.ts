@@ -388,7 +388,17 @@ describe("Frontier Memory Phase 1 — unit & migration invariants", () => {
   });
 
   test("falls back gracefully to lexical token scoring when FTS5 is unavailable", async () => {
-    const { graph } = await createLocalMemoryGraph({ disableFts5: true });
+    const { graph, sql } = await createLocalMemoryGraph({ disableFts5: true });
+    expect(
+      sql
+        .exec(`select name from sqlite_master where name = 'memories_fts'`)
+        .toArray(),
+    ).toEqual([]);
+    await graph.createMemory({
+      content: "Unrelated espresso machine maintenance.",
+      tags: ["kitchen"],
+      type: "fact",
+    });
     const created = await graph.createMemory({
       content: "Durable Object SQLite fallback handles queries without FTS5.",
       tags: ["sqlite", "fallback"],
@@ -418,11 +428,13 @@ describe("Frontier Memory Phase 1 — unit & migration invariants", () => {
       importance: 0.5,
     });
 
-    const boosted = await graph.reinforceMemory(memB.id, {
+    // Boost the *older* twin: without utility, recency and tie-breaking do not
+    // reliably favour it, so both directions are asserted.
+    const boosted = await graph.reinforceMemory(memA.id, {
       helpful: true,
       weight: 0.5,
     });
-    const penalized = await graph.reinforceMemory(memA.id, {
+    const penalized = await graph.reinforceMemory(memB.id, {
       helpful: false,
       weight: 0.5,
     });
@@ -431,11 +443,21 @@ describe("Frontier Memory Phase 1 — unit & migration invariants", () => {
     expect(boosted?.accessCount).toBe(1);
     expect(penalized?.utilityQ).toBeCloseTo(0.25, 3);
 
-    const results = await graph.search({
-      q: "Cloudflare Worker deployment checklist staging API",
-      limit: 5,
-    });
-    expect(results[0]?.id).toBe(memB.id);
+    const order = async () =>
+      (
+        await graph.search({
+          q: "Cloudflare Worker deployment checklist staging API",
+          limit: 5,
+        })
+      ).map((result) => result.id);
+    expect(await order()).toEqual([memA.id, memB.id]);
+
+    // Swapping the feedback swaps the ranking.
+    for (let i = 0; i < 3; i += 1) {
+      await graph.reinforceMemory(memA.id, { helpful: false, weight: 0.5 });
+      await graph.reinforceMemory(memB.id, { helpful: true, weight: 0.5 });
+    }
+    expect(await order()).toEqual([memB.id, memA.id]);
   });
 
   test("listProcedures returns active procedure memories formatted for openmemory://procedures", async () => {

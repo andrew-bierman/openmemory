@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { beforeEach, describe, expect, test } from "vitest";
 import { corsHeaders } from "../src/cors";
@@ -114,8 +114,12 @@ function database() {
     "0006_team_accounts",
     "0009_workspace_plan",
   ]) {
-    const file = new URL(`../drizzle/${name}.sql`, import.meta.url);
-    if (existsSync(file)) db.exec(readFileSync(file, "utf8"));
+    db.exec(
+      readFileSync(
+        new URL(`../drizzle/${name}.sql`, import.meta.url),
+        "utf8",
+      ),
+    );
   }
   const users = [
     ["alice", "Alice", "alice@example.com"],

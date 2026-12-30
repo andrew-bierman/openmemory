@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { PLAN_LIMITS, type SearchResult } from "@openmemory/core";
 import { describe, expect, test, vi } from "vitest";
 import type { Env } from "../src/env";
@@ -22,6 +23,27 @@ const baseEnv = (overrides: Partial<Env> = {}): Env =>
     MEMORY_GRAPHS: {} as Env["MEMORY_GRAPHS"],
     ...overrides,
   }) as Env;
+
+function d1(sqlite: DatabaseSync) {
+  return {
+    prepare(sql: string) {
+      let args: string[] = [];
+      const statement = {
+        bind(...values: string[]) {
+          args = values;
+          return statement;
+        },
+        async raw() {
+          return sqlite
+            .prepare(sql)
+            .all(...args)
+            .map((row) => Object.values(row));
+        },
+      };
+      return statement;
+    },
+  } as unknown as Env["AUTH_DB"];
+}
 
 describe("plan tier resolution and GitHub upgrade CTA", () => {
   test("free tier strictly bounds usage and disables high-cost AI/async features compared to pro", () => {
@@ -73,38 +95,6 @@ describe("plan tier resolution and GitHub upgrade CTA", () => {
       }),
     ).toBe("free");
 
-    const partialDb = {
-      prepare(sql: string) {
-        return {
-          bind() {
-            return {
-              async first() {
-                if (sql.includes("workspace")) {
-                  throw new Error("no such column: plan");
-                }
-                return { email: "owner@example.com" };
-              },
-              async raw() {
-                if (sql.includes("workspace")) {
-                  throw new Error("no such column: plan");
-                }
-                return [["owner@example.com"]];
-              },
-            };
-          },
-        };
-      },
-    } as unknown as Env["AUTH_DB"];
-    expect(
-      await resolveTenantPlan(
-        baseEnv({
-          AUTH_DB: partialDb,
-          OPENMEMORY_PRO_EMAILS: "owner@example.com",
-        }),
-        { userId: "user-1", isLocalHeader: false },
-      ),
-    ).toBe("pro");
-
     const rateError = new PlanQuotaError({
       status: 429,
       code: "plan_rate_limited",
@@ -120,6 +110,33 @@ describe("plan tier resolution and GitHub upgrade CTA", () => {
       "x-ratelimit-reset": "12",
       "x-ratelimit-scope": "tenant",
     });
+  });
+
+  test("falls back to the D1 user and workspace records, tolerating a missing plan column", async () => {
+    const sqlite = new DatabaseSync(":memory:");
+    sqlite.exec(
+      "CREATE TABLE user(id text primary key, email text); CREATE TABLE workspace(id text primary key, owner_user_id text)",
+    );
+    sqlite.exec(
+      "INSERT INTO user VALUES('u-pro','owner@example.com'),('u-free','free@example.com'),('u-ws','team@example.com'); INSERT INTO workspace VALUES('w1','u-free'),('w2','u-ws')",
+    );
+    const env = baseEnv({
+      AUTH_DB: d1(sqlite),
+      OPENMEMORY_PRO_EMAILS: "owner@example.com",
+    });
+    const plan = (userId: string) => resolveTenantPlan(env, { userId });
+
+    // Unmigrated database: the workspace lookup fails and is ignored.
+    expect(await plan("u-pro")).toBe("pro");
+    expect(await plan("u-ws")).toBe("free");
+
+    sqlite.exec(
+      "ALTER TABLE workspace ADD plan text NOT NULL DEFAULT 'free'; UPDATE workspace SET plan='pro' WHERE id='w2'",
+    );
+    expect(await plan("u-ws")).toBe("pro");
+    expect(await plan("u-free")).toBe("free");
+    expect(await plan("u-missing")).toBe("free");
+    sqlite.close();
   });
 
   test("builds a validated GitHub issue URL matching Pigeon's pattern", () => {

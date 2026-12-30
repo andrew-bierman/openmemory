@@ -67,6 +67,7 @@ test("exact open preserves application routes, asset routes and event handlers",
       "utf8",
     ),
   );
+  expect(config.assets.run_worker_first.length).toBeGreaterThan(0);
   for (const pattern of config.assets.run_worker_first) {
     const path = pattern.replace("*", "probe");
     expect(

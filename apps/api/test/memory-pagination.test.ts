@@ -279,10 +279,10 @@ describe("memory keyset pagination", () => {
       );
       ascending.push(...page.items.map((m) => m.id));
     }
-    expect(new Set(ascending).size).toBe(ascending.length);
-    for (const id of expectedOrder(dataset, "updated", "asc")) {
-      expect(ascending).toContain(id);
-    }
+    const initial = expectedOrder(dataset, "updated", "asc");
+    expect(ascending.slice(0, initial.length)).toEqual(initial);
+    expect(inserted).toHaveLength(4);
+    expect(ascending.slice(initial.length).sort()).toEqual([...inserted].sort());
   });
 
   test("rejects tampered, foreign and mismatched cursors", async () => {
@@ -319,8 +319,10 @@ describe("memory keyset pagination", () => {
       .replace(/\//g, "_");
     reject({ limit: "10", cursor: `${forged}.0` });
     // An edge cursor is not a memory cursor.
-    const edgeRequest = parseEdgePageQuery({ format: "page" }, SCOPE);
-    expect(edgeRequest.ok).toBe(true);
+    expect(parseEdgePageQuery({ cursor }, SCOPE)).toMatchObject({
+      ok: false,
+      error: { error: "invalid_cursor" },
+    });
 
     // The limit may change between pages.
     expect(parseMemoryPageQuery({ limit: "50", cursor }, SCOPE).ok).toBe(true);
