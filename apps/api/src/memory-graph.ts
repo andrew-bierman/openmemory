@@ -4221,28 +4221,67 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const now = new Date().toISOString();
     const notFound: string[] = [];
     this.runTransactionSync(() => {
+      const requested = [...new Set([...data.include, ...data.exclude])];
+      const existing = new Set<string>();
+      if (requested.length > 0) {
+        const rows = this.sqlState.storage.sql
+          .exec<{ id: string }>(
+            `select id from memories
+             where id in (select value from json_each(?))`,
+            JSON.stringify(requested),
+          )
+          .toArray();
+        for (const row of rows) existing.add(row.id);
+      }
       for (const [ids, included] of [
         [data.include, 1],
         [data.exclude, 0],
       ] as const) {
+        const found: string[] = [];
+        const seen = new Set<string>();
         for (const memoryId of ids) {
-          if (this.readMemoryRecord(memoryId)) {
-            this.writeLensAssignment(id, memoryId, included, now);
+          if (existing.has(memoryId)) {
+            if (!seen.has(memoryId)) {
+              seen.add(memoryId);
+              found.push(memoryId);
+            }
           } else {
             notFound.push(memoryId);
           }
         }
+        if (found.length > 0) {
+          this.writeLensAssignments(id, found, included, now);
+        }
       }
-      for (const memoryId of data.clear) {
+      if (data.clear.length > 0) {
         this.sqlState.storage.sql.exec(
-          `delete from lens_assignments where lens_id = ? and memory_id = ?`,
+          `delete from lens_assignments
+           where lens_id = ?
+             and memory_id in (select value from json_each(?))`,
           id,
-          memoryId,
+          JSON.stringify(data.clear),
         );
       }
       this.assignDistilledProcedures(lens, now);
     });
     return { lensId: id, notFound };
+  }
+
+  private writeLensAssignments(
+    lensId: string,
+    memoryIds: string[],
+    included: 0 | 1,
+    now: string,
+  ) {
+    this.sqlState.storage.sql.exec(
+      `insert or replace into lens_assignments
+         (lens_id, memory_id, included, derived, created_at)
+       select ?, value, ?, 0, ? from json_each(?)`,
+      lensId,
+      included,
+      now,
+      JSON.stringify(memoryIds),
+    );
   }
 
   private writeLensAssignment(
