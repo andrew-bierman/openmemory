@@ -180,7 +180,7 @@ describe("MemoryGraph hot-path query and batch optimizations", () => {
     const memorySelects: string[] = [];
     const originalExec = sql.exec.bind(sql);
     const spy = vi.spyOn(sql, "exec").mockImplementation((query, ...args) => {
-      if (/select\b.*memories/i.test(query)) memorySelects.push(query);
+      if (/select\b[\s\S]*\bmemories\b/i.test(query)) memorySelects.push(query);
       return originalExec(query, ...args);
     });
 
