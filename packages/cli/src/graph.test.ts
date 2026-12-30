@@ -150,9 +150,9 @@ describe("context & profile", () => {
     expect(out[0]).toContain("valid 2026-01-01..2026-03-01");
   });
 
-  test("profile queries /v1/profile with optional lens and supports --json", async () => {
+  test("profile queries /v1/profile with optional lens and as-of and supports --json", async () => {
     const code = await runCli(
-      ["profile", "--lens", "work"],
+      ["profile", "--lens", "work", "--as-of", "2026-06-01"],
       server(() =>
         Response.json({
           summary: "Stable preferences: prefers Bun and TypeScript.",
@@ -160,7 +160,12 @@ describe("context & profile", () => {
       ),
     );
     expect(code).toBe(0);
-    expect(seen).toEqual([{ method: "GET", path: "/v1/profile?lens=work" }]);
+    expect(seen).toEqual([
+      {
+        method: "GET",
+        path: "/v1/profile?lens=work&asOf=2026-06-01T00%3A00%3A00.000Z",
+      },
+    ]);
     expect(out[0]).toContain("prefers Bun");
   });
 

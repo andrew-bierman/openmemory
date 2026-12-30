@@ -11,7 +11,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { type CliDeps, runCli } from "./cli";
 
-type Seen = { method: string; path: string; body?: unknown };
+type Seen = {
+  method: string;
+  path: string;
+  body?: unknown;
+  headers?: Record<string, string>;
+};
 let directory: string;
 let out: string[];
 let err: string[];
@@ -39,7 +44,17 @@ const server = (
     const method = init?.method ?? "GET";
     const path = `${url.pathname}${url.search}`;
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    seen.push({ method, path, ...(body !== undefined ? { body } : {}) });
+    const headers = init?.headers
+      ? Object.fromEntries(new Headers(init.headers).entries())
+      : undefined;
+    seen.push({
+      method,
+      path,
+      ...(body !== undefined ? { body } : {}),
+      ...(headers?.["x-openmemory-sandbox"]
+        ? { headers: { "x-openmemory-sandbox": headers["x-openmemory-sandbox"] } }
+        : {}),
+    });
     const custom = reply?.(method, path, body);
     if (custom) return custom;
     return Response.json({ ok: true });
@@ -347,13 +362,210 @@ describe("snapshot, export, and lens management", () => {
   });
 
   test.each([
-    [["snapshot", "restore"], /Unknown snapshot command/],
+    [["snapshot", "bogus"], /Unknown snapshot command/],
     [["snapshot", "list", "--label", "x"], /--label only applies/],
+    [["snapshot", "restore", "snap_1"], /requires --confirm-tenant/],
+    [
+      ["snapshot", "restore", "snap_1", "--confirm-tenant", "t1", "--mode", "bad"],
+      /--mode must be one of/,
+    ],
+    [["snapshot", "delete"], /needs exactly one snapshot id/],
+    [["snapshot", "list", "--sandbox", "abc123def456"], /--sandbox does not apply/],
+    [["sandbox", "bogus"], /Unknown sandbox command/],
+    [["sandbox", "create"], /needs a name/],
+    [["sandbox", "promote", "bad-id"], /12-character lowercase/],
+    [["sandbox", "delete"], /needs exactly one sandbox id/],
+    [["sandbox", "list", "--sandbox", "abc123def456"], /--sandbox does not apply/],
     [["export", "--profile", "csv"], /--profile must be/],
     [["export", "--out", "-"], /--out must be a file path/],
+    [["repair", "extra"], /Unexpected argument/],
     [["lens", "bogus"], /Unknown lens command/],
     [["lens", "create"], /needs exactly one lens id/],
     [["lens", "create", "work", "--match", "none"], /--match must be/],
     [["lens", "assign", "work"], /requires at least one --include/],
+    [["list", "--sandbox", "INVALID"], /12-character lowercase/],
   ])("%j is a usage error", (args, pattern) => usage(args, pattern));
+
+  test("snapshot restore and delete hit /v1/snapshots/:id endpoints", async () => {
+    expect(
+      await runCli(
+        [
+          "snapshot",
+          "restore",
+          "snap_1",
+          "--confirm-tenant",
+          "tenant-a",
+          "--mode",
+          "merge",
+          "--conflict-policy",
+          "overwrite",
+          "--preview",
+        ],
+        server(() =>
+          Response.json({
+            preview: true,
+            memoriesToImport: 18,
+          }),
+        ),
+      ),
+    ).toBe(0);
+    expect(seen[0]).toEqual({
+      method: "POST",
+      path: "/v1/snapshots/snap_1/restore",
+      body: {
+        confirmTenantId: "tenant-a",
+        preview: true,
+        mode: "merge",
+        conflictPolicy: "overwrite",
+      },
+    });
+    expect(out[0]).toContain("Previewed restore of snapshot snap_1");
+
+    seen = [];
+    out = [];
+    expect(
+      await runCli(
+        ["snapshot", "delete", "snap_1"],
+        server(() => Response.json({ deleted: true, id: "snap_1" })),
+      ),
+    ).toBe(0);
+    expect(seen[0]).toEqual({ method: "DELETE", path: "/v1/snapshots/snap_1" });
+    expect(out[0]).toBe("Deleted snapshot snap_1.");
+  });
+
+  test("sandbox list, create, promote, delete and global --sandbox header work end-to-end", async () => {
+    expect(
+      await runCli(
+        ["sandbox", "list"],
+        server(() =>
+          Response.json({
+            sandboxes: [
+              {
+                id: "abc123def456",
+                name: "staging-test",
+                seededMemoryCount: 25,
+                seededEdgeCount: 8,
+              },
+            ],
+            limits: { maxSandboxes: 3 },
+          }),
+        ),
+      ),
+    ).toBe(0);
+    expect(out[0]).toContain('abc123def456  "staging-test"');
+    expect(out[0]).toContain("Sandboxes: 1/3");
+
+    seen = [];
+    out = [];
+    expect(
+      await runCli(
+        ["sandbox", "create", "experiment"],
+        server(() =>
+          Response.json(
+            {
+              id: "abc123def456",
+              name: "experiment",
+              seededMemoryCount: 25,
+              seededEdgeCount: 8,
+            },
+            { status: 201 },
+          ),
+        ),
+      ),
+    ).toBe(0);
+    expect(seen[0]).toEqual({
+      method: "POST",
+      path: "/v1/sandboxes",
+      body: { name: "experiment" },
+    });
+    expect(out[0]).toContain("Use --sandbox abc123def456 to target it.");
+
+    seen = [];
+    out = [];
+    expect(
+      await runCli(
+        ["list", "--sandbox", "abc123def456"],
+        server(() => Response.json({ items: [] })),
+      ),
+    ).toBe(0);
+    expect(seen[0]?.headers).toEqual({
+      "x-openmemory-sandbox": "abc123def456",
+    });
+
+    seen = [];
+    out = [];
+    expect(
+      await runCli(
+        [
+          "sandbox",
+          "promote",
+          "abc123def456",
+          "--preview",
+          "--conflict-policy",
+          "semantic_merge",
+        ],
+        server(() => Response.json({ preview: true, memoriesToImport: 4 })),
+      ),
+    ).toBe(0);
+    expect(seen[0]).toEqual({
+      method: "POST",
+      path: "/v1/sandboxes/abc123def456/promote",
+      body: { preview: true, conflictPolicy: "semantic_merge" },
+    });
+    expect(out[0]).toContain("Previewed promotion of sandbox abc123def456");
+
+    seen = [];
+    out = [];
+    expect(
+      await runCli(
+        ["sandbox", "delete", "abc123def456"],
+        server(() =>
+          Response.json({
+            deleted: true,
+            id: "abc123def456",
+            memoriesDeleted: 25,
+          }),
+        ),
+      ),
+    ).toBe(0);
+    expect(seen[0]).toEqual({
+      method: "DELETE",
+      path: "/v1/sandboxes/abc123def456",
+    });
+    expect(out[0]).toBe(
+      "Deleted sandbox abc123def456 (25 memories purged).",
+    );
+  });
+
+  test("repair triggers POST /v1/index/repair and prints diagnostic summary", async () => {
+    expect(
+      await runCli(
+        ["repair"],
+        server(() =>
+          Response.json(
+            {
+              attempted: 12,
+              expectedVectors: 12,
+              indexed: 12,
+              failed: 0,
+              skipped: 0,
+              purgeableMemories: 2,
+              vectorizeConfigured: true,
+              staleVectors: { attempted: 2, deleted: 2 },
+              semanticIndex: { status: "healthy" },
+            },
+            { status: 202 },
+          ),
+        ),
+      ),
+    ).toBe(0);
+    expect(seen[0]).toEqual({
+      method: "POST",
+      path: "/v1/index/repair",
+      body: {},
+    });
+    expect(out[0]).toBe(
+      "Index repair: indexed=12/12, failed=0, skipped=0, stale vectors purged=2 [status=healthy].",
+    );
+  });
 });

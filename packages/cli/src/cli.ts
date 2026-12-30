@@ -41,6 +41,7 @@ import {
   runStats,
 } from "./graph";
 import {
+  runBulkForget,
   runContext,
   runForget,
   runProfile,
@@ -50,6 +51,7 @@ import {
   runShow,
 } from "./memory";
 import {
+  CONFLICT_POLICIES,
   LENS_ACTIONS,
   MEMORY_LIST_ORDERS,
   MEMORY_LIST_SORTS,
@@ -59,9 +61,18 @@ import {
   runLensCreate,
   runLensDelete,
   runList,
+  runRepair,
+  runSandboxCreate,
+  runSandboxDelete,
+  runSandboxList,
+  runSandboxPromote,
   runSnapshot,
+  runSnapshotDelete,
+  runSnapshotRestore,
   runUpdate,
+  SANDBOX_ACTIONS,
   SNAPSHOT_ACTIONS,
+  SNAPSHOT_RESTORE_MODES,
   UPDATE_RELATIONSHIPS,
 } from "./workspace";
 import {
@@ -119,6 +130,7 @@ Usage: openmemory <command> [options]
     --semantic-weight, --keyword-weight, --graph-weight, --explain
   profile                 Show the stable and dynamic user profile summary
     --lens <id>           Scope the profile to this lens
+    --as-of <date>        Profile valid as of this date/timestamp
   show <id>               Inspect one memory with metadata, signals and validity window
   history <id>            Show temporal revision history for a memory
     --limit <n>           At most n revisions, 1 to 200 (default 50)
@@ -153,10 +165,19 @@ Usage: openmemory <command> [options]
     --importance <0-1>    How much it matters
     --valid-from <date>   When it starts to hold
     --valid-until <date>  When it stops holding
-  snapshot [list|create]  List or create a safety snapshot (--label <name>)
+  snapshot [list|create|restore|delete]  Manage safety snapshots
+    snapshot create       Create a manual snapshot (--label <name>)
+    snapshot restore <id> Restore a snapshot (--confirm-tenant <id>, --mode replace|merge,
+                          --conflict-policy skip|overwrite|semantic_merge, --preview)
+    snapshot delete <id>  Delete a snapshot
+  sandbox [list|create|promote|delete]   Manage isolated graph sandboxes
+    sandbox create <name> Fork the current graph into a new sandbox
+    sandbox promote <id>  Merge sandbox changes back (--preview, --conflict-policy)
+    sandbox delete <id>   Purge and delete a sandbox
   export                  Export the tenant graph (--profile gemini, --out <file>)
+  repair                  Re-index live memories and purge stale semantic vectors
   stats                   Show knowledge-graph memory, edge and signal statistics
-  forget <id>             Hide a memory from every later recall
+  forget <id> [id...| -]  Hide one or more memories from recall ("-" reads ids from stdin)
     --reason <text>       Why, up to 500 characters
   reinforce <id>          Record helpful/unhelpful feedback on a memory
     --helpful             Mark as helpful (default)
@@ -199,9 +220,9 @@ dream apply and dream revert take --dry-run. ingest, backfill and undo take:
     --ledger <file>       Progress file (makes reruns skip finished items)
     --concurrency <n>     Parallel uploads, 1 to 16 (default 4; not for undo)
 
-Every command takes --url <origin>, --json and --help.
+Every command takes --url <origin>, --sandbox <id>, --json and --help.
 
-Environment: OPENMEMORY_URL, OPENMEMORY_CONFIG_DIR, OPENMEMORY_ACCESS_TOKEN
+Environment: OPENMEMORY_URL, OPENMEMORY_SANDBOX, OPENMEMORY_CONFIG_DIR, OPENMEMORY_ACCESS_TOKEN
 `;
 
 export type CliDeps = Partial<Runtime> & {
@@ -218,9 +239,23 @@ const usageError = (message: string) =>
 
 const GLOBAL_OPTIONS = {
   url: { type: "string" },
+  sandbox: { type: "string" },
   json: { type: "boolean" },
   help: { type: "boolean", short: "h" },
 } as const;
+
+const SANDBOX_ID_PATTERN = /^[a-z0-9]{12}$/;
+
+function parseSandboxFlag(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim().toLowerCase();
+  if (!SANDBOX_ID_PATTERN.test(trimmed)) {
+    throw usageError(
+      "--sandbox must be a 12-character lowercase alphanumeric sandbox id",
+    );
+  }
+  return trimmed;
+}
 
 function parse<T extends NonNullable<ParseArgsConfig["options"]>>(
   args: string[],
@@ -533,11 +568,12 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
 
   const env = deps.env ?? process.env;
   const home = deps.home ?? homedir();
-  const runtimeAt = (baseUrl: string): Runtime => ({
+  const runtimeAt = (baseUrl: string, sandboxId?: string): Runtime => ({
     baseUrl: parseBaseUrl(baseUrl),
     configDir:
       deps.configDir ??
       (env.OPENMEMORY_CONFIG_DIR || join(home, ".config", "openmemory")),
+    ...(sandboxId ? { sandboxId } : {}),
     fetch: deps.fetch ?? ((input, init) => fetch(input, init)),
     env,
     now: deps.now ?? Date.now,
@@ -547,13 +583,24 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
   });
   const chosenUrl = (url: string | undefined) =>
     url ?? deps.baseUrl ?? (env.OPENMEMORY_URL || undefined);
+  const chosenSandbox = (sandbox: string | undefined, ignoreSandbox = false) =>
+    ignoreSandbox
+      ? undefined
+      : parseSandboxFlag(
+          sandbox ?? deps.sandboxId ?? (env.OPENMEMORY_SANDBOX?.trim() || undefined),
+        );
   /** Without an explicit server, commands use the one that was signed in to. */
-  const runtimeFor = (url: string | undefined): Runtime => {
+  const runtimeFor = (
+    url: string | undefined,
+    sandbox?: string,
+    options?: { ignoreSandbox?: boolean },
+  ): Runtime => {
     const chosen = chosenUrl(url);
-    const runtime = runtimeAt(chosen ?? DEFAULT_BASE_URL);
+    const sandboxId = chosenSandbox(sandbox, options?.ignoreSandbox);
+    const runtime = runtimeAt(chosen ?? DEFAULT_BASE_URL, sandboxId);
     if (chosen !== undefined || env.OPENMEMORY_ACCESS_TOKEN) return runtime;
     const saved = readCredentials(runtime);
-    return saved ? runtimeAt(saved.baseUrl) : runtime;
+    return saved ? runtimeAt(saved.baseUrl, sandboxId) : runtime;
   };
   const print = (json: boolean | undefined, data: unknown, text: string) =>
     out(json ? JSON.stringify(data) : text);
@@ -596,7 +643,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       noPaths(positionals);
       let runtime: Runtime;
       try {
-        runtime = runtimeFor(values.url);
+        runtime = runtimeFor(values.url, undefined, { ignoreSandbox: true });
       } catch (error) {
         if (chosenUrl(values.url) !== undefined) throw error;
         // A damaged file does not say which server it is for, and signing out
@@ -620,7 +667,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       const { values, positionals } = parse(args, {});
       if (values.help) break;
       noPaths(positionals);
-      const runtime = runtimeFor(values.url);
+      const runtime = runtimeFor(values.url, values.sandbox);
       const fromEnv = Boolean(env.OPENMEMORY_ACCESS_TOKEN);
       if (!fromEnv && !readCredentials(runtime))
         throw new CliError(
@@ -665,7 +712,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       if (!content) throw usageError("The memory text is empty");
       if (content.length > 200_000)
         throw usageError("The memory text is over 200000 characters");
-      const { data, text } = await runRemember(apiFor(runtimeFor(values.url)), {
+      const { data, text } = await runRemember(apiFor(runtimeFor(values.url, values.sandbox)), {
         content,
         type: values.type as MemoryType | undefined,
         tags: parseTags(values.tag),
@@ -695,7 +742,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         throw usageError("The query is over 4000 characters");
       const lens = parseLensFlag(values.lens);
       const tuning = parseSearchTuning(values);
-      const { data, text } = await runRecall(apiFor(runtimeFor(values.url)), {
+      const { data, text } = await runRecall(apiFor(runtimeFor(values.url, values.sandbox)), {
         q: query,
         limit: integer("limit", values.limit, 50),
         tags: parseTags(values.tag),
@@ -726,7 +773,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         throw usageError("The query is over 4000 characters");
       const lens = parseLensFlag(values.lens);
       const tuning = parseSearchTuning(values);
-      const { data, text } = await runContext(apiFor(runtimeFor(values.url)), {
+      const { data, text } = await runContext(apiFor(runtimeFor(values.url, values.sandbox)), {
         q: query,
         limit: integer("limit", values.limit, 30),
         includeProfile: !values["no-profile"],
@@ -743,13 +790,16 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
     case "profile": {
       const { values, positionals } = parse(args, {
         lens: { type: "string" },
+        "as-of": { type: "string" },
       });
       if (values.help) break;
       noPaths(positionals);
       const lens = parseLensFlag(values.lens);
-      const { data, text } = await runProfile(apiFor(runtimeFor(values.url)), {
-        lens,
-      });
+      const asOf = parseDate("as-of", values["as-of"]);
+      const { data, text } = await runProfile(
+        apiFor(runtimeFor(values.url, values.sandbox)),
+        { lens, ...(asOf ? { asOf } : {}) },
+      );
       print(values.json, data, text);
       return 0;
     }
@@ -760,7 +810,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       if (positionals.length !== 1)
         throw usageError("show needs exactly one memory id");
       const { data, text } = await runShow(
-        apiFor(runtimeFor(values.url)),
+        apiFor(runtimeFor(values.url, values.sandbox)),
         positionals[0],
       );
       print(values.json, data, text);
@@ -775,7 +825,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       if (positionals.length !== 1)
         throw usageError("history needs exactly one memory id");
       const { data, text } = await runHistory(
-        apiFor(runtimeFor(values.url)),
+        apiFor(runtimeFor(values.url, values.sandbox)),
         positionals[0],
         integer("limit", values.limit, 200),
       );
@@ -801,7 +851,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         }
       }
       const { data, text } = await runNeighbors(
-        apiFor(runtimeFor(values.url)),
+        apiFor(runtimeFor(values.url, values.sandbox)),
         positionals[0],
         {
           limit: integer("limit", values.limit, 100),
@@ -839,7 +889,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       if (validFrom && validUntil && validUntil <= validFrom)
         throw usageError("--valid-until must be after --valid-from");
       const weight = parseUnit("weight", values.weight);
-      const { data, text } = await runLink(apiFor(runtimeFor(values.url)), {
+      const { data, text } = await runLink(apiFor(runtimeFor(values.url, values.sandbox)), {
         sourceId,
         targetId,
         relationship,
@@ -855,7 +905,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       const { values, positionals } = parse(args, {});
       if (values.help) break;
       noPaths(positionals);
-      const { data, text } = await runLenses(apiFor(runtimeFor(values.url)));
+      const { data, text } = await runLenses(apiFor(runtimeFor(values.url, values.sandbox)));
       print(values.json, data, text);
       return 0;
     }
@@ -880,7 +930,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
           `Unknown lens command "${rawAction}". Use ${LENS_ACTIONS.join(", ")}.`,
         );
       }
-      const api = apiFor(runtimeFor(values.url));
+      const api = apiFor(runtimeFor(values.url, values.sandbox));
       if (rawAction === "list") {
         noPaths(rest);
         const { data, text } = await runLenses(api);
@@ -992,7 +1042,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       }
       const tag = values.tag !== undefined ? parseTags([values.tag])?.[0] : undefined;
       const lens = parseLensFlag(values.lens);
-      const { data, text } = await runList(apiFor(runtimeFor(values.url)), {
+      const { data, text } = await runList(apiFor(runtimeFor(values.url, values.sandbox)), {
         limit: integer("limit", values.limit, 100),
         status: values.status as (typeof MEMORY_LIST_STATUSES)[number] | undefined,
         type: values.type as MemoryType | undefined,
@@ -1044,7 +1094,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         throw usageError("The memory text is over 200000 characters");
       }
       const { data, text } = await runUpdate(
-        apiFor(runtimeFor(values.url)),
+        apiFor(runtimeFor(values.url, values.sandbox)),
         id,
         {
           content,
@@ -1065,26 +1115,160 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
     case "snapshot": {
       const { values, positionals } = parse(args, {
         label: { type: "string" },
+        "confirm-tenant": { type: "string" },
+        mode: { type: "string" },
+        "conflict-policy": { type: "string" },
+        preview: { type: "boolean" },
       });
       if (values.help) break;
+      if (values.sandbox !== undefined) {
+        throw usageError("--sandbox does not apply to snapshot management");
+      }
       const [rawAction = "list", ...rest] = positionals;
       if (!(SNAPSHOT_ACTIONS as readonly string[]).includes(rawAction)) {
         throw usageError(
           `Unknown snapshot command "${rawAction}". Use ${SNAPSHOT_ACTIONS.join(", ")}.`,
         );
       }
-      noPaths(rest);
-      const label = values.label?.trim();
-      if (rawAction === "list" && values.label !== undefined) {
-        throw usageError("--label only applies to snapshot create");
+      const api = apiFor(
+        runtimeFor(values.url, undefined, { ignoreSandbox: true }),
+      );
+      if (rawAction === "list" || rawAction === "create") {
+        noPaths(rest);
+        const label = values.label?.trim();
+        if (rawAction === "list" && values.label !== undefined) {
+          throw usageError("--label only applies to snapshot create");
+        }
+        if (values.label !== undefined && (!label || label.length > 120)) {
+          throw usageError("--label must be 1 to 120 characters");
+        }
+        const { data, text } = await runSnapshot(api, rawAction, label);
+        print(values.json, data, text);
+        return 0;
       }
-      if (values.label !== undefined && (!label || label.length > 120)) {
-        throw usageError("--label must be 1 to 120 characters");
+      if (rest.length !== 1) {
+        throw usageError(`snapshot ${rawAction} needs exactly one snapshot id`);
       }
-      const { data, text } = await runSnapshot(
-        apiFor(runtimeFor(values.url)),
-        rawAction as "list" | "create",
-        label,
+      const snapshotId = rest[0]!;
+      if (rawAction === "delete") {
+        const { data, text } = await runSnapshotDelete(api, snapshotId);
+        print(values.json, data, text);
+        return 0;
+      }
+      const confirmTenantId = values["confirm-tenant"]?.trim();
+      if (!confirmTenantId) {
+        throw usageError(
+          "snapshot restore requires --confirm-tenant <tenantId>",
+        );
+      }
+      if (
+        values.mode !== undefined &&
+        !(SNAPSHOT_RESTORE_MODES as readonly string[]).includes(values.mode)
+      ) {
+        throw usageError(
+          `--mode must be one of ${SNAPSHOT_RESTORE_MODES.join(", ")}`,
+        );
+      }
+      if (
+        values["conflict-policy"] !== undefined &&
+        !(CONFLICT_POLICIES as readonly string[]).includes(
+          values["conflict-policy"],
+        )
+      ) {
+        throw usageError(
+          `--conflict-policy must be one of ${CONFLICT_POLICIES.join(", ")}`,
+        );
+      }
+      const { data, text } = await runSnapshotRestore(api, snapshotId, {
+        confirmTenantId,
+        ...(values.preview ? { preview: true } : {}),
+        ...(values.mode
+          ? { mode: values.mode as (typeof SNAPSHOT_RESTORE_MODES)[number] }
+          : {}),
+        ...(values["conflict-policy"]
+          ? {
+              conflictPolicy: values[
+                "conflict-policy"
+              ] as (typeof CONFLICT_POLICIES)[number],
+            }
+          : {}),
+      });
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "sandbox": {
+      const { values, positionals } = parse(args, {
+        preview: { type: "boolean" },
+        "conflict-policy": { type: "string" },
+      });
+      if (values.help) break;
+      if (values.sandbox !== undefined) {
+        throw usageError("--sandbox does not apply to sandbox management");
+      }
+      const [rawAction = "list", ...rest] = positionals;
+      if (!(SANDBOX_ACTIONS as readonly string[]).includes(rawAction)) {
+        throw usageError(
+          `Unknown sandbox command "${rawAction}". Use ${SANDBOX_ACTIONS.join(", ")}.`,
+        );
+      }
+      const api = apiFor(
+        runtimeFor(values.url, undefined, { ignoreSandbox: true }),
+      );
+      if (rawAction === "list") {
+        noPaths(rest);
+        const { data, text } = await runSandboxList(api);
+        print(values.json, data, text);
+        return 0;
+      }
+      if (rawAction === "create") {
+        const name = rest.join(" ").trim();
+        if (!name || name.length > 80) {
+          throw usageError("sandbox create needs a name (1 to 80 characters)");
+        }
+        const { data, text } = await runSandboxCreate(api, name);
+        print(values.json, data, text);
+        return 0;
+      }
+      if (rest.length !== 1) {
+        throw usageError(`sandbox ${rawAction} needs exactly one sandbox id`);
+      }
+      const sandboxId = parseSandboxFlag(rest[0])!;
+      if (rawAction === "delete") {
+        const { data, text } = await runSandboxDelete(api, sandboxId);
+        print(values.json, data, text);
+        return 0;
+      }
+      if (
+        values["conflict-policy"] !== undefined &&
+        !(CONFLICT_POLICIES as readonly string[]).includes(
+          values["conflict-policy"],
+        )
+      ) {
+        throw usageError(
+          `--conflict-policy must be one of ${CONFLICT_POLICIES.join(", ")}`,
+        );
+      }
+      const { data, text } = await runSandboxPromote(api, sandboxId, {
+        ...(values.preview ? { preview: true } : {}),
+        ...(values["conflict-policy"]
+          ? {
+              conflictPolicy: values[
+                "conflict-policy"
+              ] as (typeof CONFLICT_POLICIES)[number],
+            }
+          : {}),
+      });
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "repair": {
+      const { values, positionals } = parse(args, {});
+      if (values.help) break;
+      noPaths(positionals);
+      const { data, text } = await runRepair(
+        apiFor(runtimeFor(values.url, values.sandbox)),
       );
       print(values.json, data, text);
       return 0;
@@ -1103,7 +1287,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       if (values.out === "-") {
         throw usageError("--out must be a file path, not -");
       }
-      const { data, text } = await runExport(apiFor(runtimeFor(values.url)), {
+      const { data, text } = await runExport(apiFor(runtimeFor(values.url, values.sandbox)), {
         profile: values.profile as "gemini" | undefined,
         outPath: values.out ? resolve(values.out) : undefined,
       });
@@ -1115,7 +1299,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       const { values, positionals } = parse(args, {});
       if (values.help) break;
       noPaths(positionals);
-      const { data, text } = await runStats(apiFor(runtimeFor(values.url)));
+      const { data, text } = await runStats(apiFor(runtimeFor(values.url, values.sandbox)));
       print(values.json, data, text);
       return 0;
     }
@@ -1125,16 +1309,30 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         reason: { type: "string" },
       });
       if (values.help) break;
-      if (positionals.length !== 1)
-        throw usageError("forget needs exactly one memory id");
+      if (positionals.length === 0)
+        throw usageError("forget needs at least one memory id, or - for stdin");
       const reason = values.reason?.trim();
       if (values.reason !== undefined && (!reason || reason.length > 500))
         throw usageError("--reason must be 1 to 500 characters");
-      const { data, text } = await runForget(
-        apiFor(runtimeFor(values.url)),
-        positionals[0],
-        reason,
-      );
+      const api = apiFor(runtimeFor(values.url, values.sandbox));
+      if (positionals.length === 1 && positionals[0] !== "-") {
+        const { data, text } = await runForget(api, positionals[0]!, reason);
+        print(values.json, data, text);
+        return 0;
+      }
+      const rawIds =
+        positionals.length === 1 && positionals[0] === "-"
+          ? (await (deps.stdin ?? (() => Bun.stdin.text()))())
+              .split(/\s+/)
+              .map((entry) => entry.trim())
+              .filter(Boolean)
+          : positionals;
+      const ids = [...new Set(rawIds)];
+      if (ids.length === 0)
+        throw usageError("forget needs at least one memory id");
+      if (ids.length > 500)
+        throw usageError("forget accepts at most 500 memory ids per batch");
+      const { data, text } = await runBulkForget(api, ids, reason);
       print(values.json, data, text);
       return 0;
     }
@@ -1155,7 +1353,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         throw usageError("--weight must be between 0.05 and 1");
       const helpful = !values.unhelpful;
       const { data, text } = await runReinforce(
-        apiFor(runtimeFor(values.url)),
+        apiFor(runtimeFor(values.url, values.sandbox)),
         positionals[0],
         {
           helpful,
@@ -1175,7 +1373,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       if (positionals.length !== 1)
         throw usageError("import-colab-patch needs exactly one patch file");
       const { data, text } = await runImportColabPatch(
-        apiFor(runtimeFor(values.url)),
+        apiFor(runtimeFor(values.url, values.sandbox)),
         positionals[0],
         {
           dryRun: values["dry-run"],
@@ -1197,7 +1395,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       if (!positionals.length)
         throw usageError("ingest needs a file, a directory or -");
       const concurrency = integer("concurrency", values.concurrency, 16);
-      const runtime = runtimeFor(values.url);
+      const runtime = runtimeFor(values.url, values.sandbox);
       const seen = new Set<string>();
       const load = (paths: string[]) =>
         loadItems(paths, {
@@ -1286,7 +1484,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         since: parseSince(values.since),
         limit: integer("limit", values.limit, 1_000_000),
       };
-      const runtime = runtimeFor(values.url);
+      const runtime = runtimeFor(values.url, values.sandbox);
 
       let items: IngestItem[];
       if (values.from === undefined) {
@@ -1377,7 +1575,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         throw usageError(
           "undo needs one of: the ingested paths, --backfill or --ledger",
         );
-      const runtime = runtimeFor(values.url);
+      const runtime = runtimeFor(values.url, values.sandbox);
       const dryRun = values["dry-run"] ?? false;
       const ledgers =
         values.ledger !== undefined
@@ -1483,7 +1681,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         dryRun: values["dry-run"],
       };
       const { data, text } = await runDream(
-        apiFor(runtimeFor(values.url)),
+        apiFor(runtimeFor(values.url, values.sandbox)),
         action,
         options,
       );

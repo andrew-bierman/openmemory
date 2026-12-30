@@ -5,6 +5,9 @@ import type {
   LensAssignmentInput,
   ListMemoriesInput,
   MemoryDetail,
+  PromoteSandboxInput,
+  RestoreSnapshotInput,
+  SandboxRecord,
   SaveLensInput,
   SnapshotRecord,
   UpdateMemoryInput,
@@ -34,7 +37,24 @@ export const MEMORY_LIST_ORDERS = ["asc", "desc"] as const;
 export const UPDATE_RELATIONSHIPS = ["updates", "extends", "derives"] as const;
 
 export const LENS_ACTIONS = ["list", "create", "delete", "assign"] as const;
-export const SNAPSHOT_ACTIONS = ["list", "create"] as const;
+export const SNAPSHOT_ACTIONS = [
+  "list",
+  "create",
+  "restore",
+  "delete",
+] as const;
+export const SNAPSHOT_RESTORE_MODES = ["replace", "merge"] as const;
+export const CONFLICT_POLICIES = [
+  "skip",
+  "overwrite",
+  "semantic_merge",
+] as const;
+export const SANDBOX_ACTIONS = [
+  "list",
+  "create",
+  "promote",
+  "delete",
+] as const;
 
 function formatListRow(memory: MemoryDetail): string {
   const meta = [
@@ -129,6 +149,151 @@ export async function runSnapshot(
     );
   }
   return { data: result, text: lines.join("\n") };
+}
+
+/** Runs `openmemory snapshot restore <id> ...`. */
+export async function runSnapshotRestore(
+  api: Api,
+  snapshotId: string,
+  input: RestoreSnapshotInput,
+): Promise<Output> {
+  const result = await api.restoreSnapshot(snapshotId, input);
+  if (result === "missing") {
+    throw new CliError(`No snapshot ${printable(snapshotId, 120)}.`);
+  }
+  const verb = input.preview ? "Previewed restore of" : "Restored";
+  const mode = input.mode ?? "replace";
+  const summary = [
+    typeof result.memoriesToImport === "number" &&
+      `${result.memoriesToImport} memories to import`,
+    typeof result.importedMemories === "number" &&
+      `${result.importedMemories} memories imported`,
+    typeof result.importedEdges === "number" &&
+      `${result.importedEdges} edges imported`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return {
+    data: result,
+    text: `${verb} snapshot ${printable(snapshotId, 120)} (mode=${mode}${summary ? `, ${summary}` : ""}).`,
+  };
+}
+
+/** Runs `openmemory snapshot delete <id>`. */
+export async function runSnapshotDelete(
+  api: Api,
+  snapshotId: string,
+): Promise<Output> {
+  const status = await api.deleteSnapshot(snapshotId);
+  if (status === "missing") {
+    throw new CliError(`No snapshot ${printable(snapshotId, 120)}.`);
+  }
+  return {
+    data: { deleted: true, id: snapshotId },
+    text: `Deleted snapshot ${printable(snapshotId, 120)}.`,
+  };
+}
+
+function formatSandbox(sandbox: SandboxRecord): string {
+  const parts = [
+    printable(sandbox.id, 40),
+    `"${printable(sandbox.name, 80)}"`,
+    typeof sandbox.seededMemoryCount === "number" &&
+      `${sandbox.seededMemoryCount} memories`,
+    typeof sandbox.seededEdgeCount === "number" &&
+      `${sandbox.seededEdgeCount} edges`,
+    sandbox.createdAt && printable(sandbox.createdAt, 40),
+  ].filter(Boolean);
+  return parts.join("  ");
+}
+
+/** Runs `openmemory sandbox list`. */
+export async function runSandboxList(api: Api): Promise<Output> {
+  const result = await api.listSandboxes();
+  if (result.sandboxes.length === 0) {
+    return { data: result, text: "No sandboxes exist yet." };
+  }
+  const lines = result.sandboxes.map(formatSandbox);
+  if (result.limits?.maxSandboxes !== undefined) {
+    lines.push(
+      `Sandboxes: ${result.sandboxes.length}/${result.limits.maxSandboxes}`,
+    );
+  }
+  return { data: result, text: lines.join("\n") };
+}
+
+/** Runs `openmemory sandbox create <name>`. */
+export async function runSandboxCreate(
+  api: Api,
+  name: string,
+): Promise<Output> {
+  const sandbox = await api.createSandbox(name);
+  return {
+    data: sandbox,
+    text: `Created sandbox ${formatSandbox(sandbox)}. Use --sandbox ${printable(sandbox.id, 40)} to target it.`,
+  };
+}
+
+/** Runs `openmemory sandbox promote <id> ...`. */
+export async function runSandboxPromote(
+  api: Api,
+  sandboxId: string,
+  input: PromoteSandboxInput = {},
+): Promise<Output> {
+  const result = await api.promoteSandbox(sandboxId, input);
+  if (result === "missing") {
+    throw new CliError(`No sandbox ${printable(sandboxId, 40)}.`);
+  }
+  const verb = input.preview ? "Previewed promotion of" : "Promoted";
+  const summary = [
+    typeof result.memoriesToImport === "number" &&
+      `${result.memoriesToImport} memories`,
+    typeof result.importedMemories === "number" &&
+      `${result.importedMemories} memories merged`,
+    typeof result.importedEdges === "number" &&
+      `${result.importedEdges} edges merged`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return {
+    data: result,
+    text: `${verb} sandbox ${printable(sandboxId, 40)}${summary ? ` (${summary})` : ""}.`,
+  };
+}
+
+/** Runs `openmemory sandbox delete <id>`. */
+export async function runSandboxDelete(
+  api: Api,
+  sandboxId: string,
+): Promise<Output> {
+  const result = await api.deleteSandbox(sandboxId);
+  if (result === "missing") {
+    throw new CliError(`No sandbox ${printable(sandboxId, 40)}.`);
+  }
+  const removed =
+    typeof result.memoriesDeleted === "number"
+      ? ` (${result.memoriesDeleted} memories purged)`
+      : "";
+  return {
+    data: result,
+    text: `Deleted sandbox ${printable(sandboxId, 40)}${removed}.`,
+  };
+}
+
+/** Runs `openmemory repair`: repairs the tenant semantic vector index. */
+export async function runRepair(api: Api): Promise<Output> {
+  const result = await api.repairIndex();
+  const stale =
+    typeof result.staleVectors?.deleted === "number"
+      ? `, stale vectors purged=${result.staleVectors.deleted}`
+      : "";
+  const status = result.semanticIndex?.status
+    ? ` [status=${printable(result.semanticIndex.status, 30)}]`
+    : "";
+  return {
+    data: result,
+    text: `Index repair: indexed=${result.indexed}/${result.attempted}, failed=${result.failed}, skipped=${result.skipped}${stale}${status}.`,
+  };
 }
 
 /** Runs `openmemory export`: triggers a tenant export and optionally saves output. */
