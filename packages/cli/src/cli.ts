@@ -50,6 +50,21 @@ import {
   runShow,
 } from "./memory";
 import {
+  LENS_ACTIONS,
+  MEMORY_LIST_ORDERS,
+  MEMORY_LIST_SORTS,
+  MEMORY_LIST_STATUSES,
+  runExport,
+  runLensAssign,
+  runLensCreate,
+  runLensDelete,
+  runList,
+  runSnapshot,
+  runUpdate,
+  SNAPSHOT_ACTIONS,
+  UPDATE_RELATIONSHIPS,
+} from "./workspace";
+import {
   SKILL_ACTIONS,
   defaultSkillsDir,
   installSkills,
@@ -116,6 +131,30 @@ Usage: openmemory <command> [options]
     --valid-from <date>   When the link starts to hold
     --valid-until <date>  When the link stops holding
   lenses                  List configured memory lenses and their filter rules
+  lens [list|create|delete|assign]  Manage lenses and manual memory assignments
+    lens create <id>      Save a lens (--name, --match any|assigned, --include-tag,
+                          --exclude-tag, --type, --consolidated)
+    lens delete <id>      Delete a lens by id
+    lens assign <id>      Assign memories (--include, --exclude, --clear; repeatable)
+  list                    Browse memories with keyset pagination and filters
+    --limit <n>           At most n memories, 1 to 100 (default 25)
+    --status <status>     ${MEMORY_LIST_STATUSES.join(", ")} (default: active)
+    --type <type>         Filter by memory type
+    --tag <tag>           Filter by tag
+    --lens <id>           Stay inside this lens
+    --q <text>            Filter by text substring
+    --sort <field>        ${MEMORY_LIST_SORTS.join(", ")} (default: updated)
+    --order <dir>         ${MEMORY_LIST_ORDERS.join(", ")} (default: desc)
+    --cursor <token>      Keyset cursor from the previous page
+  update <id> <text|->    Create a superseding, extending, or derived revision
+    --rel <rel>           ${UPDATE_RELATIONSHIPS.join(", ")} (default: updates)
+    --tag <tag>           Replace tags (repeatable)
+    --confidence <0-1>    How sure the statement is
+    --importance <0-1>    How much it matters
+    --valid-from <date>   When it starts to hold
+    --valid-until <date>  When it stops holding
+  snapshot [list|create]  List or create a safety snapshot (--label <name>)
+  export                  Export the tenant graph (--profile gemini, --out <file>)
   stats                   Show knowledge-graph memory, edge and signal statistics
   forget <id>             Hide a memory from every later recall
     --reason <text>       Why, up to 500 characters
@@ -817,6 +856,257 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       if (values.help) break;
       noPaths(positionals);
       const { data, text } = await runLenses(apiFor(runtimeFor(values.url)));
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "lens": {
+      const { values, positionals } = parse(args, {
+        name: { type: "string" },
+        description: { type: "string" },
+        match: { type: "string" },
+        "include-tag": { type: "string", multiple: true },
+        "exclude-tag": { type: "string", multiple: true },
+        type: { type: "string", multiple: true },
+        consolidated: { type: "boolean" },
+        include: { type: "string", multiple: true },
+        exclude: { type: "string", multiple: true },
+        clear: { type: "string", multiple: true },
+      });
+      if (values.help) break;
+      const [rawAction = "list", ...rest] = positionals;
+      if (!(LENS_ACTIONS as readonly string[]).includes(rawAction)) {
+        throw usageError(
+          `Unknown lens command "${rawAction}". Use ${LENS_ACTIONS.join(", ")}.`,
+        );
+      }
+      const api = apiFor(runtimeFor(values.url));
+      if (rawAction === "list") {
+        noPaths(rest);
+        const { data, text } = await runLenses(api);
+        print(values.json, data, text);
+        return 0;
+      }
+      if (rest.length !== 1) {
+        throw usageError(`lens ${rawAction} needs exactly one lens id`);
+      }
+      const lensId = parseLensFlag(rest[0])!;
+      if (rawAction === "delete") {
+        const { data, text } = await runLensDelete(api, lensId);
+        print(values.json, data, text);
+        return 0;
+      }
+      if (rawAction === "assign") {
+        const include = values.include;
+        const exclude = values.exclude;
+        const clear = values.clear;
+        if (!include?.length && !exclude?.length && !clear?.length) {
+          throw usageError(
+            "lens assign requires at least one --include, --exclude, or --clear memory id",
+          );
+        }
+        const { data, text } = await runLensAssign(api, lensId, {
+          ...(include?.length ? { include } : {}),
+          ...(exclude?.length ? { exclude } : {}),
+          ...(clear?.length ? { clear } : {}),
+        });
+        print(values.json, data, text);
+        return 0;
+      }
+      if (
+        values.match !== undefined &&
+        values.match !== "any" &&
+        values.match !== "assigned"
+      ) {
+        throw usageError("--match must be any or assigned");
+      }
+      if (values.type) {
+        for (const t of values.type) {
+          if (!(MEMORY_TYPES as readonly string[]).includes(t)) {
+            throw usageError(`--type must be one of ${MEMORY_TYPES.join(", ")}`);
+          }
+        }
+      }
+      const includeTags = parseTags(values["include-tag"]);
+      const excludeTags = parseTags(values["exclude-tag"]);
+      const { data, text } = await runLensCreate(api, lensId, {
+        ...(values.name !== undefined ? { name: values.name } : {}),
+        ...(values.description !== undefined
+          ? { description: values.description }
+          : {}),
+        ...(values.match !== undefined
+          ? { match: values.match as "any" | "assigned" }
+          : {}),
+        ...(includeTags !== undefined ? { includeTags } : {}),
+        ...(excludeTags !== undefined ? { excludeTags } : {}),
+        ...(values.type?.length ? { types: values.type as MemoryType[] } : {}),
+        ...(values.consolidated ? { consolidated: true } : {}),
+      });
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "list": {
+      const { values, positionals } = parse(args, {
+        limit: { type: "string" },
+        status: { type: "string" },
+        type: { type: "string" },
+        tag: { type: "string" },
+        lens: { type: "string" },
+        q: { type: "string" },
+        sort: { type: "string" },
+        order: { type: "string" },
+        cursor: { type: "string" },
+      });
+      if (values.help) break;
+      noPaths(positionals);
+      if (
+        values.status !== undefined &&
+        !(MEMORY_LIST_STATUSES as readonly string[]).includes(values.status)
+      ) {
+        throw usageError(
+          `--status must be one of ${MEMORY_LIST_STATUSES.join(", ")}`,
+        );
+      }
+      if (
+        values.type !== undefined &&
+        !(MEMORY_TYPES as readonly string[]).includes(values.type)
+      ) {
+        throw usageError(`--type must be one of ${MEMORY_TYPES.join(", ")}`);
+      }
+      if (
+        values.sort !== undefined &&
+        !(MEMORY_LIST_SORTS as readonly string[]).includes(values.sort)
+      ) {
+        throw usageError(
+          `--sort must be one of ${MEMORY_LIST_SORTS.join(", ")}`,
+        );
+      }
+      if (
+        values.order !== undefined &&
+        !(MEMORY_LIST_ORDERS as readonly string[]).includes(values.order)
+      ) {
+        throw usageError(
+          `--order must be one of ${MEMORY_LIST_ORDERS.join(", ")}`,
+        );
+      }
+      const tag = values.tag !== undefined ? parseTags([values.tag])?.[0] : undefined;
+      const lens = parseLensFlag(values.lens);
+      const { data, text } = await runList(apiFor(runtimeFor(values.url)), {
+        limit: integer("limit", values.limit, 100),
+        status: values.status as (typeof MEMORY_LIST_STATUSES)[number] | undefined,
+        type: values.type as MemoryType | undefined,
+        tag,
+        lens,
+        q: values.q?.trim() || undefined,
+        sort: values.sort as (typeof MEMORY_LIST_SORTS)[number] | undefined,
+        order: values.order as (typeof MEMORY_LIST_ORDERS)[number] | undefined,
+        cursor: values.cursor,
+      });
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "update": {
+      const { values, positionals } = parse(args, {
+        rel: { type: "string" },
+        tag: { type: "string", multiple: true },
+        confidence: { type: "string" },
+        importance: { type: "string" },
+        "valid-from": { type: "string" },
+        "valid-until": { type: "string" },
+      });
+      if (values.help) break;
+      const [id, ...contentParts] = positionals;
+      if (!id || contentParts.length === 0) {
+        throw usageError("update needs <id> and the new text, or - for stdin");
+      }
+      if (
+        values.rel !== undefined &&
+        !(UPDATE_RELATIONSHIPS as readonly string[]).includes(values.rel)
+      ) {
+        throw usageError(
+          `--rel must be one of ${UPDATE_RELATIONSHIPS.join(", ")}`,
+        );
+      }
+      const validFrom = parseDate("valid-from", values["valid-from"]);
+      const validUntil = parseDate("valid-until", values["valid-until"]);
+      if (validFrom && validUntil && validUntil <= validFrom) {
+        throw usageError("--valid-until must be after --valid-from");
+      }
+      const content = (
+        contentParts.length === 1 && contentParts[0] === "-"
+          ? await (deps.stdin ?? (() => Bun.stdin.text()))()
+          : contentParts.join(" ")
+      ).trim();
+      if (!content) throw usageError("The memory text is empty");
+      if (content.length > 200_000) {
+        throw usageError("The memory text is over 200000 characters");
+      }
+      const { data, text } = await runUpdate(
+        apiFor(runtimeFor(values.url)),
+        id,
+        {
+          content,
+          relationship: values.rel as
+            | (typeof UPDATE_RELATIONSHIPS)[number]
+            | undefined,
+          tags: parseTags(values.tag),
+          confidence: parseUnit("confidence", values.confidence),
+          importance: parseUnit("importance", values.importance),
+          validFrom,
+          validUntil,
+        },
+      );
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "snapshot": {
+      const { values, positionals } = parse(args, {
+        label: { type: "string" },
+      });
+      if (values.help) break;
+      const [rawAction = "list", ...rest] = positionals;
+      if (!(SNAPSHOT_ACTIONS as readonly string[]).includes(rawAction)) {
+        throw usageError(
+          `Unknown snapshot command "${rawAction}". Use ${SNAPSHOT_ACTIONS.join(", ")}.`,
+        );
+      }
+      noPaths(rest);
+      const label = values.label?.trim();
+      if (rawAction === "list" && values.label !== undefined) {
+        throw usageError("--label only applies to snapshot create");
+      }
+      if (values.label !== undefined && (!label || label.length > 120)) {
+        throw usageError("--label must be 1 to 120 characters");
+      }
+      const { data, text } = await runSnapshot(
+        apiFor(runtimeFor(values.url)),
+        rawAction as "list" | "create",
+        label,
+      );
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "export": {
+      const { values, positionals } = parse(args, {
+        profile: { type: "string" },
+        out: { type: "string" },
+      });
+      if (values.help) break;
+      noPaths(positionals);
+      if (values.profile !== undefined && values.profile !== "gemini") {
+        throw usageError('--profile must be "gemini" or omitted');
+      }
+      if (values.out === "-") {
+        throw usageError("--out must be a file path, not -");
+      }
+      const { data, text } = await runExport(apiFor(runtimeFor(values.url)), {
+        profile: values.profile as "gemini" | undefined,
+        outPath: values.out ? resolve(values.out) : undefined,
+      });
       print(values.json, data, text);
       return 0;
     }
