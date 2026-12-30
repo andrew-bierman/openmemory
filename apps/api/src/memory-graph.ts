@@ -2146,19 +2146,29 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     // Each section has its own row limit, so many important facts cannot push
     // every recent episode out of the profile. Filter raw rows before JSON
     // decoding and stop as soon as 12 visible memories are collected.
+    //
+    // One arm per type lets each read `memories_profile_order_idx` in order and
+    // SQLite merge them, stopping at the limit. With `type in (...)` it sorts
+    // every memory of those types. Durable Objects allow at most 5 arms.
     const readSection = (types: MemoryRecord["type"][]) => {
       const rows = this.sqlState.storage.sql
         .exec<MemoryRow>(
-          `select * from memories
-           where status != 'forgotten'
-             and type in (${types.map(() => "?").join(",")})
+          `${types
+            .map(
+              () => `select * from memories indexed by memories_profile_order_idx
+           where type = ?
+             and status != 'forgotten'
              ${visible.sql}
-             ${view.sql}
-           order by importance desc, updated_at desc
+             ${view.sql}`,
+            )
+            .join(" union all ")}
+           order by importance desc, updated_at desc, id asc
            limit ?`,
-          ...types,
-          ...visible.bindings,
-          ...view.bindings,
+          ...types.flatMap((type) => [
+            type,
+            ...visible.bindings,
+            ...view.bindings,
+          ]),
           effectiveAsOf ? 500 : 200,
         )
         .toArray();
@@ -3273,7 +3283,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     this.sqlState.storage.sql.exec(`
       create index if not exists memories_status_latest_idx on memories(status, is_latest);
       drop index if exists memories_visible_order_idx;
-      create index if not exists memories_type_idx on memories(type);
+      drop index if exists memories_type_idx;
       create index if not exists memories_valid_until_idx on memories(valid_until);
       create index if not exists memories_superseded_at_idx on memories(superseded_at);
       create index if not exists edges_valid_until_idx on edges(valid_until);
@@ -3287,6 +3297,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       create index if not exists memories_active_type_idx on memories(status, is_latest, type, id);
       create index if not exists memories_active_signals_idx on memories(status, is_latest, signals_count, id);
       create index if not exists memories_content_length_idx on memories(length(content));
+      create index if not exists memories_profile_order_idx on memories(type, importance desc, updated_at desc, id, status, is_latest);
 
       create table if not exists memory_tags (
         memory_id text not null,
@@ -5082,11 +5093,14 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           const rows = readWithTagged(120, (filterSql, bindings) =>
             this.sqlState.storage.sql
               .exec<MemoryRow & { bm25_score: number }>(
-                `select m.*, bm25(memories_fts) as bm25_score
+                // `rank` is bm25() that FTS5 can return in order, so only the
+                // rows kept are joined. Ordering by bm25() itself makes SQLite
+                // join and sort every match.
+                `select m.*, memories_fts.rank as bm25_score
                  from memories_fts
                  join memories m on m.rowid = memories_fts.rowid and m.id = memories_fts.memory_id
                  where memories_fts match ? ${visibleSql} ${filterSql}
-                 order by bm25_score asc
+                 order by memories_fts.rank
                  limit 120`,
                 ftsQuery,
                 ...visibleBindings,

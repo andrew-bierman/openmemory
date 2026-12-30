@@ -60,6 +60,11 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Changed
 
+- Recall is faster on large graphs. The profile that comes with each recall is
+  read in index order and stops at its limit, instead of sorting every memory
+  of its types, and full-text search loads only the best matches instead of
+  every match. A new `memories_profile_order_idx` replaces the redundant
+  `memories_type_idx`; each graph builds it once, the next time it is opened.
 - Bulk forget (`POST /v1/memories/forget`) classifies and forgets up to 1,000
   memories with a constant number of graph statements. It no longer reads each
   memory, FTS index entry and share grant in its own statement.

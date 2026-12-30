@@ -127,6 +127,17 @@ test("generated DO baseline equals the legacy migrate() schema; adoption keeps d
       expect.arrayContaining(["memories_fts", "memories_search"]),
     );
 
+    // Recall runs in workerd. If its full-text query fails there, search quietly
+    // scans instead, which scores every one-word match exactly 1.
+    const recall = await call<{
+      bm25: number[];
+      stable: number;
+      current: number;
+    }>("LEGACY", "recall", "recall");
+    expect(recall).toMatchObject({ stable: 2, current: 1 });
+    expect(recall.bm25).toHaveLength(2);
+    for (const score of recall.bm25) expect(score).toBeLessThan(1);
+
     // 4. Why adoption exists: the baseline CREATE TABLE fails on a legacy tenant.
     expect(await call("LEGACY", "naive", "naiveBaseline")).toMatchObject({
       ok: false,

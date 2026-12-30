@@ -63,7 +63,6 @@ export const memories = sqliteTable(
     index("memories_created_at_idx").on(t.createdAt),
     index("memories_conversation_id_idx").on(t.conversationId),
     index("memories_status_latest_idx").on(t.status, t.isLatest),
-    index("memories_type_idx").on(t.type),
     index("memories_valid_until_idx").on(t.validUntil),
     index("memories_superseded_at_idx").on(t.supersededAt),
     index("memories_updated_order_idx").on(t.updatedAt, t.id),
@@ -84,6 +83,16 @@ export const memories = sqliteTable(
     ),
     // Narrows the duplicate check on write to memories of about the same length.
     index("memories_content_length_idx").on(sql`length(${t.content})`),
+    // Reads each profile section in order. `memories_type_order_idx` serves
+    // lookups by type alone.
+    index("memories_profile_order_idx").on(
+      t.type,
+      sql`${t.importance} desc`,
+      sql`${t.updatedAt} desc`,
+      t.id,
+      t.status,
+      t.isLatest,
+    ),
     index("memories_active_type_idx").on(t.status, t.isLatest, t.type, t.id),
     index("memories_active_signals_idx").on(
       t.status,
