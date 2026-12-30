@@ -30,6 +30,12 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- The Brain page's import / restore form takes an export file by picking it or
+  dropping it on the form. The file is checked in the browser first (valid
+  JSON, memory and edge counts, size, export date) and shown as a one-line
+  summary instead of being rendered into the text box, so multi-megabyte
+  exports no longer freeze the page. Files over 25 MB are refused with a
+  message. Pasting JSON still works.
 - `openmemory ingest` reads the `conversations.json` of a ChatGPT or Claude data
   export, given directly or found in a directory. Each conversation becomes a
   transcript tagged `chatgpt-export` or `claude-export`; lines that may hold a
