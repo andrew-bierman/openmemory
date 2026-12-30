@@ -177,6 +177,12 @@ text does not keep the others out of the index.
 The search path uses semantic candidates when available and falls back to
 deterministic keyword/graph ranking when embeddings are not configured.
 
+Recall query embeddings are cached in each Worker isolate for 10 minutes (256
+entries, least recently used evicted first), keyed by model, tenant and exact
+query text. A repeated query skips the Workers AI call, and keeps its semantic
+matches while Workers AI is down. Vectorize, the generation checks and graph
+ranking still run every time, so results are never served from the cache.
+
 ## Source and Conversation Ingestion
 
 `POST /v1/sources` ingests long-form documents as ordered chunk memories.
