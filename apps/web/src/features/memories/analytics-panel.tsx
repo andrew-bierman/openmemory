@@ -5,7 +5,7 @@ import {
   CollapsibleTrigger,
 } from "@openmemory/ui";
 import { BarChart3, ChevronDown } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import {
   type DashboardMetrics,
   getLifecycleDistributionFromStats,
@@ -28,22 +28,33 @@ import { DashboardOverview } from "./dashboard-overview";
  * Charts read server counts (graph stats, per-type `totalEstimate`) and only
  * the last seven days of captures, never the whole graph.
  */
-export function AnalyticsPanel({
+export const AnalyticsPanel = memo(function AnalyticsPanel({
+  activeLifecycleFilter,
+  activeTypeFilter,
   graphStats,
   metrics,
+  onSelectLifecycle,
+  onSelectType,
   readiness,
   readinessState,
   statsState,
 }: Readonly<{
+  activeLifecycleFilter?: string;
+  activeTypeFilter?: string;
   graphStats: GraphStats | null;
   metrics: DashboardMetrics;
+  onSelectLifecycle?: (status: string) => void;
+  onSelectType?: (type: string) => void;
   readiness: ReadinessSnapshot | null;
   readinessState: LoadState;
   statsState: LoadState;
 }>) {
   const [open, setOpen] = useState(false);
   const now = useMinuteClock();
-  const sinceDay = getRecentActivity(EMPTY_MEMORIES, now)[0]?.key ?? "";
+  const sinceDay = useMemo(
+    () => getRecentActivity(EMPTY_MEMORIES, now)[0]?.key ?? "",
+    [now],
+  );
   const loadState = useTenantLoadState();
   const recentQuery = useRecentMemoriesQuery(sinceDay);
   const recentState = loadState(recentQuery);
@@ -52,9 +63,9 @@ export function AnalyticsPanel({
     () => getRecentActivity(recentMemories, now),
     [recentMemories, now],
   );
-  const recentCaptureCount = recentActivity.reduce(
-    (sum, point) => sum + point.count,
-    0,
+  const recentCaptureCount = useMemo(
+    () => recentActivity.reduce((sum, point) => sum + point.count, 0),
+    [recentActivity],
   );
   return (
     <Collapsible
@@ -70,7 +81,7 @@ export function AnalyticsPanel({
           <span className="flex min-w-0 flex-wrap items-center gap-2">
             <BarChart3
               aria-hidden="true"
-              className="h-4 w-4 text-muted-foreground"
+              className="h-4 w-4 shrink-0 text-muted-foreground"
             />
             <span>Analytics &amp; graph health</span>
             <AllMemoriesNote />
@@ -93,8 +104,12 @@ export function AnalyticsPanel({
       </CollapsibleTrigger>
       <CollapsibleContent className="min-w-0 border-t border-border bg-muted/30 p-3.5">
         <AnalyticsContent
+          activeLifecycleFilter={activeLifecycleFilter}
+          activeTypeFilter={activeTypeFilter}
           graphStats={graphStats}
           metrics={metrics}
+          onSelectLifecycle={onSelectLifecycle}
+          onSelectType={onSelectType}
           readiness={readiness}
           readinessState={readinessState}
           recentActivity={recentActivity}
@@ -104,20 +119,28 @@ export function AnalyticsPanel({
       </CollapsibleContent>
     </Collapsible>
   );
-}
+});
 
 /** Mounted only while the panel is open, so type counts load on demand. */
 function AnalyticsContent({
+  activeLifecycleFilter,
+  activeTypeFilter,
   graphStats,
   metrics,
+  onSelectLifecycle,
+  onSelectType,
   readiness,
   readinessState,
   recentActivity,
   recentState,
   statsState,
 }: Readonly<{
+  activeLifecycleFilter?: string;
+  activeTypeFilter?: string;
   graphStats: GraphStats | null;
   metrics: DashboardMetrics;
+  onSelectLifecycle?: (status: string) => void;
+  onSelectType?: (type: string) => void;
   readiness: ReadinessSnapshot | null;
   readinessState: LoadState;
   recentActivity: ReturnType<typeof getRecentActivity>;
@@ -137,9 +160,13 @@ function AnalyticsContent({
   );
   return (
     <DashboardOverview
+      activeLifecycleFilter={activeLifecycleFilter}
+      activeTypeFilter={activeTypeFilter}
       graphStats={graphStats}
       lifecycleDistribution={lifecycleDistribution}
       metrics={metrics}
+      onSelectLifecycle={onSelectLifecycle}
+      onSelectType={onSelectType}
       readiness={readiness}
       readinessState={readinessState}
       recentActivity={recentActivity}
