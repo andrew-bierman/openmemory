@@ -96,14 +96,14 @@ export async function applyAndIndexDreamRun(
 export async function revertAndIndexDreamRun(options: DreamRunContext) {
   const { env, tenantId, graph, plan, limits, run } = options;
   return withDreamRunLock(tenantId, run.id, async () => {
-    const currentRun =
+    const [fetchedRun, removedCount] = await Promise.all([
       typeof graph.getDreamRun === "function"
-        ? ((await graph.getDreamRun(run.id)) ?? run)
-        : run;
-    const quota = computeDreamRevertQuota(
-      currentRun,
-      await graph.countDreamRevertRemovals(run.id),
-    );
+        ? graph.getDreamRun(run.id)
+        : Promise.resolve(undefined),
+      graph.countDreamRevertRemovals(run.id),
+    ]);
+    const currentRun = fetchedRun ?? run;
+    const quota = computeDreamRevertQuota(currentRun, removedCount);
     if (quota.writeCost > 0) {
       await enforceWriteQuota(graph, plan, limits, {
         memoryDelta: quota.memoryDelta,
