@@ -63,6 +63,7 @@ from openmemory_temporal import (
     format_temporal_and_cv_markdown,
     reconstruct_evolution_chains,
 )
+from openmemory_viz import write_interactive_html_report
 
 
 def build_demo_export() -> dict[str, Any]:
@@ -297,6 +298,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=None,
         help="Optional path to write a Markdown summary report.",
+    )
+    parser.add_argument(
+        "--html-report",
+        type=Path,
+        default=None,
+        help="Optional path to write a standalone interactive HTML5/SVG diagnostic report.",
     )
     parser.add_argument(
         "--diff-against",
@@ -589,6 +596,17 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
         args.report.write_text("\n".join(sections), encoding="utf-8")
+
+    if args.html_report:
+        write_interactive_html_report(
+            args.html_report,
+            export_payload,
+            patch=patch,
+            health=health,
+            resilience=resilience,
+            anomalies=anomalies_report,
+            now=now,
+        )
 
     summary = patch["summary"]
     print(
