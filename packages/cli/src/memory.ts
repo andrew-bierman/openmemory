@@ -97,7 +97,7 @@ export async function runContext(
 /** Runs `openmemory profile`: returns the tenant's stable and dynamic profile summary. */
 export async function runProfile(
   api: Api,
-  options: { lens?: string } = {},
+  options: { lens?: string; asOf?: string } = {},
 ): Promise<Output> {
   const profile = await api.profile(options);
   return {
@@ -166,6 +166,30 @@ export async function runForget(
   return {
     data: { id, forgotten: true, ...(reason ? { reason } : {}) },
     text: `Forgot ${printable(id, 200)}.`,
+  };
+}
+
+/** Runs `openmemory forget <id...>` / `forget -`: batch forgets memories with a safety snapshot. */
+export async function runBulkForget(
+  api: Api,
+  ids: string[],
+  reason: string | undefined,
+): Promise<Output> {
+  const result = await api.bulkForget(ids, reason);
+  const parts = [
+    `Forgot ${result.forgotten.length} ${result.forgotten.length === 1 ? "memory" : "memories"}`,
+  ];
+  const extras = [
+    result.alreadyForgotten.length > 0 &&
+      `${result.alreadyForgotten.length} already forgotten`,
+    result.notFound.length > 0 && `${result.notFound.length} not found`,
+  ].filter(Boolean);
+  if (extras.length > 0) parts.push(`(${extras.join(", ")})`);
+  const snapId = result.safetySnapshot?.snapshotId;
+  const suffix = snapId ? ` Safety snapshot: ${printable(snapId, 120)}.` : ".";
+  return {
+    data: result,
+    text: `${parts.join(" ")}${suffix}`,
   };
 }
 

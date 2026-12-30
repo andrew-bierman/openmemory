@@ -455,13 +455,60 @@ describe("forget", () => {
   });
 
   test.each([
-    [["forget"], /exactly one memory id/],
-    [["forget", "a", "b"], /exactly one memory id/],
+    [["forget"], /at least one memory id/],
     [["forget", "a", "--reason", ""], /--reason must be/],
     [["forget", "a", "--reason", "x".repeat(501)], /--reason must be/],
   ])("%j is a usage error that sends nothing", (args, message) =>
     usage(args, message),
   );
+
+  test("bulk forgets multiple ids via POST /v1/memories/forget with deduplication", async () => {
+    const code = await runCli(
+      ["forget", "mem_1", "mem_2", "mem_1", "--reason", "batch cleanup"],
+      server(() =>
+        Response.json({
+          forgotten: ["mem_1"],
+          alreadyForgotten: ["mem_2"],
+          notFound: [],
+          safetySnapshot: { status: "created", snapshotId: "snap_abc" },
+        }),
+      ),
+    );
+    expect(code).toBe(0);
+    expect(seen).toEqual([
+      {
+        method: "POST",
+        path: "/v1/memories/forget",
+        body: { ids: ["mem_1", "mem_2"], reason: "batch cleanup" },
+      },
+    ]);
+    expect(out[0]).toBe(
+      "Forgot 1 memory (1 already forgotten) Safety snapshot: snap_abc.",
+    );
+  });
+
+  test("bulk forgets ids piped on stdin when given -", async () => {
+    const code = await runCli(
+      ["forget", "-"],
+      {
+        ...server(() =>
+          Response.json({
+            forgotten: ["mem_a", "mem_b"],
+            alreadyForgotten: [],
+            notFound: ["mem_c"],
+          }),
+        ),
+        stdin: async () => "mem_a\nmem_b mem_c\n",
+      },
+    );
+    expect(code).toBe(0);
+    expect(seen[0]).toEqual({
+      method: "POST",
+      path: "/v1/memories/forget",
+      body: { ids: ["mem_a", "mem_b", "mem_c"] },
+    });
+    expect(out[0]).toBe("Forgot 2 memories (1 not found).");
+  });
 
   test("a refused token names the scope", async () => {
     const code = await runCli(

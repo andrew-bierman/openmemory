@@ -21,6 +21,8 @@ export type FetchLike = (
 export type Runtime = {
   baseUrl: string;
   configDir: string;
+  /** Optional sandbox id sent as `x-openmemory-sandbox` on every API call. */
+  sandboxId?: string;
   fetch: FetchLike;
   env: Record<string, string | undefined>;
   now: () => number;

@@ -36,6 +36,8 @@ export type Api = {
   createMemory(item: MemoryItem): Promise<string[]>;
   createSource(item: SourceItem): Promise<string[]>;
   forget(id: string, reason?: string): Promise<"forgotten" | "missing">;
+  /** POST /v1/memories/forget. Atomically snapshots and forgets up to 500 ids. */
+  bulkForget(ids: string[], reason?: string): Promise<BulkForgetResponse>;
   /** POST /v1/memories/:id/feedback. Updates MemRL utilityQ and accessCount. */
   reinforce(
     id: string,
@@ -52,7 +54,7 @@ export type Api = {
   /** POST /v1/context. Returns profile + recalled memories + assembled context. */
   context(input: ContextInput): Promise<ContextResponse>;
   /** GET /v1/profile. Returns stable/dynamic profile summary. */
-  profile(options?: { lens?: string }): Promise<ProfileResponse>;
+  profile(options?: { lens?: string; asOf?: string }): Promise<ProfileResponse>;
   /** GET /v1/memories/:id. Returns a full memory record. */
   getMemory(id: string): Promise<MemoryDetail | "missing">;
   /** GET /v1/memories/:id/history. Returns revision history for a memory. */
@@ -86,6 +88,26 @@ export type Api = {
   listSnapshots(): Promise<SnapshotsListResponse>;
   /** POST /v1/snapshots. Creates a named manual safety snapshot. */
   createSnapshot(label?: string): Promise<SnapshotRecord>;
+  /** POST /v1/snapshots/:id/restore. Previews or restores a snapshot. */
+  restoreSnapshot(
+    snapshotId: string,
+    input: RestoreSnapshotInput,
+  ): Promise<Record<string, unknown> | "missing">;
+  /** DELETE /v1/snapshots/:id. Removes a snapshot record and R2 object. */
+  deleteSnapshot(snapshotId: string): Promise<"deleted" | "missing">;
+  /** GET /v1/sandboxes. Lists active sandboxes and plan limits. */
+  listSandboxes(): Promise<SandboxesListResponse>;
+  /** POST /v1/sandboxes. Forks the current tenant graph into a sandbox. */
+  createSandbox(name: string): Promise<SandboxRecord>;
+  /** POST /v1/sandboxes/:id/promote. Previews or merges a sandbox back into parent. */
+  promoteSandbox(
+    sandboxId: string,
+    input?: PromoteSandboxInput,
+  ): Promise<Record<string, unknown> | "missing">;
+  /** DELETE /v1/sandboxes/:id. Purges and deletes a sandbox. */
+  deleteSandbox(sandboxId: string): Promise<Record<string, unknown> | "missing">;
+  /** POST /v1/index/repair. Re-indexes live memories and purges stale vectors. */
+  repairIndex(): Promise<RepairIndexResponse>;
   /** POST /v1/exports. Runs a native or Gemini tenant export. */
   exportGraph(options?: { profile?: "gemini" }): Promise<ExportGraphResponse>;
   /** GET /v1/graph/stats. Returns graph-level memory and edge statistics. */
@@ -318,6 +340,57 @@ export type SnapshotsListResponse = {
     auto?: number;
   };
   storageConfigured?: boolean;
+};
+
+export type RestoreSnapshotInput = {
+  confirmTenantId: string;
+  preview?: boolean;
+  mode?: "replace" | "merge";
+  conflictPolicy?: "skip" | "overwrite" | "semantic_merge";
+};
+
+export type SandboxRecord = {
+  id: string;
+  name: string;
+  tenantId?: string;
+  forkedAt?: string;
+  seededMemoryCount?: number;
+  seededEdgeCount?: number;
+  createdAt?: string;
+};
+
+export type SandboxesListResponse = {
+  sandboxes: SandboxRecord[];
+  limits?: { maxSandboxes?: number };
+};
+
+export type PromoteSandboxInput = {
+  preview?: boolean;
+  conflictPolicy?: "skip" | "overwrite" | "semantic_merge";
+};
+
+export type BulkForgetResponse = {
+  forgotten: string[];
+  alreadyForgotten: string[];
+  notFound: string[];
+  safetySnapshot?: {
+    status?: string;
+    snapshotId?: string;
+    reason?: string;
+  };
+};
+
+export type RepairIndexResponse = {
+  attempted: number;
+  expectedVectors: number;
+  indexed: number;
+  failed: number;
+  skipped: number;
+  purgeableMemories: number;
+  vectorizeConfigured: boolean;
+  staleVectors?: { attempted?: number; deleted?: number };
+  semanticIndex?: { status?: string; repairRecommended?: boolean };
+  errorSample?: Array<{ vectorId?: string; error?: string }>;
 };
 
 export type ExportGraphResponse = {
@@ -577,6 +650,7 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
     method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
     path: string,
     body?: unknown,
+    options?: { allowNotFound?: boolean },
   ): Promise<Reply> {
     const idempotent = method !== "POST" && method !== "PATCH";
     let refreshed: string | undefined;
@@ -593,6 +667,9 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
           headers: {
             accept: "application/json",
             authorization: `Bearer ${bearer}`,
+            ...(runtime.sandboxId
+              ? { "x-openmemory-sandbox": runtime.sandboxId }
+              : {}),
             ...(body === undefined
               ? {}
               : { "content-type": "application/json" }),
@@ -663,7 +740,7 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
         continue;
       }
       if (
-        (idempotent || method === "PATCH") &&
+        (idempotent || method === "PATCH" || options?.allowNotFound) &&
         status === 404 &&
         reply.data.error === "not_found"
       ) {
@@ -824,6 +901,7 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
     async profile(options) {
       const query = new URLSearchParams();
       if (options?.lens !== undefined) query.set("lens", options.lens);
+      if (options?.asOf !== undefined) query.set("asOf", options.asOf);
       const suffix = query.size ? `?${query}` : "";
       const reply = await request("GET", `/v1/profile${suffix}`);
       if (!isText(reply.data.summary)) {
@@ -1039,6 +1117,91 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
       }
       return reply.data as SnapshotRecord;
     },
+    async restoreSnapshot(snapshotId, input) {
+      if (!MEMORY_ID.test(snapshotId)) {
+        throw new RejectedError(
+          `not a snapshot id: ${printable(snapshotId, 80)}`,
+        );
+      }
+      const reply = await request(
+        "POST",
+        `/v1/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+        input,
+        { allowNotFound: true },
+      );
+      if (reply.status === 404) return "missing";
+      return reply.data;
+    },
+    async deleteSnapshot(snapshotId) {
+      if (!MEMORY_ID.test(snapshotId)) {
+        throw new RejectedError(
+          `not a snapshot id: ${printable(snapshotId, 80)}`,
+        );
+      }
+      const reply = await request(
+        "DELETE",
+        `/v1/snapshots/${encodeURIComponent(snapshotId)}`,
+      );
+      return reply.status === 404 ? "missing" : "deleted";
+    },
+    async listSandboxes() {
+      const reply = await request("GET", "/v1/sandboxes");
+      if (!Array.isArray(reply.data.sandboxes)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/sandboxes (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.data as SandboxesListResponse;
+    },
+    async createSandbox(name) {
+      const reply = await request("POST", "/v1/sandboxes", { name });
+      if (!isText(reply.data.id)) {
+        throw new UncertainError(
+          `the reply had no sandbox id (HTTP ${reply.status})`,
+        );
+      }
+      return reply.data as SandboxRecord;
+    },
+    async promoteSandbox(sandboxId, input = {}) {
+      if (!MEMORY_ID.test(sandboxId)) {
+        throw new RejectedError(
+          `not a sandbox id: ${printable(sandboxId, 80)}`,
+        );
+      }
+      const reply = await request(
+        "POST",
+        `/v1/sandboxes/${encodeURIComponent(sandboxId)}/promote`,
+        input,
+        { allowNotFound: true },
+      );
+      if (reply.status === 404) return "missing";
+      return reply.data;
+    },
+    async deleteSandbox(sandboxId) {
+      if (!MEMORY_ID.test(sandboxId)) {
+        throw new RejectedError(
+          `not a sandbox id: ${printable(sandboxId, 80)}`,
+        );
+      }
+      const reply = await request(
+        "DELETE",
+        `/v1/sandboxes/${encodeURIComponent(sandboxId)}`,
+      );
+      if (reply.status === 404) return "missing";
+      return reply.data;
+    },
+    async repairIndex() {
+      const reply = await request("POST", "/v1/index/repair", {});
+      if (
+        typeof reply.data.attempted !== "number" ||
+        typeof reply.data.indexed !== "number"
+      ) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/index/repair (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.data as RepairIndexResponse;
+    },
     async exportGraph(options) {
       const suffix = options?.profile
         ? `?profile=${encodeURIComponent(options.profile)}`
@@ -1080,6 +1243,27 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
       );
       return reply.status === 404 ? "missing" : "forgotten";
     },
+    async bulkForget(ids, reason) {
+      for (const id of ids) {
+        if (!MEMORY_ID.test(id)) {
+          throw new RejectedError(`not a memory id: ${printable(id, 80)}`);
+        }
+      }
+      const reply = await request("POST", "/v1/memories/forget", {
+        ids,
+        ...(reason !== undefined ? { reason: reason.slice(0, 500) } : {}),
+      });
+      if (
+        !isIdList(reply.data.forgotten) ||
+        !isIdList(reply.data.alreadyForgotten) ||
+        !isIdList(reply.data.notFound)
+      ) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/memories/forget (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.data as BulkForgetResponse;
+    },
     async reinforce(id, input) {
       if (!MEMORY_ID.test(id)) {
         throw new RejectedError(`not a memory id: ${printable(id, 80)}`);
@@ -1088,6 +1272,7 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
         "POST",
         `/v1/memories/${encodeURIComponent(id)}/feedback`,
         input,
+        { allowNotFound: true },
       );
       if (reply.status === 404) {
         return "missing";
