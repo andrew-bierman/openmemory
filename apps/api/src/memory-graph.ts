@@ -67,6 +67,7 @@ import {
   type PprEdge,
   parseIsoMs,
   runBoundedPpr,
+  type TemporalVisibilityOptions,
   updateUtilityQ,
 } from "./frontier-ranking";
 import {
@@ -550,8 +551,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       .toArray()[0];
     if (consumed) throw new Error("share_intent_revoked");
     const memory = this.getMemoryById(input.memoryId);
-    if (memory?.status !== "active" || !memory.isLatest)
-      throw new Error("share_unavailable");
+    if (!memory || !isShareable(memory)) throw new Error("share_unavailable");
     const shareId = crypto.randomUUID();
     const now = new Date().toISOString();
     // Keep only the consumed intent identifier across purge. A retry may carry
@@ -633,7 +633,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       .toArray()[0]?.retired;
     if (retired) return undefined;
     const memory = this.getMemoryById(grant.memory_id);
-    if (memory?.status !== "active" || !memory.isLatest) return undefined;
+    // Checked on every read: an expiry passes without any write to act on.
+    if (!memory || !isShareable(memory)) return undefined;
     return {
       shareId: grant.share_id,
       workspaceId: grant.workspace_id,
@@ -1451,6 +1452,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const view = this.openLensView(lens);
     const safeLimit = Math.max(1, Math.min(limit, 100));
     const now = new Date().toISOString();
+    const nowMs = parseIsoMs(now);
     const visible = temporalVisibilitySql("memories", {
       includeHistorical: false,
       now,
@@ -1469,13 +1471,19 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       )
       .toArray();
 
-    return rows.map(rowToMemory).filter((memory) =>
-      isVisibleAtTime(memory, {
-        includeHistorical: false,
-        includeForgotten: false,
-        now,
-      }),
-    );
+    const visibility = {
+      includeHistorical: false,
+      includeForgotten: false,
+      now,
+      nowMs,
+    };
+    const procedures: MemoryRecord[] = [];
+    for (const row of rows) {
+      if (isRowVisibleAtTime(row, visibility)) {
+        procedures.push(rowToMemory(row));
+      }
+    }
+    return procedures;
   }
 
   async getMemory(id: string) {
@@ -1730,12 +1738,15 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
          order by updated_at desc, created_at desc`,
       )
       .toArray();
-    const indexableMemoryIds = rows
-      .filter((row) => row.status === "active" && row.is_latest === 1)
-      .map((row) => row.id);
-    const purgeableMemoryIds = rows
-      .filter((row) => row.status !== "active" || row.is_latest === 0)
-      .map((row) => row.id);
+    const indexableMemoryIds: string[] = [];
+    const purgeableMemoryIds: string[] = [];
+    for (const row of rows) {
+      if (row.status === "active" && row.is_latest === 1) {
+        indexableMemoryIds.push(row.id);
+      } else {
+        purgeableMemoryIds.push(row.id);
+      }
+    }
     const safeSampleLimit = Math.max(1, Math.min(sampleLimit, 100));
 
     return {
@@ -2116,15 +2127,27 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     const effectiveAsOf =
       asOf !== undefined ? (normalizeIsoTimestamp(asOf) ?? asOf) : undefined;
     const now = effectiveAsOf ?? new Date().toISOString();
+    const nowMs = parseIsoMs(now);
+    const asOfMs =
+      effectiveAsOf !== undefined ? parseIsoMs(effectiveAsOf) : undefined;
     const visible = temporalVisibilitySql("memories", {
       includeHistorical: false,
       now,
       asOf: effectiveAsOf,
     });
+    const visibilityOptions: TemporalVisibilityOptions = {
+      includeHistorical: false,
+      includeForgotten: false,
+      now,
+      nowMs,
+      asOf: effectiveAsOf,
+      asOfMs,
+    };
     // Each section has its own row limit, so many important facts cannot push
-    // every recent episode out of the profile.
-    const readSection = (types: MemoryRecord["type"][]) =>
-      this.sqlState.storage.sql
+    // every recent episode out of the profile. Filter raw rows before JSON
+    // decoding and stop as soon as 12 visible memories are collected.
+    const readSection = (types: MemoryRecord["type"][]) => {
+      const rows = this.sqlState.storage.sql
         .exec<MemoryRow>(
           `select * from memories
            where status != 'forgotten'
@@ -2138,17 +2161,19 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           ...view.bindings,
           effectiveAsOf ? 500 : 200,
         )
-        .toArray()
-        .map(rowToMemory)
-        .filter((memory) =>
-          isVisibleAtTime(memory, {
-            includeHistorical: false,
-            includeForgotten: false,
-            now,
-            asOf: effectiveAsOf,
-          }),
-        )
-        .slice(0, 12);
+        .toArray();
+      const selected: MemoryRecord[] = [];
+      for (const row of rows) {
+        if (!isRowVisibleAtTime(row, visibilityOptions)) {
+          continue;
+        }
+        selected.push(rowToMemory(row));
+        if (selected.length >= 12) {
+          break;
+        }
+      }
+      return selected;
+    };
 
     const stable = readSection(["fact", "preference", "decision", "profile"]);
     const current = readSection(["episode", "insight"]);
@@ -2235,17 +2260,30 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
     assertQuotaOrNull(quota);
     const { edges } = BulkGraphEdgesSchema.parse(input);
     return this.runTransactionSync(() => {
+      if (edges.length === 0) {
+        return { ok: true as const, added: [], skippedMissing: 0 };
+      }
+      const endpointIds = new Set<string>();
+      for (const edge of edges) {
+        endpointIds.add(edge.sourceId);
+        endpointIds.add(edge.targetId);
+      }
+      const visibleIds = new Set(
+        this.sqlState.storage.sql
+          .exec<{ id: string }>(
+            `select m.id
+             from json_each(?) ids
+             cross join memories m on m.id = ids.value
+             where m.status != 'forgotten'`,
+            JSON.stringify([...endpointIds]),
+          )
+          .toArray()
+          .map((row) => row.id),
+      );
       const validEdges: typeof edges = [];
       let skippedMissing = 0;
       for (const edge of edges) {
-        const source = this.getMemoryById(edge.sourceId);
-        const target = this.getMemoryById(edge.targetId);
-        if (
-          !source ||
-          source.status === "forgotten" ||
-          !target ||
-          target.status === "forgotten"
-        ) {
+        if (!visibleIds.has(edge.sourceId) || !visibleIds.has(edge.targetId)) {
           skippedMissing += 1;
           continue;
         }
@@ -2388,15 +2426,35 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       1,
       GRAPH_NEIGHBOR_MAX_LIMIT,
     );
+    const anchor = this.sqlState.storage.sql
+      .exec<{ id: string }>(
+        `select id from memories where id = ? and ${memoryVisibilityWhere(true)} limit 1`,
+        id,
+      )
+      .toArray()[0];
+    if (!anchor) {
+      return { items: [], truncated: false };
+    }
+    // Split OR into two index-driven seeks (`edges_source_id_idx` and
+    // `edges_target_id_idx`) with CROSS JOIN to avoid full `edges` scans.
     const rows = this.sqlState.storage.sql
       .exec<EdgeRow>(
-        `select e.*
-         from edges e
-         join memories src on src.id = e.source_id
-         join memories dst on dst.id = e.target_id
-         where (e.source_id = ? or e.target_id = ?)
-           and ${memoryVisibilityWhere(true, "src")} and ${memoryVisibilityWhere(true, "dst")}
-         order by e.updated_at desc limit ?`,
+        `select * from (
+           select e.*
+           from edges e
+           cross join memories dst on dst.id = e.target_id
+           where e.source_id = ?
+             and ${memoryVisibilityWhere(true, "dst")}
+           union all
+           select e.*
+           from edges e
+           cross join memories src on src.id = e.source_id
+           where e.target_id = ?
+             and e.source_id != ?
+             and ${memoryVisibilityWhere(true, "src")}
+         )
+         order by updated_at desc limit ?`,
+        id,
         id,
         id,
         safeLimit + 1,
@@ -2538,14 +2596,6 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
          join memories src on src.id = e.source_id
          join memories dst on dst.id = e.target_id
          where ${memoryVisibilityWhere(true, "src")} and ${memoryVisibilityWhere(true, "dst")}`;
-    const [edgeStats] = this.sqlState.storage.sql
-      .exec<{ total_edges: number; relationship_count: number }>(
-        `select
-          count(*) as total_edges,
-          count(distinct relationship) as relationship_count
-        from ${visibleEdges}`,
-      )
-      .toArray();
     // Pairs, not edges, and both ends active like the memories they are divided
     // by, so that density stays between 0 and 1.
     const [linkedPairs] = this.sqlState.storage.sql
@@ -2585,6 +2635,11 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
           averageWeight: row.average_weight,
         };
       });
+    const totalEdges = relationshipDistribution.reduce(
+      (sum, row) => sum + row.count,
+      0,
+    );
+    const relationshipCount = relationshipDistribution.length;
     const [entityStats] = this.sqlState.storage.sql
       .exec<{ entity_count: number }>(
         `select count(distinct e.entity_id) as entity_count
@@ -2607,8 +2662,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       activeMemories: memoryStats?.active_memories ?? 0,
       historicalMemories: memoryStats?.historical_memories ?? 0,
       forgottenMemories: memoryStats?.forgotten_memories ?? 0,
-      totalEdges: edgeStats?.total_edges ?? 0,
-      relationshipCount: edgeStats?.relationship_count ?? 0,
+      totalEdges,
+      relationshipCount,
       relationshipDistribution,
       graphDensity: calculateGraphDensity(
         memoryStats?.active_memories ?? 0,
@@ -7305,6 +7360,11 @@ function isCurrentAt(memory: MemoryRecord, now: string) {
   );
 }
 
+/** Teammates see a memory only while the owner's own reads would return it. */
+function isShareable(memory: MemoryRecord) {
+  return memory.isLatest && isCurrentAt(memory, new Date().toISOString());
+}
+
 /**
  * The SQL form of `isVisibleAtTime`, for reads with a row limit: rows filtered
  * out only afterwards would use the limit up and hide the ones asked for. It
@@ -7578,6 +7638,23 @@ function rowToDreamProposal(row: DreamProposalRow): DreamProposal {
     appliedAt: row.applied_at ?? undefined,
     revertedAt: row.reverted_at ?? undefined,
   });
+}
+
+function isRowVisibleAtTime(
+  row: MemoryRow,
+  options: TemporalVisibilityOptions,
+): boolean {
+  return isVisibleAtTime(
+    {
+      status: row.status as MemoryRecord["status"],
+      isLatest: row.is_latest === 1,
+      validFrom: row.valid_from ?? undefined,
+      validUntil: row.valid_until ?? undefined,
+      supersededAt: row.superseded_at ?? undefined,
+      createdAt: row.created_at,
+    } as MemoryRecord,
+    options,
+  );
 }
 
 type MemoryRow = {
