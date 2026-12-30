@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_MEMORY_LAB_CONFIG } from "@openmemory/core";
 import {
+  auditColabPatchQuality,
   buildFilteredPatchJson,
   buildMemoryLabConfigFromLeaderboard,
   buildSemanticMapPoints,
   computeTunedConfigDiff,
+  diffColabPatches,
   filterEdgesByMinWeight,
   formatSuggestedActionLabel,
   getFilteredReviewCandidates,
@@ -365,5 +367,121 @@ describe("colab patch studio helpers", () => {
       "Supersede older",
     );
     expect(formatSuggestedActionLabel(undefined)).toBe("Review");
+  });
+
+  test("auditColabPatchQuality computes confidence buckets, cross-cluster bridges, and hygiene issues", () => {
+    const patch = {
+      clusterSummaries: [
+        {
+          clusterId: "cluster_01",
+          label: "tooling",
+          size: 2,
+          memberIds: ["a", "b"],
+          medoidId: "a",
+          medoidPreview: "A",
+          dominantType: "fact",
+          topTerms: ["bun"],
+          cohesion: 0.9,
+        },
+        {
+          clusterId: "cluster_02",
+          label: "cloudflare",
+          size: 1,
+          memberIds: ["c"],
+          medoidId: "c",
+          medoidPreview: "C",
+          dominantType: "fact",
+          topTerms: ["d1"],
+          cohesion: 0.85,
+        },
+      ],
+    };
+
+    const cleanAudit = auditColabPatchQuality(patch, [
+      { sourceId: "a", targetId: "b", relationship: "relates_to", weight: 0.88 },
+      { sourceId: "b", targetId: "c", relationship: "supports", weight: 0.72 },
+      { sourceId: "a", targetId: "d", relationship: "relates_to", weight: 0.58 },
+    ]);
+    expect(cleanAudit.hygieneStatus).toBe("clean");
+    expect(cleanAudit.validEdgeCount).toBe(3);
+    expect(cleanAudit.uniqueNodesTouched).toBe(4);
+    expect(cleanAudit.crossClusterBridgeCount).toBe(1);
+    expect(cleanAudit.weightBuckets).toEqual({ high: 1, low: 1, medium: 1 });
+    expect(cleanAudit.relationshipCounts).toEqual([
+      { count: 2, relationship: "relates_to" },
+      { count: 1, relationship: "supports" },
+    ]);
+
+    const dirtyAudit = auditColabPatchQuality(patch, [
+      { sourceId: "a", targetId: "a", relationship: "relates_to", weight: 0.9 },
+      { sourceId: "a", targetId: "b", relationship: "relates_to", weight: 0.85 },
+      { sourceId: "b", targetId: "a", relationship: "relates_to", weight: 1.2 },
+    ]);
+    expect(dirtyAudit.hygieneStatus).toBe("warnings");
+    expect(dirtyAudit.selfLoopCount).toBe(1);
+    expect(dirtyAudit.duplicateEdgeCount).toBe(1);
+    expect(dirtyAudit.outOfRangeWeightCount).toBe(1);
+    expect(dirtyAudit.validEdgeCount).toBe(1);
+    expect(dirtyAudit.issues).toHaveLength(3);
+  });
+
+  test("diffColabPatches tracks edge churn, resolved queue items, and modularity/MRR deltas", () => {
+    const baseline = parseColabPatchJson(
+      JSON.stringify({
+        version: 1,
+        bulkEdgesPayload: {
+          edges: [
+            { sourceId: "a", targetId: "b", relationship: "relates_to", weight: 0.8 },
+            { sourceId: "b", targetId: "c", relationship: "supports", weight: 0.75 },
+          ],
+        },
+        reviewQueue: {
+          mergeCandidates: [
+            { sourceId: "m1", targetId: "m2", similarity: 0.93, kind: "merge_duplicate" },
+          ],
+          contradictionCandidates: [
+            { sourceId: "c1", targetId: "c2", similarity: 0.7, kind: "contradiction_flag" },
+          ],
+        },
+        summary: { clusterCount: 2, modularity: 0.42 },
+        bestMrr: 0.81,
+      }),
+    );
+
+    const current = parseColabPatchJson(
+      JSON.stringify({
+        version: 1,
+        bulkEdgesPayload: {
+          edges: [
+            // Reversed orientation of a<->b should count as retained
+            { sourceId: "b", targetId: "a", relationship: "relates_to", weight: 0.82 },
+            { sourceId: "c", targetId: "d", relationship: "relates_to", weight: 0.86 },
+          ],
+        },
+        reviewQueue: {
+          mergeCandidates: [],
+          contradictionCandidates: [
+            { sourceId: "c1", targetId: "c2", similarity: 0.7, kind: "contradiction_flag" },
+            { sourceId: "c3", targetId: "c4", similarity: 0.68, kind: "contradiction_flag" },
+          ],
+        },
+        summary: { clusterCount: 3, modularity: 0.56 },
+        evalReport: { bestMrr: 0.92, leaderboard: [] },
+      }),
+    );
+
+    const diff = diffColabPatches(baseline, current);
+    expect(diff.retainedEdgeCount).toBe(1);
+    expect(diff.addedEdges).toHaveLength(1);
+    expect(diff.addedEdges[0]?.sourceId).toBe("c");
+    expect(diff.removedEdges).toHaveLength(1);
+    expect(diff.removedEdges[0]?.targetId).toBe("c");
+    expect(diff.resolvedMergeCount).toBe(1);
+    expect(diff.newMergeCount).toBe(0);
+    expect(diff.resolvedContradictionCount).toBe(0);
+    expect(diff.newContradictionCount).toBe(1);
+    expect(diff.modularityDelta).toBe(0.14);
+    expect(diff.mrrDelta).toBe(0.11);
+    expect(diff.clusterCountDelta).toBe(1);
   });
 });
