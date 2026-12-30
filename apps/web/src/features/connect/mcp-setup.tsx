@@ -28,7 +28,14 @@ import {
   ShieldCheck,
   Zap,
 } from "lucide-react";
-import { type FormEvent, type ReactNode, useState } from "react";
+import {
+  type FormEvent,
+  memo,
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useState,
+} from "react";
 import { parseRedirectUris } from "../../lib/format";
 import { cleanBaseUrl } from "../../lib/urls";
 import { useIsClient } from "../../lib/use-is-client";
@@ -36,6 +43,7 @@ import { MissingLensNotice } from "../lenses/lens-controls";
 import { lensLabel } from "../lenses/lens-model";
 import { useActiveLens } from "../lenses/lens-queries";
 import { CONTEXT_PRE_CLASS } from "../memories/recall-model";
+import { CopyTextButton } from "../workspace/copy-text-button";
 import type { LoadState } from "../workspace/load-state";
 import { PendingBlock, PendingValue } from "../workspace/pending-value";
 import {
@@ -63,6 +71,13 @@ import {
   type McpClientId,
   type McpEndpoints,
 } from "./mcp-clients";
+import {
+  buildMcpClientConfigJson,
+  filterOAuthClients,
+  getEndpointFieldEntries,
+  getOAuthClientCounts,
+  type OAuthClientStatusFilter,
+} from "./mcp-setup-model";
 
 const DEFAULT_CLIENT_NAME = "OpenMemory MCP Client";
 // Loopback default for native MCP clients; only filled in after hydration so
@@ -71,8 +86,13 @@ const DEFAULT_REDIRECT_URI = ["http:", "", "127.0.0.1:39123", "callback"].join(
   "/",
 );
 const BASE_SCOPES = ["openid", "profile", "memory:read", "memory:write"];
+const SHARED_READ_SCOPES = [...BASE_SCOPES, "memory:shared:read"];
 const TAB_CLASS =
   "inline-flex h-10 items-center sm:h-8 pointer-coarse:h-10 rounded-md border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const FILTER_PILL_BASE =
+  "cursor-pointer rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const FILTER_PILL_ACTIVE = `${FILTER_PILL_BASE} border-primary bg-muted font-semibold text-foreground`;
+const FILTER_PILL_IDLE = `${FILTER_PILL_BASE} border-border bg-card font-medium text-muted-foreground hover:border-foreground/30 hover:text-foreground`;
 
 function SectionHeading({
   count,
@@ -93,32 +113,24 @@ function SectionHeading({
   );
 }
 
-function EndpointFields({ endpoints }: Readonly<{ endpoints: McpEndpoints }>) {
-  const fields = [
-    ["mcpUrl", "Server URL", endpoints.mcpUrl],
-    ["issuer", "OAuth issuer", endpoints.issuerUrl],
-    [
-      "authorizationMetadata",
-      "Authorization metadata",
-      endpoints.authServerMetadataUrl,
-    ],
-    [
-      "resourceMetadata",
-      "Protected resource metadata",
-      endpoints.protectedResourceMetadataUrl,
-    ],
-  ] as const;
+const EndpointFields = memo(function EndpointFields({
+  endpoints,
+}: Readonly<{ endpoints: McpEndpoints }>) {
+  const fields = useMemo(() => getEndpointFieldEntries(endpoints), [endpoints]);
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-      {fields.map(([id, label, value]) => (
+      {fields.map(({ id, label, value }) => (
         <div className="grid min-w-0 gap-1.5" key={id}>
-          <Label htmlFor={id}>{label}</Label>
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor={id}>{label}</Label>
+            <CopyTextButton label={`Copy ${label}`} text={value} />
+          </div>
           <Input id={id} readOnly value={value} />
         </div>
       ))}
     </div>
   );
-}
+});
 
 /** What an address with a lens does, and what it does not protect. */
 function LensAddressNote({ name }: Readonly<{ name: string }>) {
@@ -138,7 +150,9 @@ function LensAddressNote({ name }: Readonly<{ name: string }>) {
   );
 }
 
-function ClientTabs({ selected }: Readonly<{ selected: McpClientId }>) {
+const ClientTabs = memo(function ClientTabs({
+  selected,
+}: Readonly<{ selected: McpClientId }>) {
   return (
     <nav aria-label="MCP clients" className="flex flex-wrap gap-1.5">
       {MCP_CLIENT_IDS.map((id) => (
@@ -159,14 +173,18 @@ function ClientTabs({ selected }: Readonly<{ selected: McpClientId }>) {
       ))}
     </nav>
   );
-}
+});
 
-function ClientPresetPanel({
+const ClientPresetPanel = memo(function ClientPresetPanel({
   client,
   endpoints,
 }: Readonly<{ client: McpClientId; endpoints: McpEndpoints }>) {
   const preset = MCP_CLIENT_PRESETS[client];
   const deeplink = preset.deeplink?.(endpoints);
+  const snippets = useMemo(
+    () => preset.snippets(endpoints),
+    [endpoints, preset],
+  );
   return (
     <section
       aria-label={`${preset.label} setup`}
@@ -178,7 +196,7 @@ function ClientPresetPanel({
         {deeplink ? (
           <Button asChild size="sm">
             <a href={deeplink.href}>
-              <Zap aria-hidden="true" />
+              <Zap aria-hidden="true" className="shrink-0" />
               {deeplink.label}
             </a>
           </Button>
@@ -191,7 +209,7 @@ function ClientPresetPanel({
           ))}
         </ol>
       ) : null}
-      {preset.snippets(endpoints).map((snippet) => (
+      {snippets.map((snippet) => (
         <CodeBlock
           code={snippet.code}
           copyLabel={`Copy ${snippet.filename ?? `${preset.label} command`}`}
@@ -220,7 +238,7 @@ function ClientPresetPanel({
       ) : null}
     </section>
   );
-}
+});
 
 function useOAuthClientMutations() {
   const { api } = useWorkspace();
@@ -322,7 +340,7 @@ function RegistrationForm({
   );
 }
 
-function ClientList({
+const ClientList = memo(function ClientList({
   clients,
   isDeleting,
   onDelete,
@@ -331,9 +349,47 @@ function ClientList({
   isDeleting: boolean;
   onDelete: (clientId: string) => void;
 }>) {
+  const [statusFilter, setStatusFilter] =
+    useState<OAuthClientStatusFilter>("all");
+  const counts = useMemo(() => getOAuthClientCounts(clients), [clients]);
+  const showStatusFilter = counts.active > 0 && counts.disabled > 0;
+  const effectiveFilter = showStatusFilter ? statusFilter : "all";
+  const visibleClients = useMemo(
+    () => filterOAuthClients(clients, effectiveFilter),
+    [clients, effectiveFilter],
+  );
   return (
     <div className="flex min-w-0 flex-col gap-2.5">
-      {clients.map((client) => (
+      {showStatusFilter ? (
+        <div
+          aria-label="Filter registered clients by status"
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+        >
+          {(
+            [
+              ["all", `All (${counts.total})`],
+              ["active", `Active (${counts.active})`],
+              ["disabled", `Disabled (${counts.disabled})`],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              aria-pressed={effectiveFilter === value}
+              className={
+                effectiveFilter === value
+                  ? FILTER_PILL_ACTIVE
+                  : FILTER_PILL_IDLE
+              }
+              key={value}
+              onClick={() => setStatusFilter(value)}
+              type="button"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {visibleClients.map((client) => (
         <article
           className="memory flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
           key={client.clientId}
@@ -356,6 +412,12 @@ function ClientList({
                 {scope}
               </Badge>
             ))}
+            <span className="ml-auto">
+              <CopyTextButton
+                label={`Copy client ID for ${client.name}`}
+                text={client.clientId}
+              />
+            </span>
           </div>
           <pre className={CONTEXT_PRE_CLASS}>{client.clientId}</pre>
           <div className="flex flex-wrap gap-1.5">
@@ -380,9 +442,9 @@ function ClientList({
       ))}
     </div>
   );
-}
+});
 
-function ConnectionList({
+const ConnectionList = memo(function ConnectionList({
   connections,
   isRevoking,
   onRevoke,
@@ -423,6 +485,12 @@ function ConnectionList({
                 {scope}
               </Badge>
             ))}
+            <span className="ml-auto">
+              <CopyTextButton
+                label={`Copy client ID for ${connection.name}`}
+                text={connection.clientId}
+              />
+            </span>
           </div>
           <pre className={CONTEXT_PRE_CLASS}>{connection.clientId}</pre>
           <div>
@@ -440,7 +508,7 @@ function ConnectionList({
       ))}
     </div>
   );
-}
+});
 
 function SignInToRegister() {
   return (
@@ -510,7 +578,7 @@ function McpSetupHeader({ sandboxId }: Readonly<{ sandboxId: string | null }>) {
               tabIndex={0}
               variant="outline"
             >
-              <GitBranch aria-hidden="true" className="size-3" />
+              <GitBranch aria-hidden="true" className="size-3 shrink-0" />
               Sandbox URL
             </Badge>
           </TooltipTrigger>
@@ -523,17 +591,14 @@ function McpSetupHeader({ sandboxId }: Readonly<{ sandboxId: string | null }>) {
   );
 }
 
-function McpEndpointsSection({
+const McpEndpointsSection = memo(function McpEndpointsSection({
   endpoints,
   scopes,
-}: Readonly<{ endpoints: McpEndpoints; scopes: string[] }>) {
-  const clientConfig = {
-    transport: "streamable-http",
-    url: endpoints.mcpUrl,
-    authorizationServer: endpoints.authServerMetadataUrl,
-    protectedResource: endpoints.protectedResourceMetadataUrl,
-    scopes,
-  };
+}: Readonly<{ endpoints: McpEndpoints; scopes: readonly string[] }>) {
+  const clientConfigJson = useMemo(
+    () => buildMcpClientConfigJson(endpoints, scopes),
+    [endpoints, scopes],
+  );
   return (
     <>
       <div className="flex items-center gap-2">
@@ -547,7 +612,7 @@ function McpEndpointsSection({
       </div>
       <EndpointFields endpoints={endpoints} />
       <CodeBlock
-        code={JSON.stringify(clientConfig, null, 2)}
+        code={clientConfigJson}
         copyLabel="Copy client config"
         data-testid="mcp-client-config"
         filename="client-config.json"
@@ -555,7 +620,7 @@ function McpEndpointsSection({
       />
     </>
   );
-}
+});
 
 function RegisteredClientsStatus({
   canManageClients,
@@ -619,11 +684,27 @@ export function McpSetup({
   const [sharedReadAccess, setSharedReadAccess] = useState(false);
   const canManageClients = Boolean(sessionUser);
   const selected = client ?? DEFAULT_MCP_CLIENT_ID;
-  const endpoints = getMcpEndpoints(cleanBaseUrl(apiUrl), sandboxId, lensId);
-  const scopes = [
-    ...BASE_SCOPES,
-    ...(sharedReadAccess ? ["memory:shared:read"] : []),
-  ];
+  const endpoints = useMemo(
+    () => getMcpEndpoints(cleanBaseUrl(apiUrl), sandboxId, lensId),
+    [apiUrl, lensId, sandboxId],
+  );
+  const scopes = sharedReadAccess ? SHARED_READ_SCOPES : BASE_SCOPES;
+  const handleRevoke = useCallback(
+    (clientId: string) => revokeConnection.mutate(clientId),
+    [revokeConnection],
+  );
+  const handleCreate = useCallback(
+    ({ name, redirectUris }: { name: string; redirectUris: string[] }) => {
+      if (!createClient.isPending) {
+        createClient.mutate({ name, redirectUris, scopes });
+      }
+    },
+    [createClient, scopes],
+  );
+  const handleDelete = useCallback(
+    (clientId: string) => deleteClient.mutate(clientId),
+    [deleteClient],
+  );
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
@@ -647,7 +728,7 @@ export function McpSetup({
       <ConnectionList
         connections={connections}
         isRevoking={revokeConnection.isPending}
-        onRevoke={(clientId) => revokeConnection.mutate(clientId)}
+        onRevoke={handleRevoke}
         state={connectionsState}
       />
       {lensMissing ? null : (
@@ -661,11 +742,7 @@ export function McpSetup({
         <RegistrationForm
           canManageClients={canManageClients}
           isCreating={createClient.isPending}
-          onCreate={({ name, redirectUris }) => {
-            if (!createClient.isPending) {
-              createClient.mutate({ name, redirectUris, scopes });
-            }
-          }}
+          onCreate={handleCreate}
           onSharedReadAccessChange={setSharedReadAccess}
           sharedReadAccess={sharedReadAccess}
         />
@@ -674,7 +751,7 @@ export function McpSetup({
           clients={clients}
           isDeleting={deleteClient.isPending}
           isSessionResolving={isSessionResolving}
-          onDelete={(clientId) => deleteClient.mutate(clientId)}
+          onDelete={handleDelete}
           state={clientsState}
         />
       </AdvancedOAuthClients>
