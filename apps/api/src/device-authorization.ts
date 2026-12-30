@@ -16,6 +16,8 @@ import { isAllowedAuthUser } from "./passwordless";
 export { DEVICE_CODE_GRANT_TYPE };
 
 const DEVICE_CODE_LIFETIME_MS = 10 * 60_000;
+const WHITESPACE_PATTERN = /\s+/;
+const NON_ALNUM_PATTERN = /[^a-zA-Z0-9]/g;
 
 /**
  * RFC 8628 for registered OAuth clients. Better Auth owns the codes, polling
@@ -54,9 +56,10 @@ export function deviceAuthorizationPlugin(baseURL: string) {
 
 /** Runs before Better Auth's own device endpoints, which repeat their checks. */
 export function deviceRequestGuard(env: Env, offeredScopes: string[]) {
+  const offeredScopeSet = new Set(offeredScopes);
   return createAuthMiddleware(async (ctx) => {
     if (ctx.path === "/device/code") {
-      checkDeviceRequest(ctx.body, offeredScopes);
+      checkDeviceRequest(ctx.body, offeredScopeSet);
       await deleteExpiredDeviceCodes(env);
     } else if (ctx.path === "/device/approve") {
       const session = await getAuthoritativeSessionFromCtx(ctx);
@@ -74,7 +77,10 @@ export function deviceRequestGuard(env: Env, offeredScopes: string[]) {
   });
 }
 
-function checkDeviceRequest(body: unknown, offeredScopes: string[]) {
+function checkDeviceRequest(
+  body: unknown,
+  offeredScopeSet: ReadonlySet<string>,
+) {
   const input = (body ?? {}) as Record<string, unknown>;
   // Better Auth would assign the code to this user before they ever saw it.
   // Any mention is refused: it reads a repeated form field differently.
@@ -89,7 +95,7 @@ function checkDeviceRequest(body: unknown, offeredScopes: string[]) {
       error: "invalid_scope",
       error_description: "scope is required",
     });
-  const unknown = scopes.find((scope) => !offeredScopes.includes(scope));
+  const unknown = scopes.find((scope) => !offeredScopeSet.has(scope));
   if (unknown)
     throw new APIError("BAD_REQUEST", {
       error: "invalid_scope",
@@ -130,7 +136,7 @@ async function grantDeviceRequest(env: Env, userId: string, userCode: unknown) {
       and(
         eq(
           deviceCode.userCode,
-          userCode.replace(/[^a-zA-Z0-9]/g, "").toUpperCase(),
+          userCode.replace(NON_ALNUM_PATTERN, "").toUpperCase(),
         ),
         eq(deviceCode.userId, userId),
         eq(deviceCode.status, "pending"),
@@ -178,6 +184,7 @@ async function grantDeviceRequest(env: Env, userId: string, userCode: unknown) {
     })
     .where(pendingRequest);
   const granted = readStoredScopes(consent?.scopes);
+  const grantedSet = new Set(granted);
   if (!consent) {
     const now = Math.floor(Date.now() / 1000);
     await orm.batch([
@@ -214,12 +221,15 @@ async function grantDeviceRequest(env: Env, userId: string, userCode: unknown) {
       ),
       bind,
     ]);
-  } else if (!requested.every((scope) => granted.includes(scope))) {
+  } else if (!requested.every((scope) => grantedSet.has(scope))) {
+    for (const scope of requested) {
+      grantedSet.add(scope);
+    }
     await orm.batch([
       orm
         .update(oauthConsent)
         .set({
-          scopes: JSON.stringify([...new Set([...granted, ...requested])]),
+          scopes: JSON.stringify([...grantedSet]),
           updatedAt: new Date(),
         })
         // Skipped if the consent changed since it was read.
@@ -247,8 +257,8 @@ async function grantDeviceRequest(env: Env, userId: string, userCode: unknown) {
     )
     .where(pendingRequest)
     .limit(1);
-  const covered = readStoredScopes(bound?.scopes);
-  if (!requested.every((scope) => covered.includes(scope)))
+  const coveredSet = new Set(readStoredScopes(bound?.scopes));
+  if (!requested.every((scope) => coveredSet.has(scope)))
     throw new APIError("CONFLICT", {
       error: "temporarily_unavailable",
       error_description:
@@ -258,18 +268,22 @@ async function grantDeviceRequest(env: Env, userId: string, userCode: unknown) {
 
 function splitScopes(value: unknown) {
   return typeof value === "string"
-    ? [...new Set(value.split(/\s+/).filter(Boolean))]
+    ? [...new Set(value.split(WHITESPACE_PATTERN).filter(Boolean))]
     : [];
 }
 
 function readStoredScopes(value: string | undefined) {
   if (!value) return [];
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (Array.isArray(parsed))
-      return parsed.filter((scope) => typeof scope === "string");
-  } catch {
-    // Consents from before 1.7 may hold a space-separated list.
+  const trimmed = value.trim();
+  if (!trimmed) return [];
+  if (trimmed.charCodeAt(0) === 91 /* "[" */) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed))
+        return parsed.filter((scope) => typeof scope === "string");
+    } catch {
+      // Consents from before 1.7 may hold a space-separated list.
+    }
   }
-  return splitScopes(value);
+  return splitScopes(trimmed);
 }
