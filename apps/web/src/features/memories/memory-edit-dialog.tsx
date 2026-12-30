@@ -240,7 +240,8 @@ export function MemoryEditDialog({
           <DialogTitle>Edit memory</DialogTitle>
           <DialogDescription>
             Saving makes a new version. The old one stays in the version
-            history.
+            history. If this memory is shared with a workspace, that share ends
+            and the new version has to be shared again.
           </DialogDescription>
         </DialogHeader>
         <MemoryEditForm isPending={isPending} memory={memory} onSubmit={save} />

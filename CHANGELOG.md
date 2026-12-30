@@ -38,7 +38,7 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 - A memory can be edited from the dashboard: **Edit** in the memory inspector
   changes its text, tags and importance. Saving stores a new version that
   supersedes the old one, and the inspector moves to it. An expiry still ahead
-  is kept.
+  is kept. Workspace shares of the old version end, and the dialog says so.
 - The memory inspector has a "Version history" section with the text a memory
   had before, when it changed and why, and the earlier versions it replaced.
 - The client SDK has `updateMemory(id, input)` for `PATCH /v1/memories/:id`.
