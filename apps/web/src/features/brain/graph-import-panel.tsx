@@ -15,12 +15,23 @@ import {
 } from "@openmemory/ui";
 import { useMachine } from "@xstate/react";
 import { ChevronDown } from "lucide-react";
-import { type FormEvent, useMemo, useState } from "react";
+import {
+  type DragEvent,
+  type FormEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { fromPromise } from "xstate";
 import { getGraphImportPreviewSummary } from "../../dashboard-model";
 import { useSafetySnapshotNotice } from "../history/snapshot-restore";
 import { useWorkspaceInvalidation } from "../workspace/queries";
 import { useWorkspace } from "../workspace/workspace-context";
+import {
+  formatImportBytes,
+  type ImportPayloadInspection,
+  readImportFile,
+} from "./import-file";
 import {
   canPreviewDraft,
   type ConflictPolicy,
@@ -34,6 +45,140 @@ const TONE_BADGE_CLASS: Record<string, string | undefined> = {
     "border-red-200 bg-red-50 text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200",
   warn: "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200",
 };
+
+type LoadedFile = {
+  inspection: Extract<ImportPayloadInspection, { ok: true }>;
+  name: string;
+};
+
+/** Drop or pick an export file, or paste JSON; large files skip the textarea. */
+function ImportPayloadField({
+  busy,
+  draft,
+  onChange,
+}: Readonly<{
+  busy: boolean;
+  draft: ImportDraft;
+  onChange: (patch: Partial<ImportDraft>) => void;
+}>) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [loaded, setLoaded] = useState<LoadedFile | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+
+  async function load(file: File | undefined) {
+    if (!file) return;
+    const result = await readImportFile(file);
+    if (!result.ok) {
+      setFileError(result.error);
+      return;
+    }
+    setFileError(null);
+    setLoaded({ inspection: result.inspection, name: file.name });
+    onChange({ payload: result.text });
+  }
+
+  function clear() {
+    setLoaded(null);
+    setFileError(null);
+    onChange({ payload: "" });
+    if (inputRef.current) inputRef.current.value = "";
+  }
+
+  function onDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setDragging(false);
+    if (!busy) void load(event.dataTransfer.files[0]);
+  }
+
+  return (
+    <div className="grid min-w-0 gap-1.5 md:col-span-3">
+      <Label htmlFor="importPayload">Graph export JSON</Label>
+      <div
+        className={
+          dragging
+            ? "grid gap-2 rounded-lg border border-dashed border-primary bg-primary/5 p-2"
+            : "grid gap-2 rounded-lg border border-dashed border-border p-2"
+        }
+        onDragLeave={() => setDragging(false)}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDrop={onDrop}
+      >
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <input
+            accept=".json,application/json"
+            aria-label="Choose export file"
+            className="sr-only"
+            disabled={busy}
+            id="importFile"
+            onChange={(event) => void load(event.target.files?.[0])}
+            ref={inputRef}
+            type="file"
+          />
+          <Button
+            disabled={busy}
+            onClick={() => inputRef.current?.click()}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            Choose file
+          </Button>
+          <span>or drop an export .json here, or paste it below.</span>
+        </div>
+        {loaded ? (
+          <div
+            aria-label="Loaded export file"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs"
+          >
+            <span className="grid gap-0.5">
+              <strong className="break-all text-foreground">
+                {loaded.name}
+              </strong>
+              <span className="text-muted-foreground">
+                {loaded.inspection.memoryCount} memories ·{" "}
+                {loaded.inspection.edgeCount} edges ·{" "}
+                {formatImportBytes(loaded.inspection.bytes)}
+                {loaded.inspection.exportedAt
+                  ? ` · exported ${loaded.inspection.exportedAt.slice(0, 10)}`
+                  : ""}
+              </span>
+            </span>
+            <Button
+              disabled={busy}
+              onClick={clear}
+              size="sm"
+              type="button"
+              variant="ghost"
+            >
+              Remove file
+            </Button>
+          </div>
+        ) : (
+          <Textarea
+            className="min-h-[120px] font-mono text-xs"
+            disabled={busy}
+            id="importPayload"
+            onChange={(event) => {
+              setFileError(null);
+              onChange({ payload: event.target.value });
+            }}
+            placeholder={`{"version":1,"exportedAt":"2026-07-18T00:00:00.000Z","memories":[],"edges":[]}`}
+            value={draft.payload}
+          />
+        )}
+      </div>
+      {fileError ? (
+        <p className="m-0 text-xs text-destructive" role="alert">
+          {fileError}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 function GraphImportForm({
   canImport,
@@ -105,17 +250,7 @@ function GraphImportForm({
           <option value="overwrite">Overwrite changed duplicates</option>
         </NativeSelect>
       </div>
-      <div className="grid min-w-0 gap-1.5 md:col-span-3">
-        <Label htmlFor="importPayload">Graph export JSON</Label>
-        <Textarea
-          className="min-h-[120px] font-mono text-xs"
-          disabled={busy}
-          id="importPayload"
-          onChange={(event) => onChange({ payload: event.target.value })}
-          placeholder={`{"version":1,"exportedAt":"2026-07-18T00:00:00.000Z","memories":[],"edges":[]}`}
-          value={draft.payload}
-        />
-      </div>
+      <ImportPayloadField busy={busy} draft={draft} onChange={onChange} />
       <div className="flex flex-wrap items-center gap-2 md:col-span-3">
         <Button
           disabled={!canPreview}
