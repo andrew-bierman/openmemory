@@ -1,6 +1,6 @@
 {
   "name": "@openmemory/api",
-  "version": "0.17.7",
+  "version": "0.17.9",
   "private": true,
   "type": "module",
   "exports": {

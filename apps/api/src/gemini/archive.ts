@@ -25,6 +25,13 @@ const UNIX_REGULAR_FILE = 0o100644;
  * produces before we can read it. Small writes cap that at ~4 MiB.
  */
 const INFLATE_INPUT_BYTES = 4 * 1024;
+const UTF8_ENCODER = new TextEncoder();
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", {
+  fatal: true,
+  ignoreBOM: true,
+});
+const WINDOWS_DRIVE_PREFIX = /^[a-z]:/i;
+const CONTROL_CHAR_REGEX = /\p{Cc}/u;
 
 type Entry = {
   name: string;
@@ -76,9 +83,8 @@ function tooLarge(reason: string): GeminiProfileError {
 export function writeZip(
   entries: ReadonlyArray<{ name: string; data: Uint8Array }>,
 ): Uint8Array<ArrayBuffer> {
-  const encoder = new TextEncoder();
   const files = entries.map(({ name, data }) => ({
-    name: encoder.encode(name),
+    name: UTF8_ENCODER.encode(name),
     data,
     crc: crc32(data),
   }));
@@ -343,9 +349,7 @@ function decodeName(raw: Uint8Array): string {
   let name: string;
   try {
     // Some tools (macOS) write UTF-8 without the flag, so always expect it.
-    name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-      raw,
-    );
+    name = STRICT_UTF8_DECODER.decode(raw);
   } catch {
     throw invalid("an entry name is not valid UTF-8");
   }
@@ -353,8 +357,8 @@ function decodeName(raw: Uint8Array): string {
     name === "" ||
     name.startsWith("/") ||
     name.includes("\\") ||
-    /^[a-z]:/i.test(name) ||
-    /\p{Cc}/u.test(name) ||
+    WINDOWS_DRIVE_PREFIX.test(name) ||
+    CONTROL_CHAR_REGEX.test(name) ||
     name.split("/").includes("..")
   ) {
     throw invalid("an entry has an unsafe name");
@@ -463,6 +467,9 @@ async function inflate(
       : invalid("an entry is damaged");
   }
 
+  if (chunks.length === 1) {
+    return chunks[0]!;
+  }
   const data = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
