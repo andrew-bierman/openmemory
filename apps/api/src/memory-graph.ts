@@ -663,24 +663,48 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   private invalidateMemoryShares(memoryId: string) {
+    this.invalidateMemorySharesBatch([memoryId]);
+  }
+
+  private invalidateMemorySharesBatch(memoryIds: string[]) {
+    if (memoryIds.length === 0) return;
+    const idsJson = JSON.stringify(memoryIds);
     const grants = this.sqlState.storage.sql
-      .exec<MemoryShareRow>(
-        "select * from memory_shares where memory_id = ? and revoked_at is null",
-        memoryId,
+      .exec<Pick<MemoryShareRow, "share_id" | "workspace_id" | "memory_id">>(
+        `select share_id, workspace_id, memory_id from memory_shares
+         where revoked_at is null
+           and memory_id in (select value from json_each(?))`,
+        idsJson,
       )
       .toArray();
+    if (grants.length === 0) return;
+    const now = new Date().toISOString();
     this.sqlState.storage.sql.exec(
-      "update memory_shares set revoked_at = ? where memory_id = ? and revoked_at is null",
-      new Date().toISOString(),
-      memoryId,
+      `update memory_shares set revoked_at = ?
+       where revoked_at is null
+         and memory_id in (select value from json_each(?))`,
+      now,
+      idsJson,
     );
-    for (const grant of grants)
-      this.auditMemoryShare(
-        grant.share_id,
-        grant.workspace_id,
-        memoryId,
-        "memory_invalidated",
-      );
+    // One statement for every grant; the audit table keeps one row each.
+    this.sqlState.storage.sql.exec(
+      `insert into memory_share_audit
+         (share_id, workspace_id, memory_id, event, created_at)
+       select json_extract(value, '$.shareId'),
+              json_extract(value, '$.workspaceId'),
+              json_extract(value, '$.memoryId'),
+              'memory_invalidated',
+              ?
+       from json_each(?)`,
+      now,
+      JSON.stringify(
+        grants.map((grant) => ({
+          shareId: grant.share_id,
+          workspaceId: grant.workspace_id,
+          memoryId: grant.memory_id,
+        })),
+      ),
+    );
   }
 
   async createIngestionJob(input: IngestionJobInput) {
@@ -1175,14 +1199,25 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
    */
   async classifyMemoriesForForget(ids: string[]) {
     this.assertTenantActive();
+    const uniqueIds = [...new Set(ids)];
+    const statusById = new Map<string, string>();
+    for (const row of this.sqlState.storage.sql
+      .exec<{ id: string; status: string }>(
+        `select id, status from memories
+         where id in (select value from json_each(?))`,
+        JSON.stringify(uniqueIds),
+      )
+      .toArray()) {
+      statusById.set(row.id, row.status);
+    }
     const live: string[] = [];
     const alreadyForgotten: string[] = [];
     const notFound: string[] = [];
-    for (const id of new Set(ids)) {
-      const memory = this.readMemoryRecord(id);
-      if (!memory) {
+    for (const id of uniqueIds) {
+      const status = statusById.get(id);
+      if (status === undefined) {
         notFound.push(id);
-      } else if (memory.status === "forgotten") {
+      } else if (status === "forgotten") {
         alreadyForgotten.push(id);
       } else {
         live.push(id);
@@ -1202,29 +1237,62 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       ...ForgetMemorySchema.parse(input),
       ids,
     });
+    const uniqueIds = [...new Set(data.ids)];
     const forgotten: string[] = [];
     const alreadyForgotten: string[] = [];
     const notFound: string[] = [];
     const now = new Date().toISOString();
 
     this.runGraphWriteSync(() => {
-      for (const id of new Set(data.ids)) {
-        const memory = this.readMemoryRecord(id);
-        if (!memory) {
-          notFound.push(id);
-          continue;
-        }
-        if (memory.status === "forgotten") {
-          alreadyForgotten.push(id);
-          continue;
-        }
-        this.invalidateMemoryShares(id);
-        this.markMemoryForgottenSync(id, data.reason, now);
-        forgotten.push(id);
+      const rowsById = new Map<
+        string,
+        { id: string; rowid: number; status: string }
+      >();
+      for (const row of this.sqlState.storage.sql
+        .exec<{ id: string; rowid: number; status: string }>(
+          `select id, rowid, status from memories
+           where id in (select value from json_each(?))`,
+          JSON.stringify(uniqueIds),
+        )
+        .toArray()) {
+        rowsById.set(row.id, row);
       }
+      const live: Array<{ id: string; rowid: number }> = [];
+      for (const id of uniqueIds) {
+        const row = rowsById.get(id);
+        if (!row) {
+          notFound.push(id);
+        } else if (row.status === "forgotten") {
+          alreadyForgotten.push(id);
+        } else {
+          live.push({ id, rowid: row.rowid });
+        }
+      }
+      if (live.length === 0) return;
+      this.invalidateMemorySharesBatch(live.map((memory) => memory.id));
+      this.markMemoriesForgottenSync(live, data.reason, now);
+      for (const memory of live) forgotten.push(memory.id);
     });
 
     return { forgotten, alreadyForgotten, notFound };
+  }
+
+  private markMemoriesForgottenSync(
+    memories: Array<{ id: string; rowid: number }>,
+    reason: string | undefined,
+    now: string,
+  ) {
+    if (memories.length === 0) return;
+    this.sqlState.storage.sql.exec(
+      `update memories
+       set status = 'forgotten', is_latest = 0, forgotten_at = ?, forget_reason = ?, updated_at = ?
+       where id in (select value from json_each(?))`,
+      now,
+      reason ?? null,
+      now,
+      JSON.stringify(memories.map((memory) => memory.id)),
+    );
+    this.deleteFts5ByRowIds(memories.map((memory) => memory.rowid));
   }
 
   private markMemoryForgottenSync(
@@ -3517,13 +3585,20 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
   }
 
   private deleteSearchIndexRow(rowid: number | undefined) {
-    if (!this.searchIndexWritable || rowid === undefined) {
+    if (rowid !== undefined) {
+      this.deleteSearchIndexRows([rowid]);
+    }
+  }
+
+  private deleteSearchIndexRows(rowids: number[]) {
+    if (!this.searchIndexWritable || rowids.length === 0) {
       return;
     }
     try {
       this.sqlState.storage.sql.exec(
-        `delete from memories_search where rowid = ?`,
-        rowid,
+        `delete from memories_search
+         where rowid in (select value from json_each(?))`,
+        JSON.stringify(rowids),
       );
     } catch (error) {
       this.disableSearchIndex(error);
@@ -3718,6 +3793,34 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       this.sqlState.storage.sql.exec(
         `delete from memories_fts where rowid = ?`,
         rowid,
+      );
+    } catch (error) {
+      this.disableFts5(error);
+    }
+  }
+
+  private deleteFts5ByRowIds(rowids: number[]) {
+    if (rowids.length === 0) return;
+    const rowidsJson = JSON.stringify(rowids);
+    if (this.searchIndexWritable) {
+      try {
+        this.sqlState.storage.sql.exec(
+          `delete from memories_search
+           where rowid in (select value from json_each(?))`,
+          rowidsJson,
+        );
+      } catch (error) {
+        this.disableSearchIndex(error);
+      }
+    }
+    if (!this.fts5Available) {
+      return;
+    }
+    try {
+      this.sqlState.storage.sql.exec(
+        `delete from memories_fts
+         where rowid in (select value from json_each(?))`,
+        rowidsJson,
       );
     } catch (error) {
       this.disableFts5(error);
