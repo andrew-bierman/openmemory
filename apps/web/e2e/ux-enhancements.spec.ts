@@ -46,6 +46,10 @@ test.describe("Web UX enhancements", () => {
 
     await seedChain(tenant);
     await useLocalTenant(page, tenant);
+    // The count only renders from client data, so it proves the form has
+    // hydrated. Filling the server-rendered input earlier sets the DOM value
+    // without React state, and the Clear button never appears.
+    await expect(page.getByTestId("memory-count")).toHaveText("4 memories");
 
     const dateInput = page.getByLabel("Recall as of date");
     const clearButton = page.getByRole("button", { name: "Clear as-of date" });

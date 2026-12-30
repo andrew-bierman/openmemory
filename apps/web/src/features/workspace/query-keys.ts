@@ -8,6 +8,7 @@ import type {
   MemoryPageQuery,
   OAuthClientRegistration,
   OAuthConnection,
+  SearchTuning,
 } from "@openmemory/client";
 
 export type OpenMemoryApi = ReturnType<typeof createOpenMemoryClient>;
@@ -65,11 +66,13 @@ export const sessionQueryKey = (apiBaseUrl: string) =>
 
 export const workspaceKeys = {
   account: (scope: QueryScope) => ["openmemory", "account", ...scope] as const,
+  /** Everything one metered recall sends. Keys hash `tuning` by value. */
   context: (
     scope: ReadScope,
     recallQuery: string | undefined,
     limit: number,
     includeHistorical: boolean,
+    tuning: SearchTuning,
     asOf?: string,
   ) =>
     [
@@ -78,6 +81,7 @@ export const workspaceKeys = {
       recallQuery,
       limit,
       includeHistorical,
+      tuning,
       asOf ?? "",
       ...scope,
     ] as const,

@@ -1,4 +1,5 @@
-import type { Memory, MemoryPage } from "@openmemory/client";
+import type { Memory, MemoryPage, SearchTuning } from "@openmemory/client";
+import { hashKey } from "@tanstack/react-query";
 import { describe, expect, test } from "vitest";
 import { toMemoryPageQuery } from "../memories/memories-search";
 import { summarizeMemoryPages } from "./memory-pages";
@@ -134,7 +135,7 @@ describe("summarizeMemoryPages", () => {
 describe("reads through a lens", () => {
   const lensAwareKeys = (scope: ReadScope) => [
     workspaceKeys.memoryPages(scope, toMemoryPageQuery({})),
-    workspaceKeys.context(scope, "falcon", 8, false),
+    workspaceKeys.context(scope, "falcon", 8, false, { hopDepth: 2 }),
     workspaceKeys.profile(scope),
     workspaceKeys.lensGraph(scope),
   ];
@@ -162,6 +163,38 @@ describe("reads through a lens", () => {
       expect(isKeyInScope(key, other)).toBe(false);
       expect(MEMORY_GRAPH_PREFIXES as readonly string[]).toContain(key[1]);
     }
+  });
+});
+
+describe("recall keys", () => {
+  const tuning: SearchTuning = {
+    semanticWeight: 0.45,
+    keywordWeight: 0.25,
+    graphWeight: 0.3,
+    hopDepth: 2,
+    decayModel: "fademem",
+    decayHalfLifeDays: 45,
+  };
+  const hash = (sent: SearchTuning) =>
+    hashKey(workspaceKeys.context(main, "falcon", 8, true, sent));
+
+  test("the same tuning is never asked twice, however it was built", () => {
+    const { semanticWeight, ...rest } = tuning;
+    expect(hash({ ...tuning })).toBe(hash(tuning));
+    expect(hash({ ...rest, semanticWeight })).toBe(hash(tuning));
+  });
+
+  test("a change to any tuning value is another recall", () => {
+    const changes: SearchTuning[] = [
+      { semanticWeight: 0.5 },
+      { keywordWeight: 0.5 },
+      { graphWeight: 0.5 },
+      { hopDepth: 3 },
+      { decayModel: "act_r" },
+      { decayHalfLifeDays: 90 },
+    ];
+    const hashes = changes.map((change) => hash({ ...tuning, ...change }));
+    expect(new Set([hash(tuning), ...hashes]).size).toBe(changes.length + 1);
   });
 });
 

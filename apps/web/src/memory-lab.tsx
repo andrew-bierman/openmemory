@@ -39,6 +39,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ColabPatchCard } from "./features/lab/colab-patch-card";
+import { ignoresHowWellMemoriesMatch } from "./features/memories/recall-model";
 
 const ALL_LAB_MEMORY_TYPES: Array<{
   id: LabMemoryType;
@@ -205,8 +206,102 @@ function RecallSettings({ config, set }: SettingsProps) {
             set("evolution", { showSuperseded })
           }
         />
+        <Separator />
+        <RankingSettings config={config} set={set} />
+        <Separator />
+        <DecaySettings config={config} set={set} />
       </div>
     </SectionCard>
+  );
+}
+
+const WEIGHTS = [
+  ["labSemanticWeight", "Semantic vector", "semanticWeight"],
+  ["labKeywordWeight", "Keyword BM25", "keywordWeight"],
+  ["labGraphWeight", "Graph traversal", "graphWeight"],
+] as const;
+
+function RankingSettings({ config, set }: SettingsProps) {
+  const { retrieval } = config;
+  return (
+    <SettingGroup
+      hint="Semantic and keyword count relative to each other. Graph counts up to 0.30; a higher value ranks the same."
+      title="Ranking"
+    >
+      {WEIGHTS.map(([id, label, key]) => (
+        <Slider
+          id={id}
+          key={id}
+          label={label}
+          max={1}
+          min={0}
+          onValueChange={(value) =>
+            set("retrieval", { [key]: Number(value.toFixed(2)) })
+          }
+          step={0.05}
+          value={retrieval[key]}
+          valueLabel={retrieval[key].toFixed(2)}
+        />
+      ))}
+      {ignoresHowWellMemoriesMatch(retrieval) ? (
+        <p
+          className="m-0 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+          role="status"
+        >
+          With semantic and keyword both at 0, every match scores 0 and recall
+          lists the last updated first. Raise one of them.
+        </p>
+      ) : null}
+      <Slider
+        id="labHopDepth"
+        label="Graph hop depth"
+        max={3}
+        min={1}
+        onValueChange={(hopDepth) => set("retrieval", { hopDepth })}
+        step={1}
+        value={retrieval.hopDepth}
+        valueLabel={`${retrieval.hopDepth} hop${retrieval.hopDepth === 1 ? "" : "s"}`}
+      />
+    </SettingGroup>
+  );
+}
+
+function DecaySettings({ config, set }: SettingsProps) {
+  const { decayHalfLifeDays, decayModel } = config.evolution;
+  return (
+    <SettingGroup title="Decay">
+      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="grid min-w-0 gap-1.5">
+          <Label htmlFor="labDecayModel">Decay model</Label>
+          <NativeSelect
+            id="labDecayModel"
+            onChange={(event) =>
+              set("evolution", {
+                decayModel: event.target.value as DecayModel,
+              })
+            }
+            value={decayModel}
+          >
+            <option value="fademem">FadeMem exponential</option>
+            <option value="act_r">ACT-R activation</option>
+            <option value="none">None (pinned)</option>
+          </NativeSelect>
+        </div>
+        <Slider
+          disabled={decayModel === "none"}
+          id="labDecayHalfLife"
+          label="Decay half-life"
+          max={365}
+          min={7}
+          onValueChange={(value) =>
+            set("evolution", { decayHalfLifeDays: value })
+          }
+          step={1}
+          value={decayHalfLifeDays}
+          valueLabel={`${decayHalfLifeDays}d`}
+        />
+      </div>
+    </SettingGroup>
   );
 }
 
@@ -372,10 +467,9 @@ function UnusedSettings({ config, set }: SettingsProps) {
           them yet. Changing one has no effect.
         </p>
         <div className="grid min-w-0 grid-cols-1 items-start gap-x-8 gap-y-5 lg:grid-cols-2">
-          <UnusedRetrieval config={config} set={set} />
+          <UnusedCapture config={config} set={set} />
           <div className="grid min-w-0 gap-5">
-            <UnusedCapture config={config} set={set} />
-            <UnusedDecay config={config} set={set} />
+            <UnusedReranking config={config} set={set} />
             <UnusedConsolidation config={config} set={set} />
           </div>
         </div>
@@ -384,44 +478,12 @@ function UnusedSettings({ config, set }: SettingsProps) {
   );
 }
 
-const WEIGHTS = [
-  ["labSemanticWeight", "Semantic vector", "semanticWeight"],
-  ["labKeywordWeight", "Keyword BM25", "keywordWeight"],
-  ["labGraphWeight", "Graph traversal", "graphWeight"],
-] as const;
-
-function UnusedRetrieval({ config, set }: SettingsProps) {
-  const { retrieval } = config;
+function UnusedReranking({ config, set }: SettingsProps) {
   return (
-    <SettingGroup title="Retrieval">
-      {WEIGHTS.map(([id, label, key]) => (
-        <Slider
-          id={id}
-          key={id}
-          label={label}
-          max={1}
-          min={0}
-          onValueChange={(value) =>
-            set("retrieval", { [key]: Number(value.toFixed(2)) })
-          }
-          step={0.05}
-          value={retrieval[key]}
-          valueLabel={retrieval[key].toFixed(2)}
-        />
-      ))}
-      <Slider
-        id="labHopDepth"
-        label="Graph hop depth"
-        max={3}
-        min={1}
-        onValueChange={(hopDepth) => set("retrieval", { hopDepth })}
-        step={1}
-        value={retrieval.hopDepth}
-        valueLabel={`${retrieval.hopDepth} hop${retrieval.hopDepth === 1 ? "" : "s"}`}
-      />
+    <SettingGroup title="Reranking">
       <LabSwitchRow
         ariaLabel="Prefer AI semantic reranking"
-        checked={retrieval.aiRerank}
+        checked={config.retrieval.aiRerank}
         hint="Your plan decides whether recall reranks with AI, not this switch."
         label="AI semantic reranking"
         onCheckedChange={(aiRerank) => set("retrieval", { aiRerank })}
@@ -505,45 +567,6 @@ function DefaultTags({
   );
 }
 
-function UnusedDecay({ config, set }: SettingsProps) {
-  const { decayHalfLifeDays, decayModel } = config.evolution;
-  return (
-    <SettingGroup title="Decay">
-      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="grid min-w-0 gap-1.5">
-          <Label htmlFor="labDecayModel">Decay model</Label>
-          <NativeSelect
-            id="labDecayModel"
-            onChange={(event) =>
-              set("evolution", {
-                decayModel: event.target.value as DecayModel,
-              })
-            }
-            value={decayModel}
-          >
-            <option value="fademem">FadeMem exponential</option>
-            <option value="act_r">ACT-R activation</option>
-            <option value="none">None (pinned)</option>
-          </NativeSelect>
-        </div>
-        <Slider
-          disabled={decayModel === "none"}
-          id="labDecayHalfLife"
-          label="Decay half-life"
-          max={365}
-          min={7}
-          onValueChange={(value) =>
-            set("evolution", { decayHalfLifeDays: value })
-          }
-          step={1}
-          value={decayHalfLifeDays}
-          valueLabel={`${decayHalfLifeDays}d`}
-        />
-      </div>
-    </SettingGroup>
-  );
-}
-
 function UnusedConsolidation({ config, set }: SettingsProps) {
   const { cadence, contradictionPolicy, minClusterSize } = config.consolidation;
   return (
@@ -600,11 +623,15 @@ function UnusedConsolidation({ config, set }: SettingsProps) {
 
 function SettingGroup({
   children,
+  hint,
   title,
-}: Readonly<{ children: ReactNode; title: string }>) {
+}: Readonly<{ children: ReactNode; hint?: string; title: string }>) {
   return (
     <section aria-label={title} className="grid min-w-0 gap-3">
-      <h3 className="m-0 text-xs font-semibold text-foreground">{title}</h3>
+      <div className="flex items-center gap-1.5">
+        <h3 className="m-0 text-xs font-semibold text-foreground">{title}</h3>
+        {hint ? <InfoTooltip content={hint} label={`About ${title}`} /> : null}
+      </div>
       {children}
     </section>
   );

@@ -39,6 +39,18 @@ export function deleteTenantSnapshots(
   return deleteR2Prefix(env, tenantSnapshotPrefix(tenantId));
 }
 
+/**
+ * True when an R2 cleanup left objects behind or could not list them. Account
+ * deletion must stop on this while the account still exists: once the
+ * control-plane rows are gone nobody can authenticate to retry, and the
+ * remaining objects are orphaned.
+ */
+export function exportCleanupFailed(
+  result: TenantExportCleanupResult | undefined,
+) {
+  return result !== undefined && result.failed > 0;
+}
+
 async function deleteR2Prefix(
   env: Env,
   prefix: string,

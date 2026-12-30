@@ -293,23 +293,32 @@ test("a shared memory stops being readable once it expires", async () => {
       ).status,
     ).toBe(409);
 
-    const validUntil = Date.now() + 4000;
-    const expiring = (
-      await call("create", {
-        content: "until then",
-        validUntil: new Date(validUntil).toISOString(),
-      })
-    ).body;
-    const shared = await call("share", {
-      ...intent,
-      memoryId: expiring.id,
-      requestId: "expiring",
-    });
-    expect(shared.status).toBe(200);
-    const key = { shareId: shared.body.shareId, workspaceId: "workspace" };
-    expect((await call("read-share", undefined, key)).body.content).toBe(
-      "until then",
-    );
+    // The share and the first read must both land before validUntil. A fixed
+    // 4s window races on a loaded runner, so only assert on an attempt that
+    // finished inside its window and widen the window otherwise.
+    let validUntil = 0;
+    let key = { shareId: "", workspaceId: "workspace" };
+    for (let windowMs = 4000; ; windowMs *= 2) {
+      validUntil = Date.now() + windowMs;
+      const expiring = (
+        await call("create", {
+          content: "until then",
+          validUntil: new Date(validUntil).toISOString(),
+        })
+      ).body;
+      const shared = await call("share", {
+        ...intent,
+        memoryId: expiring.id,
+        requestId: `expiring-${windowMs}`,
+      });
+      key = { shareId: String(shared.body.shareId), workspaceId: "workspace" };
+      const read = await call("read-share", undefined, key);
+      if (Date.now() < validUntil - 250 || windowMs >= 16_000) {
+        expect(shared.status).toBe(200);
+        expect(read.body.content).toBe("until then");
+        break;
+      }
+    }
     await delay(validUntil - Date.now() + 100);
     expect((await call("read-share", undefined, key)).body).toBeNull();
   } finally {

@@ -322,8 +322,12 @@ test("the Lab separates what is used from what is only saved, and the trace show
   await expect(lab.getByText("Used by Remember and Brain")).toBeVisible();
   const unused = page.getByTestId("lab-unused");
   const weight = page.locator("#labSemanticWeight");
-  await expect(weight).toBeHidden();
-  await expect(page.locator("#labHopDepth")).toBeHidden();
+  const hops = page.locator("#labHopDepth");
+  const halfLife = page.locator("#labDecayHalfLife");
+  for (const setting of [weight, hops, halfLife]) {
+    await expect(setting).toBeVisible();
+  }
+  await expect(page.locator("#labDefaultTags")).toBeHidden();
 
   const nav = page.getByRole("navigation", { name: "Main navigation" });
   const trace = page.getByTestId("recall-trace");
@@ -350,8 +354,17 @@ test("the Lab separates what is used from what is only saved, and the trace show
   // A cached answer must not go stale on a slow machine and be asked again.
   await page.clock.setFixedTime(new Date());
   const [first] = await recall();
+  const tuning = {
+    semanticWeight: 0.45,
+    keywordWeight: 0.25,
+    graphWeight: 0.3,
+    hopDepth: 2,
+    decayModel: "fademem",
+    decayHalfLifeDays: 45,
+  };
   expect(first).toMatchObject({ lens: "coding", limit: 8 });
   expect(first?.includeHistorical).toBe(true);
+  expect(first?.tuning).toEqual(tuning);
   await expect(trace).toContainText("LensCoding");
   await expect(trace).toContainText("Result limit8");
   await expect(trace).toContainText("Historyincluded");
@@ -375,26 +388,70 @@ test("the Lab separates what is used from what is only saved, and the trace show
   } else {
     await expect(trace).not.toContainText("AI rerank");
   }
-  await expect(trace.getByText(/BM25|hop|FadeMem|%/)).toHaveCount(0);
+  for (const signal of [
+    "Semantic weight0.45",
+    "Keyword weight0.25",
+    "Graph weight0.30",
+    "Graph hops2",
+    "DecayFadeMem, 45d",
+  ]) {
+    await expect(trace).toContainText(signal);
+  }
 
-  // A weight is only saved, so changing one asks nothing again.
-  await nav.getByRole("link", { name: "Lab", exact: true }).click();
+  // The AI rerank switch is only saved, so changing it asks nothing again.
+  const openLab = () =>
+    nav.getByRole("link", { name: "Lab", exact: true }).click();
+  await openLab();
   await unused.getByRole("button", { name: "Saved, not used yet" }).click();
   await expect(unused).toContainText("Changing one has no effect.");
-  await weight.fill("0.9");
-  await expect(weight).toHaveValue("0.9");
+  await unused
+    .getByRole("switch", { name: "Prefer AI semantic reranking" })
+    .click();
   expect(await recall()).toEqual([]);
 
-  // With nothing cached, the saved weight still leaves the question as it was.
-  await nav.getByRole("link", { name: "Lab", exact: true }).click();
+  // Moving a weight asks nothing in the Lab, and the next recall asks once.
+  await openLab();
+  const beforeDrag = asked.length;
+  for (const value of ["0.6", "0.75", "0.9"]) {
+    await weight.fill(value);
+    await expect(weight).toHaveValue(value);
+  }
+  expect(asked).toHaveLength(beforeDrag);
+  const reweighted = { ...first, tuning: { ...tuning, semanticWeight: 0.9 } };
+  expect(await recall()).toEqual([reweighted]);
+  await expect(trace).toContainText("Semantic weight0.90");
+  await openLab();
+  expect(await recall()).toEqual([]);
+
+  // The saved weight is still sent after a reload, with nothing cached.
+  await openLab();
   await page.reload({ waitUntil: "networkidle" });
   await expect(weight).toHaveValue("0.9");
-  expect(await recall()).toEqual([first]);
+  expect(await recall()).toEqual([reweighted]);
+
+  // Hop depth and decay are sent too. Without decay there is no half-life.
+  await openLab();
+  await hops.fill("3");
+  await page.locator("#labDecayModel").selectOption("none");
+  await expect(halfLife).toBeDisabled();
+  const undecayed = {
+    ...reweighted,
+    tuning: {
+      semanticWeight: 0.9,
+      keywordWeight: 0.25,
+      graphWeight: 0.3,
+      hopDepth: 3,
+      decayModel: "none",
+    },
+  };
+  expect(await recall()).toEqual([undecayed]);
+  await expect(trace).toContainText("Graph hops3");
+  await expect(trace).toContainText("Decaynone");
 
   await nav.getByRole("link", { name: "Lab", exact: true }).click();
   await page.locator("#labResultLimit").fill("5");
   const [second] = await recall();
-  expect(second).toEqual({ ...first, limit: 5 });
+  expect(second).toEqual({ ...undecayed, limit: 5 });
   await expect(trace).toContainText("Result limit5");
 
   await nav.getByRole("link", { name: "Lab", exact: true }).click();
@@ -404,6 +461,20 @@ test("the Lab separates what is used from what is only saved, and the trace show
   const [third] = await recall();
   expect(third).toEqual({ ...second, includeHistorical: false });
   await expect(trace).toContainText("Historyleft out");
+});
+
+test("the Lab warns when neither weight that reads the question is left", async ({
+  page,
+}) => {
+  await openWorkspace(page, `lab-weights-e2e-${crypto.randomUUID()}`, "/lab");
+  const warning = page.getByText("every match scores 0");
+  await page.locator("#labSemanticWeight").fill("0");
+  await expect(page.locator("#labSemanticWeight")).toHaveValue("0");
+  await expect(warning).toHaveCount(0);
+  await page.locator("#labKeywordWeight").fill("0");
+  await expect(warning).toBeVisible();
+  await page.locator("#labKeywordWeight").fill("0.05");
+  await expect(warning).toHaveCount(0);
 });
 
 test("typed tags and JSON edits in the Lab are kept, applied and dropped as shown", async ({

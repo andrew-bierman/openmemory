@@ -18,7 +18,7 @@
 - `GET /v1/memories` (cursor pagination, search, filters and sort; see [Listing memories](#listing-memories))
 - `GET /v1/memories/:id`
 - `GET /v1/memories/:id/history` (current row, raw record and archived revisions; `limit` default 50, max 200; see [Raw memories](data-model.md#raw-memories-and-derived-views))
-- `PATCH /v1/memories/:id`
+- `PATCH /v1/memories/:id` (stores a new version under a new id; see [Updating a memory](#updating-a-memory))
 - `DELETE /v1/memories/:id`
 - `POST /v1/memories/forget` (bulk forget by id, session only; takes a safety snapshot first; see [Bulk forget](#bulk-forget))
 - `POST /v1/search`
@@ -210,6 +210,43 @@ response: a bare `Memory[]` ordered by `created_at desc`, with `limit`
 (default 200, max 1000), `offset`, `includeHistorical` and the
 `x-total-count`/`x-has-more` headers. In page mode,
 `includeHistorical=true` changes the default `status` to `historical`.
+
+### Updating a memory
+
+`PATCH /v1/memories/:id` never rewrites the text in place. It stores a new
+memory, returns it, and links it to the one named in the path. `content` is
+required; the rest is optional.
+
+| Field | Meaning | When left out |
+| --- | --- | --- |
+| `relationship` | `updates` replaces the memory: the old one becomes `superseded` and the new one names it in `supersedesId`. `extends` and `derives` keep the old one active | `updates` |
+| `tags` | Replaces the tags; tags found in the new text are added to them | Kept |
+| `metadata` | Merged into the current metadata | Kept |
+| `confidence`, `importance` | 0 to 1 | Kept |
+| `validFrom`, `validUntil` | When the new version applies | For `updates`: from now, with no end, even if the old one had one. Otherwise kept |
+| `source` | Where the new version came from | `api` |
+
+Each call costs one daily write. The answer is `404` for an unknown or forgotten
+memory.
+
+An `updates` call ends every workspace share of the memory it replaces. The new
+version is not shared until it is shared again.
+
+In the SDK:
+
+```ts
+const updated = await client.updateMemory(id, {
+  content: "We ship on Mondays.",
+  importance: 0.9,
+});
+updated.id; // a new id; `updated.supersedesId === id`
+
+const { current, raw, revisions } = await client.getMemoryHistory(updated.id);
+```
+
+`getMemoryHistory` covers one id. To read what an edit replaced, follow
+`supersedesId` back. The dashboard does both: **Edit** and **Version history**
+are in the memory inspector.
 
 ### Bulk forget
 

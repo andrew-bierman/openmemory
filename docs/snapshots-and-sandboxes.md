@@ -356,7 +356,10 @@ not deleted after a promote.
 purged, it stops before touching the owner's graph, control-plane rows, or
 snapshots, and returns `500 sandbox_cleanup_failed` with `sandboxErrors` and
 `sandboxesDeleted`. The registry rows for the failed sandboxes stay so a retry
-finishes the job. After purging, it re-lists the registry (up to three rounds)
+finishes the job. If stored snapshots or exports then cannot be deleted from
+R2, it stops before the owner's graph and control-plane rows and returns
+`500 export_cleanup_failed` with the `exports` and `snapshots` cleanup results,
+so the still-signed-in owner can retry. After purging, it re-lists the registry (up to three rounds)
 to catch a sandbox created mid-deletion. A sandbox whose seed finishes after
 its registry row is gone purges its own graph and fails with
 `409 sandbox_seed_aborted`. The success response includes `sandboxesDeleted`

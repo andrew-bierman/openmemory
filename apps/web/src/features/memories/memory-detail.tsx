@@ -8,6 +8,8 @@ import { CopyTextButton } from "../workspace/copy-text-button";
 import type { LoadState } from "../workspace/load-state";
 import { PendingBlock } from "../workspace/pending-value";
 import { usePrefetchMemory } from "../workspace/queries";
+import { MemoryEditDialog } from "./memory-edit-dialog";
+import { MemoryHistorySection } from "./memory-history";
 
 export function MemoryMeta({ memory }: Readonly<{ memory: Memory }>) {
   return (
@@ -180,6 +182,11 @@ export function MemoryDetail({
                 </Button>
               </div>
             ) : null}
+            <MemoryEditDialog
+              key={memory.id}
+              memory={memory}
+              onUpdated={onInspect}
+            />
             <Button
               onClick={() => void onForget(memory.id)}
               size="sm"
@@ -194,6 +201,11 @@ export function MemoryDetail({
           <LensAssignment key={memory.id} memoryId={memory.id} />
         )}
       </article>
+      <MemoryHistorySection
+        key={memory.id}
+        memory={memory}
+        onInspect={onInspect}
+      />
       <div className="flex flex-wrap items-baseline gap-2">
         <h2 className="m-0 text-sm font-semibold tracking-tight text-foreground">
           Neighbors
