@@ -119,11 +119,11 @@ const EndpointFields = memo(function EndpointFields({
   const fields = useMemo(() => getEndpointFieldEntries(endpoints), [endpoints]);
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-      {fields.map(({ id, label, value }) => (
+      {fields.map(({ copyLabel, id, label, value }) => (
         <div className="grid min-w-0 gap-1.5" key={id}>
           <div className="flex items-center justify-between gap-2">
             <Label htmlFor={id}>{label}</Label>
-            <CopyTextButton label={`Copy ${label}`} text={value} />
+            <CopyTextButton label={copyLabel} text={value} />
           </div>
           <Input id={id} readOnly value={value} />
         </div>

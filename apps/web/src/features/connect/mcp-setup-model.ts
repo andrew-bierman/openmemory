@@ -4,6 +4,7 @@ import type { McpEndpoints } from "./mcp-clients";
 export type OAuthClientStatusFilter = "all" | "active" | "disabled";
 
 export type EndpointFieldEntry = Readonly<{
+  copyLabel: string;
   id: string;
   label: string;
   value: string;
@@ -14,14 +15,26 @@ export function getEndpointFieldEntries(
   endpoints: McpEndpoints,
 ): readonly EndpointFieldEntry[] {
   return [
-    { id: "mcpUrl", label: "Server URL", value: endpoints.mcpUrl },
-    { id: "issuer", label: "OAuth issuer", value: endpoints.issuerUrl },
     {
+      copyLabel: "Copy MCP endpoint",
+      id: "mcpUrl",
+      label: "Server URL",
+      value: endpoints.mcpUrl,
+    },
+    {
+      copyLabel: "Copy issuer address",
+      id: "issuer",
+      label: "OAuth issuer",
+      value: endpoints.issuerUrl,
+    },
+    {
+      copyLabel: "Copy auth discovery URL",
       id: "authorizationMetadata",
       label: "Authorization metadata",
       value: endpoints.authServerMetadataUrl,
     },
     {
+      copyLabel: "Copy resource discovery URL",
       id: "resourceMetadata",
       label: "Protected resource metadata",
       value: endpoints.protectedResourceMetadataUrl,

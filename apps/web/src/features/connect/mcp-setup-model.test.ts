@@ -45,30 +45,42 @@ const CLIENTS: OAuthClientRegistration[] = [
 
 describe("mcp-setup-model", () => {
   test("returns ordered endpoint fields for copy and label binding", () => {
-    expect(getEndpointFieldEntries(ENDPOINTS)).toEqual([
+    const entries = getEndpointFieldEntries(ENDPOINTS);
+    expect(entries).toEqual([
       {
+        copyLabel: "Copy MCP endpoint",
         id: "mcpUrl",
         label: "Server URL",
         value: "https://openmemory.example.com/mcp?sandbox=sbx-1&lens=coding",
       },
       {
+        copyLabel: "Copy issuer address",
         id: "issuer",
         label: "OAuth issuer",
         value: "https://openmemory.example.com/api/auth",
       },
       {
+        copyLabel: "Copy auth discovery URL",
         id: "authorizationMetadata",
         label: "Authorization metadata",
         value:
           "https://openmemory.example.com/.well-known/oauth-authorization-server/api/auth",
       },
       {
+        copyLabel: "Copy resource discovery URL",
         id: "resourceMetadata",
         label: "Protected resource metadata",
         value:
           "https://openmemory.example.com/.well-known/oauth-protected-resource/mcp",
       },
     ]);
+    // Copy button aria-labels must stay disjoint from input <Label> text so
+    // assistive tech and getByLabel() resolve unambiguously to the input.
+    for (const entry of entries) {
+      expect(entry.copyLabel.toLowerCase()).not.toContain(
+        entry.label.toLowerCase(),
+      );
+    }
   });
 
   test("serializes client-config.json with transport, endpoints, and scopes", () => {
