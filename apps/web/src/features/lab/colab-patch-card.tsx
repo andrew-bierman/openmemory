@@ -2,7 +2,7 @@ import type { MemoryLabConfig } from "@openmemory/core";
 import { Badge, Button, Card, Textarea } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Copy, Download, Upload, X } from "lucide-react";
+import { Copy, Download, GitCompare, Upload, X } from "lucide-react";
 import { type ChangeEvent, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useMemoryLabConfig } from "../../memory-lab-store";
@@ -13,12 +13,18 @@ import {
 import { useWorkspaceInvalidation } from "../workspace/queries";
 import { useWorkspace } from "../workspace/workspace-context";
 import {
+  ColabPatchDiffPanel,
+  ColabPatchQualityAuditPanel,
+} from "./colab-patch-audit";
+import {
   ColabEvalLeaderboardPanel,
   ColabSemanticScatterMap,
 } from "./colab-patch-map";
 import {
+  auditColabPatchQuality,
   buildFilteredPatchJson,
   computeTunedConfigDiff,
+  diffColabPatches,
   filterEdgesByMinWeight,
   getFilteredReviewCandidates,
   type ParsedColabPatch,
@@ -74,6 +80,7 @@ function ColabPatchCardHeader({
   hasContent,
   hasPatch,
   onClear,
+  onCompareClick,
   onCopyCli,
   onDownloadFiltered,
   onUploadClick,
@@ -81,6 +88,7 @@ function ColabPatchCardHeader({
   hasContent: boolean;
   hasPatch: boolean;
   onClear: () => void;
+  onCompareClick: () => void;
   onCopyCli: () => void;
   onDownloadFiltered: () => void;
   onUploadClick: () => void;
@@ -105,6 +113,15 @@ function ColabPatchCardHeader({
         </Button>
         {hasPatch ? (
           <>
+            <Button
+              onClick={onCompareClick}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <GitCompare aria-hidden="true" className="h-3.5 w-3.5" />
+              Compare .json
+            </Button>
             <Button
               onClick={onDownloadFiltered}
               size="sm"
@@ -137,6 +154,9 @@ function ColabPatchCardHeader({
 }
 
 function ColabPatchStudioBody({
+  baselineError,
+  baselineLabel,
+  baselinePatch,
   canQueryTenant,
   currentConfig,
   dismissedIds,
@@ -144,6 +164,7 @@ function ColabPatchStudioBody({
   minEdgeWeight,
   onApplyConfigObject,
   onApplyEdges,
+  onClearBaseline,
   onDismissCandidate,
   onForget,
   onInspect,
@@ -156,6 +177,9 @@ function ColabPatchStudioBody({
   queueFilter,
   queueQuery,
 }: Readonly<{
+  baselineError: string | null;
+  baselineLabel: string | null;
+  baselinePatch: ParsedColabPatch | null;
   canQueryTenant: boolean;
   currentConfig: MemoryLabConfig;
   dismissedIds: Set<string>;
@@ -166,6 +190,7 @@ function ColabPatchStudioBody({
     label?: string,
   ) => void;
   onApplyEdges: (edges: ParsedColabPatch["edges"]) => void;
+  onClearBaseline: () => void;
   onDismissCandidate: (id: string) => void;
   onForget: (id: string) => Promise<void>;
   onInspect: (id: string) => void;
@@ -181,6 +206,14 @@ function ColabPatchStudioBody({
   const filteredEdges = useMemo(
     () => filterEdgesByMinWeight(patch.edges, minEdgeWeight),
     [minEdgeWeight, patch.edges],
+  );
+  const qualityAudit = useMemo(
+    () => auditColabPatchQuality(patch, filteredEdges),
+    [filteredEdges, patch],
+  );
+  const patchDiff = useMemo(
+    () => (baselinePatch ? diffColabPatches(baselinePatch, patch) : null),
+    [baselinePatch, patch],
   );
   const configDiffRows = useMemo(
     () => computeTunedConfigDiff(currentConfig, patch.tunedConfig),
@@ -200,6 +233,13 @@ function ColabPatchStudioBody({
     <div className="grid min-w-0 gap-3.5">
       <ColabPatchSummaryStrip patch={patch} />
 
+      <ColabPatchDiffPanel
+        baselineError={baselineError}
+        baselineLabel={baselineLabel}
+        diff={patchDiff}
+        onClearBaseline={onClearBaseline}
+      />
+
       <ColabSemanticScatterMap
         clusters={patch.clusterSummaries}
         filteredEdges={filteredEdges}
@@ -216,6 +256,8 @@ function ColabPatchStudioBody({
         onMinEdgeWeightChange={onMinEdgeWeightChange}
         totalEdges={patch.edges.length}
       />
+
+      <ColabPatchQualityAuditPanel audit={qualityAudit} />
 
       {patch.tunedConfig ? (
         <ColabConfigDiffPanel
@@ -274,10 +316,16 @@ export function ColabPatchCard({
   const reinforceMemory = useReinforceMemory();
   const applyEdges = useApplyLatentEdges();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const baselineInputRef = useRef<HTMLInputElement | null>(null);
 
   const [rawPatch, setRawPatch] = useState("");
   const [patch, setPatch] = useState<ParsedColabPatch | null>(null);
   const [parseError, setParseError] = useState<string | null>(null);
+  const [baselinePatch, setBaselinePatch] = useState<ParsedColabPatch | null>(
+    null,
+  );
+  const [baselineLabel, setBaselineLabel] = useState<string | null>(null);
+  const [baselineError, setBaselineError] = useState<string | null>(null);
   const [minEdgeWeight, setMinEdgeWeight] = useState(0.5);
   const [queueFilter, setQueueFilter] = useState<ReviewQueueFilter>("all");
   const [queueQuery, setQueueQuery] = useState("");
@@ -318,10 +366,40 @@ export function ColabPatchCard({
     }
   }
 
+  async function handleBaselineFileChange(
+    event: ChangeEvent<HTMLInputElement>,
+  ) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const parsed = parseColabPatchJson(await file.text());
+      setBaselinePatch(parsed);
+      setBaselineLabel(file.name);
+      setBaselineError(null);
+      toast.success(`Comparing against baseline ${file.name}`);
+    } catch (error) {
+      setBaselinePatch(null);
+      setBaselineLabel(file.name);
+      setBaselineError(
+        error instanceof Error
+          ? error.message
+          : `Failed to parse ${file.name}.`,
+      );
+    }
+  }
+
+  function handleClearBaseline() {
+    setBaselinePatch(null);
+    setBaselineLabel(null);
+    setBaselineError(null);
+  }
+
   function handleClear() {
     setRawPatch("");
     setPatch(null);
     setParseError(null);
+    handleClearBaseline();
     setDismissedIds(new Set());
     setQueueQuery("");
   }
@@ -392,10 +470,19 @@ export function ColabPatchCard({
         ref={fileInputRef}
         type="file"
       />
+      <input
+        accept=".json,application/json"
+        aria-label="Upload baseline Colab patch JSON to compare"
+        className="hidden"
+        onChange={(event) => void handleBaselineFileChange(event)}
+        ref={baselineInputRef}
+        type="file"
+      />
       <ColabPatchCardHeader
         hasContent={Boolean(rawPatch || patch)}
         hasPatch={Boolean(patch)}
         onClear={handleClear}
+        onCompareClick={() => baselineInputRef.current?.click()}
         onCopyCli={() => void handleCopyCliCommand()}
         onDownloadFiltered={handleDownloadFilteredPatch}
         onUploadClick={() => fileInputRef.current?.click()}
@@ -429,6 +516,9 @@ export function ColabPatchCard({
 
       {patch ? (
         <ColabPatchStudioBody
+          baselineError={baselineError}
+          baselineLabel={baselineLabel}
+          baselinePatch={baselinePatch}
           canQueryTenant={canQueryTenant}
           currentConfig={currentConfig}
           dismissedIds={dismissedIds}
@@ -436,6 +526,7 @@ export function ColabPatchCard({
           minEdgeWeight={minEdgeWeight}
           onApplyConfigObject={handleApplyConfigObject}
           onApplyEdges={(edges) => applyEdges.mutate(edges)}
+          onClearBaseline={handleClearBaseline}
           onDismissCandidate={handleDismissCandidate}
           onForget={forgetMemory}
           onInspect={handleInspect}
