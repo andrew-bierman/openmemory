@@ -34,6 +34,8 @@ const PR_LIMIT = 1000;
  */
 const LOGIN =
   /^(?=.{1,39}$)[a-z\d](?:[a-z\d]|-(?=[a-z\d]))*(?:_[a-z\d]{3,8})?$/i;
+const REPO_NAME_RE = /^[\w.-]{1,100}$/;
+const REPO_WITH_OWNER_RE = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 
 /** The login to read, or undefined when gh can't say who is signed in. */
 export function githubLogin(run: CommandRunner, requested?: string) {
@@ -51,7 +53,7 @@ export function githubLogin(run: CommandRunner, requested?: string) {
 
 function parseRepo(value: unknown): GitHubRepo | undefined {
   if (!isRecord(value) || typeof value.name !== "string") return;
-  if (!/^[\w.-]{1,100}$/.test(value.name)) return;
+  if (!REPO_NAME_RE.test(value.name)) return;
   if (!dayOf(value.createdAt)) return;
   const language = isRecord(value.primaryLanguage)
     ? value.primaryLanguage.name
@@ -80,8 +82,7 @@ function parseRepo(value: unknown): GitHubRepo | undefined {
 function parsePr(value: unknown): GitHubPr | undefined {
   if (!isRecord(value) || !isRecord(value.repository)) return;
   const repo = value.repository.nameWithOwner;
-  if (typeof repo !== "string" || !/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(repo))
-    return;
+  if (typeof repo !== "string" || !REPO_WITH_OWNER_RE.test(repo)) return;
   if (typeof value.title !== "string" || !dayOf(value.closedAt)) return;
   return { repo, title: value.title, closedAt: value.closedAt as string };
 }
@@ -197,14 +198,11 @@ export function collectGitHub(
 
 function repoMemory(user: string, repo: GitHubRepo): Candidate | undefined {
   const description = safeText(repo.description);
+  if (description === undefined) return;
   const topics = safeText(repo.topics.join(", "));
+  if (topics === undefined) return;
   const language = safeText(repo.language);
-  if (
-    description === undefined ||
-    topics === undefined ||
-    language === undefined
-  )
-    return;
+  if (language === undefined) return;
   const created = repo.createdAt.slice(0, 10);
   const kind = [
     repo.isArchived ? "archived" : "",
@@ -243,15 +241,20 @@ function monthMemory(
   // Newest first, as readPrs sorted them.
   const { repo, closedAt } = prs[0]!;
   const month = closedAt.slice(0, 7);
-  let content = `In ${month}, the user (GitHub ${user}) merged ${prs.length} pull request${prs.length === 1 ? "" : "s"} in ${repo}. Titles, newest first:`;
+  const header = `In ${month}, the user (GitHub ${user}) merged ${prs.length} pull request${prs.length === 1 ? "" : "s"} in ${repo}. Titles, newest first:`;
+  const lines = [header];
+  let totalLength = header.length;
   let listed = 0;
   for (const title of titles) {
-    if (content.length + title.length + 1 > MAX_CONTENT) break;
-    content += `\n${title}`;
+    if (totalLength + title.length + 1 > MAX_CONTENT) break;
+    lines.push(title);
+    totalLength += title.length + 1;
     listed++;
   }
-  if (listed < prs.length)
-    content += `\n[truncated: ${prs.length - listed} more not listed]`;
+  if (listed < prs.length) {
+    lines.push(`[truncated: ${prs.length - listed} more not listed]`);
+  }
+  const content = lines.join("\n");
   return {
     date: closedAt,
     item: {
