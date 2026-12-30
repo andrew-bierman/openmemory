@@ -102,13 +102,16 @@ describe("dreaming indexed candidate generation & parity", () => {
   test("indexed link weaving and large sparse 200-memory graph stay fast and deterministic", () => {
     const memories: MemoryRecord[] = [];
     for (let i = 0; i < 196; i += 1) {
+      const code =
+        String.fromCharCode(97 + Math.floor(i / 26)) +
+        String.fromCharCode(97 + (i % 26));
       memories.push(
         makeMemory(
           `m_noise_${i}`,
-          `Unique isolated record alpha_${i} beta_${i} gamma_${i}`,
+          `kw${code}alpha kw${code}beta kw${code}gamma`,
           {
-            tags: [`iso_${i}`],
-            entityIds: [`entity_${i}`],
+            tags: [`tag${code}`],
+            entityIds: [`ent${code}`],
             createdAt: `2026-05-${String((i % 28) + 1).padStart(2, "0")}T00:00:00.000Z`,
             updatedAt: `2026-05-${String((i % 28) + 1).padStart(2, "0")}T00:00:00.000Z`,
           },
