@@ -38,6 +38,7 @@ openmemory-colab-patch.json (validated v1 schema)
 | [`09_link_prediction_and_graph_compression.ipynb`](./09_link_prediction_and_graph_compression.ipynb) | 5-way holdout link prediction benchmark (`common_neighbors`, `jaccard_topology`, `adamic_adar`, `semantic_cosine`, `hybrid_adamic_semantic`), $O(V+E)$ Tarjan articulation points & bridge-edge resilience auditor, and memory distillation token compression planner. |
 | [`10_interactive_html_report_export.ipynb`](./10_interactive_html_report_export.ipynb) | Zero-dependency standalone interactive HTML5/SVG diagnostic report exporter (`openmemory-ml-report.html`) with live 2D cluster map search/filters, decay curves, eval leaderboard, review queues, and 1-click Patch JSON download. |
 | [`11_graph_rag_paths_and_counterfactual_eval.ipynb`](./11_graph_rag_paths_and_counterfactual_eval.ipynb) | Multi-hop Graph RAG spreading-activation path explainer (`seed --[rel]--> mid --[rel]--> target`), leave-one-edge-out & leave-one-relationship-out counterfactual ablation catching harmful distractor edges, and coordinate-optimized per-type temporal half-life calibration. |
+| [`12_synthetic_benchmark_and_bias_audit.ipynb`](./12_synthetic_benchmark_and_bias_audit.ipynb) | Deterministic synthetic ground-truth benchmark generator, exact NMI & Adjusted Rand Index (ARI) clustering evaluation, duplicate/contradiction P/R/F1 scoring, and Gini exposure inequality / hub-monopoly / recency-bias fairness auditor. |
 
 ## Core Capabilities (`openmemory_ml.py`)
 
@@ -82,6 +83,9 @@ openmemory-colab-patch.json (validated v1 schema)
 14. **Graph RAG Path Explainability & Counterfactual Edge Ablation (`openmemory_graph_rag.py`)**:
     - `explain_multihop_retrieval_paths`: decomposes hybrid scores into semantic, keyword, multi-hop graph spreading, and freshness while tracing top-weighted cycle-free evidence paths.
     - `evaluate_counterfactual_edge_impact` & `calibrate_decay_half_lives_per_type`: classifies edges into `load_bearing`, `harmful`, and `neutral` via leave-one-edge-out MRR/NDCG ablation and optimizes per-type FadeMem half-lives.
+15. **Ground-Truth Benchmark & Retrieval Fairness Studio (`openmemory_eval_studio.py`)**:
+    - `generate_synthetic_memory_graph`, `compute_clustering_nmi_and_ari`, and `evaluate_pipeline_against_ground_truth`: seeded multi-topic benchmark with exact NMI/ARI clustering scores and duplicate/contradiction P/R/F1.
+    - `audit_retrieval_fairness_and_coverage`: computes top-K catalog coverage, Gini exposure inequality, top-3 hub dominance, per-type recall parity, and recency-bias alerts.
 
 ## Quick Start
 
