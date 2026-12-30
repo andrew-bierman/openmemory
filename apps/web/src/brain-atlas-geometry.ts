@@ -318,6 +318,14 @@ export function computeAtlasTargetPosition(
   return { x: finiteOr(x, 0), y: finiteOr(y, 0), z: finiteOr(z, 0) };
 }
 
+const LOBE_CAMERA_DIRECTIONS: Readonly<Record<BrainLobe, Vec3>> = {
+  cerebellum: { x: 0.5, y: -0.42, z: -0.76 },
+  frontal: { x: 0.55, y: 0.25, z: 0.8 },
+  occipital: { x: 0.55, y: 0.22, z: -0.8 },
+  parietal: { x: 0.55, y: 0.72, z: 0.42 },
+  temporal: { x: 0.92, y: -0.15, z: 0.36 },
+};
+
 /**
  * Three-quarter anterolateral camera that frames the whole cortex shell
  * (perspective FOV ~40deg) instead of only the node bounding box.
@@ -336,6 +344,34 @@ export function getAtlasCameraPosition(radius: number = DEFAULT_ATLAS_RADIUS): {
       x: (direction.x / length) * distance,
       y: (direction.y / length) * distance,
       z: (direction.z / length) * distance,
+    },
+  };
+}
+
+/** Focused camera vantage framing both hemispheres of a single brain lobe. */
+export function getLobeCameraPosition(
+  lobe: BrainLobe,
+  radius: number = DEFAULT_ATLAS_RADIUS,
+): {
+  lookAt: Vec3;
+  position: Vec3;
+} {
+  const safeRadius = finiteOr(radius, DEFAULT_ATLAS_RADIUS);
+  const region = LOBE_REGIONS[lobe];
+  const direction = LOBE_CAMERA_DIRECTIONS[lobe];
+  const length = Math.hypot(direction.x, direction.y, direction.z) || 1;
+  const distance = 2.15 * safeRadius;
+  const lookAt: Vec3 = {
+    x: 0,
+    y: region.center.y * safeRadius,
+    z: region.center.z * safeRadius,
+  };
+  return {
+    lookAt,
+    position: {
+      x: lookAt.x + (direction.x / length) * distance,
+      y: lookAt.y + (direction.y / length) * distance,
+      z: lookAt.z + (direction.z / length) * distance,
     },
   };
 }

@@ -85,40 +85,46 @@ export type BrainLegendEntry = {
   label: string;
 };
 
+const REGION_LEGEND: BrainLegendEntry[] = [
+  { color: REGION_COLORS.episodic, label: "Episodic" },
+  { color: REGION_COLORS.semantic, label: "Semantic" },
+  { color: REGION_COLORS.procedural, label: "Procedural" },
+];
+
+const LIFECYCLE_LEGEND: BrainLegendEntry[] = [
+  { color: LIFECYCLE_COLORS.active, label: "Active" },
+  { color: LIFECYCLE_COLORS.superseded, label: "Historical / Superseded" },
+  { color: LIFECYCLE_COLORS.archived, label: "Archived" },
+];
+
+const TYPE_LEGEND: BrainLegendEntry[] = [
+  { color: TYPE_COLORS.fact, filterValue: "fact", label: "Fact" },
+  { color: TYPE_COLORS.decision, filterValue: "decision", label: "Decision" },
+  { color: TYPE_COLORS.insight, filterValue: "insight", label: "Insight" },
+  {
+    color: TYPE_COLORS.preference,
+    filterValue: "preference",
+    label: "Preference",
+  },
+  { color: TYPE_COLORS.episode, filterValue: "episode", label: "Episode" },
+  { color: TYPE_COLORS.profile, filterValue: "profile", label: "Profile" },
+  {
+    color: TYPE_COLORS.procedure,
+    filterValue: "procedure",
+    label: "Procedure",
+  },
+];
+
 export function getBrainColorLegend(colorBy: BrainColorBy): BrainLegendEntry[] {
   if (colorBy === "region") {
-    return [
-      { color: REGION_COLORS.episodic, label: "Episodic" },
-      { color: REGION_COLORS.semantic, label: "Semantic" },
-      { color: REGION_COLORS.procedural, label: "Procedural" },
-    ];
+    return REGION_LEGEND;
   }
 
   if (colorBy === "lifecycle") {
-    return [
-      { color: LIFECYCLE_COLORS.active, label: "Active" },
-      { color: LIFECYCLE_COLORS.superseded, label: "Historical / Superseded" },
-      { color: LIFECYCLE_COLORS.archived, label: "Archived" },
-    ];
+    return LIFECYCLE_LEGEND;
   }
 
-  return [
-    { color: TYPE_COLORS.fact, filterValue: "fact", label: "Fact" },
-    { color: TYPE_COLORS.decision, filterValue: "decision", label: "Decision" },
-    { color: TYPE_COLORS.insight, filterValue: "insight", label: "Insight" },
-    {
-      color: TYPE_COLORS.preference,
-      filterValue: "preference",
-      label: "Preference",
-    },
-    { color: TYPE_COLORS.episode, filterValue: "episode", label: "Episode" },
-    { color: TYPE_COLORS.profile, filterValue: "profile", label: "Profile" },
-    {
-      color: TYPE_COLORS.procedure,
-      filterValue: "procedure",
-      label: "Procedure",
-    },
-  ];
+  return TYPE_LEGEND;
 }
 
 export function detectWebGLSupport(): boolean {
@@ -186,18 +192,44 @@ export function resolveVisualization(
   return resolved as VisualizationSettings;
 }
 
+// Explicit locale + time zone keep SSR and hydration output identical while
+// reusing ICU formatters instead of constructing one per date cell/tick.
+const SHORT_DATE_FORMAT = new Intl.DateTimeFormat("en-US", {
+  day: "numeric",
+  month: "short",
+  timeZone: "UTC",
+});
+
+const TIMELINE_STAMP_FORMAT = new Intl.DateTimeFormat("en-US", {
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  month: "short",
+  timeZone: "UTC",
+  timeZoneName: "short",
+});
+
+const DEFAULT_RECENCY_RANGE = { max: 1, min: 0 } as const;
+const EMPTY_PATH_ADJACENCY: ReturnType<typeof buildPathAdjacency> = new Map();
+
+/**
+ * In "All hops" (0) mode, clicking a node does not narrow the neighborhood,
+ * so the root stays null and the graph/2D simulation keep referential identity.
+ */
+export function resolveNeighborhoodRootId(
+  selectedMemoryId: string | null,
+  neighborhoodHops: NeighborhoodHops,
+): string | null {
+  return neighborhoodHops === 0 ? null : selectedMemoryId;
+}
+
 export function formatShortDate(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) {
     return "Unknown";
   }
 
-  // Explicit locale + time zone keep SSR and hydration output identical.
-  return date.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  });
+  return SHORT_DATE_FORMAT.format(date);
 }
 
 export function formatTimelineStamp(value: string) {
@@ -206,14 +238,7 @@ export function formatTimelineStamp(value: string) {
     return "Unknown";
   }
 
-  return date.toLocaleString("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "UTC",
-    timeZoneName: "short",
-  });
+  return TIMELINE_STAMP_FORMAT.format(date);
 }
 
 export function get2DLinkKey(rawLink: object): string {
@@ -627,6 +652,11 @@ export function useBrainGraphModel({
         : null
       : (activeCluster?.id ?? null);
 
+  const neighborhoodRootId = resolveNeighborhoodRootId(
+    selectedMemoryId,
+    neighborhoodHops,
+  );
+
   const graph = useMemo(() => {
     let filtered = rawGraph;
     if (
@@ -656,7 +686,7 @@ export function useBrainGraphModel({
 
     return filterNeighborhoodGraph(
       filtered,
-      selectedMemoryId,
+      neighborhoodRootId,
       neighborhoodHops,
     );
   }, [
@@ -665,8 +695,8 @@ export function useBrainGraphModel({
     clusterSummary.orphanIds,
     degreeById,
     neighborhoodHops,
+    neighborhoodRootId,
     rawGraph,
-    selectedMemoryId,
     showOrphans,
   ]);
 
@@ -675,14 +705,19 @@ export function useBrainGraphModel({
     [graph.links],
   );
 
+  const hasPathQuery = Boolean(selectedMemoryId && pathTargetId);
   const pathAdjacency = useMemo(
-    () => buildPathAdjacency(graph.links),
-    [graph.links],
+    () =>
+      hasPathQuery ? buildPathAdjacency(graph.links) : EMPTY_PATH_ADJACENCY,
+    [graph.links, hasPathQuery],
   );
 
   const activePath = useMemo(
-    () => findShortestPath(selectedMemoryId, pathTargetId, pathAdjacency),
-    [pathAdjacency, pathTargetId, selectedMemoryId],
+    () =>
+      hasPathQuery
+        ? findShortestPath(selectedMemoryId, pathTargetId, pathAdjacency)
+        : null,
+    [hasPathQuery, pathAdjacency, pathTargetId, selectedMemoryId],
   );
 
   const { highlightedNodeIds, highlightedLinkKeys } = useMemo(() => {
@@ -726,8 +761,11 @@ export function useBrainGraphModel({
   }, [neighbors]);
 
   const recencyRange = useMemo(
-    () => computeRecencyRange(graph.nodes),
-    [graph.nodes],
+    () =>
+      nodeSizing === "recency"
+        ? computeRecencyRange(graph.nodes)
+        : DEFAULT_RECENCY_RANGE,
+    [graph.nodes, nodeSizing],
   );
 
   const computeNodeRadius = useCallback(
@@ -749,7 +787,7 @@ export function useBrainGraphModel({
     [degreeById, nodeSizing, recencyRange.max, recencyRange.min],
   );
 
-  // Colors and sizes stay out of graphData: new data restarts the 2D layout.
+  // Colors, sizes, and truncated canvas labels stay out of graphData: new data restarts the 2D layout.
   const nodeStyleById = useMemo(
     () =>
       new Map(
@@ -758,6 +796,7 @@ export function useBrainGraphModel({
           {
             color: getBrainNodeColor(node.memory, colorBy),
             radius: computeNodeRadius(node),
+            truncatedLabel: truncateGraphLabel(node.label),
           },
         ]),
       ),
@@ -786,24 +825,34 @@ export function useBrainGraphModel({
   const graph3DNodes = useMemo<Brain3DNode[]>(
     () =>
       want3D
-        ? graph.nodes.map((node) => ({
-            accessCount: node.memory.accessCount,
-            color: getBrainNodeColor(node.memory, colorBy),
-            degree: degreeById.get(node.id) ?? 0,
-            id: node.id,
-            isLatest: node.memory.isLatest,
-            label: node.label,
-            radius: computeNodeRadius(node),
-            region: classifyBrainRegion(node.memory.type),
-            status: node.memory.status,
-            tags: node.memory.tags,
-            title: node.title,
-            type: node.memory.type,
-            updatedAt: node.memory.updatedAt,
-            utilityQ: node.memory.utilityQ,
-          }))
+        ? graph.nodes.map((node) => {
+            const style = nodeStyleById.get(node.id);
+            return {
+              accessCount: node.memory.accessCount,
+              color: style?.color ?? getBrainNodeColor(node.memory, colorBy),
+              degree: degreeById.get(node.id) ?? 0,
+              id: node.id,
+              isLatest: node.memory.isLatest,
+              label: node.label,
+              radius: style?.radius ?? computeNodeRadius(node),
+              region: classifyBrainRegion(node.memory.type),
+              status: node.memory.status,
+              tags: node.memory.tags,
+              title: node.title,
+              type: node.memory.type,
+              updatedAt: node.memory.updatedAt,
+              utilityQ: node.memory.utilityQ,
+            };
+          })
         : EMPTY_3D_NODES,
-    [colorBy, computeNodeRadius, degreeById, graph.nodes, want3D],
+    [
+      colorBy,
+      computeNodeRadius,
+      degreeById,
+      graph.nodes,
+      nodeStyleById,
+      want3D,
+    ],
   );
 
   const graph3DLinks = useMemo<Brain3DLink[]>(
