@@ -3,7 +3,7 @@ import { Badge, Button, Card, Textarea } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Copy, Download, GitCompare, Upload, X } from "lucide-react";
-import { type ChangeEvent, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useMemoryLabConfig } from "../../memory-lab-store";
 import {
@@ -12,6 +12,7 @@ import {
 } from "../memories/memory-actions";
 import { useWorkspaceInvalidation } from "../workspace/queries";
 import { useWorkspace } from "../workspace/workspace-context";
+import { ColabActiveLearningPanel } from "./colab-active-learning-panel";
 import {
   ColabPatchDiffPanel,
   ColabPatchQualityAuditPanel,
@@ -444,13 +445,16 @@ export function ColabPatchCard({
     toast.success("Downloaded filtered Colab patch JSON");
   }
 
-  function handleInspect(memoryId: string) {
-    void navigate({
-      params: { memoryId },
-      resetScroll: true,
-      to: "/brain/$memoryId",
-    });
-  }
+  const handleInspect = useCallback(
+    (memoryId: string) => {
+      void navigate({
+        params: { memoryId },
+        resetScroll: true,
+        to: "/brain/$memoryId",
+      });
+    },
+    [navigate],
+  );
 
   function handleDismissCandidate(id: string) {
     setDismissedIds((prev) => {
@@ -540,6 +544,8 @@ export function ColabPatchCard({
           queueQuery={queueQuery}
         />
       ) : null}
+
+      <ColabActiveLearningPanel onInspect={handleInspect} patch={patch} />
     </Card>
   );
 }
