@@ -380,6 +380,7 @@ function ProposalTriageToolbar({
 const ProposalItem = memo(function ProposalItem({
   checked,
   label,
+  nonDestructive,
   onInspectMemory,
   onPrefetchMemory,
   onToggle,
@@ -387,13 +388,14 @@ const ProposalItem = memo(function ProposalItem({
 }: Readonly<{
   checked: boolean;
   label: string;
+  nonDestructive: boolean;
   onInspectMemory: (memoryId: string) => void;
   onPrefetchMemory: (memoryId: string) => void;
   onToggle: (opId: string) => void;
   proposal: DreamProposal;
 }>) {
   const id = `dream-op-${proposal.id}`;
-  const rationale = getProposalRationale(proposal);
+  const rationale = getProposalRationale(proposal, nonDestructive);
   const similarity = getProposalSimilarity(proposal);
   const memoryLinks = getProposalMemoryLinks(proposal);
 
@@ -547,6 +549,7 @@ function ProposalReview({
               checked={selected.has(proposal.id)}
               key={proposal.id}
               label={labels[proposal.kind]}
+              nonDestructive={Boolean(run.nonDestructive)}
               onInspectMemory={onInspectMemory}
               onPrefetchMemory={onPrefetchMemory}
               onToggle={onToggle}

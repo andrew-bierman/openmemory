@@ -118,11 +118,33 @@ describe("dream-triage", () => {
     ]);
   });
 
-  test("getProposalRationale omits rationale identical to summary", () => {
+  test("getProposalRationale omits rationale identical to summary and strips merge language in non-destructive mode", () => {
     expect(getProposalRationale(MERGE_PROPOSAL)).toBe(
       "Near-identical deployment schedule wording",
     );
     expect(getProposalRationale(LINK_PROPOSAL)).toBeNull();
+    const destructiveDuplicate: DreamProposal = {
+      ...MERGE_PROPOSAL,
+      payload: {
+        ...MERGE_PROPOSAL.payload,
+        rationale:
+          "Near-duplicate content (100% lexical overlap); preserve richer/newer record and merge tags/entities.",
+      },
+    };
+    expect(getProposalRationale(destructiveDuplicate, false)).toContain(
+      "merge tags/entities",
+    );
+    expect(getProposalRationale(destructiveDuplicate, true)).toBe(
+      "Near-duplicate content (100% lexical overlap)",
+    );
+    const mergeOnlyDuplicate: DreamProposal = {
+      ...MERGE_PROPOSAL,
+      payload: {
+        ...MERGE_PROPOSAL.payload,
+        rationale: "Merge duplicate tags and entities.",
+      },
+    };
+    expect(getProposalRationale(mergeOnlyDuplicate, true)).toBeNull();
   });
 
   test("getProposalSimilarity returns finite similarity for merges only", () => {

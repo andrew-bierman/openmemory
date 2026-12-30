@@ -62,7 +62,10 @@ export function getProposalMemoryLinks(
 }
 
 /** Returns a concise rationale when it adds context beyond the proposal summary. */
-export function getProposalRationale(proposal: DreamProposal): string | null {
+export function getProposalRationale(
+  proposal: DreamProposal,
+  nonDestructive = false,
+): string | null {
   const rationale = proposal.payload.rationale?.replace(/\s+/g, " ").trim();
   if (!rationale) {
     return null;
@@ -70,6 +73,13 @@ export function getProposalRationale(proposal: DreamProposal): string | null {
   const normalizedSummary = proposal.summary.replace(/\s+/g, " ").trim();
   if (rationale.toLowerCase() === normalizedSummary.toLowerCase()) {
     return null;
+  }
+  if (nonDestructive && /\bmerge\b/i.test(rationale)) {
+    const prefix = rationale.split(";")[0]?.trim() ?? "";
+    if (!prefix || /\bmerge\b/i.test(prefix)) {
+      return null;
+    }
+    return prefix;
   }
   return rationale;
 }
