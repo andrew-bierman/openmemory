@@ -1,6 +1,8 @@
 import type { SourceIngestResult } from "@openmemory/client";
+import { Badge } from "@openmemory/ui";
 import { Link } from "@tanstack/react-router";
 import { getSourceIngestSummary } from "../../dashboard-model";
+import { usePrefetchMemory } from "../workspace/queries";
 
 function SummaryStat({
   label,
@@ -29,6 +31,7 @@ export function SourceIngestSummaryPanel({
   isPending,
   result,
 }: Readonly<{ isPending: boolean; result: SourceIngestResult | null }>) {
+  const prefetchMemory = usePrefetchMemory();
   if (!result) {
     return (
       <section
@@ -49,6 +52,7 @@ export function SourceIngestSummaryPanel({
   }
   const summary = getSourceIngestSummary(result);
   const firstMemoryId = result.memories[0]?.id ?? null;
+  const previewMemories = result.memories.slice(0, 4);
   return (
     <section
       aria-label="Source ingest summary"
@@ -72,9 +76,37 @@ export function SourceIngestSummaryPanel({
           value={summary.leadingType}
         />
       </ul>
+      {previewMemories.length > 0 ? (
+        <ul
+          aria-label="Indexed memories preview"
+          className="m-0 grid list-none gap-1.5 p-0"
+        >
+          {previewMemories.map((memory) => (
+            <li key={memory.id}>
+              <Link
+                className="flex min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs transition-colors hover:border-foreground/30 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onFocus={() => prefetchMemory(memory.id)}
+                onMouseEnter={() => prefetchMemory(memory.id)}
+                params={{ memoryId: memory.id }}
+                resetScroll
+                to="/brain/$memoryId"
+              >
+                <span className="min-w-0 truncate text-foreground">
+                  {memory.content}
+                </span>
+                <Badge className="shrink-0" variant="outline">
+                  {memory.type}
+                </Badge>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : null}
       {firstMemoryId ? (
         <Link
           className="inline-flex h-8 w-fit items-center justify-center rounded-md border border-input bg-background px-3 text-xs font-medium text-foreground shadow-xs transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onFocus={() => prefetchMemory(firstMemoryId)}
+          onMouseEnter={() => prefetchMemory(firstMemoryId)}
           params={{ memoryId: firstMemoryId }}
           resetScroll
           to="/brain/$memoryId"

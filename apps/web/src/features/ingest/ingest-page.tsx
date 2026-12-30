@@ -1,5 +1,6 @@
 import { IngestConversationSchema, IngestSourceSchema } from "@openmemory/core";
 import {
+  Badge,
   Button,
   Card,
   Input,
@@ -14,8 +15,8 @@ import {
 } from "@openmemory/ui";
 import { useForm } from "@tanstack/react-form";
 import { useMutation } from "@tanstack/react-query";
-import { FileText, MessagesSquare } from "lucide-react";
-import { useState } from "react";
+import { FileText, MessagesSquare, Sparkles, Upload } from "lucide-react";
+import { type DragEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 import { firstFieldError } from "../../lib/form-errors";
 import { useIsClient } from "../../lib/use-is-client";
@@ -24,6 +25,14 @@ import {
   useWorkspace,
   useWorkspaceFeedback,
 } from "../workspace/workspace-context";
+import {
+  INGEST_MAX_FILE_BYTES,
+  INGEST_SAMPLE_CONVERSATION,
+  inferSourceFromFileName,
+  looksLikeConversationTranscript,
+  parseIngestTags,
+  summarizeIngestDraft,
+} from "./ingest-preview";
 import { SourceIngestSummaryPanel } from "./source-ingest-summary";
 import { parseConversationTranscript } from "./transcript";
 
@@ -34,6 +43,7 @@ type IngestValues = {
   conversationId: string;
   mode: IngestMode;
   source: string;
+  tags: string;
 };
 
 const newConversationId = () => `conversation-${crypto.randomUUID()}`;
@@ -58,19 +68,21 @@ function useIngestSource() {
   const { reportError, setError } = useWorkspaceFeedback();
   const { invalidateMemoryGraph } = useWorkspaceInvalidation();
   return useMutation({
-    mutationFn: (input: IngestValues) =>
-      input.mode === "conversation"
+    mutationFn: (input: IngestValues) => {
+      const tags = parseIngestTags(input.tags);
+      return input.mode === "conversation"
         ? api.ingestConversation({
             conversationId: input.conversationId,
             messages: parseConversationTranscript(input.content),
             source: input.source || "conversation",
-            tags: [],
+            tags,
           })
         : api.ingestSource({
             content: input.content,
             source: input.source || "document",
-            tags: [],
-          }),
+            tags,
+          });
+    },
     onError: reportError,
     onMutate: () => setError(null),
     onSuccess: invalidateMemoryGraph,
@@ -93,12 +105,69 @@ function IngestHelp() {
   );
 }
 
+function IngestDraftPreview({
+  content,
+  mode,
+}: Readonly<{ content: string; mode: IngestMode }>) {
+  const summary = summarizeIngestDraft(content, mode);
+  if (summary.charCount === 0) {
+    return null;
+  }
+  return (
+    <div
+      aria-label="Ingest draft summary"
+      className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums"
+    >
+      {mode === "conversation" ? (
+        <>
+          <Badge variant="secondary">
+            {summary.turnCount} {summary.turnCount === 1 ? "turn" : "turns"}
+          </Badge>
+          {summary.roleCounts.map(([role, count]) => (
+            <Badge key={role} variant="outline">
+              {role}: {count}
+            </Badge>
+          ))}
+        </>
+      ) : (
+        <>
+          <Badge variant="secondary">
+            ~{summary.estimatedChunks}{" "}
+            {summary.estimatedChunks === 1 ? "chunk" : "chunks"}
+          </Badge>
+          <Badge variant="outline">
+            {summary.wordCount.toLocaleString("en-US")} words
+          </Badge>
+        </>
+      )}
+      <span>~{summary.estimatedTokens.toLocaleString("en-US")} tok</span>
+    </div>
+  );
+}
+
+async function readTextUpload(file: File): Promise<string | null> {
+  if (file.size > INGEST_MAX_FILE_BYTES) {
+    toast.error(
+      `File exceeds ${Math.round(INGEST_MAX_FILE_BYTES / 1024)} KB browser ingest limit.`,
+    );
+    return null;
+  }
+  try {
+    return await file.text();
+  } catch {
+    toast.error("Couldn’t read that file.");
+    return null;
+  }
+}
+
 /** Source & conversation ingestion form plus the last ingest summary. */
 export function IngestPage() {
   // The generated id is only shown once hydrated, so server HTML and the
   // hydration pass agree; user edits override it until the next submit.
   const isClient = useIsClient();
   const [generatedId, setGeneratedId] = useState(newConversationId);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const ingest = useIngestSource();
   const form = useForm({
     defaultValues: {
@@ -106,6 +175,7 @@ export function IngestPage() {
       conversationId: "",
       mode: "conversation",
       source: "conversation",
+      tags: "",
     } as IngestValues,
     onSubmit: async ({ formApi, value }) => {
       if (ingest.isPending) {
@@ -127,6 +197,29 @@ export function IngestPage() {
     },
   });
 
+  async function applyUploadedFile(file: File) {
+    const text = await readTextUpload(file);
+    if (text === null) {
+      return;
+    }
+    const nextMode: IngestMode = looksLikeConversationTranscript(text)
+      ? "conversation"
+      : "document";
+    form.setFieldValue("mode", nextMode);
+    form.setFieldValue("source", inferSourceFromFileName(file.name));
+    form.setFieldValue("content", text);
+    toast.success(`Loaded ${file.name}`);
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setIsDraggingFile(false);
+    const file = event.dataTransfer.files[0];
+    if (file) {
+      void applyUploadedFile(file);
+    }
+  }
+
   return (
     <Card className="panel flex min-w-0 flex-col gap-4 overflow-hidden p-4 sm:p-5">
       <form
@@ -136,11 +229,53 @@ export function IngestPage() {
           void form.handleSubmit();
         }}
       >
-        <div className="flex items-center gap-1">
-          <h2 className="text-base font-semibold tracking-tight text-foreground">
-            Ingest Source
-          </h2>
-          <IngestHelp />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1">
+            <h2 className="m-0 text-base font-semibold tracking-tight text-foreground">
+              Ingest Source
+            </h2>
+            <IngestHelp />
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              accept=".txt,.md,.markdown,.log,.json,.csv,text/plain,text/markdown"
+              aria-label="Upload text or markdown file"
+              className="sr-only"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) {
+                  void applyUploadedFile(file);
+                }
+              }}
+              ref={fileInputRef}
+              type="file"
+            />
+            <Button
+              className="h-8 gap-1.5 text-xs"
+              onClick={() => fileInputRef.current?.click()}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <Upload aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              Load file
+            </Button>
+            <Button
+              className="h-8 gap-1.5 text-xs"
+              onClick={() => {
+                form.setFieldValue("mode", "conversation");
+                form.setFieldValue("source", "sample-session");
+                form.setFieldValue("content", INGEST_SAMPLE_CONVERSATION);
+              }}
+              size="sm"
+              type="button"
+              variant="ghost"
+            >
+              <Sparkles aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              Sample
+            </Button>
+          </div>
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <form.Field name="mode">
@@ -160,11 +295,17 @@ export function IngestPage() {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="conversation">
-                      <MessagesSquare aria-hidden="true" className="size-4" />
+                      <MessagesSquare
+                        aria-hidden="true"
+                        className="size-4 shrink-0"
+                      />
                       Conversation
                     </SelectItem>
                     <SelectItem value="document">
-                      <FileText aria-hidden="true" className="size-4" />
+                      <FileText
+                        aria-hidden="true"
+                        className="size-4 shrink-0"
+                      />
                       Document
                     </SelectItem>
                   </SelectContent>
@@ -186,6 +327,22 @@ export function IngestPage() {
                   value={field.state.value}
                 />
                 <FieldError errors={field.state.meta.errors} />
+              </div>
+            )}
+          </form.Field>
+          <form.Field name="tags">
+            {(field) => (
+              <div className="grid gap-1.5 sm:col-span-2">
+                <Label htmlFor="ingestTags">Tags (optional)</Label>
+                <Input
+                  className="h-10 sm:h-9"
+                  id="ingestTags"
+                  name={field.name}
+                  onBlur={field.handleBlur}
+                  onChange={(event) => field.handleChange(event.target.value)}
+                  placeholder="architecture, meeting, q3"
+                  value={field.state.value}
+                />
               </div>
             )}
           </form.Field>
@@ -231,8 +388,25 @@ export function IngestPage() {
           {(mode) => (
             <form.Field name="content" validators={{ onBlur: contentSchema }}>
               {(field) => (
-                <div className="grid gap-1.5">
-                  <Label htmlFor="ingestContent">Content</Label>
+                <div
+                  className={
+                    isDraggingFile
+                      ? "grid gap-1.5 rounded-lg border border-dashed border-primary bg-primary/5 p-2 transition-colors"
+                      : "grid gap-1.5"
+                  }
+                  onDragLeave={() => setIsDraggingFile(false)}
+                  onDragOver={(event) => {
+                    event.preventDefault();
+                    setIsDraggingFile(true);
+                  }}
+                  onDrop={handleDrop}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label htmlFor="ingestContent">Content</Label>
+                    <span className="text-[11px] text-muted-foreground">
+                      Paste text or drop a .md / .txt file
+                    </span>
+                  </div>
                   <Textarea
                     aria-invalid={field.state.meta.errors.length > 0}
                     id="ingestContent"
@@ -247,6 +421,7 @@ export function IngestPage() {
                     required
                     value={field.state.value}
                   />
+                  <IngestDraftPreview content={field.state.value} mode={mode} />
                   <FieldError errors={field.state.meta.errors} />
                 </div>
               )}
