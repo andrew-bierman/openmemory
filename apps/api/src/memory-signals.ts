@@ -74,6 +74,10 @@ export function extractMemorySignals(content: string) {
   }
 
   for (const match of content.matchAll(ACRONYM_ENTITY_REGEX)) {
+    if (match.index && content[match.index - 1] === "#") {
+      continue;
+    }
+
     entityIds.add(entityId(match[0]));
   }
 
