@@ -162,12 +162,22 @@ export async function getReadinessSnapshot({
   bearerTenant?: { userId: string };
   tenantId: string;
 }): Promise<ReadinessSnapshot> {
-  const [stats, relationships, indexInventory, usageSnapshot] =
+  const source: TenantSource = sessionTenant
+    ? "session"
+    : bearerTenant
+      ? "oauth-bearer"
+      : "local-header";
+  const [stats, relationships, indexInventory, usageSnapshot, plan] =
     await Promise.all([
       graph.getStats(),
       graph.getRelationshipCatalog(),
       graph.getIndexInventory(),
       graph.getUsageSnapshot?.(),
+      resolveTenantPlan(env, {
+        userId: sessionTenant?.userId ?? bearerTenant?.userId,
+        email: sessionTenant?.email,
+        isLocalHeader: source === "local-header",
+      }),
     ]);
   const semanticIndex = await getSemanticIndexDiagnostic(
     env,
@@ -178,16 +188,6 @@ export async function getReadinessSnapshot({
   const resourceBaseUrl = resolveResourceBaseUrl(authBaseUrl);
   const rateLimit = getRateLimitSettings(request, env);
   const localDevelopment = isLocalDevelopmentRequest(request);
-  const source: TenantSource = sessionTenant
-    ? "session"
-    : bearerTenant
-      ? "oauth-bearer"
-      : "local-header";
-  const plan = await resolveTenantPlan(env, {
-    userId: sessionTenant?.userId ?? bearerTenant?.userId,
-    email: sessionTenant?.email,
-    isLocalHeader: source === "local-header",
-  });
   const limits = getPlanLimits(plan);
   const requestUrl = limitRequestUrl(env);
   const usage: PlanUsageSnapshot = usageSnapshot ?? {

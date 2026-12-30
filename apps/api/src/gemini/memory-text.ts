@@ -97,21 +97,25 @@ type Entry = {
 };
 
 export function formatGeminiMemoryText(items: readonly GeminiItem[]): string {
+  const buckets = new Map<GeminiCategory, string[]>();
+  for (const { id } of GEMINI_CATEGORIES) {
+    buckets.set(id, []);
+  }
+  for (const item of items) {
+    const bucket = buckets.get(item.category);
+    if (!bucket) continue;
+    const statement = collapse(item.statement);
+    if (!statement) continue;
+    const evidence = formatEvidence(collapse(item.evidence ?? ""), item.date);
+    const line = isPlainStatement(statement) ? statement : LITERAL + statement;
+    bucket.push(evidence ? `${line}\n${evidence}` : line);
+  }
   const sections: string[] = [];
   for (const { id, heading } of GEMINI_CATEGORIES) {
-    const entries: string[] = [];
-    for (const item of items) {
-      if (item.category !== id) continue;
-      const statement = collapse(item.statement);
-      if (!statement) continue;
-      const evidence = formatEvidence(collapse(item.evidence ?? ""), item.date);
-      const line = isPlainStatement(statement)
-        ? statement
-        : LITERAL + statement;
-      entries.push(evidence ? `${line}\n${evidence}` : line);
-    }
-    if (entries.length > 0)
+    const entries = buckets.get(id);
+    if (entries && entries.length > 0) {
       sections.push(`${heading}\n${entries.join("\n\n")}\n`);
+    }
   }
   return sections.join("\n");
 }
