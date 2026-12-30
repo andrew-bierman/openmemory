@@ -1,10 +1,15 @@
-import { useCallback, useSyncExternalStore } from "react";
-import { safeStringStorage } from "../../lib/storage";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
+import {
+  removeStoredKeysWithPrefix,
+  safeStringStorage,
+} from "../../lib/storage";
 import {
   subscribeToStoredKey,
   writeStoredString,
 } from "../../lib/stored-value";
+import { useWorkspace } from "../workspace/workspace-context";
 
+/** Also the unscoped key of earlier builds, which every account shared. */
 export const RECALL_HISTORY_STORAGE_KEY = "openmemory:recallHistory";
 export const MAX_RECALL_HISTORY = 6;
 const MAX_QUERY_LENGTH = 200;
@@ -73,11 +78,43 @@ export function appendRecallHistory(
   return next;
 }
 
+export type RecallHistoryOwner = {
+  apiBaseUrl: string;
+  /** Signed-in account id, or `null` without a session. */
+  userId: string | null;
+  /** Tenant of a local server without sign-in, or `null` on a hosted one. */
+  localTenantId: string | null;
+};
+
+/**
+ * Storage key for one identity's recent queries, or `null` when nobody is
+ * known yet: recall text is private, so it is never kept without an owner.
+ */
+export function recallHistoryStorageKey({
+  apiBaseUrl,
+  localTenantId,
+  userId,
+}: RecallHistoryOwner): string | null {
+  const owner = userId
+    ? ["user", userId]
+    : localTenantId
+      ? ["tenant", localTenantId]
+      : null;
+  return owner
+    ? `${RECALL_HISTORY_STORAGE_KEY}:${JSON.stringify([apiBaseUrl, ...owner])}`
+    : null;
+}
+
+/** Forgets every identity's recent queries held by this browser. */
+export function clearStoredRecallHistory() {
+  removeStoredKeysWithPrefix(RECALL_HISTORY_STORAGE_KEY);
+}
+
 let cachedRaw: string | null | undefined;
 let cachedHistory: readonly string[] = EMPTY_HISTORY;
 
-function readStoredRecallHistory(): readonly string[] {
-  const raw = safeStringStorage.getItem(RECALL_HISTORY_STORAGE_KEY);
+function readStoredRecallHistory(key: string | null): readonly string[] {
+  const raw = key ? safeStringStorage.getItem(key) : null;
   if (raw === cachedRaw) {
     return cachedHistory;
   }
@@ -86,26 +123,56 @@ function readStoredRecallHistory(): readonly string[] {
   return cachedHistory;
 }
 
-const subscribe = (onChange: () => void) =>
-  subscribeToStoredKey(RECALL_HISTORY_STORAGE_KEY, onChange);
 const getServerSnapshot = () => EMPTY_HISTORY;
 
 /**
- * Hydration-safe persisted list of recent recall queries.
+ * Hydration-safe persisted list of the current identity's recent recall queries.
  * Server render and initial hydration share `EMPTY_HISTORY` so SSR never diverges.
  */
 export function useRecallHistory() {
+  const {
+    apiBaseUrl,
+    isSessionFetched,
+    sessionUser,
+    tenantId,
+    usesLocalTenant,
+  } = useWorkspace();
+  const key = isSessionFetched
+    ? recallHistoryStorageKey({
+        apiBaseUrl,
+        localTenantId: usesLocalTenant ? tenantId : null,
+        userId: sessionUser?.id ?? null,
+      })
+    : null;
+  useEffect(() => {
+    // The unscoped list cannot be attributed to an account, so drop it.
+    safeStringStorage.removeItem(RECALL_HISTORY_STORAGE_KEY);
+  }, []);
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      key ? subscribeToStoredKey(key, onChange) : () => {},
+    [key],
+  );
+  const getSnapshot = useCallback(() => readStoredRecallHistory(key), [key]);
   const history = useSyncExternalStore(
     subscribe,
-    readStoredRecallHistory,
+    getSnapshot,
     getServerSnapshot,
   );
-  const record = useCallback((query: string) => {
-    const next = appendRecallHistory(readStoredRecallHistory(), query);
-    writeStoredString(RECALL_HISTORY_STORAGE_KEY, JSON.stringify(next));
-  }, []);
+  const record = useCallback(
+    (query: string) => {
+      if (!key) {
+        return;
+      }
+      const next = appendRecallHistory(readStoredRecallHistory(key), query);
+      writeStoredString(key, JSON.stringify(next));
+    },
+    [key],
+  );
   const clear = useCallback(() => {
-    writeStoredString(RECALL_HISTORY_STORAGE_KEY, "[]");
-  }, []);
+    if (key) {
+      writeStoredString(key, "[]");
+    }
+  }, [key]);
   return { clear, history, record };
 }

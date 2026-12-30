@@ -14,6 +14,19 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   (including a stored password) and OAuth clients. Reconnect AI tools after
   that sign-in. Memories and workspaces are unchanged. Accounts are matched
   by email address regardless of capitals (A to Z).
+- The dashboard's recent recall queries are kept per account (per tenant on a
+  local server). They were one list per browser, so the next account to sign in
+  saw the previous one's queries. Signing out or deleting the account now erases
+  them, and the old shared list is discarded.
+- A shared memory is no longer readable by teammates after its `validUntil`
+  passes, and a memory that is expired or not yet valid cannot be shared.
+
+### Fixed
+
+- `openmemory ingest` and `backfill` with `--sandbox` recorded their uploads as
+  if they were in Main, so a later run without it skipped those items as
+  already uploaded, and the other way round. Each graph now has its own
+  entries. Entries written before this release count as Main.
 
 ### Added
 

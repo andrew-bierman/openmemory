@@ -26,13 +26,15 @@ import { isJsonl } from "./items";
  *   <key> ?              may have been stored, see api.ts
  *
  * Entries above the first #server line belong to that first server, or to the
- * current one while there is none. `parseState` in scripts/memory-import.ts
+ * current one while there is none, and always to Main: they predate sandboxes.
+ * A server name may end in #<account> and #sandbox=<id>. `parseState` in scripts/memory-import.ts
  * reads a #server line as one more key without an id, which it ignores.
  */
 const SERVER_PREFIX = "#server=";
 const UNCERTAIN = "?";
 const KEY = /^(?:src_)?[0-9a-f]{32}$/;
 const ABANDONED_GUARD_MS = 10_000;
+const SANDBOX_SUFFIX = /#sandbox=[a-z0-9]+$/;
 
 export type LedgerEntry = {
   key: string;
@@ -100,7 +102,7 @@ function ownedLines(text: string, current: string) {
       ? line.slice(SERVER_PREFIX.length)
       : undefined;
   const first = lines.map(marker).find((server) => server !== undefined);
-  let owner = first ?? current;
+  let owner = serverName((first ?? current).replace(SANDBOX_SUFFIX, ""));
   return {
     recorded: first !== undefined,
     lines: lines.filter(Boolean).map((line) => {
