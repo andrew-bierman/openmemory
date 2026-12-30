@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { type CommandPaletteItem, nextActiveItem } from "@openmemory/ui";
+import {
+  filterPaletteCommands,
+  type PaletteFilterableCommand,
+} from "./command-palette-filter";
 
 function item(id: string, disabled = false): CommandPaletteItem {
   return {
@@ -48,5 +52,52 @@ describe("nextActiveItem", () => {
 
   test("an empty list means no move", () => {
     expect(nextActiveItem([], null, 1)).toBeNull();
+  });
+});
+
+describe("filterPaletteCommands", () => {
+  const commands: PaletteFilterableCommand[] = [
+    { group: "Go to", id: "go-memories", label: "Memories" },
+    {
+      group: "Go to",
+      id: "go-brain",
+      keywords: ["graph", "map"],
+      label: "Brain",
+    },
+    { group: "Actions", id: "capture", label: "Capture a memory" },
+    {
+      group: "Presets",
+      id: "preset-coding",
+      keywords: ["lab", "preset"],
+      label: "Preset: Coding & Decisions",
+    },
+  ];
+
+  test("returns all commands in original order for blank queries", () => {
+    expect(filterPaletteCommands(commands, "   ").map((c) => c.id)).toEqual([
+      "go-memories",
+      "go-brain",
+      "capture",
+      "preset-coding",
+    ]);
+  });
+
+  test("ranks exact and prefix label matches ahead of substring and keyword matches", () => {
+    expect(filterPaletteCommands(commands, "brain").map((c) => c.id)).toEqual([
+      "go-brain",
+    ]);
+    expect(filterPaletteCommands(commands, "capture").map((c) => c.id)).toEqual(
+      ["capture"],
+    );
+    expect(
+      filterPaletteCommands(commands, "preset coding").map((c) => c.id),
+    ).toEqual(["preset-coding"]);
+    expect(filterPaletteCommands(commands, "graph").map((c) => c.id)).toEqual([
+      "go-brain",
+    ]);
+  });
+
+  test("returns empty array when no command matches", () => {
+    expect(filterPaletteCommands(commands, "needle")).toEqual([]);
   });
 });
