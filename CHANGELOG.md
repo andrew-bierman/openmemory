@@ -17,6 +17,10 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- The History page groups snapshots under Today, Yesterday and dated headings,
+  and has All / Manual / Automatic filters with counts plus a label search.
+  Rows no longer re-render when you change the filter or load more, so long
+  histories stay responsive.
 - `openmemory ingest` reads the `conversations.json` of a ChatGPT or Claude data
   export, given directly or found in a directory. Each conversation becomes a
   transcript tagged `chatgpt-export` or `claude-export`; lines that may hold a
