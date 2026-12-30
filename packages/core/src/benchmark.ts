@@ -132,23 +132,28 @@ function benchmarkMemoryRecord(
   };
 }
 
+const SLUG_NON_ALNUM_RE = /[^a-z0-9]+/g;
+const SLUG_EDGE_UNDERSCORES_RE = /^_+|_+$/g;
+
 function normalizeBenchmarkDistractor(
   distractor: z.infer<typeof BenchmarkDistractorFixtureSchema>,
   index: number,
 ): z.infer<typeof BenchmarkMemoryFixtureSchema> {
   if (typeof distractor === "string") {
-    return BenchmarkMemoryFixtureSchema.parse({
+    return {
       key: `distractor-${index + 1}`,
       content: distractor,
       tags: ["distractor"],
       type: "fact",
+      confidence: 0.8,
+      importance: 0.5,
       metadata: {},
-    });
+    };
   }
-  return BenchmarkMemoryFixtureSchema.parse({
+  return {
     ...distractor,
     query: undefined,
-  });
+  };
 }
 
 function benchmarkMemoryId(key: string) {
@@ -175,7 +180,7 @@ function slugifyBenchmarkKey(key: string) {
   return key
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "")
+    .replace(SLUG_NON_ALNUM_RE, "_")
+    .replace(SLUG_EDGE_UNDERSCORES_RE, "")
     .slice(0, 160);
 }

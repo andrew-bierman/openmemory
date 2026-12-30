@@ -326,11 +326,26 @@ export const MEMORY_LAB_PRESET_LIST: MemoryLabPresetMeta[] = [
 export const DEFAULT_MEMORY_LAB_CONFIG: MemoryLabConfig =
   MEMORY_LAB_PRESETS.balanced.config;
 
+function cloneMemoryLabConfig(config: MemoryLabConfig): MemoryLabConfig {
+  return {
+    version: config.version,
+    preset: config.preset,
+    capture: {
+      enabledTypes: [...config.capture.enabledTypes],
+      defaultType: config.capture.defaultType,
+      defaultTags: [...config.capture.defaultTags],
+    },
+    evolution: { ...config.evolution },
+    retrieval: { ...config.retrieval },
+    visualization: { ...config.visualization },
+    consolidation: { ...config.consolidation },
+  };
+}
+
 export function getMemoryLabPreset(
   presetId: NamedMemoryLabPresetId,
 ): MemoryLabConfig {
-  const preset = MEMORY_LAB_PRESETS[presetId];
-  return MemoryLabConfigSchema.parse(structuredClone(preset.config));
+  return cloneMemoryLabConfig(MEMORY_LAB_PRESETS[presetId].config);
 }
 
 export function parseMemoryLabConfig(input: unknown): MemoryLabConfig {
@@ -353,7 +368,7 @@ export function importMemoryLabConfigJson(rawJson: string): MemoryLabConfig {
 }
 
 export function classifyBrainRegion(memoryType: string): BrainRegion {
-  switch (memoryType.trim().toLowerCase()) {
+  switch (memoryType) {
     case "episode":
     case "insight":
       return "episodic";
@@ -361,8 +376,21 @@ export function classifyBrainRegion(memoryType: string): BrainRegion {
     case "preference":
     case "procedure":
       return "procedural";
-    default:
+    case "fact":
+    case "profile":
       return "semantic";
+    default:
+      switch (memoryType.trim().toLowerCase()) {
+        case "episode":
+        case "insight":
+          return "episodic";
+        case "decision":
+        case "preference":
+        case "procedure":
+          return "procedural";
+        default:
+          return "semantic";
+      }
   }
 }
 
