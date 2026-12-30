@@ -497,4 +497,40 @@ describe("plugin signature & helper edge cases", () => {
     const dispatch = await pluginWorkerDispatchName("tenant-1", "my-plugin");
     expect(dispatch).toMatch(/^omp-[0-9a-f]{16}-my-plugin$/);
   });
+
+  test("HMAC signing key LRU cache handles repeated calls, concurrency, and >64 secret eviction", async () => {
+    const now = Date.UTC(2026, 5, 1, 12, 0, 0);
+    const timestamp = String(Math.floor(now / 1000));
+    const body = JSON.stringify({ event: "cache-test" });
+
+    // Concurrent calls for the same secret coalesce cleanly and match.
+    const primarySecret = "omps_primary_secret_0001";
+    const [sigA, sigB] = await Promise.all([
+      signPluginPayload(body, timestamp, primarySecret),
+      signPluginPayload(body, timestamp, primarySecret),
+    ]);
+    expect(sigA).toBe(sigB);
+    expect(
+      await verifyPluginSignature(body, timestamp, primarySecret, sigA, { now }),
+    ).toBe(true);
+
+    // Cycle >64 distinct secrets to exercise LRU eviction without breaking older secrets.
+    for (let i = 0; i < 72; i += 1) {
+      const rotated = `omps_rotated_secret_${i}`;
+      const sig = await signPluginPayload(body, timestamp, rotated);
+      expect(
+        await verifyPluginSignature(body, timestamp, rotated, sig, { now }),
+      ).toBe(true);
+    }
+
+    // Re-verifying the evicted secret still produces the exact same signature.
+    expect(
+      await verifyPluginSignature(body, timestamp, primarySecret, sigA, { now }),
+    ).toBe(true);
+    expect(
+      await verifyPluginSignature(body, timestamp, "omps_wrong_secret", sigA, {
+        now,
+      }),
+    ).toBe(false);
+  });
 });
