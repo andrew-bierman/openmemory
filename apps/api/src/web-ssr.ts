@@ -18,11 +18,11 @@ const API_PATH =
 const STATIC_FILE_PATH =
   /^\/(?:assets\/|favicon|_headers$)|\.(?:avif|css|gif|ico|jpe?g|js|json|map|mjs|png|svg|txt|webmanifest|webp|woff2?|xml)$/i;
 
-const BASE_PAGE_SECURITY_HEADERS: Record<string, string> = {
-  "referrer-policy": "strict-origin-when-cross-origin",
-  "x-content-type-options": "nosniff",
-  "x-frame-options": "DENY",
-};
+const BASE_PAGE_SECURITY_HEADERS: ReadonlyArray<readonly [string, string]> = [
+  ["referrer-policy", "strict-origin-when-cross-origin"],
+  ["x-content-type-options", "nosniff"],
+  ["x-frame-options", "DENY"],
+];
 
 let webServerPromise: Promise<WebServer | null> | undefined;
 
@@ -45,7 +45,7 @@ export async function renderWebPage(
       ? await env.ASSETS.fetch(request)
       : new Response("Not found", { status: 404 });
   const headers = new Headers(response.headers);
-  for (const [key, value] of Object.entries(BASE_PAGE_SECURITY_HEADERS)) {
+  for (const [key, value] of BASE_PAGE_SECURITY_HEADERS) {
     headers.set(key, value);
   }
   if (!headers.has("cache-control")) {
