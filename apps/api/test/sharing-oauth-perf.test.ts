@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test } from "vitest";
 import type { Env } from "../src/env";
-import { listSharedMemories } from "../src/workspace-sharing";
+import { createSharedMemory, listSharedMemories } from "../src/workspace-sharing";
 
 function createSharedWorkspaceDb(memberCount: number) {
   const db = new DatabaseSync(":memory:");
@@ -65,44 +65,46 @@ function createSharedWorkspaceDb(memberCount: number) {
   return db;
 }
 
-describe("workspace-sharing batched member authorization and lexical ranking", () => {
-  test("authorizes 10 distinct authors with batched IN queries instead of per-author N+1 lookups", async () => {
+function createSqliteD1(
+  sqlite: DatabaseSync,
+  onRaw?: (sql: string) => Promise<void>,
+) {
+  function prepare(sql: string) {
+    let args: (string | number | null)[] = [];
+    const statement = {
+      bind(...values: (string | number | null)[]) {
+        args = values;
+        return statement;
+      },
+      async first() {
+        return sqlite.prepare(sql).get(...args) ?? null;
+      },
+      async raw() {
+        if (onRaw) await onRaw(sql);
+        const prepared = sqlite.prepare(sql) as ReturnType<
+          DatabaseSync["prepare"]
+        > & { setReturnArrays(enabled: boolean): void };
+        prepared.setReturnArrays(true);
+        return prepared.all(...args) as unknown as unknown[][];
+      },
+      async all() {
+        return { results: sqlite.prepare(sql).all(...args) };
+      },
+      async run() {
+        const result = sqlite.prepare(sql).run(...args);
+        return { meta: { changes: Number(result.changes) }, results: [] };
+      },
+    };
+    return statement;
+  }
+  return { prepare } as unknown as Env["AUTH_DB"];
+}
+
+describe("workspace-sharing hot-path ranking and concurrent setup", () => {
+  test("ranks shared search results by indexOf term frequency and handles empty queries", async () => {
     const sqlite = createSharedWorkspaceDb(10);
-    const memberSelectSql: string[] = [];
-
-    function prepare(sql: string) {
-      let args: (string | number | null)[] = [];
-      const statement = {
-        bind(...values: (string | number | null)[]) {
-          args = values;
-          return statement;
-        },
-        async first() {
-          return sqlite.prepare(sql).get(...args) ?? null;
-        },
-        async raw() {
-          if (sql.includes("workspace_member") && sql.includes("inner join")) {
-            memberSelectSql.push(sql);
-          }
-          const prepared = sqlite.prepare(sql) as ReturnType<
-            DatabaseSync["prepare"]
-          > & { setReturnArrays(enabled: boolean): void };
-          prepared.setReturnArrays(true);
-          return prepared.all(...args) as unknown as unknown[][];
-        },
-        async all() {
-          return { results: sqlite.prepare(sql).all(...args) };
-        },
-        async run() {
-          const result = sqlite.prepare(sql).run(...args);
-          return { meta: { changes: Number(result.changes) }, results: [] };
-        },
-      };
-      return statement;
-    }
-
     const env = {
-      AUTH_DB: { prepare },
+      AUTH_DB: createSqliteD1(sqlite),
       MEMORY_GRAPHS: {
         idFromName: (name: string) => name,
         get: (tenantId: string) => ({
@@ -124,19 +126,83 @@ describe("workspace-sharing batched member authorization and lexical ranking", (
       },
     } as unknown as Env;
 
-    const page = await listSharedMemories(env, "owner", "ws-shared", {
+    const searchPage = await listSharedMemories(env, "owner", "ws-shared", {
       limit: 10,
       q: "deploy",
     });
 
-    expect(page.items).toHaveLength(10);
-    // Ranking places highest term frequency (share-07: 3 occurrences) first,
+    expect(searchPage.items).toHaveLength(10);
+    // Highest term frequency (share-07: 3 occurrences) first,
     // followed by share-03 (2 occurrences: content + tag).
-    expect(page.items[0]?.shareId).toBe("share-07");
-    expect(page.items[1]?.shareId).toBe("share-03");
+    expect(searchPage.items[0]?.shareId).toBe("share-07");
+    expect(searchPage.items[1]?.shareId).toBe("share-03");
 
-    // Without batching, 11 distinct users x 4 authorization rounds + 2 requireMembership
-    // checks = 46 D1 member queries. With batched IN queries, it is at most 6!
-    expect(memberSelectSql.length).toBeLessThanOrEqual(6);
+    const listPage = await listSharedMemories(env, "owner", "ws-shared", {
+      limit: 5,
+    });
+    expect(listPage.items).toHaveLength(5);
+  });
+
+  test("createSharedMemory overlaps getIngestionGeneration with membership lookup", async () => {
+    const sqlite = createSharedWorkspaceDb(0);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let checkedOnce = false;
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const authDb = createSqliteD1(sqlite, async (sql) => {
+      if (!checkedOnce && sql.includes("workspace_member")) {
+        checkedOnce = true;
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        if (inFlight === 2) release();
+        await barrier;
+        inFlight -= 1;
+      }
+    });
+
+    const grant = {
+      shareId: "share-new",
+      workspaceId: "ws-shared",
+      memoryId: "mem-1",
+      content: "shared note",
+      type: "fact",
+      tags: ["ops"],
+      ownerMembershipId: "mem-owner",
+      generation: 3,
+    };
+
+    const env = {
+      AUTH_DB: authDb,
+      MEMORY_GRAPHS: {
+        idFromName: (name: string) => name,
+        get: () => ({
+          async getIngestionGeneration() {
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            if (inFlight === 2) release();
+            await barrier;
+            inFlight -= 1;
+            return 3;
+          },
+          async createMemoryShare() {
+            return grant;
+          },
+          async readMemoryShare() {
+            return grant;
+          },
+        }),
+      },
+    } as unknown as Env;
+
+    const item = await createSharedMemory(env, "owner", "ws-shared", {
+      memoryId: "mem-1",
+      requestId: "req-1",
+    });
+    expect(maxInFlight).toBe(2);
+    expect(item.shareId).toBe("share-new");
   });
 });

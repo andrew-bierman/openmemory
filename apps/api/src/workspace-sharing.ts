@@ -1,13 +1,7 @@
 import { normalizeTenantId } from "@openmemory/core";
-import { and, asc, eq, gt, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNotNull, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
-import { alias } from "drizzle-orm/sqlite-core";
-import {
-  authUser,
-  workspace,
-  workspaceMember,
-  workspaceShareDirectory,
-} from "./db/schema";
+import { workspaceMember, workspaceShareDirectory } from "./db/schema";
 import type { Env } from "./env";
 import { mapBoundedConcurrency } from "./utils";
 import { getWorkspaceAccess, WorkspaceAccessError } from "./workspace-access";
@@ -30,9 +24,7 @@ type DirectoryRow = {
 };
 const SHARE_CHECK_CONCURRENCY = 6;
 const SHARE_SCAN_BATCH = 25;
-const D1_MEMBER_CHUNK_SIZE = 80;
 const WHITESPACE_PATTERN = /\s+/;
-const shareOwnerUser = alias(authUser, "owner");
 type SharedPageInput = { limit?: number; cursor?: string; q?: string };
 function database(env: Env) {
   if (!env.AUTH_DB) throw new WorkspaceAccessError(503, "auth_db_unavailable");
@@ -54,62 +46,11 @@ function ownerGraph(env: Env, ownerId: string) {
 }
 
 /**
- * Reads active membership ids for all `userIds` in a workspace using batched
- * `IN` queries instead of one D1 round-trip per user. Uses the same predicates
- * as `getWorkspaceAccess`.
- */
-async function readActiveMemberIds(
-  env: Env,
-  workspaceId: string,
-  userIds: readonly string[],
-): Promise<Map<string, string | undefined>> {
-  const members = new Map<string, string | undefined>();
-  if (userIds.length === 0) return members;
-  const orm = drizzle(database(env));
-  const chunks: string[][] = [];
-  for (let i = 0; i < userIds.length; i += D1_MEMBER_CHUNK_SIZE) {
-    chunks.push(userIds.slice(i, i + D1_MEMBER_CHUNK_SIZE));
-  }
-  const chunkRows = await Promise.all(
-    chunks.map((chunk) =>
-      orm
-        .select({
-          userId: workspaceMember.userId,
-          memberId: workspaceMember.id,
-        })
-        .from(workspace)
-        .innerJoin(shareOwnerUser, eq(shareOwnerUser.id, workspace.ownerUserId))
-        .innerJoin(workspaceMember, eq(workspaceMember.workspaceId, workspace.id))
-        .innerJoin(authUser, eq(authUser.id, workspaceMember.userId))
-        .where(
-          and(
-            inArray(workspaceMember.userId, chunk),
-            eq(workspace.id, workspaceId),
-            eq(workspaceMember.status, "active"),
-            isNotNull(workspaceMember.acceptedAt),
-            or(
-              eq(workspaceMember.userId, workspace.ownerUserId),
-              inArray(workspaceMember.role, ["admin", "member"]),
-            ),
-          ),
-        ),
-    ),
-  );
-  for (const rows of chunkRows) {
-    for (const row of rows) {
-      if (row.userId && !members.has(row.userId)) {
-        members.set(row.userId, row.memberId);
-      }
-    }
-  }
-  return members;
-}
-
-/**
  * Authorizes directory rows of one workspace. Order matters: membership, then
  * grant, then membership again, then grant again, so a removal or revocation
  * that lands while the rows load still hides the content. Each step runs for
- * all rows at once, and checks all distinct members in a batched D1 query.
+ * all rows at once, so a page checks each distinct member once rather than once
+ * per row.
  */
 async function authorizeRows(
   env: Env,
@@ -120,7 +61,18 @@ async function authorizeRows(
   const denied = rows.map(() => undefined);
   if (rows.length === 0) return denied;
   const userIds = [...new Set([actorId, ...rows.map((r) => r.ownerUserId)])];
-  const readMembers = () => readActiveMemberIds(env, workspaceId, userIds);
+  const readMembers = async () =>
+    new Map(
+      await mapBoundedConcurrency(
+        userIds,
+        SHARE_CHECK_CONCURRENCY,
+        async (userId) =>
+          [
+            userId,
+            (await getWorkspaceAccess(env, userId, workspaceId))?.memberId,
+          ] as const,
+      ),
+    );
   const readGrant = async (row: DirectoryRow, ownerMemberId: string) => {
     const grant = await ownerGraph(env, row.ownerUserId).readMemoryShare(
       row.shareId,
@@ -180,8 +132,10 @@ export async function createSharedMemory(
   input: { memoryId: string; requestId: string },
 ) {
   const graph = ownerGraph(env, actorId);
-  const generation = await graph.getIngestionGeneration();
-  const access = await requireMembership(env, actorId, workspaceId);
+  const [generation, access] = await Promise.all([
+    graph.getIngestionGeneration(),
+    requireMembership(env, actorId, workspaceId),
+  ]);
   const grant = await graph.createMemoryShare({
     ...input,
     workspaceId,
