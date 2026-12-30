@@ -19,7 +19,14 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import {
+  type FormEvent,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { formatError, formatMemoryCount } from "../../lib/format";
 import { BRAIN_MEMORY_PAGE_QUERY } from "../brain/use-brain-graph-data";
@@ -114,7 +121,7 @@ function previewSummary(total: number | null) {
     : `Holds ${formatMemoryCount(total, false)}`;
 }
 
-function LensPreviewPanel({
+const LensPreviewPanel = memo(function LensPreviewPanel({
   lensId,
   rules,
 }: Readonly<{ lensId: string | undefined; rules: LensRules }>) {
@@ -164,7 +171,7 @@ function LensPreviewPanel({
       ) : null}
     </section>
   );
-}
+});
 
 function useSaveLens(lens: Lens | undefined, onSaved: () => void) {
   const { api, queryScope } = useWorkspace();
@@ -208,7 +215,7 @@ function useSaveLens(lens: Lens | undefined, onSaved: () => void) {
   });
 }
 
-function StarterPicker({
+const StarterPicker = memo(function StarterPicker({
   onPick,
   picked,
 }: Readonly<{
@@ -235,7 +242,7 @@ function StarterPicker({
       ))}
     </fieldset>
   );
-}
+});
 
 function CheckRow({
   checked,
@@ -262,14 +269,18 @@ function CheckRow({
   );
 }
 
-function RuleFields({
-  draft,
+const RuleFields = memo(function RuleFields({
+  excludeTags,
   hints,
+  includeTags,
   onChange,
+  types,
 }: Readonly<{
-  draft: LensDraft;
+  excludeTags: readonly string[];
   hints: readonly string[];
+  includeTags: readonly string[];
   onChange: (patch: Partial<LensDraft>) => void;
+  types: readonly LensDraft["types"][number][];
 }>) {
   const { memories } = useMemoryPages(BRAIN_MEMORY_PAGE_QUERY, {
     ignoreLens: true,
@@ -278,23 +289,31 @@ function RuleFields({
     () => rankTags(memories, hints),
     [hints, memories],
   );
+  const handleIncludeChange = useCallback(
+    (nextIncludeTags: string[]) => onChange({ includeTags: nextIncludeTags }),
+    [onChange],
+  );
+  const handleExcludeChange = useCallback(
+    (nextExcludeTags: string[]) => onChange({ excludeTags: nextExcludeTags }),
+    [onChange],
+  );
   return (
     <>
       <TagPicker
         hint="A memory needs at least one of these."
         id="lens-include"
         label="With any of these tags"
-        onChange={(includeTags) => onChange({ includeTags })}
+        onChange={handleIncludeChange}
         suggestions={suggestions}
-        value={draft.includeTags}
+        value={includeTags}
       />
       <TagPicker
         hint="A memory with one of these stays out."
         id="lens-exclude"
         label="Without these tags"
-        onChange={(excludeTags) => onChange({ excludeTags })}
-        suggestions={[]}
-        value={draft.excludeTags}
+        onChange={handleExcludeChange}
+        suggestions={NO_HINTS}
+        value={excludeTags}
       />
       <fieldset className="m-0 grid min-w-0 gap-1.5 border-0 p-0">
         <legend className="mb-1.5 p-0 text-sm font-medium">
@@ -303,14 +322,14 @@ function RuleFields({
         <div className="grid grid-cols-2 gap-x-3 gap-y-2 sm:grid-cols-3">
           {MEMORY_TYPES.map((type) => (
             <CheckRow
-              checked={draft.types.includes(type)}
+              checked={types.includes(type)}
               id={`lens-type-${type}`}
               key={type}
               onChange={(checked) =>
                 onChange({
                   types: checked
-                    ? [...draft.types, type]
-                    : draft.types.filter((item) => item !== type),
+                    ? [...types, type]
+                    : types.filter((item) => item !== type),
                 })
               }
             >
@@ -321,9 +340,9 @@ function RuleFields({
       </fieldset>
     </>
   );
-}
+});
 
-function NameField({
+const NameField = memo(function NameField({
   id,
   isNew,
   name,
@@ -362,10 +381,10 @@ function NameField({
       </p>
     </div>
   );
-}
+});
 
 /** A lens without a rule holds every memory, so saving one takes a tick. */
-function EverythingNotice({
+const EverythingNotice = memo(function EverythingNotice({
   accepted,
   onAccept,
 }: Readonly<{ accepted: boolean; onAccept: (accepted: boolean) => void }>) {
@@ -383,7 +402,7 @@ function EverythingNotice({
       </CheckRow>
     </div>
   );
-}
+});
 
 /** Creates a lens, or edits `lens`. `consolidated` presets a new one. */
 export function LensFormDialog({
@@ -399,19 +418,50 @@ export function LensFormDialog({
   const [starter, setStarter] = useState<LensStarter | null>(null);
   const [acceptsAll, setAcceptsAll] = useState(false);
   const save = useSaveLens(lens, () => onOpenChange(false));
+  const { isPending, reset } = save;
   const everything = holdsEverything(draft);
   const id = lens?.id ?? lensIdFromName(draft.name);
-  const canSave = id !== "" && (!everything || acceptsAll) && !save.isPending;
+  const canSave = id !== "" && (!everything || acceptsAll) && !isPending;
 
-  const change = (patch: Partial<LensDraft>) => {
-    // A reset would let go of the running save and allow a second one.
-    if (save.isPending) {
-      return;
-    }
-    setDraft((previous) => ({ ...previous, ...patch }));
-    setAcceptsAll(false);
-    save.reset();
-  };
+  const change = useCallback(
+    (patch: Partial<LensDraft>) => {
+      // A reset would let go of the running save and allow a second one.
+      if (isPending) {
+        return;
+      }
+      setDraft((previous) => ({ ...previous, ...patch }));
+      setAcceptsAll(false);
+      reset();
+    },
+    [isPending, reset],
+  );
+  const handlePickStarter = useCallback(
+    (next: LensStarter) => {
+      setStarter(next);
+      change({ description: next.description, name: next.name });
+    },
+    [change],
+  );
+  const handleNameChange = useCallback(
+    (name: string) => change({ name }),
+    [change],
+  );
+  const previewRules = useMemo<LensRules>(
+    () => ({
+      consolidated: draft.consolidated,
+      excludeTags: draft.excludeTags,
+      includeTags: draft.includeTags,
+      match: draft.match,
+      types: draft.types,
+    }),
+    [
+      draft.consolidated,
+      draft.excludeTags,
+      draft.includeTags,
+      draft.match,
+      draft.types,
+    ],
+  );
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -421,10 +471,7 @@ export function LensFormDialog({
   };
 
   return (
-    <Dialog
-      onOpenChange={keepOpenWhile(save.isPending, onOpenChange)}
-      open={open}
-    >
+    <Dialog onOpenChange={keepOpenWhile(isPending, onOpenChange)} open={open}>
       <DialogContent onCloseAutoFocus={onCloseAutoFocus}>
         <form className="grid min-w-0 gap-4" noValidate onSubmit={submit}>
           <DialogHeader>
@@ -435,22 +482,16 @@ export function LensFormDialog({
           </DialogHeader>
           <fieldset
             className="m-0 grid min-w-0 gap-4 border-0 p-0"
-            disabled={save.isPending}
+            disabled={isPending}
           >
             {lens ? null : (
-              <StarterPicker
-                onPick={(next) => {
-                  setStarter(next);
-                  change({ description: next.description, name: next.name });
-                }}
-                picked={starter}
-              />
+              <StarterPicker onPick={handlePickStarter} picked={starter} />
             )}
             <NameField
               id={id}
               isNew={!lens}
               name={draft.name}
-              onChange={(name) => change({ name })}
+              onChange={handleNameChange}
             />
             <div className="grid min-w-0 gap-1.5">
               <Label htmlFor="lens-description">Description (optional)</Label>
@@ -476,9 +517,11 @@ export function LensFormDialog({
             </CheckRow>
             {draft.match === "any" ? (
               <RuleFields
-                draft={draft}
+                excludeTags={draft.excludeTags}
                 hints={starter?.hints ?? NO_HINTS}
+                includeTags={draft.includeTags}
                 onChange={change}
+                types={draft.types}
               />
             ) : null}
             <div className="flex items-start justify-between gap-3">
@@ -500,16 +543,7 @@ export function LensFormDialog({
                 onCheckedChange={(consolidated) => change({ consolidated })}
               />
             </div>
-            <LensPreviewPanel
-              lensId={lens?.id}
-              rules={{
-                consolidated: draft.consolidated,
-                excludeTags: draft.excludeTags,
-                includeTags: draft.includeTags,
-                match: draft.match,
-                types: draft.types,
-              }}
-            />
+            <LensPreviewPanel lensId={lens?.id} rules={previewRules} />
             {everything ? (
               <EverythingNotice
                 accepted={acceptsAll}

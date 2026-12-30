@@ -2,9 +2,12 @@ import { describe, expect, test } from "vitest";
 import {
   BLANK_LENS,
   draftToInput,
+  filterTagSuggestions,
   holdsEverything,
   lensIdFromName,
+  mergeUniqueTags,
   rankTags,
+  summarizeLensRules,
 } from "./lens-model";
 
 describe("lensIdFromName", () => {
@@ -65,5 +68,70 @@ describe("rankTags", () => {
 
   test("puts tags that fit a starter first", () => {
     expect(rankTags(memories, ["code"])).toEqual(["code", "Home", "zoo"]);
+  });
+});
+
+describe("filterTagSuggestions", () => {
+  const suggestions = ["Work", "code", "Coding", "home", "Ops", "notes"];
+
+  test("excludes selected tags case-insensitively and applies limit", () => {
+    expect(filterTagSuggestions(suggestions, ["CODE", "home"], "", 3)).toEqual([
+      "Work",
+      "Coding",
+      "Ops",
+    ]);
+  });
+
+  test("filters by trimmed case-insensitive draft substring", () => {
+    expect(filterTagSuggestions(suggestions, ["code"], "  CO ", 8)).toEqual([
+      "Coding",
+    ]);
+  });
+
+  test("returns empty for non-positive limit or empty suggestions", () => {
+    expect(filterTagSuggestions(suggestions, [], "", 0)).toEqual([]);
+    expect(filterTagSuggestions([], [], "co", 8)).toEqual([]);
+  });
+});
+
+describe("mergeUniqueTags", () => {
+  test("appends only new tags case-insensitively while preserving order", () => {
+    expect(
+      mergeUniqueTags(["Code", "home"], ["code", "Ops", "HOME", "ops", "ui"]),
+    ).toEqual(["Code", "home", "Ops", "ui"]);
+  });
+
+  test("returns copy with unchanged contents when all incoming tags exist", () => {
+    const current = ["alpha", "beta"];
+    const merged = mergeUniqueTags(current, ["ALPHA", "beta"]);
+    expect(merged).toEqual(["alpha", "beta"]);
+  });
+});
+
+describe("summarizeLensRules", () => {
+  test("summarizes rule-based lenses concisely", () => {
+    expect(summarizeLensRules(BLANK_LENS)).toBe("All memories");
+    expect(
+      summarizeLensRules({
+        ...BLANK_LENS,
+        includeTags: ["code"],
+        excludeTags: ["old", "draft"],
+        types: ["fact"],
+        consolidated: true,
+      }),
+    ).toBe("1 include tag · 2 exclude tags · 1 type · consolidated");
+  });
+
+  test("summarizes assigned lenses with optional consolidated flag", () => {
+    expect(summarizeLensRules({ ...BLANK_LENS, match: "assigned" })).toBe(
+      "Hand-picked",
+    );
+    expect(
+      summarizeLensRules({
+        ...BLANK_LENS,
+        consolidated: true,
+        match: "assigned",
+      }),
+    ).toBe("Hand-picked · consolidated");
   });
 });
