@@ -8,6 +8,8 @@ import { type LocalWorker, startLocalWorker } from "./support/local-wrangler";
 const CONTENT = "Espresso machine descaling happens every March.";
 // Shares a concept with CONTENT in the fake embedding space, but no words.
 const SEMANTIC_QUERY = "caffeine appliance upkeep";
+// Same concept, never searched before the provider fails, so not cached.
+const UNSEEN_SEMANTIC_QUERY = "caffeine gadget upkeep";
 const KEYWORD_QUERY = "machine descaling";
 
 type Repair = {
@@ -60,9 +62,16 @@ test.each(["ai", "vectorize"] as const)(
 
     await setProviders({ [provider]: "fail" });
 
-    const semantic = await post(tenant, "/v1/search", { q: SEMANTIC_QUERY });
+    const semantic = await post(tenant, "/v1/search", {
+      q: UNSEEN_SEMANTIC_QUERY,
+    });
     expect(semantic.status).toBe(200);
     expect(await semantic.json()).toEqual([]);
+
+    // A repeated query needs Vectorize but no new embedding.
+    const repeated = await post(tenant, "/v1/search", { q: SEMANTIC_QUERY });
+    expect(repeated.status).toBe(200);
+    expect(await repeated.json()).toHaveLength(provider === "ai" ? 1 : 0);
 
     const keyword = await post(tenant, "/v1/search", { q: KEYWORD_QUERY });
     expect(keyword.status).toBe(200);

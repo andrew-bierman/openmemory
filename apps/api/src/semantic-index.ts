@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import type { MemoryGraph } from "./memory-graph";
+import { embedQuery } from "./query-embedding-cache";
 import { isRecord, mapBoundedConcurrency } from "./utils";
 
 type IndexInventory = {
@@ -490,7 +491,7 @@ export async function semanticSearchMatches(
     const graph = env.MEMORY_GRAPHS.get(env.MEMORY_GRAPHS.idFromName(tenantId));
     const queryVectors = async () => {
       const [embedding, generation] = await Promise.all([
-        embed(env, q),
+        embedQuery(env, tenantId, q, embed),
         expectedGeneration !== undefined
           ? Promise.resolve(expectedGeneration)
           : graph.getIngestionGeneration(),
