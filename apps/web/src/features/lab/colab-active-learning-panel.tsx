@@ -359,7 +359,7 @@ function ActiveLearningToolbar({
           type="button"
           variant="outline"
         >
-          <Upload aria-hidden="true" className="h-3.5 w-3.5" />
+          <Upload aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           Load AL queue .json
         </Button>
         {canUsePatchQueue ? (
@@ -379,7 +379,7 @@ function ActiveLearningToolbar({
             type="button"
             variant="ghost"
           >
-            <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
+            <RotateCcw aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             Reset
           </Button>
         ) : null}
@@ -392,7 +392,7 @@ function ActiveLearningToolbar({
         type="button"
         variant="default"
       >
-        <Download aria-hidden="true" className="h-3.5 w-3.5" />
+        <Download aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
         Export labels .json
       </Button>
     </div>
@@ -524,9 +524,14 @@ export const ColabActiveLearningPanel = memo(function ColabActiveLearningPanel({
           className="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold text-foreground transition-colors hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           type="button"
         >
-          <span className="inline-flex items-center gap-1.5">
-            <Sparkles aria-hidden="true" className="h-3.5 w-3.5 text-primary" />
-            Active-Learning Labeler &amp; Threshold Calibrator
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <Sparkles
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 text-primary"
+            />
+            <span className="min-w-0">
+              Active-Learning Labeler &amp; Threshold Calibrator
+            </span>
             {activeQueue ? (
               <Badge variant="secondary">
                 {activeQueue.selectedCount} pairs
