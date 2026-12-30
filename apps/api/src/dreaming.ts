@@ -18,7 +18,6 @@ import {
 import {
   buildDreamCandidateIndex,
   chooseKeptDuplicate,
-  compareMemoriesNewestFirst,
   computeDuplicateSimilarity,
   computeSharedDomainSignals,
   detectDistillableEpisodeClusters,
@@ -29,6 +28,7 @@ import {
   MAX_LINK_SUMMARY,
   MAX_SIGNAL_LABEL,
   proposalDedupeKey,
+  sortMemoriesNewestFirst,
   truncate,
   undirectedPairKey,
 } from "./dreaming-features";
@@ -265,9 +265,9 @@ export function runDeterministicDreamPass(
     ? Math.trunc(options.maxProposals as number)
     : 25;
   const maxProposals = Math.max(1, Math.min(rawMaxProposals, 50));
-  const active = memories
-    .filter((memory) => memory.status === "active" && memory.isLatest)
-    .sort((a, b) => compareMemoriesNewestFirst(a, b));
+  const active = sortMemoriesNewestFirst(
+    memories.filter((memory) => memory.status === "active" && memory.isLatest),
+  );
 
   if (active.length < 2) {
     return [];
@@ -291,9 +291,10 @@ export function runDeterministicDreamPass(
   }
 
   const featureList = active.map((memory) => extractFeatures(memory));
-  const features = new Map(
-    active.map((memory, index) => [memory.id, featureList[index]]),
-  );
+  let episodeCount = 0;
+  for (const memory of active) {
+    if (memory.type === "episode") episodeCount += 1;
+  }
   const candidateIndex = buildDreamCandidateIndex(featureList);
   const proposals: DreamProposal[] = [];
   const supersededIds = new Set<string>();
@@ -411,24 +412,30 @@ export function runDeterministicDreamPass(
   }
 
   // 3. Episode cluster distillation -> distill_procedure
-  const procedureProposals = detectDistillableEpisodeClusters(
-    active,
-    features,
-    supersededIds,
-    derivedTargetsByProcedure,
-    options.runId,
-    now,
-    Math.max(0, maxProposals - proposals.length),
-  );
-  proposals.push(...procedureProposals);
-  if (proposals.length >= maxProposals) {
-    return proposals.slice(0, maxProposals);
+  if (episodeCount >= 3) {
+    const features = new Map(
+      active.map((memory, index) => [memory.id, featureList[index]!]),
+    );
+    const procedureProposals = detectDistillableEpisodeClusters(
+      active,
+      features,
+      supersededIds,
+      derivedTargetsByProcedure,
+      options.runId,
+      now,
+      Math.max(0, maxProposals - proposals.length),
+    );
+    proposals.push(...procedureProposals);
+    if (proposals.length >= maxProposals) {
+      return proposals.slice(0, maxProposals);
+    }
   }
 
   // 4. Graph weaving -> link_memories for unlinked pairs sharing >= 2 significant signals
   const linkCandidates: Array<{
     sourceId: string;
     targetId: string;
+    sortKey: string;
     relationship: GraphRelationship;
     weight: number;
     confidence: number;
@@ -481,6 +488,7 @@ export function runDeterministicDreamPass(
       linkCandidates.push({
         sourceId: source.id,
         targetId: target.id,
+        sortKey: `${source.id}:${target.id}`,
         relationship: validatedRelationship,
         weight,
         confidence,
@@ -501,9 +509,7 @@ export function runDeterministicDreamPass(
     if (b.weight !== a.weight) {
       return b.weight - a.weight;
     }
-    return `${a.sourceId}:${a.targetId}`.localeCompare(
-      `${b.sourceId}:${b.targetId}`,
-    );
+    return a.sortKey.localeCompare(b.sortKey);
   });
 
   const remainingSlots = Math.max(0, maxProposals - proposals.length);

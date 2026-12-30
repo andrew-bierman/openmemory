@@ -156,6 +156,17 @@ const DEPENDS_PATTERN =
   /\b(?:depends on|requires|needs|prerequisite|blocked by)\b/i;
 
 const USES_PATTERN = /\b(?:uses|calls|runs on|built with|powered by)\b/i;
+const NON_ALNUM_SPACE_RE = /[^\p{L}\p{N}\s]+/gu;
+const WHITESPACE_RUN_RE = /\s+/g;
+
+function isPureAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export type MemoryFeatures = {
   normalizedContent: string;
@@ -174,7 +185,11 @@ export function extractFeatures(memory: MemoryRecord): MemoryFeatures {
   const tokens = tokenize(memory.content);
   const contentTokens = new Set<string>();
   const domainTokens = new Set<string>();
+  let hasMaxLenToken = false;
   for (const token of tokens) {
+    if (token.length >= 64) {
+      hasMaxLenToken = true;
+    }
     if (token.length >= 2 && !DREAM_STOP_WORDS.has(token)) {
       contentTokens.add(token);
       if (token.length >= 4) {
@@ -206,12 +221,16 @@ export function extractFeatures(memory: MemoryRecord): MemoryFeatures {
   for (const token of domainTokens) signals.add(token);
 
   const strictNegated = NEGATION_PATTERN.test(memory.content);
+  const normalizedContent =
+    !hasMaxLenToken && isPureAscii(memory.content)
+      ? tokens.join(" ")
+      : memory.content
+          .toLowerCase()
+          .replace(NON_ALNUM_SPACE_RE, " ")
+          .replace(WHITESPACE_RUN_RE, " ")
+          .trim();
   return {
-    normalizedContent: memory.content
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s]+/gu, " ")
-      .replace(/\s+/g, " ")
-      .trim(),
+    normalizedContent,
     negated: strictNegated || NEGATING_WORD_PATTERN.test(memory.content),
     strictNegated,
     hasTransitionCue: TRANSITION_PATTERN.test(memory.content),
@@ -520,6 +539,20 @@ export function detectSupersessionCandidate(
   const newerFeat = leftMs > rightMs ? leftFeat : rightFeat;
   const outdatedFeat = leftMs > rightMs ? rightFeat : leftFeat;
 
+  const hasPolarityConflict =
+    newerFeat.strictNegated !== outdatedFeat.strictNegated;
+  const hasTransitionCue = newerFeat.hasTransitionCue;
+  const ageGapMs = Math.abs(leftMs - rightMs);
+  const canBeStaleOutdated =
+    ageGapMs >= STALE_SUPERSEDE_GAP_MS &&
+    newer.type === outdated.type &&
+    SUPERSEDE_STALE_TYPES.has(outdated.type);
+
+  // Bail in O(1) before computing any set intersections when no trigger holds.
+  if (!hasPolarityConflict && !hasTransitionCue && !canBeStaleOutdated) {
+    return undefined;
+  }
+
   const sharedEntities = intersectSets(
     newerFeat.entities,
     outdatedFeat.entities,
@@ -544,14 +577,8 @@ export function detectSupersessionCandidate(
     return undefined;
   }
 
-  const hasPolarityConflict =
-    newerFeat.strictNegated !== outdatedFeat.strictNegated;
-  const hasTransitionCue = newerFeat.hasTransitionCue;
-  const ageGapMs = Math.abs(leftMs - rightMs);
   const isStaleOutdated =
-    ageGapMs >= STALE_SUPERSEDE_GAP_MS &&
-    newer.type === outdated.type &&
-    SUPERSEDE_STALE_TYPES.has(outdated.type) &&
+    canBeStaleOutdated &&
     domainOverlap >= 0.45 &&
     (sharedEntities.length >= 1 || sharedTags.length >= 1);
 
@@ -621,7 +648,12 @@ export function detectDistillableEpisodeClusters(
 
   const buckets = new Map<
     string,
-    { label: string; priority: number; episodes: MemoryRecord[] }
+    {
+      label: string;
+      priority: number;
+      episodes: MemoryRecord[];
+      seenIds: Set<string>;
+    }
   >();
   const addToBucket = (
     key: string,
@@ -631,10 +663,11 @@ export function detectDistillableEpisodeClusters(
   ) => {
     let bucket = buckets.get(key);
     if (!bucket) {
-      bucket = { label, priority, episodes: [] };
+      bucket = { label, priority, episodes: [], seenIds: new Set() };
       buckets.set(key, bucket);
     }
-    if (!bucket.episodes.some((existing) => existing.id === episode.id)) {
+    if (!bucket.seenIds.has(episode.id)) {
+      bucket.seenIds.add(episode.id);
       bucket.episodes.push(episode);
     }
   };
@@ -686,10 +719,14 @@ export function detectDistillableEpisodeClusters(
     const alreadyDistilled = existingProcedures.some((procedure) => {
       const derivedTargets = derivedTargetsByProcedure.get(procedure.id);
       if (!derivedTargets) return false;
-      const overlapCount = sourceIds.filter((id) =>
-        derivedTargets.has(id),
-      ).length;
-      return overlapCount >= 2;
+      let overlapCount = 0;
+      for (const id of sourceIds) {
+        if (derivedTargets.has(id)) {
+          overlapCount += 1;
+          if (overlapCount >= 2) return true;
+        }
+      }
+      return false;
     });
     if (alreadyDistilled) {
       continue;
@@ -700,7 +737,7 @@ export function detectDistillableEpisodeClusters(
       .reverse()
       .map(
         (episode, index) =>
-          `${index + 1}. ${truncate(episode.content.replace(/\s+/g, " ").trim(), 180)}`,
+          `${index + 1}. ${truncate(episode.content.replace(WHITESPACE_RUN_RE, " ").trim(), 180)}`,
       );
     const content = `Procedure (${bucket.label}): Recurring workflow distilled from ${selected.length} episodes.\n${stepLines.join("\n")}`;
     const tags = mergeUnique([
@@ -797,6 +834,23 @@ export function compareMemoriesNewestFirst(
     return bMs - aMs;
   }
   return a.id.localeCompare(b.id);
+}
+
+/**
+ * Sorts memories newest-first with O(N) timestamp parsing instead of O(N log N)
+ * `Date.parse()` calls inside the comparator.
+ */
+export function sortMemoriesNewestFirst(
+  memories: readonly MemoryRecord[],
+): MemoryRecord[] {
+  const keyed = memories.map((memory) => ({
+    memory,
+    ms: parseIsoMs(memory.updatedAt) ?? parseIsoMs(memory.createdAt) ?? 0,
+  }));
+  keyed.sort((a, b) =>
+    b.ms !== a.ms ? b.ms - a.ms : a.memory.id.localeCompare(b.memory.id),
+  );
+  return keyed.map((entry) => entry.memory);
 }
 
 export function undirectedPairKey(a: string, b: string): string {
