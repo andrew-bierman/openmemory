@@ -19,12 +19,18 @@ describe("backfill collect", () => {
   test("drops automation boilerplate and prompts repeated by scheduled loops", () => {
     const rows = [
       row("Fix the login bug"),
-      ...Array.from({ length: 5 }, () => row("Run one heartbeat pass")),
+      // Neither matches the boilerplate pattern: only the repeat count differs.
+      ...Array.from({ length: 4 }, () => row("Sync the nightly report")),
+      ...Array.from({ length: 3 }, () => row("Retry the build")),
+      row("Run one heartbeat pass"),
       row("You are a conversation title generator"),
       row(""),
     ];
     expect(humanThreads(rows).map((r) => r.preview)).toEqual([
       "Fix the login bug",
+      "Retry the build",
+      "Retry the build",
+      "Retry the build",
     ]);
   });
 

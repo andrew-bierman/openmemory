@@ -98,26 +98,34 @@ describe("memory lab configuration", () => {
   });
 
   test("normalizes retrieval weights into percentages summing to 100", () => {
-    const normalized = normalizeRetrievalWeights({
-      semanticWeight: 0.45,
-      keywordWeight: 0.25,
-      graphWeight: 0.3,
-    });
-    expect(normalized).toEqual({
-      semanticPercent: 45,
+    // Weights that do not sum to 1, so the result must be a real ratio.
+    const percents = (semantic: number, keyword: number, graph: number) =>
+      normalizeRetrievalWeights({
+        semanticWeight: semantic,
+        keywordWeight: keyword,
+        graphWeight: graph,
+      });
+    expect(percents(2, 1, 1)).toEqual({
+      semanticPercent: 50,
       keywordPercent: 25,
-      graphPercent: 30,
+      graphPercent: 25,
     });
-
-    const fallback = normalizeRetrievalWeights({
-      semanticWeight: 0,
-      keywordWeight: 0,
-      graphWeight: 0,
+    // Rounding remainder goes to graph so the total stays 100.
+    expect(percents(1, 1, 1)).toEqual({
+      semanticPercent: 33,
+      keywordPercent: 33,
+      graphPercent: 34,
     });
-    expect(
-      fallback.semanticPercent +
-        fallback.keywordPercent +
-        fallback.graphPercent,
-    ).toBe(100);
+    // Both halves round up; keyword is capped so graph never goes negative.
+    expect(percents(1, 7, 0)).toEqual({
+      semanticPercent: 13,
+      keywordPercent: 87,
+      graphPercent: 0,
+    });
+    expect(percents(0, 0, 0)).toEqual({
+      semanticPercent: 34,
+      keywordPercent: 33,
+      graphPercent: 33,
+    });
   });
 });

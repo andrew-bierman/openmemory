@@ -26,7 +26,9 @@ import {
 
 describe("core contracts", () => {
   test("creates memory ids with the expected prefix", () => {
-    expect(createMemoryId()).toMatch(/^mem_/);
+    const id = createMemoryId();
+    expect(id).toMatch(/^mem_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+    expect(createMemoryId()).not.toBe(id);
   });
 
   test("normalizes tenant ids for durable object names", () => {
@@ -91,7 +93,12 @@ describe("core contracts", () => {
   });
 
   test("exports graph relationship definitions for API and UI consumers", () => {
-    expect(GraphRelationshipCatalog.length).toBeGreaterThan(8);
+    expect(GraphRelationshipCatalog.map((entry) => entry.relationship)).toEqual(
+      GRAPH_RELATIONSHIPS,
+    );
+    for (const { relationship, ...definition } of GraphRelationshipCatalog) {
+      expect(definition).toEqual(getGraphRelationshipDefinition(relationship));
+    }
     expect(getGraphRelationshipDefinition("updates")).toMatchObject({
       category: "versioning",
       defaultWeight: 1,

@@ -2759,7 +2759,7 @@ const PAGE_STYLE = `
   .hidden, [hidden] { display:none !important; }
 `;
 
-const LOGIN_HTML = `<!doctype html>
+const LOGIN_PAGE = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />

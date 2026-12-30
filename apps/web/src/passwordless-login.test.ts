@@ -60,7 +60,13 @@ async function loginPage(
     search: search ?? `?redirect=${encodeURIComponent(redirect)}`,
     href: "",
   };
-  const fetch = vi.fn(async (path: string, _options?: { body: string }) => ({
+  type RequestOptions = {
+    body: string;
+    method?: string;
+    credentials?: string;
+    headers?: Record<string, string>;
+  };
+  const fetch = vi.fn(async (path: string, _options?: RequestOptions) => ({
     ok: path !== failedPath,
     json: async () =>
       path === failedPath
@@ -82,6 +88,8 @@ async function loginPage(
 
 describe("passwordless login page", () => {
   test("removes password and signup controls", () => {
+    // Guards the negative checks: a failed extraction would leave `html` empty.
+    expect(html).toContain('id="authForm"');
     expect(html).not.toContain('type="password"');
     expect(html).not.toContain("/api/auth/sign-up/email");
   });
@@ -112,7 +120,19 @@ describe("passwordless login page", () => {
     });
     page.element("#otp").value = "123456";
     await page.element("#verifyForm").onsubmit({ preventDefault() {} });
-    expect(page.fetch.mock.calls[2][0]).toBe("/api/auth/sign-in/email-otp");
+    // The fake answers any path, so pin what the page actually requests.
+    expect(page.fetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/auth/capabilities",
+      "/api/auth/email-otp/send-verification-otp",
+      "/api/auth/sign-in/email-otp",
+    ]);
+    for (const [, options] of page.fetch.mock.calls.slice(1)) {
+      expect(options).toMatchObject({
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+      });
+    }
     expect(JSON.parse(page.fetch.mock.calls[2][1]?.body ?? "null")).toEqual({
       email: "invited@example.com",
       otp: "123456",

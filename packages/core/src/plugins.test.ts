@@ -155,6 +155,13 @@ describe("plugin request signing", () => {
     ).resolves.toBe(true);
   });
 
+  test("signs `${timestamp}.${body}` with HMAC-SHA256 (third-party wire format)", async () => {
+    // printf '%s' "$timestamp.$body" | openssl dgst -sha256 -hmac "$secret"
+    expect(await signPluginPayload(body, timestamp, secret)).toBe(
+      "sha256=798bf63d8d59b26dba59dfdcfe48ee4007438446d5cfb2eb89abc47b20dc2ccf",
+    );
+  });
+
   test("rejects tampered payloads, timestamps, secrets and headers", async () => {
     const signature = await signPluginPayload(body, timestamp, secret);
     await expect(
@@ -308,24 +315,25 @@ describe("dynamic worker dispatch names", () => {
 
 describe("normalizePluginOutput", () => {
   test("caps on_remember tags, entities, links and metadata", () => {
+    // Bad items come first: anything past a cap is never looked at.
     const result = normalizePluginOutput("on_remember", {
       tags: [
-        ...Array.from({ length: 30 }, (_, i) => `tag-${i}`),
+        "tag-0",
         "TAG-0",
         42,
         "x".repeat(81),
+        ...Array.from({ length: 29 }, (_, i) => `tag-${i + 1}`),
       ],
       entityIds: Array.from({ length: 25 }, (_, i) => `entity:${i}`),
       category: "  work  ",
       links: [
-        ...Array.from({ length: 12 }, (_, i) => ({ targetId: `mem_${i}` })),
         { targetId: "mem_bad", relationship: "owns_the_world" },
+        ...Array.from({ length: 12 }, (_, i) => ({ targetId: `mem_${i}` })),
       ],
       metadata: {
         ok: "value",
         nested: { no: true },
         "bad key": 1,
-        __proto__: "x",
         long: "y".repeat(600),
       },
       ignored: "field",
@@ -333,8 +341,9 @@ describe("normalizePluginOutput", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.truncated).toBe(true);
-    expect(result.output.tags).toHaveLength(PLUGIN_LIMITS.maxAddedTags);
-    expect(result.output.tags).not.toContain("TAG-0");
+    expect(result.output.tags).toEqual(
+      Array.from({ length: PLUGIN_LIMITS.maxAddedTags }, (_, i) => `tag-${i}`),
+    );
     expect(result.output.entityIds).toHaveLength(PLUGIN_LIMITS.maxEntities);
     expect(result.output.links).toHaveLength(PLUGIN_LIMITS.maxLinks);
     expect(result.output.links[0]).toEqual({
@@ -348,6 +357,16 @@ describe("normalizePluginOutput", () => {
       long: "y".repeat(PLUGIN_LIMITS.maxMetadataStringChars),
     });
     expect("ignored" in result.output).toBe(false);
+  });
+
+  test("drops prototype-polluting metadata keys", () => {
+    // JSON.parse creates own `__proto__` keys; an object literal would not.
+    const raw = JSON.parse(
+      '{"__proto__":"x","constructor":"y","prototype":"z","ok":1}',
+    ) as Record<string, unknown>;
+    const sanitized = sanitizePluginMetadata(raw);
+    expect(Object.keys(sanitized.metadata)).toEqual(["ok"]);
+    expect(sanitized.truncated).toBe(true);
   });
 
   test("measures tag length in UTF-16 units like CreateMemorySchema", () => {

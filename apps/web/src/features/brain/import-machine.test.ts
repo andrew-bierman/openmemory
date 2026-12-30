@@ -115,14 +115,19 @@ describe("importMachine", () => {
   });
 
   test("imports after a matching preview and lands in done", async () => {
-    const { actor, calls } = startActor();
+    const imported = {
+      activeMemoriesIndexed: 1,
+      edgesImported: 2,
+      memoriesImported: 3,
+    } as unknown as GraphImportResult;
+    const { actor, calls } = startActor({ runImport: async () => imported });
     fillDraft(actor);
     actor.send({ type: "PREVIEW" });
     await waitFor(actor, (s) => s.matches("ready"));
     actor.send({ type: "IMPORT" });
     const snapshot = await waitFor(actor, (s) => s.matches("done"));
-    expect(calls.runImport).toHaveLength(1);
-    expect(snapshot.context.result).not.toBeNull();
+    expect(calls.runImport).toEqual(calls.preview);
+    expect(snapshot.context.result).toBe(imported);
   });
 
   test("blocks import when the preview tenant does not match", async () => {

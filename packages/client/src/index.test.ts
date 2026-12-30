@@ -1,11 +1,13 @@
 import { describe, expect, test } from "vitest";
-import { createOpenMemoryClient } from ".";
+import { createOpenMemoryClient, OpenMemoryApiError } from ".";
 
 describe("OpenMemory client", () => {
   test("legacy invitation client exposes the one-time acceptance capability", async () => {
+    const requests: Request[] = [];
     const api = createOpenMemoryClient("https://api.openmemory.test", {
-      fetch: fakeFetch(async () =>
-        Response.json({
+      fetch: fakeFetch(async (input, init) => {
+        requests.push(new Request(input, init));
+        return Response.json({
           id: "invite",
           email: "member@example.com",
           role: "member",
@@ -13,8 +15,8 @@ describe("OpenMemory client", () => {
           invitationId: "invite",
           token: "test-capability",
           expiresAt: "2026-10-24T00:00:00Z",
-        }),
-      ),
+        });
+      }),
     });
     const invite = await api.inviteWorkspaceMember({
       email: "member@example.com",
@@ -22,6 +24,10 @@ describe("OpenMemory client", () => {
     expect(invite.invitationId).toBe("invite");
     expect(invite.token).toBe("test-capability");
     expect(invite.expiresAt).toBe("2026-10-24T00:00:00Z");
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+      "POST https://api.openmemory.test/v1/account/members",
+    ]);
+    expect(await requests[0]?.json()).toEqual({ email: "member@example.com" });
   });
 
   test("sends tenant, bearer, and credential options through Eden fetch", async () => {
@@ -49,7 +55,7 @@ describe("OpenMemory client", () => {
     await api.listMemories();
 
     expect(requests).toHaveLength(1);
-    expect(requests[0]?.url).toContain("/v1/memories");
+    expect(new URL(requests[0]?.url ?? "").pathname).toBe("/v1/memories");
     expect(requests[0]?.headers["x-openmemory-user-id"]).toBe("tenant-a");
     expect(requests[0]?.headers.authorization).toBe("Bearer token-a");
     expect(requests[0]?.credentials).toBe("include");
@@ -62,8 +68,11 @@ describe("OpenMemory client", () => {
       ),
     });
 
-    await expect(api.listMemories()).rejects.toMatchObject({
+    const failure = api.listMemories();
+    await expect(failure).rejects.toBeInstanceOf(OpenMemoryApiError);
+    await expect(failure).rejects.toMatchObject({
       status: 401,
+      code: "missing_tenant",
     });
   });
 
@@ -96,13 +105,13 @@ describe("OpenMemory client", () => {
     await api.listMemories(25, false);
     await api.listMemories(10, { includeHistorical: false, offset: 20 });
 
-    expect(requestedUrls[0]).toContain("limit=50");
-    expect(requestedUrls[0]).toContain("includeHistorical=true");
-    expect(requestedUrls[1]).toContain("limit=25");
-    expect(requestedUrls[1]).toContain("includeHistorical=false");
-    expect(requestedUrls[2]).toContain("limit=10");
-    expect(requestedUrls[2]).toContain("offset=20");
-    expect(requestedUrls[2]).toContain("includeHistorical=false");
+    expect(
+      requestedUrls.map((url) => Object.fromEntries(new URL(url).searchParams)),
+    ).toEqual([
+      { limit: "50", includeHistorical: "true" },
+      { limit: "25", includeHistorical: "false" },
+      { limit: "10", offset: "20", includeHistorical: "false" },
+    ]);
   });
 
   test("follows memory cursors for listMemoriesPage, iterators and listAllMemories", async () => {
@@ -251,11 +260,15 @@ describe("OpenMemory client", () => {
       offset: 1,
       includeHistorical: false,
     });
-    expect(page).toHaveLength(2);
-    expect(requestedUrls[0]).toContain("/v1/graph/edges");
-    expect(requestedUrls[0]).toContain("limit=2");
-    expect(requestedUrls[0]).toContain("offset=1");
-    expect(requestedUrls[0]).toContain("includeHistorical=false");
+    expect(page.map((edge) => edge.sourceId)).toEqual(["mem_1", "mem_2"]);
+    expect(requestedUrls).toHaveLength(1);
+    const url = new URL(requestedUrls[0] ?? "");
+    expect(url.pathname).toBe("/v1/graph/edges");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      limit: "2",
+      offset: "1",
+      includeHistorical: "false",
+    });
   });
 
   test("pages graph edges by cursor and keeps strongest-first order", async () => {
@@ -821,7 +834,10 @@ test("team client uses explicit session endpoints and preserves share intent", a
   });
   await api.listWorkspaces();
   await api.shareMemory("team", { memoryId: "own", requestId: "intent" });
-  expect(requests[0].url).toBe("https://api.openmemory.test/v1/workspaces");
+  expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+    "GET https://api.openmemory.test/v1/workspaces",
+    "POST https://api.openmemory.test/v1/workspaces/team/shares",
+  ]);
   expect(await requests[1].json()).toEqual({
     memoryId: "own",
     requestId: "intent",

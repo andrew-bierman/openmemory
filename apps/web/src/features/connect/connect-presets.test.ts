@@ -91,7 +91,7 @@ describe("MCP connect presets", () => {
       const text = [codeFor(id), preset.deeplink?.(prod).href ?? ""].join("\n");
       expect(text).not.toContain("127.0.0.1");
       expect(text).not.toContain("localhost");
-      expect(text).toContain(id === "cursor" ? "openmemory" : prod.mcpUrl);
+      expect(codeFor(id)).toContain(prod.mcpUrl);
     }
   });
 });
