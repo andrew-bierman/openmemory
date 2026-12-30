@@ -18,6 +18,8 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   local server). They were one list per browser, so the next account to sign in
   saw the previous one's queries. Signing out or deleting the account now erases
   them, and the old shared list is discarded.
+- A shared memory is no longer readable by teammates after its `validUntil`
+  passes, and a memory that is expired or not yet valid cannot be shared.
 
 ### Fixed
 
