@@ -381,6 +381,108 @@ describe("POST /v1/memories/forget", () => {
     }
   });
 
+  test("revokes every share grant and audits each one in batch", async () => {
+    const h = await createHarness();
+    const [a, b] = (await h.remember(
+      "Alpha heron note",
+      "Bravo crane note",
+    )) as [string, string];
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    h.sql.exec(
+      `insert into memory_shares
+       (share_id, memory_id, workspace_id, owner_membership_id, generation, request_id, created_at, revoked_at)
+       values
+       ('share_a_1', ?, 'ws', 'owner', 0, 'req_1', ?, null),
+       ('share_a_2', ?, 'ws', 'owner', 0, 'req_2', ?, null),
+       ('share_a_old', ?, 'ws', 'owner', 0, 'req_3', ?, '2026-01-02T00:00:00.000Z'),
+       ('share_b_1', ?, 'ws', 'owner', 0, 'req_4', ?, null)`,
+      a,
+      createdAt,
+      a,
+      createdAt,
+      a,
+      createdAt,
+      b,
+      createdAt,
+    );
+
+    const response = await h.bulkForget({ ids: [a, b] });
+
+    expect(response.status).toBe(200);
+    const revoked = h.sql
+      .exec<{ share_id: string; revoked_at: string | null }>(
+        `select share_id, revoked_at from memory_shares order by share_id`,
+      )
+      .toArray();
+    expect(revoked.find((row) => row.share_id === "share_a_old")?.revoked_at).toBe(
+      "2026-01-02T00:00:00.000Z",
+    );
+    for (const row of revoked) expect(row.revoked_at).toBeTruthy();
+    const audits = h.sql
+      .exec<{ share_id: string; memory_id: string; event: string }>(
+        `select share_id, memory_id, event from memory_share_audit order by share_id`,
+      )
+      .toArray();
+    expect(audits).toEqual([
+      { share_id: "share_a_1", memory_id: a, event: "memory_invalidated" },
+      { share_id: "share_a_2", memory_id: a, event: "memory_invalidated" },
+      { share_id: "share_b_1", memory_id: b, event: "memory_invalidated" },
+    ]);
+  });
+
+  test("classifying and forgetting many ids uses a constant number of statements", async () => {
+    const h = await createHarness();
+    const ids = await h.remember(
+      ...Array.from({ length: 60 }, (_, index) => `Heron batch note ${index}`),
+    );
+
+    const classifyExec = vi.spyOn(h.sql, "exec");
+    const preview = await h.graph.classifyMemoriesForForget(ids);
+    expect(preview).toEqual({
+      live: ids,
+      alreadyForgotten: [],
+      notFound: [],
+    });
+    const classifyQueries = classifyExec.mock.calls.map(([query]) => query);
+    expect(
+      classifyQueries.filter((query) =>
+        query.includes("select id, status from memories"),
+      ),
+    ).toHaveLength(1);
+    expect(classifyExec.mock.calls.length).toBeLessThanOrEqual(2);
+    classifyExec.mockRestore();
+
+    const forgetExec = vi.spyOn(h.sql, "exec");
+    const result = await h.graph.forgetMemories(ids, { reason: "batch" });
+    expect(result).toEqual({
+      forgotten: ids,
+      alreadyForgotten: [],
+      notFound: [],
+    });
+    const forgetQueries = forgetExec.mock.calls.map(([query]) => query);
+    expect(
+      forgetQueries.filter((query) =>
+        query.includes("select id, rowid, status from memories"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      forgetQueries.filter((query) => query.includes("update memories")),
+    ).toHaveLength(1);
+    expect(
+      forgetQueries.filter((query) =>
+        query.includes("delete from memories_search"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      forgetQueries.filter((query) => query.includes("delete from memories_fts")),
+    ).toHaveLength(1);
+    expect(forgetExec.mock.calls.length).toBeLessThanOrEqual(8);
+    for (const [, ...bindings] of forgetExec.mock.calls) {
+      expect(bindings.length).toBeLessThanOrEqual(100);
+    }
+    forgetExec.mockRestore();
+  });
+
   test("a request that would forget nothing takes no snapshot", async () => {
     const h = await createHarness();
     const [old, ...ids] = (await h.remember(

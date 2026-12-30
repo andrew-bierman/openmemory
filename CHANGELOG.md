@@ -39,6 +39,12 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   minimum target size, links get a themed focus outline, and every transition
   and animation stops when the OS asks for reduced motion.
 
+### Changed
+
+- Bulk forget (`POST /v1/memories/forget`) classifies and forgets up to 1,000
+  memories with a constant number of graph statements. It no longer reads each
+  memory, FTS index entry and share grant in its own statement.
+
 ### Fixed
 
 - `openmemory undo` with several paths forgets nothing when one of them has no
