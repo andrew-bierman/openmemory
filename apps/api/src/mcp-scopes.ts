@@ -31,30 +31,31 @@ export async function getRequiredMcpScopesForRequest(request: Request) {
   }
 }
 
-export function getRequiredMcpScopesForPayload(payload: unknown) {
-  const requiredScopes = new Set([MCP_READ_SCOPE]);
-  const messages = Array.isArray(payload) ? payload : [payload];
-
-  for (const message of messages) {
-    if (!isRecord(message) || message.method !== "tools/call") {
-      continue;
-    }
-
-    const params = message.params;
-    if (
-      isRecord(params) &&
-      typeof params.name === "string" &&
-      MCP_SHARED_TOOLS.has(params.name)
-    )
-      requiredScopes.add("memory:shared:read");
-    if (
-      isRecord(params) &&
-      typeof params.name === "string" &&
-      MCP_WRITE_TOOLS.has(params.name)
-    ) {
-      requiredScopes.add(MCP_WRITE_SCOPE);
-    }
+function collectMessageScopes(message: unknown, requiredScopes: Set<string>) {
+  if (!isRecord(message) || message.method !== "tools/call") {
+    return;
   }
 
+  const params = message.params;
+  if (!isRecord(params) || typeof params.name !== "string") {
+    return;
+  }
+  if (MCP_SHARED_TOOLS.has(params.name)) {
+    requiredScopes.add("memory:shared:read");
+  }
+  if (MCP_WRITE_TOOLS.has(params.name)) {
+    requiredScopes.add(MCP_WRITE_SCOPE);
+  }
+}
+
+export function getRequiredMcpScopesForPayload(payload: unknown) {
+  const requiredScopes = new Set([MCP_READ_SCOPE]);
+  if (Array.isArray(payload)) {
+    for (const message of payload) {
+      collectMessageScopes(message, requiredScopes);
+    }
+    return requiredScopes;
+  }
+  collectMessageScopes(payload, requiredScopes);
   return requiredScopes;
 }

@@ -77,6 +77,26 @@ export type Api = {
     lensId: string,
     input: LensAssignmentInput,
   ): Promise<Record<string, unknown>>;
+  /** POST /v1/lenses/preview. Previews which memories match lens rules without saving. */
+  previewLens(input: LensPreviewInput): Promise<LensPreviewResponse>;
+  /** GET /v1/lenses/:lensId/hidden. Lists memories hidden by a consolidated lens. */
+  getLensHidden(lensId: string): Promise<LensHiddenResponse | "missing">;
+  /** GET /v1/plugins. Lists tenant plugins and plan caps. */
+  listPlugins(): Promise<PluginsListResponse>;
+  /** POST /v1/plugins. Registers a webhook or dynamic_worker plugin. */
+  createPlugin(input: CreatePluginInput): Promise<PluginCreatedRecord>;
+  /** PATCH /v1/plugins/:pluginId. Updates a plugin or rotates its signing secret. */
+  updatePlugin(
+    pluginId: string,
+    input: UpdatePluginInput,
+  ): Promise<PluginCreatedRecord | "missing">;
+  /** DELETE /v1/plugins/:pluginId. Removes a plugin. */
+  deletePlugin(pluginId: string): Promise<"deleted" | "missing">;
+  /** POST /v1/plugins/:pluginId/test. Dry-run invokes a plugin with a sample payload. */
+  testPlugin(
+    pluginId: string,
+    input?: TestPluginInput,
+  ): Promise<PluginTestResult | "missing">;
   /** GET /v1/memories (keyset-paginated). Lists memories matching filters. */
   listMemories(input?: ListMemoriesInput): Promise<MemoriesPage>;
   /** PATCH /v1/memories/:id. Creates a superseding/extending/derived revision. */
@@ -278,6 +298,105 @@ export type LensAssignmentInput = {
   include?: string[];
   exclude?: string[];
   clear?: string[];
+};
+
+export type LensPreviewInput = SaveLensInput & {
+  id?: string;
+};
+
+export type LensPreviewResponse = {
+  total: number;
+  sample: MemoryDetail[];
+};
+
+export type LensHiddenItem = {
+  memory: MemoryDetail;
+  standIn: MemoryDetail;
+  reason: string;
+};
+
+export type LensHiddenResponse = {
+  items: LensHiddenItem[];
+  truncated: boolean;
+};
+
+export type PluginHook = "on_remember" | "on_recall" | "on_dream";
+export type PluginRuntime = "webhook" | "dynamic_worker";
+
+export type PluginRecord = {
+  id: string;
+  name: string;
+  description?: string;
+  runtime: PluginRuntime;
+  endpointUrl?: string;
+  workerScript?: string;
+  hooks: PluginHook[];
+  enabled: boolean;
+  hasSigningSecret: boolean;
+  secretHint?: string;
+  timeoutMs: number;
+  lastInvokedAt?: string;
+  lastStatus?: string;
+  lastError?: string;
+  failureCount: number;
+  sdkVersion?: string;
+  createdAt?: string;
+  updatedAt?: string;
+};
+
+export type PluginCreatedRecord = PluginRecord & {
+  signingSecret?: string;
+};
+
+export type PluginsListResponse = {
+  sdkVersion?: string;
+  plan?: string;
+  limit?: number;
+  dynamicWorkerDispatcher?: boolean;
+  workerScriptPrefix?: string;
+  plugins: PluginRecord[];
+};
+
+export type CreatePluginInput = {
+  name: string;
+  description?: string;
+  runtime: PluginRuntime;
+  endpointUrl?: string;
+  workerScript?: string;
+  hooks: PluginHook[];
+  enabled?: boolean;
+  timeoutMs?: number;
+  signingSecret?: string;
+};
+
+export type UpdatePluginInput = {
+  name?: string;
+  description?: string | null;
+  runtime?: PluginRuntime;
+  endpointUrl?: string | null;
+  workerScript?: string | null;
+  hooks?: PluginHook[];
+  enabled?: boolean;
+  timeoutMs?: number;
+  signingSecret?: string;
+  rotateSigningSecret?: boolean;
+};
+
+export type TestPluginInput = {
+  hook?: PluginHook;
+  sample?: Record<string, unknown>;
+};
+
+export type PluginTestResult = {
+  ok: boolean;
+  pluginId: string;
+  hook: string;
+  status: string;
+  latencyMs: number;
+  httpStatus?: number;
+  output: unknown;
+  truncated?: boolean;
+  error: string | null;
 };
 
 export type MemoryListStatus =
@@ -1048,6 +1167,110 @@ export function createApi(runtime: Runtime, token: TokenProvider): Api {
         input,
       );
       return reply.data;
+    },
+    async previewLens(input) {
+      const reply = await request("POST", "/v1/lenses/preview", input);
+      if (
+        typeof reply.data.total !== "number" ||
+        !Array.isArray(reply.data.sample)
+      ) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/lenses/preview (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return {
+        total: reply.data.total,
+        sample: reply.data.sample as MemoryDetail[],
+      };
+    },
+    async getLensHidden(lensId) {
+      try {
+        const reply = await request(
+          "GET",
+          `/v1/lenses/${encodeURIComponent(lensId)}/hidden`,
+        );
+        if (!Array.isArray(reply.data.items)) {
+          throw new CliError(
+            `Unexpected reply from ${baseUrl}/v1/lenses/${printable(lensId, 80)}/hidden (HTTP ${reply.status}). Update the CLI or the server.`,
+          );
+        }
+        return {
+          items: reply.data.items as LensHiddenItem[],
+          truncated: Boolean(reply.data.truncated),
+        };
+      } catch (error) {
+        if (
+          error instanceof CliError &&
+          /lens_not_found|No lens/i.test(error.message)
+        ) {
+          return "missing";
+        }
+        throw error;
+      }
+    },
+    async listPlugins() {
+      const reply = await request("GET", "/v1/plugins");
+      if (!Array.isArray(reply.data.plugins)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/plugins (HTTP ${reply.status}). Update the CLI or the server.`,
+        );
+      }
+      return reply.data as PluginsListResponse;
+    },
+    async createPlugin(input) {
+      const reply = await request("POST", "/v1/plugins", input);
+      if (!isText(reply.data.id)) {
+        throw new UncertainError(
+          `the reply had no plugin id (HTTP ${reply.status})`,
+        );
+      }
+      return reply.data as PluginCreatedRecord;
+    },
+    async updatePlugin(pluginId, input) {
+      if (!MEMORY_ID.test(pluginId)) {
+        throw new RejectedError(`not a plugin id: ${printable(pluginId, 80)}`);
+      }
+      const reply = await request(
+        "PATCH",
+        `/v1/plugins/${encodeURIComponent(pluginId)}`,
+        input,
+        { allowNotFound: true },
+      );
+      if (reply.status === 404) return "missing";
+      if (!isText(reply.data.id)) {
+        throw new UncertainError(
+          `the reply had no plugin id (HTTP ${reply.status})`,
+        );
+      }
+      return reply.data as PluginCreatedRecord;
+    },
+    async deletePlugin(pluginId) {
+      if (!MEMORY_ID.test(pluginId)) {
+        throw new RejectedError(`not a plugin id: ${printable(pluginId, 80)}`);
+      }
+      const reply = await request(
+        "DELETE",
+        `/v1/plugins/${encodeURIComponent(pluginId)}`,
+      );
+      return reply.status === 404 ? "missing" : "deleted";
+    },
+    async testPlugin(pluginId, input = {}) {
+      if (!MEMORY_ID.test(pluginId)) {
+        throw new RejectedError(`not a plugin id: ${printable(pluginId, 80)}`);
+      }
+      const reply = await request(
+        "POST",
+        `/v1/plugins/${encodeURIComponent(pluginId)}/test`,
+        input,
+        { allowNotFound: true },
+      );
+      if (reply.status === 404) return "missing";
+      if (!isText(reply.data.status)) {
+        throw new CliError(
+          `Unexpected reply from ${baseUrl}/v1/plugins/${printable(pluginId, 80)}/test (HTTP ${reply.status}).`,
+        );
+      }
+      return reply.data as PluginTestResult;
     },
     async listMemories(input = {}) {
       const query = new URLSearchParams();

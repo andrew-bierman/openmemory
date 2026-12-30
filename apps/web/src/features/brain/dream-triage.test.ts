@@ -1,6 +1,7 @@
 import type { DreamProposal, DreamRun } from "@openmemory/client";
 import { describe, expect, test } from "vitest";
 import {
+  buildDreamRunAuditMarkdown,
   countProposalsByKind,
   filterDreamProposals,
   filterDreamRunsByStatus,
@@ -8,6 +9,8 @@ import {
   getProposalRationale,
   getProposalSimilarity,
   selectHighConfidenceProposalIds,
+  sortDreamProposals,
+  summarizeDreamProposals,
 } from "./dream-triage";
 
 const NOW = "2026-12-20T00:00:00.000Z";
@@ -204,5 +207,56 @@ describe("dream-triage", () => {
     expect(filterDreamRunsByStatus(runs, "applied").map((r) => r.id)).toEqual([
       "r1",
     ]);
+  });
+
+  test("sortDreamProposals orders by confidence desc, asc, or operation kind", () => {
+    const proposals = [
+      LINK_PROPOSAL,
+      MERGE_PROPOSAL,
+      SUPERSEDE_PROPOSAL,
+      DISTILL_PROPOSAL,
+    ];
+    expect(
+      sortDreamProposals(proposals, "confidence_desc").map((p) => p.id),
+    ).toEqual(["op-merge", "op-sup", "op-distill", "op-link"]);
+    expect(
+      sortDreamProposals(proposals, "confidence_asc").map((p) => p.id),
+    ).toEqual(["op-link", "op-distill", "op-sup", "op-merge"]);
+    expect(sortDreamProposals(proposals, "kind").map((p) => p.kind)).toEqual([
+      "distill_procedure",
+      "link_memories",
+      "merge_duplicate",
+      "supersede_outdated",
+    ]);
+  });
+
+  test("summarizeDreamProposals and buildDreamRunAuditMarkdown produce accurate audit stats", () => {
+    const proposals = [MERGE_PROPOSAL, LINK_PROPOSAL, SUPERSEDE_PROPOSAL];
+    expect(
+      summarizeDreamProposals(proposals, new Set(["op-merge", "op-sup"])),
+    ).toEqual({
+      aiCount: 1,
+      highConfidenceCount: 2,
+      meanConfidencePct: 82,
+      selectedCount: 2,
+      total: 3,
+    });
+
+    const run: DreamRun = {
+      ...makeRun("run-audit", "pending"),
+      aiUsed: true,
+      nonDestructive: true,
+      proposals,
+    };
+    const md = buildDreamRunAuditMarkdown(run, {
+      distill_procedure: "add a procedure",
+      link_memories: "link",
+      merge_duplicate: "mark as duplicate",
+      supersede_outdated: "mark as outdated",
+    });
+    expect(md).toContain("Dream Run Audit (`run-audit`)");
+    expect(md).toContain("mean confidence 82%");
+    expect(md).toContain("mark as duplicate · 94%");
+    expect(md).toContain("Keep: `mem-keep`");
   });
 });

@@ -40,6 +40,7 @@ openmemory-colab-patch.json (validated v1 schema)
 | [`11_graph_rag_paths_and_counterfactual_eval.ipynb`](./11_graph_rag_paths_and_counterfactual_eval.ipynb) | Multi-hop Graph RAG spreading-activation path explainer (`seed --[rel]--> mid --[rel]--> target`), leave-one-edge-out & leave-one-relationship-out counterfactual ablation catching harmful distractor edges, and coordinate-optimized per-type temporal half-life calibration. |
 | [`12_synthetic_benchmark_and_bias_audit.ipynb`](./12_synthetic_benchmark_and_bias_audit.ipynb) | Deterministic synthetic ground-truth benchmark generator, exact NMI & Adjusted Rand Index (ARI) clustering evaluation, duplicate/contradiction P/R/F1 scoring, and Gini exposure inequality / hub-monopoly / recency-bias fairness auditor. |
 | [`13_embedding_geometry_and_quantization_eval.ipynb`](./13_embedding_geometry_and_quantization_eval.ipynb) | Embedding-space isotropy & Radovanović k-NN hubness skewness auditor, All-but-the-Top mean-centering & top-PC whitening repair, and 5-tier vector quantization benchmark (`float32`, `float16`, `int8_sq`, `binary_1bit`, `binary_rerank`). |
+| [`14_query_diagnostics_and_failure_taxonomy.ipynb`](./14_query_diagnostics_and_failure_taxonomy.ipynb) | Retrieval query difficulty stratification (`easy`/`medium`/`hard`/`zero_hit`), 6-cause counterfactual failure taxonomy (`vocabulary_mismatch`, `recency_decay_suppression`, `graph_isolation`, `hub_crowding`, `near_duplicate_crowding`, `type_or_tag_shadowing`), IDF missing-tag & bridge-edge enrichments, and 4-strategy Oracle ensemble headroom. |
 
 ## Core Capabilities (`openmemory_ml.py`)
 
@@ -90,6 +91,9 @@ openmemory-colab-patch.json (validated v1 schema)
 16. **Embedding Geometry & Vector Quantization Auditor (`openmemory_embeddings_audit.py`)**:
     - `audit_embedding_geometry` & `apply_all_but_the_top`: diagnoses cosine anisotropy and Radovanović $k$-NN hubness skewness, then repairs collapsed embedding cones via mean-centering + top-$D$ principal-component removal.
     - `benchmark_vector_quantization`: benchmarks `float32`, `float16`, `int8_sq` (4×), `binary_1bit` (32× Hamming), and `binary_rerank` (oversampled rescore) across memory footprint, compression ratio, and k-NN Recall@K.
+17. **Query Difficulty Stratification & Failure Taxonomy (`openmemory_query_diagnostics.py`)**:
+    - `stratify_query_difficulty` & `diagnose_query_failures`: buckets queries into `easy`/`medium`/`hard`/`zero_hit` and attributes failures across 6 concrete causes (`vocabulary_mismatch`, `recency_decay_suppression`, `graph_isolation`, `hub_crowding`, `near_duplicate_crowding`, `type_or_tag_shadowing`).
+    - `recommend_memory_enrichments` & `compute_strategy_complementarity`: suggests IDF-weighted missing tags + bridge edges and quantifies 4-strategy Oracle ensemble MRR headroom and pairwise failure overlap.
 
 ## Quick Start
 
