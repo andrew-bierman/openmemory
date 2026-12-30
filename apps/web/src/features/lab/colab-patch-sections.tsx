@@ -205,7 +205,7 @@ export function ColabConfigDiffPanel({
         <div className="flex flex-wrap items-center gap-1.5">
           <Sparkles
             aria-hidden="true"
-            className="h-3.5 w-3.5 text-muted-foreground"
+            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
           />
           <strong className="text-xs font-semibold text-foreground">
             Tuned MemoryLabConfig
@@ -251,7 +251,7 @@ export function ColabConfigDiffPanel({
                 </span>
                 <ArrowRight
                   aria-hidden="true"
-                  className="h-3 w-3 text-muted-foreground"
+                  className="h-3 w-3 shrink-0 text-muted-foreground"
                 />
                 <span className="font-semibold text-foreground">
                   {row.nextValue}
@@ -270,62 +270,88 @@ export function ColabConfigDiffPanel({
 }
 
 export function ColabClusterExplorer({
+  activeClusterId,
   clusters,
+  onFocusCluster,
   onInspect,
 }: Readonly<{
+  activeClusterId?: string | null;
   clusters: ColabClusterSummary[];
+  onFocusCluster?: (clusterId: string | null) => void;
   onInspect: (id: string) => void;
 }>) {
   if (clusters.length === 0) return null;
 
   return (
-    <div className="grid gap-2">
+    <div className="grid min-w-0 gap-2">
       <div className="flex items-center gap-1.5">
         <Compass
           aria-hidden="true"
-          className="h-3.5 w-3.5 text-muted-foreground"
+          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
         />
         <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Semantic Clusters ({clusters.length})
         </h4>
       </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        {clusters.slice(0, 6).map((cluster) => (
-          <div
-            className="flex min-w-0 flex-col justify-between gap-2 rounded-lg border border-border bg-card p-3 text-xs"
-            key={cluster.clusterId}
-          >
-            <div className="grid gap-1">
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <strong className="truncate font-semibold text-foreground">
-                  {cluster.label}
-                </strong>
-                <div className="flex items-center gap-1">
-                  <Badge variant="secondary">{cluster.size} mem</Badge>
-                  <Badge variant="outline">
-                    {cluster.cohesion.toFixed(2)}
-                  </Badge>
+        {clusters.slice(0, 6).map((cluster) => {
+          const isFocused = activeClusterId === cluster.clusterId;
+          return (
+            <div
+              className={
+                isFocused
+                  ? "flex min-w-0 flex-col justify-between gap-2 rounded-lg border border-primary bg-card p-3 text-xs"
+                  : "flex min-w-0 flex-col justify-between gap-2 rounded-lg border border-border bg-card p-3 text-xs"
+              }
+              key={cluster.clusterId}
+            >
+              <div className="grid gap-1">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <strong className="truncate font-semibold text-foreground">
+                    {cluster.label}
+                  </strong>
+                  <div className="flex items-center gap-1">
+                    <Badge variant="secondary">{cluster.size} mem</Badge>
+                    <Badge variant="outline">
+                      {cluster.cohesion.toFixed(2)}
+                    </Badge>
+                  </div>
+                </div>
+                {cluster.medoidPreview ? (
+                  <p className="m-0 line-clamp-2 text-[11px] text-muted-foreground">
+                    {cluster.medoidPreview}
+                  </p>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Badge variant="outline">{cluster.dominantType}</Badge>
+                <div className="flex flex-wrap items-center gap-1">
+                  {onFocusCluster ? (
+                    <Button
+                      aria-pressed={isFocused}
+                      onClick={() =>
+                        onFocusCluster(isFocused ? null : cluster.clusterId)
+                      }
+                      size="sm"
+                      type="button"
+                      variant={isFocused ? "default" : "outline"}
+                    >
+                      {isFocused ? "Focused" : "Focus map"}
+                    </Button>
+                  ) : null}
+                  <Button
+                    onClick={() => onInspect(cluster.medoidId)}
+                    size="sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    Inspect medoid
+                  </Button>
                 </div>
               </div>
-              {cluster.medoidPreview ? (
-                <p className="m-0 line-clamp-2 text-[11px] text-muted-foreground">
-                  {cluster.medoidPreview}
-                </p>
-              ) : null}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Badge variant="outline">{cluster.dominantType}</Badge>
-              <Button
-                onClick={() => onInspect(cluster.medoidId)}
-                size="sm"
-                type="button"
-                variant="ghost"
-              >
-                Inspect medoid
-              </Button>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
@@ -381,7 +407,7 @@ function ReviewCandidateRow({
           type="button"
           variant="ghost"
         >
-          <X aria-hidden="true" className="h-3.5 w-3.5" />
+          <X aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
         </Button>
       </div>
 
@@ -476,7 +502,7 @@ export function ColabReviewQueue({
         <div className="flex items-center gap-1.5">
           <GitCompareArrows
             aria-hidden="true"
-            className="h-3.5 w-3.5 text-muted-foreground"
+            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
           />
           <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Review Queue
@@ -520,7 +546,7 @@ export function ColabReviewQueue({
               type="button"
               variant="ghost"
             >
-              <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
+              <RotateCcw aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               Restore ({dismissedCount})
             </Button>
           ) : null}

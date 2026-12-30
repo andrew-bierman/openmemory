@@ -2,7 +2,7 @@ import type { MemoryLabConfig } from "@openmemory/core";
 import { Badge, Button, Card, Textarea } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Copy, Download, GitCompare, Upload, X } from "lucide-react";
+import { Copy, Download, FileText, GitCompare, Upload, X } from "lucide-react";
 import { type ChangeEvent, useCallback, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useMemoryLabConfig } from "../../memory-lab-store";
@@ -17,6 +17,7 @@ import {
   ColabPatchDiffPanel,
   ColabPatchQualityAuditPanel,
 } from "./colab-patch-audit";
+import { buildColabPatchMarkdownReport } from "./colab-patch-diagnostics";
 import {
   ColabEvalLeaderboardPanel,
   ColabSemanticScatterMap,
@@ -83,6 +84,7 @@ function ColabPatchCardHeader({
   onClear,
   onCompareClick,
   onCopyCli,
+  onCopyMarkdownReport,
   onDownloadFiltered,
   onUploadClick,
 }: Readonly<{
@@ -91,12 +93,13 @@ function ColabPatchCardHeader({
   onClear: () => void;
   onCompareClick: () => void;
   onCopyCli: () => void;
+  onCopyMarkdownReport: () => void;
   onDownloadFiltered: () => void;
   onUploadClick: () => void;
 }>) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2">
         <h3 className="m-0 text-sm font-semibold text-foreground">
           Colab ML Patch &amp; Review Studio
         </h3>
@@ -109,7 +112,7 @@ function ColabPatchCardHeader({
           type="button"
           variant="outline"
         >
-          <Upload aria-hidden="true" className="h-3.5 w-3.5" />
+          <Upload aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           Upload .json
         </Button>
         {hasPatch ? (
@@ -120,7 +123,7 @@ function ColabPatchCardHeader({
               type="button"
               variant="outline"
             >
-              <GitCompare aria-hidden="true" className="h-3.5 w-3.5" />
+              <GitCompare aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               Compare .json
             </Button>
             <Button
@@ -129,8 +132,17 @@ function ColabPatchCardHeader({
               type="button"
               variant="outline"
             >
-              <Download aria-hidden="true" className="h-3.5 w-3.5" />
+              <Download aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               Export filtered
+            </Button>
+            <Button
+              onClick={onCopyMarkdownReport}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <FileText aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              Copy audit .md
             </Button>
             <Button
               onClick={onCopyCli}
@@ -138,14 +150,14 @@ function ColabPatchCardHeader({
               type="button"
               variant="ghost"
             >
-              <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+              <Copy aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
               CLI cmd
             </Button>
           </>
         ) : null}
         {hasContent ? (
           <Button onClick={onClear} size="sm" type="button" variant="ghost">
-            <X aria-hidden="true" className="h-3.5 w-3.5" />
+            <X aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             Clear
           </Button>
         ) : null}
@@ -204,6 +216,8 @@ function ColabPatchStudioBody({
   queueFilter: ReviewQueueFilter;
   queueQuery: string;
 }>) {
+  const [activeClusterId, setActiveClusterId] = useState<string | null>(null);
+
   const filteredEdges = useMemo(
     () => filterEdgesByMinWeight(patch.edges, minEdgeWeight),
     [minEdgeWeight, patch.edges],
@@ -242,8 +256,10 @@ function ColabPatchStudioBody({
       />
 
       <ColabSemanticScatterMap
+        activeClusterId={activeClusterId}
         clusters={patch.clusterSummaries}
         filteredEdges={filteredEdges}
+        onActiveClusterChange={setActiveClusterId}
         onInspect={onInspect}
         projections={patch.projections}
       />
@@ -258,7 +274,12 @@ function ColabPatchStudioBody({
         totalEdges={patch.edges.length}
       />
 
-      <ColabPatchQualityAuditPanel audit={qualityAudit} />
+      <ColabPatchQualityAuditPanel
+        allEdges={patch.edges}
+        audit={qualityAudit}
+        minEdgeWeight={minEdgeWeight}
+        onMinEdgeWeightChange={onMinEdgeWeightChange}
+      />
 
       {patch.tunedConfig ? (
         <ColabConfigDiffPanel
@@ -282,7 +303,9 @@ function ColabPatchStudioBody({
       ) : null}
 
       <ColabClusterExplorer
+        activeClusterId={activeClusterId}
         clusters={patch.clusterSummaries}
+        onFocusCluster={setActiveClusterId}
         onInspect={onInspect}
       />
 
@@ -432,6 +455,24 @@ export function ColabPatchCard({
     }
   }
 
+  async function handleCopyMarkdownReport() {
+    if (!patch) return;
+    const filtered = filterEdgesByMinWeight(patch.edges, minEdgeWeight);
+    const audit = auditColabPatchQuality(patch, filtered);
+    const diff = baselinePatch ? diffColabPatches(baselinePatch, patch) : null;
+    const markdown = buildColabPatchMarkdownReport(patch, audit, diff, {
+      baselineLabel,
+      dismissedIds,
+      minEdgeWeight,
+    });
+    try {
+      await navigator.clipboard.writeText(markdown);
+      toast.success("Copied Markdown diagnostic audit report");
+    } catch {
+      toast.error("Unable to copy Markdown report to clipboard.");
+    }
+  }
+
   function handleDownloadFilteredPatch() {
     if (!patch) return;
     const json = buildFilteredPatchJson(patch, { dismissedIds, minEdgeWeight });
@@ -488,6 +529,7 @@ export function ColabPatchCard({
         onClear={handleClear}
         onCompareClick={() => baselineInputRef.current?.click()}
         onCopyCli={() => void handleCopyCliCommand()}
+        onCopyMarkdownReport={() => void handleCopyMarkdownReport()}
         onDownloadFiltered={handleDownloadFilteredPatch}
         onUploadClick={() => fileInputRef.current?.click()}
       />
