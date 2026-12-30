@@ -15,9 +15,11 @@ import { Glasses, Pencil, Plus, Trash2 } from "lucide-react";
 import {
   createContext,
   lazy,
+  memo,
   type ReactNode,
   type RefObject,
   Suspense,
+  useCallback,
   useContext,
   useMemo,
   useRef,
@@ -25,7 +27,7 @@ import {
 } from "react";
 import { formatError } from "../../lib/format";
 import { useWorkspace } from "../workspace/workspace-context";
-import { lensLabel } from "./lens-model";
+import { lensLabel, summarizeLensRules } from "./lens-model";
 import { EMPTY_LENSES, useActiveLens, useLensesQuery } from "./lens-queries";
 import { useSwitchLens } from "./use-switch-lens";
 
@@ -78,7 +80,7 @@ export function LensDialogsProvider({
     [],
   );
   // A menu item that opened the dialog is gone by the time it closes.
-  const onCloseAutoFocus = (event: Event) => {
+  const onCloseAutoFocus = useCallback((event: Event) => {
     event.preventDefault();
     const opener = openerRef.current;
     const target =
@@ -86,12 +88,12 @@ export function LensDialogsProvider({
         ? opener
         : menuRef.current;
     target?.focus();
-  };
-  const onOpenChange = (open: boolean) => {
+  }, []);
+  const onOpenChange = useCallback((open: boolean) => {
     if (!open) {
       setDialog(null);
     }
-  };
+  }, []);
   return (
     <LensDialogsContext.Provider value={value}>
       {children}
@@ -147,7 +149,7 @@ function LensListStatus() {
 }
 
 /** Header menu that picks the lens every page reads through. */
-export function LensMenu() {
+export const LensMenu = memo(function LensMenu() {
   const { canQueryTenant } = useWorkspace();
   const switchLens = useSwitchLens();
   const { menuRef, openDialog } = useLensDialogs();
@@ -192,7 +194,11 @@ export function LensMenu() {
             All memories
           </DropdownMenuRadioItem>
           {lenses.map((item) => (
-            <DropdownMenuRadioItem key={item.id} value={item.id}>
+            <DropdownMenuRadioItem
+              key={item.id}
+              title={summarizeLensRules(item)}
+              value={item.id}
+            >
               <span className="truncate">{lensLabel(item)}</span>
             </DropdownMenuRadioItem>
           ))}
@@ -224,10 +230,10 @@ export function LensMenu() {
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});
 
 /** Quiet strip under the header while a lens is active. */
-export function LensBanner() {
+export const LensBanner = memo(function LensBanner() {
   const { canQueryTenant } = useWorkspace();
   const { lens, lensId, missing } = useActiveLens();
   const switchLens = useSwitchLens();
@@ -268,19 +274,19 @@ export function LensBanner() {
       </Button>
     </div>
   );
-}
+});
 
 /** Marks a figure that a lens does not narrow. Empty without a lens. */
-export function AllMemoriesNote() {
+export const AllMemoriesNote = memo(function AllMemoriesNote() {
   return useWorkspace().lensId === null ? null : (
     <span className="text-xs font-medium text-muted-foreground">
       All memories
     </span>
   );
-}
+});
 
 /** Stands in for a list while the URL names a lens that is gone. */
-export function MissingLensNotice() {
+export const MissingLensNotice = memo(function MissingLensNotice() {
   const { lensId } = useActiveLens();
   const switchLens = useSwitchLens();
   return (
@@ -304,4 +310,4 @@ export function MissingLensNotice() {
       </Button>
     </div>
   );
-}
+});

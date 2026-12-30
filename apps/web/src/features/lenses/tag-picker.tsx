@@ -3,12 +3,14 @@ import { Plus, X } from "lucide-react";
 import {
   type FocusEvent,
   type KeyboardEvent,
+  memo,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
 import { parseTags } from "../../lib/format";
-import { hasTag } from "./lens-model";
+import { filterTagSuggestions, mergeUniqueTags } from "./lens-model";
 import { keepTagDraftFocus } from "./tag-draft";
 
 const MAX_SUGGESTIONS = 8;
@@ -16,7 +18,7 @@ const MAX_TAGS = 50;
 const MAX_TAG_LENGTH = 80;
 
 /** Tags typed or picked from the person's own, each removable. */
-export function TagPicker({
+export const TagPicker = memo(function TagPicker({
   hint,
   id,
   label,
@@ -34,26 +36,20 @@ export function TagPicker({
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const form = rootRef.current?.closest("form");
     form?.addEventListener("mousedown", keepTagDraftFocus);
     return () => form?.removeEventListener("mousedown", keepTagDraftFocus);
   }, []);
-  const typed = draft.trim().toLowerCase();
-  const offered = suggestions
-    .filter(
-      (tag) =>
-        !hasTag(value, tag) && (!typed || tag.toLowerCase().includes(typed)),
-    )
-    .slice(0, MAX_SUGGESTIONS);
+
+  const offered = useMemo(
+    () => filterTagSuggestions(suggestions, value, draft, MAX_SUGGESTIONS),
+    [draft, suggestions, value],
+  );
 
   const add = (tags: readonly string[]) => {
-    const next = [...value];
-    for (const tag of tags) {
-      if (!hasTag(next, tag)) {
-        next.push(tag);
-      }
-    }
+    const next = mergeUniqueTags(value, tags);
     if (next.length > MAX_TAGS || next.some((t) => t.length > MAX_TAG_LENGTH)) {
       setError(
         `Use up to ${MAX_TAGS} tags, ${MAX_TAG_LENGTH} characters each.`,
@@ -90,7 +86,29 @@ export function TagPicker({
 
   return (
     <div className="grid min-w-0 gap-1.5" onBlur={onBlur} ref={rootRef}>
-      <Label htmlFor={id}>{label}</Label>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <Label htmlFor={id}>{label}</Label>
+        {value.length > 0 ? (
+          <div className="flex shrink-0 items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
+            <span>
+              {value.length}/{MAX_TAGS}
+            </span>
+            {value.length >= 2 ? (
+              <button
+                aria-label="Clear tag selection"
+                className="cursor-pointer rounded-sm border-0 bg-transparent p-0 text-[11px] font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => {
+                  onChange([]);
+                  inputRef.current?.focus();
+                }}
+                type="button"
+              >
+                Clear
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
       {value.length > 0 ? (
         <ul
           aria-label={`${label}: chosen tags`}
@@ -105,12 +123,11 @@ export function TagPicker({
                   className="inline-flex size-5 pointer-coarse:size-8 shrink-0 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent p-0 text-inherit hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => {
                     onChange(value.filter((item) => item !== tag));
-                    document.getElementById(id)?.focus();
+                    inputRef.current?.focus();
                   }}
-
                   type="button"
                 >
-                  <X aria-hidden="true" className="size-3" />
+                  <X aria-hidden="true" className="size-3 shrink-0" />
                 </button>
               </Badge>
             </li>
@@ -121,12 +138,13 @@ export function TagPicker({
         aria-describedby={`${id}-hint`}
         aria-invalid={error !== null}
         autoComplete="off"
-        data-tag-draft
         className="h-10 sm:h-9"
+        data-tag-draft
         id={id}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={onKeyDown}
         placeholder="Type a tag, then Enter"
+        ref={inputRef}
         value={draft}
       />
       <p className="m-0 text-xs text-muted-foreground" id={`${id}-hint`}>
@@ -149,9 +167,8 @@ export function TagPicker({
               key={tag}
               onClick={() => {
                 add([tag]);
-                document.getElementById(id)?.focus();
+                inputRef.current?.focus();
               }}
-
               type="button"
             >
               <Plus aria-hidden="true" className="size-3 shrink-0" />
@@ -162,4 +179,4 @@ export function TagPicker({
       ) : null}
     </div>
   );
-}
+});
