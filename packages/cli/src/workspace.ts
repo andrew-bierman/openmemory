@@ -3,6 +3,7 @@ import { printable } from "./ingest/errors";
 import type {
   Api,
   LensAssignmentInput,
+  LensPreviewInput,
   ListMemoriesInput,
   MemoryDetail,
   PromoteSandboxInput,
@@ -36,7 +37,14 @@ export const MEMORY_LIST_ORDERS = ["asc", "desc"] as const;
 
 export const UPDATE_RELATIONSHIPS = ["updates", "extends", "derives"] as const;
 
-export const LENS_ACTIONS = ["list", "create", "delete", "assign"] as const;
+export const LENS_ACTIONS = [
+  "list",
+  "create",
+  "delete",
+  "assign",
+  "preview",
+  "hidden",
+] as const;
 export const SNAPSHOT_ACTIONS = [
   "list",
   "create",
@@ -371,4 +379,43 @@ export async function runLensAssign(
     data: result,
     text: `Updated lens ${printable(lensId, 80)}${summary ? ` (${summary})` : ""}.`,
   };
+}
+
+/** Runs `openmemory lens preview`: previews which memories match rules without saving. */
+export async function runLensPreview(
+  api: Api,
+  input: LensPreviewInput,
+): Promise<Output> {
+  const result = await api.previewLens(input);
+  if (result.total === 0) {
+    return { data: result, text: "Lens preview matched 0 active memories." };
+  }
+  const header = `Lens preview matched ${result.total} active ${result.total === 1 ? "memory" : "memories"} (showing ${result.sample.length}):`;
+  const lines = [header, ...result.sample.map(formatListRow)];
+  return { data: result, text: lines.join("\n") };
+}
+
+/** Runs `openmemory lens hidden <id>`: inspects memories hidden by a consolidated lens. */
+export async function runLensHidden(
+  api: Api,
+  lensId: string,
+): Promise<Output> {
+  const result = await api.getLensHidden(lensId);
+  if (result === "missing") {
+    throw new CliError(`No lens ${printable(lensId, 80)}.`);
+  }
+  if (result.items.length === 0) {
+    return {
+      data: result,
+      text: `Lens ${printable(lensId, 80)} hides no memories.`,
+    };
+  }
+  const lines = result.items.map(
+    ({ memory, standIn, reason }) =>
+      `[${printable(memory.id, 200)}] (${printable(reason, 30)} -> ${printable(standIn.id, 200)}) ${printable(memory.content, 180)}`,
+  );
+  if (result.truncated) {
+    lines.push(`(showing first ${result.items.length} hidden memories)`);
+  }
+  return { data: result, text: lines.join("\n") };
 }

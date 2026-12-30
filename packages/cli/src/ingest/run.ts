@@ -100,14 +100,20 @@ function planIngest(
   ledger: LedgerView,
   path: string,
 ) {
-  const unique = new Map<string, IngestItem>();
+  const seen = new Set<string>();
+  const pending: Array<{ key: string; item: IngestItem }> = [];
+  const unclear: Array<{ key: string; item: IngestItem }> = [];
   for (const item of items) {
     const key = itemKey(item);
-    if (!unique.has(key)) unique.set(key, item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const existing = ledger.entries.get(key);
+    if (existing === undefined) {
+      pending.push({ key, item });
+    } else if (mayBeStored(existing)) {
+      unclear.push({ key, item });
+    }
   }
-  const all = [...unique].map(([key, item]) => ({ key, item }));
-  const pending = all.filter(({ key }) => !ledger.entries.has(key));
-  const unclear = all.filter(({ key }) => mayBeStored(ledger.entries.get(key)));
 
   reportUnknownServer(runtime, ledger, path);
   runtime.err(
