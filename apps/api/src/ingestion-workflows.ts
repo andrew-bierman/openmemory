@@ -18,6 +18,16 @@ import {
 } from "./source-ingestion";
 import { isRecord, mapBoundedConcurrency } from "./utils";
 
+const WORKFLOW_RETENTION = {
+  successRetention: "7 days",
+  errorRetention: "14 days",
+} as const;
+
+function isAlreadyExistsError(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error);
+  return text.toLowerCase().includes("already");
+}
+
 export async function handleMemoryExtractionQueue(
   batch: MessageBatch<unknown>,
   requestEnv: Env,
@@ -82,8 +92,10 @@ export async function startMemoryExtractionWorkflow(
   requestEnv: Env,
   message: MemoryExtractionMessage,
 ) {
+  const workflow = requestEnv.MEMORY_EXTRACTION_WORKFLOW;
+  if (!workflow) return;
   try {
-    await requestEnv.MEMORY_EXTRACTION_WORKFLOW?.create({
+    await workflow.create({
       id: await workflowInstanceId(
         "extract",
         message.tenantId,
@@ -91,13 +103,10 @@ export async function startMemoryExtractionWorkflow(
         message.generation ?? 0,
       ),
       params: message,
-      retention: {
-        successRetention: "7 days",
-        errorRetention: "14 days",
-      },
+      retention: WORKFLOW_RETENTION,
     });
   } catch (error) {
-    if (!String(error).toLowerCase().includes("already")) {
+    if (!isAlreadyExistsError(error)) {
       throw error;
     }
   }
@@ -156,29 +165,26 @@ export async function startSourceIngestionWorkflow(
   requestEnv: Env,
   message: IngestionQueueMessage,
 ) {
+  const workflow = requestEnv.SOURCE_INGESTION_WORKFLOW;
+  if (!workflow) return;
   const graph = getGraphForTenant(requestEnv, message.tenantId);
   const generation = message.generation ?? 0;
   if ((await graph.getIngestionGeneration()) !== generation) return;
-  const job = await graph.getIngestionJob(message.sourceId);
+  const [job, id] = await Promise.all([
+    graph.getIngestionJob(message.sourceId),
+    workflowInstanceId("ingest", message.tenantId, message.sourceId, generation),
+  ]);
   if (!job || job.status === "completed") return;
   // The workflow marks the job as processing itself. Doing it here would leave
   // it so for good when no workflow starts, or when one has already failed.
   try {
-    await requestEnv.SOURCE_INGESTION_WORKFLOW?.create({
-      id: await workflowInstanceId(
-        "ingest",
-        message.tenantId,
-        message.sourceId,
-        generation,
-      ),
+    await workflow.create({
+      id,
       params: message,
-      retention: {
-        successRetention: "7 days",
-        errorRetention: "14 days",
-      },
+      retention: WORKFLOW_RETENTION,
     });
   } catch (error) {
-    if (!String(error).toLowerCase().includes("already")) {
+    if (!isAlreadyExistsError(error)) {
       // A later delivery that does start the workflow restarts the job.
       await graph.failIngestionJob(
         message.sourceId,
