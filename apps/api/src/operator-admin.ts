@@ -50,6 +50,11 @@ const D1_IN_CHUNK_SIZE = 80;
 const AUDIT_ACTION_PREFIX = "operator.";
 const PLAN_AUDIT_ACTION = "operator.plan_updated";
 const OPERATOR_ROUTE_PATTERN = /^\/v1\/operator(\/|$)/;
+const PERCENT_PATTERN = /%/g;
+const JSON_NO_STORE_HEADERS = {
+  "content-type": "application/json; charset=utf-8",
+  "cache-control": "no-store",
+} as const;
 
 // ---------------------------------------------------------------------------
 // Data access (Drizzle only)
@@ -121,7 +126,7 @@ export async function listOperatorTenants(
   const filters: SQL[] = [];
   // `instr` rather than LIKE: D1 rejects LIKE patterns over 50 bytes, which is
   // shorter than many email addresses. `lower` folds ASCII case only.
-  const needle = query.q?.replace(/%/g, "").trim();
+  const needle = query.q?.replace(PERCENT_PATTERN, "").trim();
   if (needle) {
     filters.push(
       or(
@@ -185,28 +190,33 @@ export async function listOperatorTenants(
   const memberCounts = new Map<string, number>();
   const workspaceIds = rows.map((row) => row.workspaceId);
   if (workspaceIds.length > 0) {
-    const chunks: string[][] = [];
-    for (let i = 0; i < workspaceIds.length; i += D1_IN_CHUNK_SIZE) {
-      chunks.push(workspaceIds.slice(i, i + D1_IN_CHUNK_SIZE));
-    }
-    const chunkCounts = await Promise.all(
-      chunks.map((chunk) =>
-        db
-          .select({ workspaceId: workspaceMember.workspaceId, members: count() })
-          .from(workspaceMember)
-          .where(
-            and(
-              inArray(workspaceMember.workspaceId, chunk),
-              eq(workspaceMember.status, "active"),
-              isNotNull(workspaceMember.acceptedAt),
-            ),
-          )
-          .groupBy(workspaceMember.workspaceId),
-      ),
-    );
-    for (const counts of chunkCounts) {
+    const queryChunk = (chunk: string[]) =>
+      db
+        .select({ workspaceId: workspaceMember.workspaceId, members: count() })
+        .from(workspaceMember)
+        .where(
+          and(
+            inArray(workspaceMember.workspaceId, chunk),
+            eq(workspaceMember.status, "active"),
+            isNotNull(workspaceMember.acceptedAt),
+          ),
+        )
+        .groupBy(workspaceMember.workspaceId);
+    if (workspaceIds.length <= D1_IN_CHUNK_SIZE) {
+      const counts = await queryChunk(workspaceIds);
       for (const row of counts) {
         memberCounts.set(row.workspaceId, Number(row.members));
+      }
+    } else {
+      const chunks: string[][] = [];
+      for (let i = 0; i < workspaceIds.length; i += D1_IN_CHUNK_SIZE) {
+        chunks.push(workspaceIds.slice(i, i + D1_IN_CHUNK_SIZE));
+      }
+      const chunkCounts = await Promise.all(chunks.map(queryChunk));
+      for (const counts of chunkCounts) {
+        for (const row of counts) {
+          memberCounts.set(row.workspaceId, Number(row.members));
+        }
       }
     }
   }
@@ -257,13 +267,16 @@ export function parseOperatorAuditAction(action: string) {
   for (const field of fields) {
     const index = field.indexOf("=");
     if (index < 0) continue;
+    const key = field.slice(0, index);
+    const rawValue = field.slice(index + 1);
+    if (!rawValue.includes("%")) {
+      values.set(key, rawValue);
+      continue;
+    }
     try {
-      values.set(
-        field.slice(0, index),
-        decodeURIComponent(field.slice(index + 1)),
-      );
+      values.set(key, decodeURIComponent(rawValue));
     } catch {
-      values.set(field.slice(0, index), field.slice(index + 1));
+      values.set(key, rawValue);
     }
   }
   return {
@@ -322,7 +335,7 @@ export async function updateOperatorTenantPlan(
         actorEmail,
         body.reason || undefined,
       ),
-      createdAt: new Date(now),
+      createdAt: updatedAt,
     });
     console.info(
       JSON.stringify({
@@ -395,15 +408,18 @@ export async function getOperatorTenantUsage(
     QuotaMetric,
     { used: number; limit: number; ratio: number; exceeded: boolean }
   >;
+  const overQuota: QuotaMetric[] = [];
   for (const [metric, limitKey] of QUOTA_METRICS) {
     const used = usage[metric];
     const limit = limits[limitKey];
+    const exceeded = used > limit;
     quota[metric] = {
       used,
       limit,
       ratio: limit > 0 ? Math.round((used / limit) * 1000) / 1000 : 0,
-      exceeded: used > limit,
+      exceeded,
     };
+    if (exceeded) overQuota.push(metric);
   }
 
   return {
@@ -411,9 +427,7 @@ export async function getOperatorTenantUsage(
     tenantId,
     ...plans,
     quota,
-    overQuota: QUOTA_METRICS.map(([metric]) => metric).filter(
-      (metric) => quota[metric].exceeded,
-    ),
+    overQuota,
     dayUtc: usage.dayUtc,
     resetsAt: usage.resetsAt,
     semanticIndex: {
@@ -482,10 +496,11 @@ export class OperatorRouteError extends Error {
 }
 
 export function isOperatorRoute(path: string) {
-  return OPERATOR_ROUTE_PATTERN.test(path);
+  return path.startsWith("/v1/operator") && OPERATOR_ROUTE_PATTERN.test(path);
 }
 
 function decodeWorkspaceIdSegment(segment: string) {
+  if (!segment.includes("%")) return segment;
   try {
     return decodeURIComponent(segment);
   } catch (error) {
@@ -495,13 +510,21 @@ function decodeWorkspaceIdSegment(segment: string) {
   }
 }
 
+function isJsonContentType(header: string | null): boolean {
+  if (!header) return false;
+  if (header === "application/json") return true;
+  const semi = header.indexOf(";");
+  const mediaType = (semi === -1 ? header : header.slice(0, semi)).trim();
+  return (
+    mediaType === "application/json" ||
+    mediaType.toLowerCase() === "application/json"
+  );
+}
+
 function respond(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-    },
+    headers: JSON_NO_STORE_HEADERS,
   });
 }
 
@@ -542,12 +565,7 @@ export async function handleOperatorRequest(
       parts[4] === "plan" &&
       method === "PATCH"
     ) {
-      const contentType = request.headers
-        .get("content-type")
-        ?.split(";", 1)[0]
-        .trim()
-        .toLowerCase();
-      if (contentType !== "application/json")
+      if (!isJsonContentType(request.headers.get("content-type")))
         return respond({ error: "json_required" }, 415);
       let body: unknown;
       try {
