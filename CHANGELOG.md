@@ -23,6 +23,11 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- Deleting an account no longer leaves stored exports or snapshots behind when
+  their storage delete fails. `DELETE /v1/account` now stops with
+  `500 export_cleanup_failed` before it deletes the memories and the account,
+  so the same request can be retried. It used to delete the account anyway,
+  after which nobody could sign in to remove the remaining files.
 - `openmemory ingest` and `backfill` with `--sandbox` recorded their uploads as
   if they were in Main, so a later run without it skipped those items as
   already uploaded, and the other way round. Each graph now has its own
