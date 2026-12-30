@@ -105,27 +105,33 @@ function chatgptMessage(node: Json): Message | undefined {
   const { content_type: type, parts } = message.content;
   if (type !== "text" && type !== "multimodal_text") return undefined;
   if (!Array.isArray(parts)) return undefined;
-  const text = parts
-    .map((part) =>
-      // A spoken message is an object that carries its transcription.
+  const collected: string[] = [];
+  for (const part of parts) {
+    // A spoken message is an object that carries its transcription.
+    const candidate =
       isObject(part) && part.content_type === "audio_transcription"
         ? part.text
-        : part,
-    )
-    .filter((part) => nonEmpty(part))
-    .join("\n\n");
+        : part;
+    if (nonEmpty(candidate)) {
+      collected.push(String(candidate));
+    }
+  }
+  const text = collected.join("\n\n");
   return { role: role === "user" ? "User" : "Assistant", text };
 }
 
 function chatgptConversation(entry: Json): Conversation | undefined {
   if (!isObject(entry.mapping)) return undefined;
+  const messages: Message[] = [];
+  for (const node of chatgptNodes(entry)) {
+    const message = chatgptMessage(node);
+    if (message !== undefined) messages.push(message);
+  }
   return {
     id: nonEmpty(entry.conversation_id) ?? nonEmpty(entry.id),
     title: nonEmpty(entry.title),
     startedAt: isoTime(entry.create_time),
-    messages: chatgptNodes(entry)
-      .map(chatgptMessage)
-      .filter((message) => message !== undefined),
+    messages,
   };
 }
 
@@ -133,10 +139,15 @@ function claudeMessage(value: unknown): Message | undefined {
   if (!isObject(value)) return undefined;
   const { sender, content } = value;
   if (sender !== "human" && sender !== "assistant") return undefined;
-  const blocks = (Array.isArray(content) ? content : [])
-    .filter((block) => isObject(block) && block.type === "text")
-    .map((block) => nonEmpty(block.text))
-    .filter((text) => text !== undefined);
+  const blocks: string[] = [];
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (isObject(block) && block.type === "text") {
+        const text = nonEmpty(block.text);
+        if (text !== undefined) blocks.push(text);
+      }
+    }
+  }
   return {
     role: sender === "human" ? "User" : "Assistant",
     // `text` flattens the blocks and puts placeholders where tools ran.
@@ -146,13 +157,16 @@ function claudeMessage(value: unknown): Message | undefined {
 
 function claudeConversation(entry: Json): Conversation | undefined {
   if (!Array.isArray(entry.chat_messages)) return undefined;
+  const messages: Message[] = [];
+  for (const raw of entry.chat_messages) {
+    const message = claudeMessage(raw);
+    if (message !== undefined) messages.push(message);
+  }
   return {
     id: nonEmpty(entry.uuid),
     title: nonEmpty(entry.name),
     startedAt: isoTime(entry.created_at),
-    messages: entry.chat_messages
-      .map(claudeMessage)
-      .filter((message) => message !== undefined),
+    messages,
   };
 }
 
@@ -195,12 +209,15 @@ export function chatExportItems(
   };
   const read =
     provider === "chatgpt" ? chatgptConversation : claudeConversation;
-  for (const entry of entries.slice(0, limit)) {
+  const count = Math.min(entries.length, limit);
+  for (let index = 0; index < count; index += 1) {
+    const entry = entries[index];
     const conversation = isObject(entry) ? read(entry) : undefined;
     const { messages, redacted } = redactMessages(conversation?.messages ?? []);
     const asked = messages.some(
       ({ role, text }) =>
-        role === "User" && text.replaceAll(REMOVED, "").trim(),
+        role === "User" &&
+        (text.includes(REMOVED) ? text.replaceAll(REMOVED, "").trim() : text),
     );
     if (!conversation || !asked) {
       result.skipped++;

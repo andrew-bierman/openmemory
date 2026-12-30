@@ -27,6 +27,11 @@ export const MAX_TAGS = 50;
 export const MAX_TAG_CHARS = 80;
 
 const WALKED_EXTENSIONS = new Set([".md", ".markdown", ".txt", ".jsonl"]);
+const MEMORY_TYPE_SET = new Set<string>(MEMORY_TYPES);
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const WHITESPACE_RUN_RE = /\s+/g;
+const LEADING_LOW_SURROGATE_RE = /^[\uDC00-\uDFFF]/;
+const SPLIT_BOUNDARIES = ["\n\n", "\n", " "] as const;
 
 const extension = (path: string) => extname(path).toLowerCase();
 export const isJsonl = (path: string) => extension(path) === ".jsonl";
@@ -59,7 +64,8 @@ export const normalizeTags = (tags: string[]) => [
  */
 export function parseRecords(text: string): MemoryItem[] {
   const items: MemoryItem[] = [];
-  const lines = text.replace(/^\uFEFF/, "").split("\n");
+  const withoutBom = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const lines = withoutBom.split("\n");
   for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     if (!line) continue;
@@ -81,7 +87,7 @@ export function parseRecords(text: string): MemoryItem[] {
     if (trimmed.length > MAX_MEMORY_CHARS) {
       fail(`content is longer than ${MAX_MEMORY_CHARS} characters`);
     }
-    if (type && !MEMORY_TYPES.includes(type as MemoryType)) {
+    if (type && (typeof type !== "string" || !MEMORY_TYPE_SET.has(type))) {
       fail(`unknown type ${printable(String(type), 80)}`);
     }
     const problem = tags ? tagsProblem(tags) : undefined;
@@ -111,7 +117,7 @@ export function itemKey(item: IngestItem): string {
   if (item.identity !== undefined)
     return `src_${digest(JSON.stringify(["identity", item.kind, item.identity]))}`;
   return item.kind === "memory"
-    ? digest(item.content.replace(/\s+/g, " ").toLowerCase())
+    ? digest(item.content.replace(WHITESPACE_RUN_RE, " ").toLowerCase())
     : `src_${digest(JSON.stringify([item.title, item.content]))}`;
 }
 
@@ -124,31 +130,41 @@ function safeEnd(text: string, end: number) {
 /** Cuts at the last paragraph, else line, else word that fits in the limit. */
 function splitText(text: string, limit: number): string[] {
   const parts: string[] = [];
-  let rest = text;
-  while (rest.length > limit) {
-    const window = rest.slice(0, limit);
-    let end = 0;
-    for (const boundary of ["\n\n", "\n", " "]) {
-      const found = window.lastIndexOf(boundary);
+  let offset = 0;
+  const halfLimit = limit / 2;
+  while (text.length - offset > limit) {
+    let nextOffset = 0;
+    const windowEnd = offset + limit;
+    const minBoundaryStart = offset + halfLimit;
+    for (const boundary of SPLIT_BOUNDARIES) {
+      const searchFrom = windowEnd - boundary.length;
+      if (searchFrom < minBoundaryStart) continue;
+      const found = text.lastIndexOf(boundary, searchFrom);
       // An early boundary would leave a needlessly small part.
-      if (found >= limit / 2) {
-        end = found + boundary.length;
+      if (found >= minBoundaryStart) {
+        nextOffset = found + boundary.length;
         break;
       }
     }
-    end ||= safeEnd(rest, limit);
-    parts.push(rest.slice(0, end));
-    rest = rest.slice(end);
+    if (!nextOffset) {
+      nextOffset = safeEnd(text, windowEnd);
+    }
+    const part = text.slice(offset, nextOffset);
+    if (part.trim()) parts.push(part);
+    offset = nextOffset;
   }
-  parts.push(rest);
-  return parts.filter((part) => part.trim());
+  const tail = offset === 0 ? text : text.slice(offset);
+  if (tail.trim()) parts.push(tail);
+  return parts;
 }
 
 /** Keeps the end of a long path, which holds the file name. */
 function fitTitle(title: string, suffix = "") {
   const room = MAX_TITLE_CHARS - suffix.length;
   if (title.length <= room) return `${title}${suffix}`;
-  const tail = title.slice(-(room - 1)).replace(/^[\uDC00-\uDFFF]/, "");
+  const tail = title
+    .slice(-(room - 1))
+    .replace(LEADING_LOW_SURROGATE_RE, "");
   return `…${tail}${suffix}`;
 }
 
@@ -182,7 +198,7 @@ function readText(path: string) {
   const bytes = reading(path, () => readFileSync(path));
   try {
     if (!bytes.includes(0)) {
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      return STRICT_UTF8_DECODER.decode(bytes);
     }
   } catch {
     // Not UTF-8: the same answer as for a NUL byte.
