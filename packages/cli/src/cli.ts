@@ -24,6 +24,8 @@ import {
   defaultLedgerPath,
   loadItems,
   normalizeTags,
+  type PluginHook,
+  type PluginRuntime,
   runIngest,
   tagsProblem,
   undoIngest,
@@ -51,6 +53,16 @@ import {
   runShow,
 } from "./memory";
 import {
+  PLUGIN_ACTIONS,
+  PLUGIN_HOOKS,
+  PLUGIN_RUNTIMES,
+  runPluginCreate,
+  runPluginDelete,
+  runPluginList,
+  runPluginTest,
+  runPluginUpdate,
+} from "./plugins";
+import {
   CONFLICT_POLICIES,
   LENS_ACTIONS,
   MEMORY_LIST_ORDERS,
@@ -60,6 +72,8 @@ import {
   runLensAssign,
   runLensCreate,
   runLensDelete,
+  runLensHidden,
+  runLensPreview,
   runList,
   runRepair,
   runSandboxCreate,
@@ -143,11 +157,22 @@ Usage: openmemory <command> [options]
     --valid-from <date>   When the link starts to hold
     --valid-until <date>  When the link stops holding
   lenses                  List configured memory lenses and their filter rules
-  lens [list|create|delete|assign]  Manage lenses and manual memory assignments
+  lens [list|create|delete|assign|preview|hidden]  Manage and inspect lenses
     lens create <id>      Save a lens (--name, --match any|assigned, --include-tag,
                           --exclude-tag, --type, --consolidated)
     lens delete <id>      Delete a lens by id
     lens assign <id>      Assign memories (--include, --exclude, --clear; repeatable)
+    lens preview [id]     Preview matching memories without saving (--match, --include-tag,
+                          --exclude-tag, --type, --consolidated)
+    lens hidden <id>      List memories hidden by a consolidated lens and their stand-ins
+  plugin [list|create|update|delete|test]  Manage webhook and dynamic worker plugins
+    plugin create <name>  Register a plugin (--runtime webhook|dynamic_worker,
+                          --hook on_remember|on_recall|on_dream, --endpoint, --worker-script,
+                          --description, --timeout, --secret, --disabled)
+    plugin update <id>    Update a plugin (--name, --endpoint, --worker-script, --hook,
+                          --enable|--disable, --timeout, --secret, --rotate-secret)
+    plugin delete <id>    Delete a plugin by id
+    plugin test <id>      Dry-run invoke a plugin with sample data (--hook <hook>)
   list                    Browse memories with keyset pagination and filters
     --limit <n>           At most n memories, 1 to 100 (default 25)
     --status <status>     ${MEMORY_LIST_STATUSES.join(", ")} (default: active)
@@ -937,10 +962,55 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         print(values.json, data, text);
         return 0;
       }
+      if (rawAction === "preview") {
+        if (rest.length > 1) {
+          throw usageError("lens preview accepts at most one optional lens id");
+        }
+        const previewId = rest[0] ? parseLensFlag(rest[0]) : undefined;
+        if (
+          values.match !== undefined &&
+          values.match !== "any" &&
+          values.match !== "assigned"
+        ) {
+          throw usageError("--match must be any or assigned");
+        }
+        if (values.type) {
+          for (const t of values.type) {
+            if (!(MEMORY_TYPES as readonly string[]).includes(t)) {
+              throw usageError(
+                `--type must be one of ${MEMORY_TYPES.join(", ")}`,
+              );
+            }
+          }
+        }
+        const includeTags = parseTags(values["include-tag"]);
+        const excludeTags = parseTags(values["exclude-tag"]);
+        const { data, text } = await runLensPreview(api, {
+          ...(previewId !== undefined ? { id: previewId } : {}),
+          ...(values.name !== undefined ? { name: values.name } : {}),
+          ...(values.description !== undefined
+            ? { description: values.description }
+            : {}),
+          ...(values.match !== undefined
+            ? { match: values.match as "any" | "assigned" }
+            : {}),
+          ...(includeTags !== undefined ? { includeTags } : {}),
+          ...(excludeTags !== undefined ? { excludeTags } : {}),
+          ...(values.type?.length ? { types: values.type as MemoryType[] } : {}),
+          ...(values.consolidated ? { consolidated: true } : {}),
+        });
+        print(values.json, data, text);
+        return 0;
+      }
       if (rest.length !== 1) {
         throw usageError(`lens ${rawAction} needs exactly one lens id`);
       }
       const lensId = parseLensFlag(rest[0])!;
+      if (rawAction === "hidden") {
+        const { data, text } = await runLensHidden(api, lensId);
+        print(values.json, data, text);
+        return 0;
+      }
       if (rawAction === "delete") {
         const { data, text } = await runLensDelete(api, lensId);
         print(values.json, data, text);
@@ -992,6 +1062,182 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         ...(values.type?.length ? { types: values.type as MemoryType[] } : {}),
         ...(values.consolidated ? { consolidated: true } : {}),
       });
+      print(values.json, data, text);
+      return 0;
+    }
+
+    case "plugin": {
+      const { values, positionals } = parse(args, {
+        name: { type: "string" },
+        description: { type: "string" },
+        runtime: { type: "string" },
+        endpoint: { type: "string" },
+        "worker-script": { type: "string" },
+        hook: { type: "string", multiple: true },
+        timeout: { type: "string" },
+        secret: { type: "string" },
+        disabled: { type: "boolean" },
+        enable: { type: "boolean" },
+        disable: { type: "boolean" },
+        "rotate-secret": { type: "boolean" },
+      });
+      if (values.help) break;
+      if (values.sandbox) {
+        throw usageError("plugin commands cannot be used with --sandbox");
+      }
+      const [rawAction = "list", ...rest] = positionals;
+      if (!(PLUGIN_ACTIONS as readonly string[]).includes(rawAction)) {
+        throw usageError(
+          `Unknown plugin command "${rawAction}". Use ${PLUGIN_ACTIONS.join(", ")}.`,
+        );
+      }
+      const api = apiFor(runtimeFor(values.url, values.sandbox));
+      if (rawAction === "list") {
+        noPaths(rest);
+        const { data, text } = await runPluginList(api);
+        print(values.json, data, text);
+        return 0;
+      }
+      const parseHooks = (raw?: string[]): PluginHook[] | undefined => {
+        if (!raw?.length) return undefined;
+        const hooks: PluginHook[] = [];
+        for (const item of raw) {
+          for (const part of item.split(",")) {
+            const trimmed = part.trim();
+            if (!trimmed) continue;
+            if (!(PLUGIN_HOOKS as readonly string[]).includes(trimmed)) {
+              throw usageError(
+                `--hook must be one of ${PLUGIN_HOOKS.join(", ")}`,
+              );
+            }
+            if (!hooks.includes(trimmed as PluginHook)) {
+              hooks.push(trimmed as PluginHook);
+            }
+          }
+        }
+        return hooks.length ? hooks : undefined;
+      };
+      const parseTimeout = (raw?: string): number | undefined => {
+        if (raw === undefined) return undefined;
+        const parsed = Number(raw);
+        if (!Number.isInteger(parsed) || parsed < 100 || parsed > 3_000) {
+          throw usageError("--timeout must be an integer between 100 and 3000");
+        }
+        return parsed;
+      };
+
+      if (rawAction === "create") {
+        const name = rest.join(" ").trim();
+        if (!name) {
+          throw usageError("plugin create needs a plugin name");
+        }
+        const runtime = (values.runtime ?? "webhook") as PluginRuntime;
+        if (!(PLUGIN_RUNTIMES as readonly string[]).includes(runtime)) {
+          throw usageError(
+            `--runtime must be one of ${PLUGIN_RUNTIMES.join(", ")}`,
+          );
+        }
+        const hooks = parseHooks(values.hook);
+        if (!hooks?.length) {
+          throw usageError(
+            `plugin create requires at least one --hook (${PLUGIN_HOOKS.join(", ")})`,
+          );
+        }
+        if (runtime === "webhook" && !values.endpoint) {
+          throw usageError("webhook plugins require --endpoint <url>");
+        }
+        if (runtime === "dynamic_worker" && !values["worker-script"]) {
+          throw usageError(
+            "dynamic_worker plugins require --worker-script <name>",
+          );
+        }
+        const timeoutMs = parseTimeout(values.timeout);
+        const { data, text } = await runPluginCreate(api, {
+          name,
+          runtime,
+          hooks,
+          ...(values.description !== undefined
+            ? { description: values.description }
+            : {}),
+          ...(values.endpoint !== undefined
+            ? { endpointUrl: values.endpoint }
+            : {}),
+          ...(values["worker-script"] !== undefined
+            ? { workerScript: values["worker-script"] }
+            : {}),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+          ...(values.secret !== undefined
+            ? { signingSecret: values.secret }
+            : {}),
+          ...(values.disabled ? { enabled: false } : {}),
+        });
+        print(values.json, data, text);
+        return 0;
+      }
+
+      if (rest.length !== 1) {
+        throw usageError(`plugin ${rawAction} needs exactly one plugin id`);
+      }
+      const pluginId = rest[0]!;
+      if (rawAction === "delete") {
+        const { data, text } = await runPluginDelete(api, pluginId);
+        print(values.json, data, text);
+        return 0;
+      }
+      if (rawAction === "test") {
+        const hooks = parseHooks(values.hook);
+        if (hooks && hooks.length > 1) {
+          throw usageError("plugin test accepts at most one --hook");
+        }
+        const { data, text } = await runPluginTest(
+          api,
+          pluginId,
+          hooks?.[0] ? { hook: hooks[0] } : {},
+        );
+        print(values.json, data, text);
+        return 0;
+      }
+
+      if (values.enable && values.disable) {
+        throw usageError("pass either --enable or --disable, not both");
+      }
+      if (
+        values.runtime !== undefined &&
+        !(PLUGIN_RUNTIMES as readonly string[]).includes(values.runtime)
+      ) {
+        throw usageError(
+          `--runtime must be one of ${PLUGIN_RUNTIMES.join(", ")}`,
+        );
+      }
+      const hooks = parseHooks(values.hook);
+      const timeoutMs = parseTimeout(values.timeout);
+      const patch = {
+        ...(values.name !== undefined ? { name: values.name } : {}),
+        ...(values.description !== undefined
+          ? { description: values.description }
+          : {}),
+        ...(values.runtime !== undefined
+          ? { runtime: values.runtime as PluginRuntime }
+          : {}),
+        ...(values.endpoint !== undefined
+          ? { endpointUrl: values.endpoint }
+          : {}),
+        ...(values["worker-script"] !== undefined
+          ? { workerScript: values["worker-script"] }
+          : {}),
+        ...(hooks ? { hooks } : {}),
+        ...(values.enable ? { enabled: true } : {}),
+        ...(values.disable ? { enabled: false } : {}),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(values.secret !== undefined ? { signingSecret: values.secret } : {}),
+        ...(values["rotate-secret"] ? { rotateSigningSecret: true } : {}),
+      };
+      if (Object.keys(patch).length === 0) {
+        throw usageError(
+          "plugin update requires at least one flag (--name, --endpoint, --hook, --enable/--disable, --timeout, --secret, or --rotate-secret)",
+        );
+      }
+      const { data, text } = await runPluginUpdate(api, pluginId, patch);
       print(values.json, data, text);
       return 0;
     }
