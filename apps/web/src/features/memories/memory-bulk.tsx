@@ -1,9 +1,9 @@
 import { Button } from "@openmemory/ui";
-import { Loader2, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Check, Copy, Loader2, Trash2, X } from "lucide-react";
+import { memo, useEffect, useRef, useState } from "react";
 
 /** A row (or header) checkbox. The header one can show "some selected". */
-export function SelectCheckbox({
+export const SelectCheckbox = memo(function SelectCheckbox({
   checked,
   indeterminate = false,
   label,
@@ -31,19 +31,21 @@ export function SelectCheckbox({
       type="checkbox"
     />
   );
-}
+});
 
 /**
  * The bulk action bar. Forgetting is two steps (Forget, then Confirm) so a
  * stray click on a big selection cannot wipe memories.
  */
-export function BulkActionBar({
+export const BulkActionBar = memo(function BulkActionBar({
   count,
   onClear,
+  onCopy,
   onForget,
 }: Readonly<{
   count: number;
   onClear: () => void;
+  onCopy?: () => Promise<boolean>;
   onForget: () => Promise<void>;
 }>) {
   // The confirmation belongs to the selection size it was asked for, so a
@@ -53,6 +55,9 @@ export function BulkActionBar({
   const setConfirming = (next: boolean) =>
     setConfirmingFor(next ? count : null);
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copiedTimerRef.current), []);
   if (count === 0) {
     return null;
   }
@@ -65,6 +70,18 @@ export function BulkActionBar({
       setBusy(false);
       setConfirming(false);
     }
+  };
+  const copySelection = async () => {
+    if (!onCopy) {
+      return;
+    }
+    const ok = await onCopy();
+    if (!ok) {
+      return;
+    }
+    setCopied(true);
+    window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
   };
   return (
     <div
@@ -79,7 +96,7 @@ export function BulkActionBar({
       >
         {count.toLocaleString("en-US")} {noun} selected
       </span>
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex flex-wrap items-center gap-2">
         {confirming ? (
           <>
             <Button
@@ -90,9 +107,12 @@ export function BulkActionBar({
               variant="destructive"
             >
               {busy ? (
-                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+                <Loader2
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 animate-spin"
+                />
               ) : (
-                <Trash2 aria-hidden="true" className="size-3.5" />
+                <Trash2 aria-hidden="true" className="size-3.5 shrink-0" />
               )}
               Confirm forget {count.toLocaleString("en-US")}
             </Button>
@@ -108,13 +128,28 @@ export function BulkActionBar({
           </>
         ) : (
           <>
+            {onCopy ? (
+              <Button
+                onClick={() => void copySelection()}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                {copied ? (
+                  <Check aria-hidden="true" className="size-3.5 shrink-0" />
+                ) : (
+                  <Copy aria-hidden="true" className="size-3.5 shrink-0" />
+                )}
+                {copied ? "Copied" : "Copy Markdown"}
+              </Button>
+            ) : null}
             <Button
               onClick={() => setConfirming(true)}
               size="sm"
               type="button"
               variant="outline"
             >
-              <Trash2 aria-hidden="true" className="size-3.5" />
+              <Trash2 aria-hidden="true" className="size-3.5 shrink-0" />
               Forget selected
             </Button>
             <Button
@@ -124,7 +159,7 @@ export function BulkActionBar({
               type="button"
               variant="ghost"
             >
-              <X aria-hidden="true" className="size-3.5" />
+              <X aria-hidden="true" className="size-3.5 shrink-0" />
               Clear
             </Button>
           </>
@@ -132,4 +167,4 @@ export function BulkActionBar({
       </div>
     </div>
   );
-}
+});
