@@ -61,7 +61,11 @@ import {
 } from "./dream-lifecycle";
 import { analyzeDreamGraph } from "./dreaming";
 import type { Env } from "./env";
-import { deleteTenantExports, tenantExportPrefix } from "./export-storage";
+import {
+  deleteTenantExports,
+  exportCleanupFailed,
+  tenantExportPrefix,
+} from "./export-storage";
 import {
   executeGraphImport,
   prepareGraphImport,
@@ -1088,6 +1092,23 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           sandboxesDeleted: recovery.sandboxesDeleted,
         });
       }
+      const exports = await deleteTenantExports(requestEnv, tenantId);
+      if (
+        exportCleanupFailed(recovery.snapshots) ||
+        exportCleanupFailed(exports)
+      ) {
+        // Abort while the account can still sign in. Deleting the
+        // control-plane rows now would leave the remaining R2 objects with
+        // no owner able to retry.
+        return status(500, {
+          error: "export_cleanup_failed" as const,
+          message:
+            "Some stored exports or snapshots could not be deleted. Your memories and account were not deleted; retry account deletion.",
+          exports,
+          snapshots: recovery.snapshots,
+          sandboxesDeleted: recovery.sandboxesDeleted,
+        });
+      }
       const purged = await graph.purgeTenantData(true);
       const vectorIndex = await deleteTenantVectors(
         requestEnv,
@@ -1095,7 +1116,6 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         purged.deletedMemoryIds,
         purged.purgedGeneration,
       );
-      const exports = await deleteTenantExports(requestEnv, tenantId);
       const deleted = await deleteAccountControlPlane(requestEnv, request, {
         confirmEmail: body.confirmEmail,
         confirmTenantId: body.confirmTenantId,

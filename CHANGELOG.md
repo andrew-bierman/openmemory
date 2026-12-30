@@ -23,6 +23,11 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- Deleting an account no longer leaves stored exports or snapshots behind when
+  their storage delete fails. `DELETE /v1/account` now stops with
+  `500 export_cleanup_failed` before it deletes the memories and the account,
+  so the same request can be retried. It used to delete the account anyway,
+  after which nobody could sign in to remove the remaining files.
 - `openmemory ingest` and `backfill` with `--sandbox` recorded their uploads as
   if they were in Main, so a later run without it skipped those items as
   already uploaded, and the other way round. Each graph now has its own
@@ -30,6 +35,13 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Added
 
+- A memory can be edited from the dashboard: **Edit** in the memory inspector
+  changes its text, tags and importance. Saving stores a new version that
+  supersedes the old one, and the inspector moves to it. An expiry still ahead
+  is kept. Workspace shares of the old version end, and the dialog says so.
+- The memory inspector has a "Version history" section with the text a memory
+  had before, when it changed and why, and the earlier versions it replaced.
+- The client SDK has `updateMemory(id, input)` for `PATCH /v1/memories/:id`.
 - The Brain page's import / restore form takes an export file by picking it or
   dropping it on the form. The file is checked in the browser first (valid
   JSON, memory and edge counts, size, export date) and shown as a one-line
@@ -368,13 +380,17 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 - Assigning memories to a lens (`POST /v1/lenses/:lensId/memories`) checks and
   writes up to 1,000 memory ids in a constant number of graph statements. It no
   longer reads each memory and writes its assignment one statement at a time.
-- Memory Lab says what each setting does. Settings that recall does not use yet
-  (weights, hop depth, AI rerank, decay, consolidation, enabled types and default
-  tags) moved to a closed group, "Saved, not used yet". Saved configs and the
-  JSON format are unchanged.
-- The retrieval trace shows the lens, result limit and history switch that were
-  sent, and the reason and score the API returned for each memory. It used to
-  show Lab weights that recall never read.
+- Dashboard recall uses the Memory Lab weights, graph hop depth, decay model and
+  decay half-life. They used to be saved and never sent. The Balanced preset
+  ranks as before; if you picked another preset or moved one of these sliders,
+  results can come back in another order. The Lab warns when the semantic and
+  keyword weights are both 0.
+- Memory Lab says what each setting does. Settings that nothing uses yet (AI
+  rerank, consolidation, enabled types and default tags) moved to a closed
+  group, "Saved, not used yet". Saved configs and the JSON format are unchanged.
+- The retrieval trace shows the lens, result limit, history switch, weights, hop
+  depth and decay that were sent, and the reason and score the API returned for
+  each memory. It used to show Lab weights that recall never read.
 - Copied `add-mcp`, Claude Code and Codex commands quote the address, so zsh
   accepts one with a sandbox or lens.
 - Dreaming in the dashboard starts with "Find overlaps", which leaves every

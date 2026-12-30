@@ -1,3 +1,8 @@
+const TEXT_ENCODER = new TextEncoder();
+const HEX_BYTE_TABLE = Array.from({ length: 256 }, (_, byte) =>
+  byte.toString(16).padStart(2, "0"),
+);
+
 // Legacy deliveries belong only to the initial generation, never a new tenant state.
 export function parseWorkGeneration(value: unknown): number {
   if (value === undefined) return 0;
@@ -15,9 +20,13 @@ export async function workflowInstanceId(
 ) {
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(
+    TEXT_ENCODER.encode(
       JSON.stringify([tenantId, resourceId, parseWorkGeneration(generation)]),
     ),
   );
-  return `${kind}-${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+  let hex = "";
+  for (const byte of new Uint8Array(digest)) {
+    hex += HEX_BYTE_TABLE[byte];
+  }
+  return `${kind}-${hex}`;
 }

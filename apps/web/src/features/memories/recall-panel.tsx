@@ -60,6 +60,7 @@ import {
   RECALL_LIMIT_MESSAGE,
   RECALL_SUGGESTIONS,
   REASON_LABELS,
+  recallTuningSignals,
   sourceLabel,
 } from "./recall-model";
 
@@ -339,6 +340,9 @@ const RecallReasoning = memo(function RecallReasoning({
           {asked.asOf ? (
             <SignalBadge label="As of" value={asked.asOf.slice(0, 10)} />
           ) : null}
+          {recallTuningSignals(asked.tuning).map(({ label, value }) => (
+            <SignalBadge key={label} label={label} value={value} />
+          ))}
           {rerank ? (
             <SignalBadge
               label="AI rerank"
