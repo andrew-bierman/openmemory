@@ -13,6 +13,15 @@ import { ServiceUnavailableError } from "./service-errors";
 
 const SUPPORT_REPO_PATTERN = /^[a-zA-Z0-9-]+\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/;
 const DAY_MS = 86_400_000;
+const MISSING_COLUMN_PATTERN = /(no such column|has no column named)/i;
+const PLAN_WORD_PATTERN = /\bplan\b/i;
+
+let cachedSupportRepoRaw: string | undefined;
+let cachedSupportRepoUrl: string | undefined;
+
+function hasProAllowlist(env: Env): boolean {
+  return Boolean(env.OPENMEMORY_PRO_EMAILS?.trim());
+}
 
 export function isProEmail(env: Env, email: string): boolean {
   const allowlist = env.OPENMEMORY_PRO_EMAILS;
@@ -41,17 +50,20 @@ export function utcDayKey(now = Date.now()): string {
 }
 
 export function nextUtcMidnightIso(now = Date.now()): string {
-  const start = Date.UTC(
-    new Date(now).getUTCFullYear(),
-    new Date(now).getUTCMonth(),
-    new Date(now).getUTCDate(),
-  );
-  return new Date(start + DAY_MS).toISOString();
+  const offsetInDay = ((now % DAY_MS) + DAY_MS) % DAY_MS;
+  const startOfDay = now - offsetInDay;
+  return new Date(startOfDay + DAY_MS).toISOString();
 }
 
 export function limitRequestUrl(env: Env): string | undefined {
   const raw = env.OPENMEMORY_SUPPORT_REPO?.trim();
-  if (!raw || !SUPPORT_REPO_PATTERN.test(raw)) return undefined;
+  if (!raw) return undefined;
+  if (raw === cachedSupportRepoRaw) return cachedSupportRepoUrl;
+  if (!SUPPORT_REPO_PATTERN.test(raw)) {
+    cachedSupportRepoRaw = raw;
+    cachedSupportRepoUrl = undefined;
+    return undefined;
+  }
   const url = new URL(`https://github.com/${raw}/issues/new`);
   url.searchParams.set("title", "Request higher usage / Pro tier");
   url.searchParams.set(
@@ -64,6 +76,8 @@ export function limitRequestUrl(env: Env): string | undefined {
       "Omit credentials, tokens, and private memory content.",
     ].join("\n"),
   );
+  cachedSupportRepoRaw = raw;
+  cachedSupportRepoUrl = url.href;
   return url.href;
 }
 
@@ -77,8 +91,8 @@ export function isMissingWorkspacePlanColumnError(error: unknown): boolean {
           ? current
           : "";
     if (
-      /(no such column|has no column named)/i.test(message) &&
-      /\bplan\b/i.test(message)
+      MISSING_COLUMN_PATTERN.test(message) &&
+      PLAN_WORD_PATTERN.test(message)
     ) {
       return true;
     }
@@ -122,7 +136,8 @@ export async function resolveTenantPlan(
 
   if (env.AUTH_DB && context.userId) {
     const db = drizzle(env.AUTH_DB);
-    if (!context.email) {
+    // Only query authUser.email when a Pro email allowlist is actually configured.
+    if (!context.email && hasProAllowlist(env)) {
       try {
         const [userRow] = await db
           .select({ email: authUser.email })
@@ -159,6 +174,36 @@ export async function resolveWorkspaceOwnerPlan(
 ): Promise<OpenMemoryPlan> {
   if (!env.AUTH_DB) return "free";
   const db = drizzle(env.AUTH_DB);
+  if (!hasProAllowlist(env)) {
+    try {
+      const [planRow] = await db
+        .select({ plan: workspace.plan })
+        .from(workspace)
+        .where(eq(workspace.id, workspaceId))
+        .limit(1);
+      if (planRow?.plan === "pro") return "pro";
+    } catch (error) {
+      rethrowPlanLookupFailure(error);
+    }
+    return "free";
+  }
+  try {
+    const [row] = await db
+      .select({ email: authUser.email, plan: workspace.plan })
+      .from(workspace)
+      .innerJoin(authUser, eq(authUser.id, workspace.ownerUserId))
+      .where(eq(workspace.id, workspaceId))
+      .limit(1);
+    if (row?.plan === "pro" || (row?.email && isProEmail(env, row.email))) {
+      return "pro";
+    }
+    return "free";
+  } catch (error) {
+    if (!isMissingWorkspacePlanColumnError(error)) {
+      rethrowPlanLookupFailure(error);
+    }
+  }
+  // Pre-0009 D1 schema fallback when workspace.plan does not exist yet.
   try {
     const [ownerRow] = await db
       .select({ email: authUser.email })
@@ -167,16 +212,6 @@ export async function resolveWorkspaceOwnerPlan(
       .where(eq(workspace.id, workspaceId))
       .limit(1);
     if (ownerRow?.email && isProEmail(env, ownerRow.email)) return "pro";
-  } catch (error) {
-    rethrowPlanLookupFailure(error);
-  }
-  try {
-    const [planRow] = await db
-      .select({ plan: workspace.plan })
-      .from(workspace)
-      .where(eq(workspace.id, workspaceId))
-      .limit(1);
-    if (planRow?.plan === "pro") return "pro";
   } catch (error) {
     rethrowPlanLookupFailure(error);
   }
