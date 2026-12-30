@@ -1,6 +1,6 @@
 {
   "name": "@openmemory/web",
-  "version": "0.18.8",
+  "version": "0.18.10",
   "private": true,
   "type": "module",
   "scripts": {
