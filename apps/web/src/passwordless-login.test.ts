@@ -3,13 +3,13 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, test, vi } from "vitest";
 
 const source = readFileSync(
-  new URL("../../api/src/index.ts", import.meta.url),
+  new URL("../../api/src/auth-pages.ts", import.meta.url),
   "utf8",
 );
 const rawHtml =
   source
     .split("const LOGIN_HTML = `")[1]
-    ?.split("`;\n\nconst CONSENT_HTML")[0] ?? "";
+    ?.split("`;\n\nexport const CONSENT_HTML")[0] ?? "";
 const html = String(runInNewContext(`\`${rawHtml}\``, { PAGE_STYLE: "" }));
 
 async function loginPage(
