@@ -339,6 +339,9 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   used to cost about eight subrequests of its own, so an index repair of a few
   hundred memories could exceed the Worker's subrequest limit. A new sandbox now
   has up to 500 memories semantically indexed at once, up from 50.
+- Assigning memories to a lens (`POST /v1/lenses/:lensId/memories`) checks and
+  writes up to 1,000 memory ids in a constant number of graph statements. It no
+  longer reads each memory and writes its assignment one statement at a time.
 - Memory Lab says what each setting does. Settings that recall does not use yet
   (weights, hop depth, AI rerank, decay, consolidation, enabled types and default
   tags) moved to a closed group, "Saved, not used yet". Saved configs and the

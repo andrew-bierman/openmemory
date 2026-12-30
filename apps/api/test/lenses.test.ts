@@ -197,6 +197,75 @@ describe("lenses", () => {
     expect(after.edges).toEqual(before.edges);
   });
 
+  test("assigning many memories uses a constant number of statements", async () => {
+    const local = await createLocalMemoryGraph(MemoryGraph);
+    const { graph } = local;
+    await graph.saveLens("batch", { match: "assigned" });
+    const memories = [];
+    for (let index = 0; index < 40; index += 1) {
+      memories.push(
+        await graph.createMemory({ content: `Batch lens memory ${index}` }),
+      );
+    }
+    const include = [
+      ...memories.map((memory) => memory.id),
+      memories[2]!.id,
+    ];
+    const exclude = [memories[0]!.id, "missing", "missing"];
+    const clear = [memories[1]!.id, "never-assigned", memories[1]!.id];
+    const exec = vi.spyOn(local.sql, "exec");
+    const result = await graph.assignLens("batch", {
+      include,
+      exclude,
+      clear,
+    });
+    const calls = exec.mock.calls.map(([query, ...bindings]) => ({
+      query: String(query),
+      bindings,
+    }));
+    exec.mockRestore();
+
+    expect(result).toEqual({
+      lensId: "batch",
+      notFound: ["missing", "missing"],
+    });
+    expect(calls.length).toBeLessThanOrEqual(10);
+    expect(
+      calls.filter(({ query }) =>
+        query.includes("select id from memories"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      calls.filter(({ query }) =>
+        query.includes("select ?, value, ?, 0, ? from json_each(?)"),
+      ),
+    ).toHaveLength(2);
+    expect(
+      calls.filter(({ query }) =>
+        query.includes("delete from lens_assignments"),
+      ),
+    ).toHaveLength(1);
+    for (const { bindings } of calls) {
+      expect(bindings.length).toBeLessThanOrEqual(6);
+    }
+
+    const rows = (await graph.exportLenses()).assignments;
+    const included = rows
+      .filter((row) => row.lens_id === "batch" && row.included === 1)
+      .map((row) => row.memory_id)
+      .sort();
+    const excluded = rows
+      .filter((row) => row.lens_id === "batch" && row.included === 0)
+      .map((row) => row.memory_id);
+    expect(included).toEqual(
+      memories.slice(2).map((memory) => memory.id).sort(),
+    );
+    expect(excluded).toEqual([memories[0]!.id]);
+    expect(await graph.isMemoryInLens(memories[0]!.id, "batch")).toBe(false);
+    expect(await graph.isMemoryInLens(memories[1]!.id, "batch")).toBe(false);
+    expect(await graph.isMemoryInLens(memories[2]!.id, "batch")).toBe(true);
+  });
+
   test("an assigned-only lens and a type rule", async () => {
     const { graph, red } = await setup();
     await graph.saveLens("picked", { match: "assigned" });
