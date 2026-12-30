@@ -19,23 +19,17 @@ export async function enqueueMemoryExtraction(
   env: Env,
   message: Omit<MemoryExtractionMessage, "requestedAt" | "version">,
 ) {
+  const payload: MemoryExtractionMessage = {
+    ...message,
+    version: 1,
+    requestedAt: new Date().toISOString(),
+  };
   if (!env.MEMORY_EXTRACTION_QUEUE) {
-    await processMemoryExtractionMessage(env, {
-      ...message,
-      version: 1,
-      requestedAt: new Date().toISOString(),
-    });
+    await processMemoryExtractionMessage(env, payload);
     return { queued: false };
   }
 
-  await env.MEMORY_EXTRACTION_QUEUE.send(
-    {
-      ...message,
-      version: 1,
-      requestedAt: new Date().toISOString(),
-    },
-    { contentType: "json" },
-  );
+  await env.MEMORY_EXTRACTION_QUEUE.send(payload, { contentType: "json" });
   return { queued: true };
 }
 
@@ -66,6 +60,15 @@ export async function enqueueSavedMemoryExtraction(
   }
 }
 
+function notFoundExtractionResult(memoryId: string) {
+  return {
+    applied: false,
+    edgeCount: 0,
+    memoryId,
+    reason: "not_found" as const,
+  };
+}
+
 export async function processMemoryExtractionMessage(
   env: Env,
   message: MemoryExtractionMessage,
@@ -74,22 +77,14 @@ export async function processMemoryExtractionMessage(
     env.MEMORY_GRAPHS.idFromName(message.tenantId),
   );
   const generation = parseWorkGeneration(message.generation);
+  // Enforce the purge barrier before reading any memory row so stale
+  // pre-purge deliveries never inspect a restored same-ID memory.
   if ((await graph.getIngestionGeneration()) !== generation) {
-    return {
-      applied: false,
-      edgeCount: 0,
-      memoryId: message.memoryId,
-      reason: "not_found" as const,
-    };
+    return notFoundExtractionResult(message.memoryId);
   }
   const memory = await graph.getMemory(message.memoryId);
   if (!memory) {
-    return {
-      applied: false,
-      edgeCount: 0,
-      memoryId: message.memoryId,
-      reason: "not_found" as const,
-    };
+    return notFoundExtractionResult(message.memoryId);
   }
 
   const signals = extractMemorySignals(memory.content);
@@ -102,12 +97,7 @@ export async function processMemoryExtractionMessage(
     );
   } catch (error) {
     if ((await graph.getIngestionGeneration()) !== generation) {
-      return {
-        applied: false,
-        edgeCount: 0,
-        memoryId: message.memoryId,
-        reason: "not_found" as const,
-      };
+      return notFoundExtractionResult(message.memoryId);
     }
     throw error;
   }

@@ -14,6 +14,12 @@ import { allowCimdMetadataFetch } from "./operational-controls";
 // network boundary on Cloudflare Workers, and the request budget.
 
 const FETCH_TIMEOUT_MS = 5_000;
+const TRAILING_DOTS_PATTERN = /\.+$/;
+const IPV4_LITERAL_PATTERN = /^[\d.]+$/;
+const DEFAULT_FETCH_IMPL: typeof fetch = Object.assign(
+  (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
+  { preconnect: () => {} },
+);
 // Names that never resolve on the public internet. Workers could not reach
 // them anyway; refusing them keeps the intent explicit.
 const INTERNAL_SUFFIXES = [
@@ -33,19 +39,23 @@ const INTERNAL_SUFFIXES = [
 // the classifier checks the RFC 6890 special-purpose ranges.
 export function refuseCimdTarget(input: string | URL): string | undefined {
   let url: URL;
-  try {
-    url = new URL(input);
-  } catch {
-    return "not a valid URL";
+  if (input instanceof URL) {
+    url = input;
+  } else {
+    try {
+      url = new URL(input);
+    } catch {
+      return "not a valid URL";
+    }
   }
   if (url.protocol !== "https:") return "only https URLs are fetched";
   if (url.username || url.password) return "URL must not contain credentials";
   if (url.port) return "only the default https port is fetched";
-  const host = url.hostname.toLowerCase().replace(/\.+$/, "");
+  const host = url.hostname.toLowerCase().replace(TRAILING_DOTS_PATTERN, "");
   if (!host) return "URL has no host";
   if (!isPublicRoutableHost(host))
     return "host is not a public routable address";
-  const isLiteral = host.startsWith("[") || /^[\d.]+$/.test(host);
+  const isLiteral = host.startsWith("[") || IPV4_LITERAL_PATTERN.test(host);
   if (
     !isLiteral &&
     (!host.includes(".") ||
@@ -68,23 +78,23 @@ function refused(reason: string, code: string) {
 // every redirect. Whether the runtime will connect to private space is the
 // platform's rule, see docs/mcp.md.
 export function createWorkersCimdFetch(
-  fetchImpl: typeof fetch = Object.assign(
-    (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init),
-    { preconnect: () => {} },
-  ),
+  fetchImpl: typeof fetch = DEFAULT_FETCH_IMPL,
 ): ClientMetadataResourceFetch {
   return async (input, init) => {
-    const href =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.href
-          : input.url;
-    const method = (init?.method ?? "GET").toUpperCase();
+    const rawMethod = init?.method;
+    const method =
+      rawMethod === undefined || rawMethod === "GET"
+        ? "GET"
+        : rawMethod === "HEAD"
+          ? "HEAD"
+          : rawMethod.toUpperCase();
     if (method !== "GET" && method !== "HEAD")
       throw refused("only GET and HEAD", "ERR_CIMD_METHOD");
-    const reason = refuseCimdTarget(href);
+    const target: string | URL =
+      typeof input === "string" || input instanceof URL ? input : input.url;
+    const reason = refuseCimdTarget(target);
     if (reason) throw refused(reason, "ERR_CIMD_TARGET");
+    const href = target instanceof URL ? target.href : target;
     const timeout = AbortSignal.timeout(FETCH_TIMEOUT_MS);
     const response = await fetchImpl(href, {
       method,
@@ -107,11 +117,13 @@ export function createWorkersCimdFetch(
 
 export type CimdTransport = ClientMetadataResourceFetch;
 
+const DEFAULT_WORKERS_CIMD_FETCH = createWorkersCimdFetch();
+
 // `request` is the one that triggered discovery. It names who to rate-limit.
 export function openMemoryCimd(
   env: Env,
   request: Request,
-  transport: CimdTransport = createWorkersCimdFetch(),
+  transport: CimdTransport = DEFAULT_WORKERS_CIMD_FETCH,
 ) {
   return cimd({
     fetchClientMetadataResource: transport,

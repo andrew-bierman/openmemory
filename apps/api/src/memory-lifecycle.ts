@@ -77,27 +77,28 @@ export async function createAndIndexMemory(options: {
   // on_remember plugins run after the cheap content-length check and a quota
   // pre-check, so rejected writes never reach third parties. They fail open:
   // plugin output that would not validate is dropped, never the write.
-  const enriched = await runRememberPlugins({
-    env: options.env,
-    graph: options.graph,
-    input,
-    fetchImpl: options.pluginFetch,
-    scope: {
-      tenantId: options.tenantId,
-      maxPlugins: options.limits.maxPlugins,
-    },
-    beforeInvoke: () => precheckWriteQuota(options),
-  });
+  const hasGeneration =
+    typeof options.graph.getIngestionGeneration === "function";
+  const [enriched, generation] = await Promise.all([
+    runRememberPlugins({
+      env: options.env,
+      graph: options.graph,
+      input,
+      fetchImpl: options.pluginFetch,
+      scope: {
+        tenantId: options.tenantId,
+        maxPlugins: options.limits.maxPlugins,
+      },
+      beforeInvoke: () => precheckWriteQuota(options),
+    }),
+    readIngestionGeneration(options.graph),
+  ]);
   if (enriched.results.length > 0) {
     const withPlugins = CreateMemorySchema.safeParse(
       enrichMemoryInput(enriched.input),
     );
     if (withPlugins.success) parsed = withPlugins.data;
   }
-
-  const hasGeneration =
-    typeof options.graph.getIngestionGeneration === "function";
-  const generation = await readIngestionGeneration(options.graph);
 
   let memory: MemoryRecord;
   let duplicate = false;
@@ -142,7 +143,16 @@ export async function createAndIndexMemory(options: {
   }
 
   // Expired and scheduled memories cannot surface in live recall, so indexing
-  // them only uses up the limited semantic top-K slots.
+  // them only uses up the limited semantic top-K slots. When the extraction
+  // queue binding is present, enqueueing is pure outbound queue I/O and can
+  // overlap directly with indexing and related-memory linking.
+  const queueBackedExtraction = Boolean(options.env.MEMORY_EXTRACTION_QUEUE);
+  const extractionMessage = {
+    memoryId: memory.id,
+    generation,
+    reason: "create" as const,
+    tenantId: options.tenantId,
+  };
   const [indexResult, relatedEdges] = await Promise.all([
     isMemoryIndexableNow(memory)
       ? hasGeneration
@@ -162,10 +172,13 @@ export async function createAndIndexMemory(options: {
     typeof options.graph.linkRelatedMemories === "function"
       ? options.graph.linkRelatedMemories(memory.id, generation)
       : Promise.resolve([]),
+    queueBackedExtraction
+      ? enqueueSavedMemoryExtraction(options.env, extractionMessage)
+      : Promise.resolve(undefined),
   ]);
-  const autoLinkedEdges =
+  const [autoLinkedEdges] = await Promise.all([
     indexResult.indexed && indexResult.embedding
-      ? await autoLinkSemanticNeighbors(
+      ? autoLinkSemanticNeighbors(
           options.env,
           options.tenantId,
           options.graph,
@@ -173,17 +186,20 @@ export async function createAndIndexMemory(options: {
           indexResult.embedding,
           { generation },
         )
-      : [];
-  const edges = [...relatedEdges, ...autoLinkedEdges];
-  await Promise.all([
-    applyPluginLinks(options.graph, memory.id, enriched.links),
-    enqueueSavedMemoryExtraction(options.env, {
-      memoryId: memory.id,
-      generation,
-      reason: "create",
-      tenantId: options.tenantId,
-    }),
+      : Promise.resolve([]),
+    enriched.links.length > 0
+      ? applyPluginLinks(options.graph, memory.id, enriched.links)
+      : Promise.resolve(undefined),
+    queueBackedExtraction
+      ? Promise.resolve(undefined)
+      : enqueueSavedMemoryExtraction(options.env, extractionMessage),
   ]);
+  const edges =
+    autoLinkedEdges.length === 0
+      ? relatedEdges
+      : relatedEdges.length === 0
+        ? autoLinkedEdges
+        : [...relatedEdges, ...autoLinkedEdges];
 
   return { memory, edges, generation, duplicate };
 }
@@ -243,11 +259,11 @@ export async function forgetAndDeindexMemory(options: {
   memoryId: string;
   input: unknown;
 }) {
-  const generation = await readIngestionGeneration(options.graph);
-  const memory = await options.graph.forgetMemory(
-    options.memoryId,
-    ForgetMemorySchema.parse(options.input),
-  );
+  const parsed = ForgetMemorySchema.parse(options.input);
+  const [generation, memory] = await Promise.all([
+    readIngestionGeneration(options.graph),
+    options.graph.forgetMemory(options.memoryId, parsed),
+  ]);
   if (!memory) {
     return undefined;
   }
@@ -268,11 +284,11 @@ export async function forgetAndDeindexMemories(options: {
   memoryIds: string[];
   input: unknown;
 }) {
-  const generation = await readIngestionGeneration(options.graph);
-  const result = await options.graph.forgetMemories(
-    options.memoryIds,
-    ForgetMemorySchema.parse(options.input),
-  );
+  const parsed = ForgetMemorySchema.parse(options.input);
+  const [generation, result] = await Promise.all([
+    readIngestionGeneration(options.graph),
+    options.graph.forgetMemories(options.memoryIds, parsed),
+  ]);
   const vectorIndex = await deleteTenantVectors(
     options.env,
     options.tenantId,
@@ -291,42 +307,85 @@ export async function syncDreamVectorChanges(options: {
   deindexMemoryIds: string[];
   generation?: number;
 }) {
-  const generation =
-    options.generation ?? (await readIngestionGeneration(options.graph));
+  const uniqueDeindex = dedupeNonEmpty(options.deindexMemoryIds);
+  const uniqueIndex = dedupeNonEmpty(options.indexMemoryIds);
+  if (uniqueDeindex.length === 0 && uniqueIndex.length === 0) {
+    return {
+      indexed: 0,
+      deindexedAttempted: 0,
+    };
+  }
 
-  const uniqueDeindex = [...new Set(options.deindexMemoryIds.filter(Boolean))];
-  const uniqueIndex = [...new Set(options.indexMemoryIds.filter(Boolean))];
+  let generation: number;
+  let loadedMemories: Array<MemoryRecord | undefined>;
+  if (uniqueDeindex.length === 0) {
+    [generation, loadedMemories] = await Promise.all([
+      options.generation !== undefined
+        ? Promise.resolve(options.generation)
+        : readIngestionGeneration(options.graph),
+      Promise.all(
+        uniqueIndex.map((memoryId) => options.graph.getMemory(memoryId)),
+      ),
+    ]);
+  } else {
+    generation =
+      options.generation ?? (await readIngestionGeneration(options.graph));
+    [, loadedMemories] = await Promise.all([
+      deleteTenantVectors(
+        options.env,
+        options.tenantId,
+        uniqueDeindex,
+        generation,
+      ),
+      uniqueIndex.length === 0
+        ? Promise.resolve<Array<MemoryRecord | undefined>>([])
+        : Promise.all(
+            uniqueIndex.map((memoryId) => options.graph.getMemory(memoryId)),
+          ),
+    ]);
+  }
 
-  const [, loadedMemories] = await Promise.all([
-    uniqueDeindex.length > 0
-      ? deleteTenantVectors(
-          options.env,
-          options.tenantId,
-          uniqueDeindex,
-          generation,
-        )
-      : Promise.resolve(undefined),
-    Promise.all(
-      uniqueIndex.map((memoryId) => options.graph.getMemory(memoryId)),
-    ),
-  ]);
-
-  const indexableMemories = loadedMemories.filter(
-    (memory): memory is NonNullable<typeof memory> =>
-      memory !== undefined && isMemoryIndexableNow(memory),
-  );
+  const now = new Date().toISOString();
+  const indexableIds: string[] = [];
+  for (const memory of loadedMemories) {
+    if (memory !== undefined && isMemoryIndexableNow(memory, now)) {
+      indexableIds.push(memory.id);
+    }
+  }
+  if (indexableIds.length === 0) {
+    return {
+      indexed: 0,
+      deindexedAttempted: uniqueDeindex.length,
+    };
+  }
   const indexResults = await indexMemories(
     options.env,
     options.tenantId,
-    indexableMemories.map((memory) => memory.id),
+    indexableIds,
     generation,
   );
-  const indexed = indexResults.filter((result) => result.indexed).length;
+  let indexed = 0;
+  for (const result of indexResults) {
+    if (result.indexed) indexed += 1;
+  }
 
   return {
     indexed,
     deindexedAttempted: uniqueDeindex.length,
   };
+}
+
+function dedupeNonEmpty(ids: readonly string[]): string[] {
+  if (ids.length === 0) return [];
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const id of ids) {
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      unique.push(id);
+    }
+  }
+  return unique;
 }
 
 /** Whether a live recall could return this memory right now. */
