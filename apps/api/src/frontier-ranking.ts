@@ -133,6 +133,11 @@ export type HybridScoreWithBreakdown = {
 };
 
 const MAX_TOKEN_LENGTH = 64;
+const DIACRITIC_RE = /\p{Diacritic}/gu;
+const NON_WORD_UNICODE_RE = /[^\p{L}\p{N}]+/u;
+const POSSESSIVE_RE = /(\p{L})['\u2019]s(?![\p{L}\p{N}])/giu;
+const AS_WRITTEN_SPLIT_RE = /[^\p{L}\p{N}\p{M}]+/u;
+const LOG1P_12 = Math.log1p(12);
 
 export function parseIsoMs(value: string | undefined): number | undefined {
   if (!value) {
@@ -169,29 +174,72 @@ function hasNonAscii(value: string): boolean {
   return false;
 }
 
-export function tokenize(value: string): string[] {
-  const nonAscii = hasNonAscii(value);
-  const normalized = nonAscii
-    ? value
-        .normalize("NFKD")
-        .replace(/\p{Diacritic}/gu, "")
-        .toLowerCase()
-    : value.toLowerCase();
-  const rawTokens =
-    nonAscii && hasNonAscii(normalized)
-      ? normalized.split(/[^\p{L}\p{N}]+/u)
-      : normalized.split(/[^a-z0-9]+/);
-  const tokens: string[] = [];
+function scanAsciiTokens(
+  value: string,
+  emit: (token: string) => void,
+): void {
+  const len = value.length;
+  let start = -1;
+  let hasUpper = false;
+  for (let i = 0; i < len; i += 1) {
+    const code = value.charCodeAt(i);
+    const isUpper = code >= 65 && code <= 90;
+    const isWord =
+      isUpper || (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+    if (isWord) {
+      if (start === -1) {
+        start = i;
+        hasUpper = isUpper;
+      } else if (isUpper && i - start < MAX_TOKEN_LENGTH) {
+        hasUpper = true;
+      }
+    } else if (start !== -1) {
+      const end = i - start > MAX_TOKEN_LENGTH ? start + MAX_TOKEN_LENGTH : i;
+      const slice = value.slice(start, end);
+      emit(hasUpper ? slice.toLowerCase() : slice);
+      start = -1;
+      hasUpper = false;
+    }
+  }
+  if (start !== -1) {
+    const end =
+      len - start > MAX_TOKEN_LENGTH ? start + MAX_TOKEN_LENGTH : len;
+    const slice = value.slice(start, end);
+    emit(hasUpper ? slice.toLowerCase() : slice);
+  }
+}
+
+function collectTokens(value: string, emit: (token: string) => void): void {
+  if (!hasNonAscii(value)) {
+    scanAsciiTokens(value, emit);
+    return;
+  }
+  const normalized = value
+    .normalize("NFKD")
+    .replace(DIACRITIC_RE, "")
+    .toLowerCase();
+  if (!hasNonAscii(normalized)) {
+    scanAsciiTokens(normalized, emit);
+    return;
+  }
+  const rawTokens = normalized.split(NON_WORD_UNICODE_RE);
   for (const token of rawTokens) {
     if (!token) {
       continue;
     }
-    tokens.push(
+    emit(
       token.length > MAX_TOKEN_LENGTH
         ? token.slice(0, MAX_TOKEN_LENGTH)
         : token,
     );
   }
+}
+
+export function tokenize(value: string): string[] {
+  const tokens: string[] = [];
+  collectTokens(value, (token) => {
+    tokens.push(token);
+  });
   return tokens;
 }
 
@@ -202,16 +250,29 @@ const MAX_QUERY_TERMS = 24;
 // "Sarah's" would otherwise split into "sarah" and a stray "s" that matches
 // every other possessive and drags coverage down where it does not.
 function stripPossessives(query: string): string {
-  return query.replace(/(\p{L})['\u2019]s(?![\p{L}\p{N}])/giu, "$1");
+  if (!query.includes("'") && !query.includes("\u2019")) {
+    return query;
+  }
+  return query.replace(POSSESSIVE_RE, "$1");
 }
 
 export function extractQueryTerms(query: string): string[] {
-  const all = [...new Set(tokenize(stripPossessives(query)))];
-  const contentTerms = all.filter((term) => !STOP_WORDS.has(term));
-  return (contentTerms.length > 0 ? contentTerms : all).slice(
-    0,
-    MAX_QUERY_TERMS,
-  );
+  const seen = new Set<string>();
+  const all: string[] = [];
+  const contentTerms: string[] = [];
+  collectTokens(stripPossessives(query), (token) => {
+    if (seen.has(token)) {
+      return;
+    }
+    seen.add(token);
+    if (all.length < MAX_QUERY_TERMS) {
+      all.push(token);
+    }
+    if (contentTerms.length < MAX_QUERY_TERMS && !STOP_WORDS.has(token)) {
+      contentTerms.push(token);
+    }
+  });
+  return contentTerms.length > 0 ? contentTerms : all;
 }
 
 export function buildFts5MatchQuery(
@@ -225,24 +286,34 @@ export function buildFts5MatchQuery(
   // Pure ASCII queries shorter than MAX_TOKEN_LENGTH fold identically in SQLite
   // unicode61 and `tokenize`, so no as-written fallback terms are needed.
   if (!hasNonAscii(query) && query.length <= MAX_TOKEN_LENGTH) {
-    return [...terms].map((term) => `"${term}"`).join(" OR ");
+    const quoted: string[] = [];
+    for (const term of terms) {
+      quoted.push(`"${term}"`);
+    }
+    return quoted.join(" OR ");
   }
   // The index keeps the text as written, and its tokenizer folds fewer
   // characters than `tokenize` does (not Hangul, voiced kana or Vietnamese),
   // so a term that folding or truncation changed is also searched as written.
-  const asWritten = stripPossessives(query)
+  const combined = new Set(terms);
+  const rawWords = stripPossessives(query)
     .normalize("NFC")
     .toLowerCase()
-    .split(/[^\p{L}\p{N}\p{M}]+/u)
-    .filter(
-      (word) =>
-        word.length > 0 &&
-        !terms.has(word) &&
-        tokenize(word).some((term) => terms.has(term)),
-    );
-  return [...new Set([...terms, ...asWritten])]
-    .map((term) => `"${term}"`)
-    .join(" OR ");
+    .split(AS_WRITTEN_SPLIT_RE);
+  for (const word of rawWords) {
+    if (
+      word &&
+      !combined.has(word) &&
+      tokenize(word).some((term) => terms.has(term))
+    ) {
+      combined.add(word);
+    }
+  }
+  const quoted: string[] = [];
+  for (const term of combined) {
+    quoted.push(`"${term}"`);
+  }
+  return quoted.join(" OR ");
 }
 
 export function computeTermCoverage(
@@ -253,16 +324,18 @@ export function computeTermCoverage(
   if (queryTerms.length === 0) {
     return 0;
   }
-  const docTerms = new Set(tokenize(content));
+  const docTerms = new Set<string>();
+  const addTerm = (token: string) => {
+    docTerms.add(token);
+  };
+  collectTokens(content, addTerm);
   for (const tag of tags) {
-    if (!tag) {
-      continue;
+    if (tag) {
+      collectTokens(tag, addTerm);
     }
-    for (const token of tokenize(tag)) {
-      if (token) {
-        docTerms.add(token);
-      }
-    }
+  }
+  if (docTerms.size === 0) {
+    return 0;
   }
   let matched = 0;
   for (const term of queryTerms) {
@@ -518,6 +591,27 @@ export function runBoundedPpr(
     keptEdges += 1;
   }
 
+  if (keptEdges === 0) {
+    let maxPersonalization = 0;
+    for (const [, weight] of positiveSeeds) {
+      const p = weight / seedTotal;
+      if (p > maxPersonalization) {
+        maxPersonalization = p;
+      }
+    }
+    if (maxPersonalization <= 0) {
+      return new Map();
+    }
+    const normalized = new Map<string, number>();
+    for (const [idx, weight] of positiveSeeds) {
+      normalized.set(
+        nodeIds[idx]!,
+        clamp01(weight / seedTotal / maxPersonalization),
+      );
+    }
+    return normalized;
+  }
+
   const nodeCount = nodeIds.length;
   const outDegree = new Int32Array(nodeCount);
   for (let i = 0; i < keptEdges; i += 1) {
@@ -635,6 +729,23 @@ function resolveHalfLifeScale(decayHalfLifeDays: number | undefined): number {
   return DEFAULT_HALF_LIFE_DAYS / Math.max(7, decayHalfLifeDays as number);
 }
 
+function computeFadeMemFreshnessMs(
+  type: MemoryType,
+  anchorMs: number | undefined,
+  nowMs: number | undefined,
+  tuning?: Pick<SearchTuning, "decayModel" | "decayHalfLifeDays">,
+): number {
+  if (tuning?.decayModel === "none") {
+    return 1;
+  }
+  const ageDays =
+    computeAgeDaysFromMs(anchorMs, nowMs) *
+    resolveHalfLifeScale(tuning?.decayHalfLifeDays);
+  const decay =
+    tuning?.decayModel === "act_r" ? 0.5 : getFadeMemDecayRate(type);
+  return clamp01((1 + ageDays) ** -decay);
+}
+
 /** Age of the content itself. Access feeds activation only, not freshness. */
 export function computeFadeMemFreshness(
   memory: Pick<MemoryRecord, "type" | "updatedAt" | "createdAt">,
@@ -647,12 +758,55 @@ export function computeFadeMemFreshness(
   }
   const anchor = memory.updatedAt ?? memory.createdAt;
   const resolvedNowMs = nowMs !== undefined ? nowMs : parseIsoMs(now);
-  const ageDays =
-    computeAgeDaysMs(anchor, resolvedNowMs) *
-    resolveHalfLifeScale(tuning?.decayHalfLifeDays);
+  return computeFadeMemFreshnessMs(
+    memory.type,
+    parseIsoMs(anchor),
+    resolvedNowMs,
+    tuning,
+  );
+}
+
+function computeActrActivationMs(
+  type: MemoryType,
+  createdMs: number | undefined,
+  lastAccessedMs: number | undefined,
+  rawAccessCount: number | undefined,
+  nowMs: number | undefined,
+  tuning?: Pick<SearchTuning, "decayModel" | "decayHalfLifeDays">,
+): number {
+  if (tuning?.decayModel === "none") {
+    return 1;
+  }
   const decay =
-    tuning?.decayModel === "act_r" ? 0.5 : getFadeMemDecayRate(memory.type);
-  return clamp01((1 + ageDays) ** -decay);
+    tuning?.decayModel === "act_r" ? 0.5 : getFadeMemDecayRate(type);
+  const scale = resolveHalfLifeScale(tuning?.decayHalfLifeDays);
+  const encodingAgeDays = computeAgeDaysFromMs(createdMs, nowMs) * scale;
+  const accessCount = Number.isFinite(rawAccessCount)
+    ? Math.max(0, rawAccessCount as number)
+    : 0;
+
+  const baseActivation = (1 + encodingAgeDays) ** -decay;
+  let activationSum = baseActivation;
+  if (accessCount > 0) {
+    const lastAgeDays =
+      lastAccessedMs === createdMs
+        ? encodingAgeDays
+        : computeAgeDaysFromMs(lastAccessedMs, nowMs) * scale;
+    if (lastAgeDays === encodingAgeDays) {
+      activationSum += baseActivation;
+      if (accessCount > 1) {
+        activationSum += (accessCount - 1) * baseActivation;
+      }
+    } else {
+      const midAgeDays = (lastAgeDays + encodingAgeDays) / 2;
+      activationSum += (1 + lastAgeDays) ** -decay;
+      if (accessCount > 1) {
+        activationSum += (accessCount - 1) * (1 + midAgeDays) ** -decay;
+      }
+    }
+  }
+
+  return clamp01(Math.log1p(activationSum) / LOG1P_12);
 }
 
 export function computeActrActivation(
@@ -667,31 +821,21 @@ export function computeActrActivation(
   if (tuning?.decayModel === "none") {
     return 1;
   }
-  const decay =
-    tuning?.decayModel === "act_r" ? 0.5 : getFadeMemDecayRate(memory.type);
-  const scale = resolveHalfLifeScale(tuning?.decayHalfLifeDays);
   const resolvedNowMs = nowMs !== undefined ? nowMs : parseIsoMs(now);
-  const encodingAgeDays =
-    computeAgeDaysMs(memory.createdAt, resolvedNowMs) * scale;
-  const accessCount = Number.isFinite(memory.accessCount)
-    ? Math.max(0, memory.accessCount as number)
-    : 0;
-
-  let activationSum = (1 + encodingAgeDays) ** -decay;
-  if (accessCount > 0) {
-    const lastAgeDays =
-      computeAgeDaysMs(
-        memory.lastAccessedAt ?? memory.createdAt,
-        resolvedNowMs,
-      ) * scale;
-    const midAgeDays = (lastAgeDays + encodingAgeDays) / 2;
-    activationSum += (1 + lastAgeDays) ** -decay;
-    if (accessCount > 1) {
-      activationSum += (accessCount - 1) * (1 + midAgeDays) ** -decay;
-    }
-  }
-
-  return clamp01(Math.log1p(activationSum) / Math.log1p(12));
+  const createdMs = parseIsoMs(memory.createdAt);
+  const lastAccessedMs =
+    memory.lastAccessedAt === undefined ||
+    memory.lastAccessedAt === memory.createdAt
+      ? createdMs
+      : parseIsoMs(memory.lastAccessedAt);
+  return computeActrActivationMs(
+    memory.type,
+    createdMs,
+    lastAccessedMs,
+    memory.accessCount,
+    resolvedNowMs,
+    tuning,
+  );
 }
 
 export function updateUtilityQ(
@@ -797,9 +941,32 @@ export function computeHybridScoreWithBreakdown(
   signals: HybridScoreSignals,
 ): HybridScoreWithBreakdown {
   const { memory, relevance, now, isAsOfQuery, tuning } = signals;
-  const nowMs = signals.nowMs !== undefined ? signals.nowMs : parseIsoMs(now);
-  const freshness = computeFadeMemFreshness(memory, now, tuning, nowMs);
-  const activation = computeActrActivation(memory, now, tuning, nowMs);
+  let freshness = 1;
+  let activation = 1;
+  if (tuning?.decayModel !== "none") {
+    const nowMs = signals.nowMs !== undefined ? signals.nowMs : parseIsoMs(now);
+    const createdMs = parseIsoMs(memory.createdAt);
+    const updatedMs =
+      memory.updatedAt === undefined || memory.updatedAt === memory.createdAt
+        ? createdMs
+        : parseIsoMs(memory.updatedAt);
+    const lastAccessedMs =
+      memory.lastAccessedAt === undefined ||
+      memory.lastAccessedAt === memory.createdAt
+        ? createdMs
+        : memory.lastAccessedAt === memory.updatedAt
+          ? updatedMs
+          : parseIsoMs(memory.lastAccessedAt);
+    freshness = computeFadeMemFreshnessMs(memory.type, updatedMs, nowMs, tuning);
+    activation = computeActrActivationMs(
+      memory.type,
+      createdMs,
+      lastAccessedMs,
+      memory.accessCount,
+      nowMs,
+      tuning,
+    );
+  }
   const utilityQ = clamp01(memory.utilityQ ?? clamp01(memory.importance));
   const prior = isCurrentForQuery(memory, isAsOfQuery)
     ? computePriorFromParts(memory, freshness, activation, utilityQ)
@@ -885,11 +1052,10 @@ export function formatProceduresMarkdown(procedures: MemoryRecord[]): string {
   return lines.join("\n");
 }
 
-function computeAgeDaysMs(
-  timestamp: string,
+function computeAgeDaysFromMs(
+  tsMs: number | undefined,
   nowMs: number | undefined,
 ): number {
-  const tsMs = parseIsoMs(timestamp);
   if (nowMs === undefined || tsMs === undefined) {
     return 0;
   }

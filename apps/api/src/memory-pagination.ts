@@ -28,6 +28,27 @@ const MAX_ID_LENGTH = 200;
 const MAX_SORT_VALUE_LENGTH = 64;
 const MAX_TAG_LENGTH = 80;
 
+const CURSOR_ENCODER = new TextEncoder();
+const CURSOR_DECODER = new TextDecoder("utf-8", { fatal: true });
+const DIGITS_ONLY_RE = /^\d+$/;
+const ALL_ZEROS_RE = /^0+$/;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const DOUBLE_QUOTE_RE = /"/g;
+const PLUS_RE = /\+/g;
+const SLASH_RE = /\//g;
+const TRAILING_PAD_RE = /=+$/;
+const DASH_RE = /-/g;
+const UNDERSCORE_RE = /_/g;
+
+const MEMORY_LIST_STATUS_SET = new Set<string>(MEMORY_LIST_STATUSES);
+const MEMORY_LIST_SORT_SET = new Set<string>(MEMORY_LIST_SORTS);
+const MEMORY_LIST_ORDER_SET = new Set<string>(MEMORY_LIST_ORDERS);
+const MEMORY_TYPE_SET = new Set<string>(MEMORY_TYPES);
+const INVALID_STATUS_MSG = `status must be one of: ${MEMORY_LIST_STATUSES.join(", ")}.`;
+const INVALID_SORT_MSG = `sort must be one of: ${MEMORY_LIST_SORTS.join(", ")}.`;
+const INVALID_ORDER_MSG = `order must be one of: ${MEMORY_LIST_ORDERS.join(", ")}.`;
+const INVALID_TYPE_MSG = `type must be one of: ${MEMORY_TYPES.join(", ")}.`;
+
 /** Query params that opt `GET /v1/memories` into the `{ items, nextCursor }` page shape. */
 const MEMORY_PAGE_PARAMS = [
   "cursor",
@@ -102,7 +123,10 @@ const invalidCursor = (
  */
 export function wantsMemoryPage(query: RawQuery) {
   if (query.format === "page") return true;
-  return MEMORY_PAGE_PARAMS.some((param) => query[param] !== undefined);
+  for (const param of MEMORY_PAGE_PARAMS) {
+    if (query[param] !== undefined) return true;
+  }
+  return false;
 }
 
 export function wantsEdgePage(query: RawQuery) {
@@ -114,11 +138,14 @@ function parseLimit(
   fallback: number,
   max: number,
 ): ParseResult<number> {
-  if (value === undefined || value.trim() === "") {
+  if (value === undefined) {
     return { ok: true, value: fallback };
   }
   const trimmed = value.trim();
-  if (!/^\d+$/.test(trimmed) || /^0+$/.test(trimmed)) {
+  if (trimmed === "") {
+    return { ok: true, value: fallback };
+  }
+  if (!DIGITS_ONLY_RE.test(trimmed) || ALL_ZEROS_RE.test(trimmed)) {
     return invalidQuery("limit must be a positive integer.");
   }
   const parsed = Number(trimmed);
@@ -130,19 +157,19 @@ function parseLimit(
   };
 }
 
-function parseEnum<const T extends readonly string[]>(
-  name: string,
+function parseEnumSet<T extends string>(
   value: string | undefined,
-  allowed: T,
-  fallback: T[number],
-): ParseResult<T[number]> {
+  allowed: Set<string>,
+  fallback: T,
+  errorMessage: string,
+): ParseResult<T> {
   if (value === undefined || value === "") {
     return { ok: true, value: fallback };
   }
-  if (!(allowed as readonly string[]).includes(value)) {
-    return invalidQuery(`${name} must be one of: ${allowed.join(", ")}.`);
+  if (!allowed.has(value)) {
+    return invalidQuery(errorMessage);
   }
-  return { ok: true, value: value as T[number] };
+  return { ok: true, value: value as T };
 }
 
 /**
@@ -166,29 +193,40 @@ export function parseMemoryPageQuery(
   );
   if (!limit.ok) return limit;
 
-  const legacyStatus =
+  const legacyStatus: MemoryListStatus =
     query.includeHistorical === "true" ? "historical" : "active";
-  const status = parseEnum(
-    "status",
+  const status = parseEnumSet<MemoryListStatus>(
     query.status,
-    MEMORY_LIST_STATUSES,
+    MEMORY_LIST_STATUS_SET,
     legacyStatus,
+    INVALID_STATUS_MSG,
   );
   if (!status.ok) return status;
-  const sort = parseEnum("sort", query.sort, MEMORY_LIST_SORTS, "updated");
+  const sort = parseEnumSet<MemoryListSort>(
+    query.sort,
+    MEMORY_LIST_SORT_SET,
+    "updated",
+    INVALID_SORT_MSG,
+  );
   if (!sort.ok) return sort;
-  const order = parseEnum("order", query.order, MEMORY_LIST_ORDERS, "desc");
+  const order = parseEnumSet<MemoryListOrder>(
+    query.order,
+    MEMORY_LIST_ORDER_SET,
+    "desc",
+    INVALID_ORDER_MSG,
+  );
   if (!order.ok) return order;
 
   let type: MemoryType | undefined;
   if (query.type !== undefined && query.type !== "" && query.type !== "all") {
-    if (!(MEMORY_TYPES as readonly string[]).includes(query.type)) {
-      return invalidQuery(`type must be one of: ${MEMORY_TYPES.join(", ")}.`);
+    if (!MEMORY_TYPE_SET.has(query.type)) {
+      return invalidQuery(INVALID_TYPE_MSG);
     }
     type = query.type as MemoryType;
   }
 
-  const q = query.q?.trim() ? query.q.trim() : undefined;
+  const trimmedQ = query.q?.trim();
+  const q = trimmedQ ? trimmedQ : undefined;
   if (q !== undefined && q.length > MEMORY_SEARCH_MAX_CHARS) {
     return invalidQuery(
       `q must be at most ${MEMORY_SEARCH_MAX_CHARS} characters.`,
@@ -198,7 +236,8 @@ export function parseMemoryPageQuery(
   if (q?.includes("\0")) {
     return invalidQuery("q must not contain NUL characters.");
   }
-  const tag = query.tag?.trim() ? query.tag.trim() : undefined;
+  const trimmedTag = query.tag?.trim();
+  const tag = trimmedTag ? trimmedTag : undefined;
   if (tag !== undefined && tag.length > MAX_TAG_LENGTH) {
     return invalidQuery(`tag must be at most ${MAX_TAG_LENGTH} characters.`);
   }
@@ -402,24 +441,30 @@ function hashString(value: string) {
 }
 
 function toBase64Url(value: string) {
-  const bytes = new TextEncoder().encode(value);
+  const bytes = CURSOR_ENCODER.encode(value);
   let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
   return btoa(binary)
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
+    .replace(PLUS_RE, "-")
+    .replace(SLASH_RE, "_")
+    .replace(TRAILING_PAD_RE, "");
 }
 
 function fromBase64Url(value: string) {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error("invalid base64url");
-  const padded = value.replace(/-/g, "+").replace(/_/g, "/");
+  if (!BASE64URL_RE.test(value)) throw new Error("invalid base64url");
+  const padded = value.replace(DASH_RE, "+").replace(UNDERSCORE_RE, "/");
   const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
-  const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return CURSOR_DECODER.decode(bytes);
 }
 
 /** Quotes a string as one FTS5 phrase; on a trigram table this is a substring match. */
 export function trigramPhrase(value: string) {
-  return `"${value.replace(/"/g, '""')}"`;
+  if (!value.includes('"')) return `"${value}"`;
+  return `"${value.replace(DOUBLE_QUOTE_RE, '""')}"`;
 }

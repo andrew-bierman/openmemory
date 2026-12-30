@@ -25,7 +25,8 @@ type ImportGraph = Pick<
   | "mergeGraph"
   | "previewGraphImport"
   | "restoreGraph"
->;
+> &
+  Partial<Pick<MemoryGraph, "getIndexSnapshot">>;
 
 type GraphImportContext = {
   env: Env;
@@ -112,15 +113,20 @@ export async function prepareGraphImport(
     });
   }
 
-  const preview = await previewGraphImport(context);
+  const [preview, inventory] =
+    mode === "merge"
+      ? await Promise.all([
+          previewGraphImport(context),
+          graph.getIndexInventory(),
+        ])
+      : [await previewGraphImport(context), undefined];
   // `maxMemories` counts only active, latest memories (`status = 'active'
   // and is_latest = 1`), not superseded/forgotten history.
   let resultingActiveMemories: number;
-  if (mode === "replace") {
+  if (mode === "replace" || !inventory) {
     resultingActiveMemories =
       graphExport.memories.filter(isActiveLatestMemory).length;
   } else {
-    const inventory = await graph.getIndexInventory();
     const activeExistingIds = new Set(inventory.indexableMemoryIds);
     const inactiveExistingIds = new Set(inventory.purgeableMemoryIds);
     resultingActiveMemories = inventory.indexableMemories;
@@ -174,50 +180,56 @@ export async function executeGraphImport(
     context;
   try {
     if (mode === "merge") {
-      const generation = await graph.getIngestionGeneration();
-      const merged = await graph.mergeGraph(
-        graphExport,
-        conflictPolicy,
-        limits.maxMemoryChars,
-      );
-      const indexedMemoryIds = new Set([
+      const [generation, merged] = await Promise.all([
+        graph.getIngestionGeneration(),
+        graph.mergeGraph(graphExport, conflictPolicy, limits.maxMemoryChars),
+      ]);
+      const directIds = new Set([
         ...merged.importedMemoryIds,
         ...merged.overwrittenMemoryIds,
-        ...merged.mergedMemoryIds,
       ]);
       // An overwrite can retire a live memory, whose vector must go too.
       const overwrittenIds = new Set(merged.overwrittenMemoryIds);
-      await deleteTenantVectors(
-        env,
-        tenantId,
-        graphExport.memories
+      const retiredOverwrittenIds: string[] = [];
+      const directActiveIds: string[] = [];
+      for (const memory of graphExport.memories) {
+        const active = isActiveLatestMemory(memory);
+        if (overwrittenIds.has(memory.id) && !active) {
+          retiredOverwrittenIds.push(memory.id);
+        }
+        if (directIds.has(memory.id) && active) {
+          directActiveIds.push(memory.id);
+        }
+      }
+      const resolveMergedActiveIds = async (): Promise<string[]> => {
+        if (merged.mergedMemoryIds.length === 0) {
+          return [];
+        }
+        if (typeof graph.getIndexSnapshot === "function") {
+          const snapshot = await graph.getIndexSnapshot(merged.mergedMemoryIds);
+          return snapshot.memories
+            .filter((row) => row.status === "active" && row.isLatest)
+            .map((row) => row.id);
+        }
+        const resolved = await Promise.all(
+          merged.mergedMemoryIds.map((id) => graph.getMemory(id)),
+        );
+        return resolved
           .filter(
-            (memory) =>
-              overwrittenIds.has(memory.id) && !isActiveLatestMemory(memory),
+            (memory): memory is NonNullable<typeof memory> =>
+              memory !== undefined && isActiveLatestMemory(memory),
           )
-          .map((memory) => memory.id),
-        generation,
-      );
-      const activeMemories =
-        merged.mergedMemoryIds.length > 0
-          ? (
-              await Promise.all(
-                [...indexedMemoryIds].map((id) => graph.getMemory(id)),
-              )
-            ).filter(
-              (memory): memory is NonNullable<typeof memory> =>
-                memory !== undefined && isActiveLatestMemory(memory),
-            )
-          : graphExport.memories.filter(
-              (memory) =>
-                indexedMemoryIds.has(memory.id) && isActiveLatestMemory(memory),
-            );
-      await indexMemories(
-        env,
-        tenantId,
-        activeMemories.map((memory) => memory.id),
-        generation,
-      );
+          .map((memory) => memory.id);
+      };
+      const [, mergedActiveIds] = await Promise.all([
+        deleteTenantVectors(env, tenantId, retiredOverwrittenIds, generation),
+        resolveMergedActiveIds(),
+      ]);
+      const activeMemoryIds =
+        mergedActiveIds.length > 0
+          ? [...directActiveIds, ...mergedActiveIds]
+          : directActiveIds;
+      await indexMemories(env, tenantId, activeMemoryIds, generation);
 
       return {
         tenantId,
@@ -228,7 +240,7 @@ export async function executeGraphImport(
         memoriesOverwritten: merged.memoriesOverwritten,
         memoriesMerged: merged.memoriesMerged,
         edgesImported: merged.edgesImported,
-        activeMemoriesIndexed: activeMemories.length,
+        activeMemoriesIndexed: activeMemoryIds.length,
         merged: {
           memoriesSkipped: merged.memoriesSkipped,
           memoriesOverwritten: merged.memoriesOverwritten,
