@@ -32,8 +32,9 @@ import {
   useReactTable,
 } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown, ArrowUp, Eye, Loader2, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Eye, Loader2, Trash2, X } from "lucide-react";
 import {
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -49,12 +50,19 @@ import {
   type MemoryRowAction,
 } from "./memory-action-labels";
 import {
+  DEFAULT_MEMORY_STATUS,
   MEMORY_STATUS_OPTIONS,
   type MemoryTableSorting,
 } from "./memories-search";
 import { usePrefetchMemory } from "../workspace/queries";
 import { BulkActionBar, SelectCheckbox } from "./memory-bulk";
 import { selectionState } from "./memory-selection";
+import {
+  countActiveTableFilters,
+  formatSelectedMemoriesMarkdown,
+  formatShortDate,
+  formatSignalsTooltip,
+} from "./memory-table-format";
 import { useMemorySelection } from "./use-memory-selection";
 import { useMemoryTableKeyboard } from "./use-memory-table-keyboard";
 
@@ -63,6 +71,18 @@ const ROW_ESTIMATE_PX = 56;
 const LOAD_MORE_THRESHOLD_ROWS = 12;
 /** Debounce for the free-text filter before it hits the URL and server. */
 const MEMORY_FILTER_DEBOUNCE_MS = 250;
+const VISIBLE_COLUMN_IDS = [
+  "select",
+  "type",
+  "content",
+  "status",
+  "signals",
+  "updatedAt",
+  "actions",
+] as const;
+const STATUS_LABEL_BY_VALUE = new Map<string, string>(
+  MEMORY_STATUS_OPTIONS.map((option) => [option.value, option.label]),
+);
 
 /**
  * Window-virtualized rows: the document stays the only scroller, and only the
@@ -219,10 +239,19 @@ function StatusCell({ row }: MemoryCellProps) {
   );
 }
 
-function SignalsCell({ getValue }: MemoryCellProps) {
+function SignalsCell({ getValue, row }: MemoryCellProps) {
+  const count = Number(getValue());
+  const tooltip = formatSignalsTooltip(row.original);
   return (
-    <span className="text-xs text-muted-foreground tabular-nums">
-      {Number(getValue())}
+    <span
+      className={
+        count > 0
+          ? "cursor-help text-xs text-muted-foreground tabular-nums"
+          : "text-xs text-muted-foreground tabular-nums"
+      }
+      title={tooltip}
+    >
+      {count}
     </span>
   );
 }
@@ -320,7 +349,7 @@ const MEMORY_COLUMNS: ColumnDef<Memory>[] = [
  * Free-text filter. The input is uncontrolled so typing never waits on the
  * router; it commits to the URL after {@link MEMORY_FILTER_DEBOUNCE_MS}.
  */
-function DebouncedFilterInput({
+const DebouncedFilterInput = memo(function DebouncedFilterInput({
   inputRef,
   onCommit,
   value,
@@ -357,13 +386,91 @@ function DebouncedFilterInput({
       type="search"
     />
   );
-}
+});
+
+const ActiveFilterChips = memo(function ActiveFilterChips({
+  filter,
+  onClearFilter,
+  onClearStatus,
+  onClearType,
+  statusFilter,
+  typeFilter,
+}: Readonly<{
+  filter: string;
+  onClearFilter: () => void;
+  onClearStatus: () => void;
+  onClearType: () => void;
+  statusFilter: string;
+  typeFilter: string;
+}>) {
+  const activeCount = countActiveTableFilters({
+    filter,
+    statusFilter,
+    typeFilter,
+  });
+  if (activeCount === 0) {
+    return null;
+  }
+  const trimmedSearch = filter.trim();
+  const statusLabel = STATUS_LABEL_BY_VALUE.get(statusFilter) ?? statusFilter;
+  return (
+    <div
+      aria-label="Active table filters"
+      className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border bg-muted/25 px-3.5 py-2 text-xs"
+    >
+      <span className="text-[11px] font-medium text-muted-foreground">
+        Filtered by:
+      </span>
+      {trimmedSearch ? (
+        <Button
+          aria-label={`Clear search filter ${trimmedSearch}`}
+          className="h-6 gap-1 px-2 text-xs"
+          onClick={onClearFilter}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <span className="max-w-44 truncate">Search: “{trimmedSearch}”</span>
+          <X aria-hidden="true" className="size-3 shrink-0" />
+        </Button>
+      ) : null}
+      {typeFilter !== "all" ? (
+        <Button
+          aria-label={`Clear type filter ${typeFilter}`}
+          className="h-6 gap-1 px-2 text-xs"
+          onClick={onClearType}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <span>Type: {typeFilter}</span>
+          <X aria-hidden="true" className="size-3 shrink-0" />
+        </Button>
+      ) : null}
+      {statusFilter !== DEFAULT_MEMORY_STATUS ? (
+        <Button
+          aria-label={`Clear status filter ${statusLabel}`}
+          className="h-6 gap-1 px-2 text-xs"
+          onClick={onClearStatus}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          <span>Status: {statusLabel}</span>
+          <X aria-hidden="true" className="size-3 shrink-0" />
+        </Button>
+      ) : null}
+    </div>
+  );
+});
 
 /**
  * One cell per column, hidden like its header. A `colSpan` over columns that
  * are hidden on small screens adds phantom ones, squeezing the Memory column.
  */
-function LoadingRows({ columnIds }: Readonly<{ columnIds: string[] }>) {
+const LoadingRows = memo(function LoadingRows({
+  columnIds,
+}: Readonly<{ columnIds: readonly string[] }>) {
   return (
     <>
       {Array.from({ length: 6 }, (_, index) => (
@@ -377,7 +484,7 @@ function LoadingRows({ columnIds }: Readonly<{ columnIds: string[] }>) {
       ))}
     </>
   );
-}
+});
 
 export type MemoryTablePaging = {
   error: string | null;
@@ -394,6 +501,97 @@ export type MemoryTablePaging = {
   total: number;
   totalIsLowerBound: boolean;
 };
+
+const MemoryTableToolbar = memo(function MemoryTableToolbar({
+  filter,
+  onFilterChange,
+  onStatusFilterChange,
+  onTypeFilterChange,
+  paging,
+  rowCount,
+  searchInputRef,
+  statusFilter,
+  typeFilter,
+}: Readonly<{
+  filter: string;
+  onFilterChange: (value: string) => void;
+  onStatusFilterChange: (value: string) => void;
+  onTypeFilterChange: (value: string) => void;
+  paging: MemoryTablePaging;
+  rowCount: number;
+  searchInputRef: RefObject<HTMLInputElement | null>;
+  statusFilter: string;
+  typeFilter: string;
+}>) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2.5 border-b border-border px-3.5 py-3 lg:flex-row lg:items-center lg:justify-between">
+      <span
+        aria-live="polite"
+        className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
+        data-testid="memory-count"
+      >
+        {paging.isLoading ? (
+          "Loading memories…"
+        ) : paging.isUnavailable ? (
+          "Memory count unavailable"
+        ) : (
+          <>
+            {formatMemoryCount(paging.total, paging.totalIsLowerBound)}
+            {rowCount < paging.total ? (
+              <span>· {rowCount.toLocaleString("en-US")} loaded</span>
+            ) : null}
+          </>
+        )}
+        {paging.isStale ? (
+          <Loader2
+            aria-hidden="true"
+            className="size-3 shrink-0 animate-spin"
+          />
+        ) : null}
+      </span>
+      <div className="grid w-full min-w-0 grid-cols-2 gap-2 sm:grid-cols-[minmax(0,1fr)_128px_150px] lg:w-auto lg:min-w-[460px]">
+        <div className="col-span-2 min-w-0 sm:col-span-1">
+          <DebouncedFilterInput
+            inputRef={searchInputRef}
+            onCommit={onFilterChange}
+            value={filter}
+          />
+        </div>
+        <Select onValueChange={onTypeFilterChange} value={typeFilter}>
+          <SelectTrigger
+            aria-label="Filter memories by type"
+            className="h-10 sm:h-9"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            <SelectItem value="all">All types</SelectItem>
+            {MEMORY_TYPES.map((memoryType) => (
+              <SelectItem key={memoryType} value={memoryType}>
+                {memoryType}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select onValueChange={onStatusFilterChange} value={statusFilter}>
+          <SelectTrigger
+            aria-label="Filter memories by status"
+            className="h-10 sm:h-9"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent align="end">
+            {MEMORY_STATUS_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+    </div>
+  );
+});
 
 export function MemoryDataTable({
   emptyMessage,
@@ -431,11 +629,39 @@ export function MemoryDataTable({
   const onPrefetch = usePrefetchMemory();
   const { clearSelection, onToggleAll, onToggleSelect, selected } =
     useMemorySelection(memories);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const forgetSelected = useCallback(async () => {
     // Failed ids stay loaded and selected so they can be retried; forgotten
     // ones drop out when the refreshed page prunes them.
     await onForgetMany([...selected]);
   }, [onForgetMany, selected]);
+  const copySelected = useCallback(async () => {
+    const markdown = formatSelectedMemoriesMarkdown(memories, selected);
+    if (!markdown || !navigator.clipboard?.writeText) {
+      return false;
+    }
+    try {
+      await navigator.clipboard.writeText(markdown);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [memories, selected]);
+  const clearSearchFilter = useCallback(() => {
+    const input = searchInputRef.current;
+    if (input) {
+      input.value = "";
+    }
+    onFilterChange("");
+  }, [onFilterChange]);
+  const clearTypeFilter = useCallback(
+    () => onTypeFilterChange("all"),
+    [onTypeFilterChange],
+  );
+  const clearStatusFilter = useCallback(
+    () => onStatusFilterChange(DEFAULT_MEMORY_STATUS),
+    [onStatusFilterChange],
+  );
   const meta = useMemo<MemoryTableMeta>(
     () => ({
       memories,
@@ -470,10 +696,8 @@ export function MemoryDataTable({
   const rows = table.getRowModel().rows;
   const { bodyRef, items, paddingBottom, paddingTop, virtualizer } =
     useWindowRows(rows.length);
-  const columnIds = table.getVisibleLeafColumns().map((column) => column.id);
   const { hasNextPage, isFetchingNextPage, onLoadMore } = paging;
   const lastVisibleIndex = items.at(-1)?.index ?? -1;
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
   // Keyboard-first: the table is usable without the mouse.
   const { activeIndex, activeLabel } = useMemoryTableKeyboard({
     memories,
@@ -503,72 +727,29 @@ export function MemoryDataTable({
       aria-busy={paging.isLoading || paging.isStale || isFetchingNextPage}
       className="min-w-0 max-w-full rounded-lg border border-border bg-card"
     >
-      <div className="flex min-w-0 flex-col gap-2.5 border-b border-border px-3.5 py-3 lg:flex-row lg:items-center lg:justify-between">
-        <span
-          aria-live="polite"
-          className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums"
-          data-testid="memory-count"
-        >
-          {paging.isLoading ? (
-            "Loading memories…"
-          ) : paging.isUnavailable ? (
-            "Memory count unavailable"
-          ) : (
-            <>
-              {formatMemoryCount(paging.total, paging.totalIsLowerBound)}
-              {rows.length < paging.total ? (
-                <span>· {rows.length.toLocaleString("en-US")} loaded</span>
-              ) : null}
-            </>
-          )}
-          {paging.isStale ? (
-            <Loader2 aria-hidden="true" className="size-3 animate-spin" />
-          ) : null}
-        </span>
-        <div className="grid w-full min-w-0 grid-cols-2 gap-2 sm:grid-cols-[minmax(0,1fr)_128px_150px] lg:w-auto lg:min-w-[460px]">
-          <div className="col-span-2 min-w-0 sm:col-span-1">
-            <DebouncedFilterInput
-              inputRef={searchInputRef}
-              onCommit={onFilterChange}
-              value={filter}
-            />
-          </div>
-          <Select onValueChange={onTypeFilterChange} value={typeFilter}>
-            <SelectTrigger
-              aria-label="Filter memories by type"
-              className="h-10 sm:h-9"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="end">
-              <SelectItem value="all">All types</SelectItem>
-              {MEMORY_TYPES.map((memoryType) => (
-                <SelectItem key={memoryType} value={memoryType}>
-                  {memoryType}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select onValueChange={onStatusFilterChange} value={statusFilter}>
-            <SelectTrigger
-              aria-label="Filter memories by status"
-              className="h-10 sm:h-9"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent align="end">
-              {MEMORY_STATUS_OPTIONS.map((option) => (
-                <SelectItem key={option.value} value={option.value}>
-                  {option.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
+      <MemoryTableToolbar
+        filter={filter}
+        onFilterChange={onFilterChange}
+        onStatusFilterChange={onStatusFilterChange}
+        onTypeFilterChange={onTypeFilterChange}
+        paging={paging}
+        rowCount={rows.length}
+        searchInputRef={searchInputRef}
+        statusFilter={statusFilter}
+        typeFilter={typeFilter}
+      />
+      <ActiveFilterChips
+        filter={filter}
+        onClearFilter={clearSearchFilter}
+        onClearStatus={clearStatusFilter}
+        onClearType={clearTypeFilter}
+        statusFilter={statusFilter}
+        typeFilter={typeFilter}
+      />
       <BulkActionBar
         count={selected.size}
         onClear={clearSelection}
+        onCopy={copySelected}
         onForget={forgetSelected}
       />
       <Table className="table-fixed text-[13px]">
@@ -611,7 +792,9 @@ export function MemoryDataTable({
           ))}
         </TableHeader>
         <TableBody ref={bodyRef}>
-          {paging.isLoading ? <LoadingRows columnIds={columnIds} /> : null}
+          {paging.isLoading ? (
+            <LoadingRows columnIds={VISIBLE_COLUMN_IDS} />
+          ) : null}
           {paddingTop > 0 ? (
             <tr aria-hidden="true">
               <td style={{ height: paddingTop }} />
@@ -682,7 +865,7 @@ export function MemoryDataTable({
   );
 }
 
-function MemoryTableFooter({
+const MemoryTableFooter = memo(function MemoryTableFooter({
   emptyMessage,
   paging,
   rowCount,
@@ -717,7 +900,7 @@ function MemoryTableFooter({
   if (paging.isFetchingNextPage) {
     return (
       <p className="flex items-center justify-center gap-1.5 px-4 py-3 text-xs text-muted-foreground">
-        <Loader2 aria-hidden="true" className="size-3 animate-spin" />
+        <Loader2 aria-hidden="true" className="size-3 shrink-0 animate-spin" />
         Loading more memories…
       </p>
     );
@@ -736,7 +919,7 @@ function MemoryTableFooter({
       All {rowCount.toLocaleString("en-US")} loaded
     </p>
   );
-}
+});
 
 function getColumnWidthClass(columnId: string) {
   switch (columnId) {
@@ -755,16 +938,4 @@ function getColumnWidthClass(columnId: string) {
     default:
       return undefined;
   }
-}
-
-function formatShortDate(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return "Unknown";
-  }
-
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
 }
