@@ -19,6 +19,13 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   saw the previous one's queries. Signing out or deleting the account now erases
   them, and the old shared list is discarded.
 
+### Fixed
+
+- `openmemory ingest` and `backfill` with `--sandbox` recorded their uploads as
+  if they were in Main, so a later run without it skipped those items as
+  already uploaded, and the other way round. Each graph now has its own
+  entries. Entries written before this release count as Main.
+
 ### Added
 
 - `openmemory ingest` reads the `conversations.json` of a ChatGPT or Claude data
