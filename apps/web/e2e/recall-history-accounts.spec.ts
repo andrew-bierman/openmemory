@@ -36,10 +36,12 @@ test("recent recall queries stay with the account that typed them", async ({
 });
 
 async function signInAs(page: Page, email: string) {
-  const response = await page.context().request.post(`${API}/api/__test/session`, {
-    headers,
-    data: { email, name: email },
-  });
+  const response = await page
+    .context()
+    .request.post(`${API}/api/__test/session`, {
+      headers,
+      data: { email, name: email },
+    });
   expect(response.ok(), await response.text()).toBe(true);
   const session = page.waitForResponse((seen) =>
     seen.url().startsWith(`${API}/api/auth/get-session`),

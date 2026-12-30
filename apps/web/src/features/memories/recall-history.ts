@@ -113,9 +113,7 @@ export function clearStoredRecallHistory() {
 let cachedRaw: string | null | undefined;
 let cachedHistory: readonly string[] = EMPTY_HISTORY;
 
-function readStoredRecallHistory(
-  key: string | null,
-): readonly string[] {
+function readStoredRecallHistory(key: string | null): readonly string[] {
   const raw = key ? safeStringStorage.getItem(key) : null;
   if (raw === cachedRaw) {
     return cachedHistory;
