@@ -1,14 +1,11 @@
 import { z } from "zod";
-// `./index` re-exports this module, so every schema imported from it is
-// referenced lazily to stay safe under ES module cycle evaluation order.
 import {
   DreamDistillProcedurePayloadSchema,
   DreamLinkMemoriesPayloadSchema,
   DreamMergeDuplicatePayloadSchema,
   DreamSupersedeOutdatedPayloadSchema,
-  GraphRelationshipSchema,
-  MemoryTypeSchema,
-} from "./index";
+} from "./dream-schemas";
+import { GraphRelationshipSchema, MemoryTypeSchema } from "./memory-schemas";
 
 /**
  * Versioned contract shared by the OpenMemory API, the typed client, and
@@ -637,29 +634,68 @@ export function normalizePluginOutput<H extends PluginHook>(
 // Request signing (HMAC-SHA256 over `${timestamp}.${body}`)
 // ---------------------------------------------------------------------------
 
+const TEXT_ENCODER = new TextEncoder();
+const HEX_BYTE_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) =>
+  i.toString(16).padStart(2, "0"),
+);
+const HMAC_KEY_CACHE_LIMIT = 64;
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>();
+const TIMESTAMP_RE = /^\d{1,12}$/;
+const SIGNATURE_HEADER_RE = /^sha256=[0-9a-f]{64}$/i;
+const IPV4_OCTET_RE = /^\d{1,3}$/;
+
 function toHex(buffer: ArrayBuffer): string {
-  return [...new Uint8Array(buffer)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+  const bytes = new Uint8Array(buffer);
+  let hex = "";
+  for (const byte of bytes) {
+    hex += HEX_BYTE_TABLE[byte];
+  }
+  return hex;
+}
+
+function getHmacSigningKey(secret: string): Promise<CryptoKey> {
+  const cached = hmacKeyCache.get(secret);
+  if (cached) {
+    // Refresh LRU recency.
+    hmacKeyCache.delete(secret);
+    hmacKeyCache.set(secret, cached);
+    return cached;
+  }
+  const keyPromise = crypto.subtle
+    .importKey(
+      "raw",
+      TEXT_ENCODER.encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    )
+    .catch((error) => {
+      if (hmacKeyCache.get(secret) === keyPromise) {
+        hmacKeyCache.delete(secret);
+      }
+      throw error;
+    });
+  if (hmacKeyCache.size >= HMAC_KEY_CACHE_LIMIT) {
+    const oldestKey = hmacKeyCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      hmacKeyCache.delete(oldestKey);
+    }
+  }
+  hmacKeyCache.set(secret, keyPromise);
+  return keyPromise;
 }
 
 async function hmacSha256Hex(secret: string, message: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
+  const key = await getHmacSigningKey(secret);
+  return toHex(
+    await crypto.subtle.sign("HMAC", key, TEXT_ENCODER.encode(message)),
   );
-  return toHex(await crypto.subtle.sign("HMAC", key, encoder.encode(message)));
 }
 
 /** Compare two strings without short-circuiting on the first mismatch. */
 export function timingSafeEqualString(a: string, b: string): boolean {
-  const encoder = new TextEncoder();
-  const left = encoder.encode(a);
-  const right = encoder.encode(b);
+  const left = TEXT_ENCODER.encode(a);
+  const right = TEXT_ENCODER.encode(b);
   let diff = left.length ^ right.length;
   const length = Math.max(left.length, right.length);
   for (let i = 0; i < length; i += 1) {
@@ -704,8 +740,14 @@ export async function verifyPluginSignature(
   signatureHeader: string,
   options: VerifyPluginSignatureOptions = {},
 ): Promise<boolean> {
-  if (!secret || !/^\d{1,12}$/.test(timestamp)) return false;
-  if (!/^sha256=[0-9a-f]{64}$/i.test(signatureHeader.trim())) return false;
+  const trimmedSignature = signatureHeader.trim();
+  if (
+    !secret ||
+    !TIMESTAMP_RE.test(timestamp) ||
+    !SIGNATURE_HEADER_RE.test(trimmedSignature)
+  ) {
+    return false;
+  }
   const tolerance =
     options.toleranceSeconds ?? PLUGIN_LIMITS.signatureToleranceSeconds;
   const nowSeconds = Math.floor((options.now ?? Date.now()) / 1000);
@@ -718,7 +760,7 @@ export async function verifyPluginSignature(
     return false;
   }
   const expected = await signPluginPayload(payload, timestamp, secret);
-  return timingSafeEqualString(expected, signatureHeader.trim().toLowerCase());
+  return timingSafeEqualString(expected, trimmedSignature.toLowerCase());
 }
 
 /** 32 random bytes, hex-encoded with an `omps_` prefix. */
@@ -754,42 +796,47 @@ function parseIpv4(host: string): number[] | null {
   const parts = host.split(".");
   if (parts.length !== 4) return null;
   const octets = parts.map((part) =>
-    /^\d{1,3}$/.test(part) ? Number(part) : Number.NaN,
+    IPV4_OCTET_RE.test(part) ? Number(part) : Number.NaN,
   );
   return octets.every((octet) => octet >= 0 && octet <= 255) ? octets : null;
 }
 
-function ipv4InRange(octets: number[], cidr: [number[], number]): boolean {
-  const [base, bits] = cidr;
+const BLOCKED_IPV4_CIDRS: ReadonlyArray<readonly [number, number]> = (
+  [
+    [[0, 0, 0, 0], 8], // "this" network
+    [[10, 0, 0, 0], 8], // RFC 1918
+    [[100, 64, 0, 0], 10], // RFC 6598 carrier-grade NAT
+    [[127, 0, 0, 0], 8], // loopback
+    [[169, 254, 0, 0], 16], // link-local / cloud metadata
+    [[172, 16, 0, 0], 12], // RFC 1918
+    [[192, 0, 0, 0], 24], // IETF protocol assignments
+    [[192, 0, 2, 0], 24], // TEST-NET-1
+    [[192, 88, 99, 0], 24], // 6to4 relay anycast
+    [[192, 168, 0, 0], 16], // RFC 1918
+    [[198, 18, 0, 0], 15], // benchmarking
+    [[198, 51, 100, 0], 24], // TEST-NET-2
+    [[203, 0, 113, 0], 24], // TEST-NET-3
+    [[224, 0, 0, 0], 4], // multicast
+    [[240, 0, 0, 0], 4], // reserved + broadcast
+  ] as const
+).map(([base, bits]) => {
+  const mask = (0xffffffff << (32 - bits)) >>> 0;
+  const baseValue =
+    (((base[0] << 24) | (base[1] << 16) | (base[2] << 8) | base[3]) >>> 0) &
+    mask;
+  return [baseValue, mask] as const;
+});
+
+function isBlockedIpv4(octets: number[]): boolean {
   const value =
     ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>>
     0;
-  const baseValue =
-    ((base[0] << 24) | (base[1] << 16) | (base[2] << 8) | base[3]) >>> 0;
-  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
-  return (value & mask) === (baseValue & mask);
-}
-
-const BLOCKED_IPV4_RANGES: Array<[number[], number]> = [
-  [[0, 0, 0, 0], 8], // "this" network
-  [[10, 0, 0, 0], 8], // RFC 1918
-  [[100, 64, 0, 0], 10], // RFC 6598 carrier-grade NAT
-  [[127, 0, 0, 0], 8], // loopback
-  [[169, 254, 0, 0], 16], // link-local / cloud metadata
-  [[172, 16, 0, 0], 12], // RFC 1918
-  [[192, 0, 0, 0], 24], // IETF protocol assignments
-  [[192, 0, 2, 0], 24], // TEST-NET-1
-  [[192, 88, 99, 0], 24], // 6to4 relay anycast
-  [[192, 168, 0, 0], 16], // RFC 1918
-  [[198, 18, 0, 0], 15], // benchmarking
-  [[198, 51, 100, 0], 24], // TEST-NET-2
-  [[203, 0, 113, 0], 24], // TEST-NET-3
-  [[224, 0, 0, 0], 4], // multicast
-  [[240, 0, 0, 0], 4], // reserved + broadcast
-];
-
-function isBlockedIpv4(octets: number[]): boolean {
-  return BLOCKED_IPV4_RANGES.some((range) => ipv4InRange(octets, range));
+  for (const [maskedBase, mask] of BLOCKED_IPV4_CIDRS) {
+    if ((value & mask) === maskedBase) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Expand an IPv6 literal (no brackets) into 8 16-bit groups. */
