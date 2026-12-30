@@ -15,6 +15,13 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   that sign-in. Memories and workspaces are unchanged. Accounts are matched
   by email address regardless of capitals (A to Z).
 
+### Fixed
+
+- `openmemory ingest` and `backfill` with `--sandbox` recorded their uploads as
+  if they were in Main, so a later run without it skipped those items as
+  already uploaded, and the other way round. Each graph now has its own
+  entries. Entries written before this release count as Main.
+
 ### Added
 
 - `openmemory ingest` reads the `conversations.json` of a ChatGPT or Claude data
