@@ -88,6 +88,11 @@ export async function enqueueSourceIngestion(
   }
 }
 
+const UTF8_ENCODER = new TextEncoder();
+const HEX_BYTES = Array.from({ length: 256 }, (_, byte) =>
+  byte.toString(16).padStart(2, "0"),
+);
+
 /**
  * Ingestion jobs are retried from the first chunk. A stable id per chunk makes
  * a retry reuse the memories that the failed attempt already wrote.
@@ -99,14 +104,10 @@ async function chunkMemoryId(
 ) {
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    new TextEncoder().encode(
-      JSON.stringify([sourceId, generation, chunkIndex]),
-    ),
+    UTF8_ENCODER.encode(JSON.stringify([sourceId, generation, chunkIndex])),
   );
-  const hex = Array.from(new Uint8Array(digest).slice(0, 16), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  return `mem_${hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5")}`;
+  const bytes = new Uint8Array(digest);
+  return `mem_${HEX_BYTES[bytes[0]!]!}${HEX_BYTES[bytes[1]!]!}${HEX_BYTES[bytes[2]!]!}${HEX_BYTES[bytes[3]!]!}-${HEX_BYTES[bytes[4]!]!}${HEX_BYTES[bytes[5]!]!}-${HEX_BYTES[bytes[6]!]!}${HEX_BYTES[bytes[7]!]!}-${HEX_BYTES[bytes[8]!]!}${HEX_BYTES[bytes[9]!]!}-${HEX_BYTES[bytes[10]!]!}${HEX_BYTES[bytes[11]!]!}${HEX_BYTES[bytes[12]!]!}${HEX_BYTES[bytes[13]!]!}${HEX_BYTES[bytes[14]!]!}${HEX_BYTES[bytes[15]!]!}`;
 }
 
 /**
@@ -234,6 +235,9 @@ export async function ingestSourceDocument(options: {
     overlap: input.overlap,
   });
   const enqueueExtraction = extractionEnqueuer(options);
+  const baseMetadata = stripPluginEnrichment({
+    metadata: input.metadata,
+  }).metadata;
   const memories: SourceIngestionResult["memories"] = [];
   const edges: SourceIngestionResult["edges"] = [];
 
@@ -254,7 +258,7 @@ export async function ingestSourceDocument(options: {
               conversationId: input.conversationId,
               tags: input.tags,
               metadata: {
-                ...stripPluginEnrichment({ metadata: input.metadata }).metadata,
+                ...baseMetadata,
                 sourceId: options.sourceId,
                 title: input.title,
                 chunkIndex: chunk.index,
@@ -325,6 +329,15 @@ export async function ingestConversationTranscript(options: {
     overlap: input.overlap,
   });
   const enqueueExtraction = extractionEnqueuer(options);
+  const baseMetadata = stripPluginEnrichment({
+    metadata: input.metadata,
+  }).metadata;
+  // A caller may already use every tag a memory can hold.
+  const conversationTags = mergeCapped(
+    input.tags,
+    ["conversation"],
+    MEMORY_TAG_LIMIT,
+  );
   const memories: SourceIngestionResult["memories"] = [];
   const edges: SourceIngestionResult["edges"] = [];
 
@@ -343,10 +356,9 @@ export async function ingestConversationTranscript(options: {
               content: chunk.content,
               source: input.source,
               conversationId: input.conversationId,
-              // A caller may already use every tag a memory can hold.
-              tags: mergeCapped(input.tags, ["conversation"], MEMORY_TAG_LIMIT),
+              tags: conversationTags,
               metadata: {
-                ...stripPluginEnrichment({ metadata: input.metadata }).metadata,
+                ...baseMetadata,
                 sourceId: options.sourceId,
                 title: input.title,
                 conversationId: input.conversationId,
@@ -562,18 +574,27 @@ function resolveChunkOptions(options: {
   return { chunkSize, overlap, minAdvance };
 }
 
+type RenderedConversationMessage = ConversationMessageInput & {
+  index: number;
+  rendered: string;
+};
+
 export function chunkConversationMessages(
   messages: ConversationMessageInput[],
   options: { chunkSize: number; overlap: number },
 ) {
   const { chunkSize, overlap } = resolveChunkOptions(options);
-  const normalizedMessages = messages
-    .map((message, index) => ({
-      ...message,
-      content: message.content.replace(/\s+/g, " ").trim(),
-      index,
-    }))
-    .filter((message) => message.content.length > 0);
+  const normalizedMessages: RenderedConversationMessage[] = [];
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]!;
+    const content = message.content.replace(/\s+/g, " ").trim();
+    if (content.length === 0) continue;
+    const normalized = { ...message, content, index };
+    normalizedMessages.push({
+      ...normalized,
+      rendered: renderConversationMessage(normalized),
+    });
+  }
   const chunks: Array<{
     content: string;
     messageStartIndex: number;
@@ -582,22 +603,28 @@ export function chunkConversationMessages(
     startedAt?: string;
     endedAt?: string;
   }> = [];
-  let currentMessages: typeof normalizedMessages = [];
+  let currentMessages: RenderedConversationMessage[] = [];
   let currentLength = 0;
 
   for (const message of normalizedMessages) {
-    const rendered = renderConversationMessage(message);
     const nextLength =
-      currentLength + (currentMessages.length > 0 ? 1 : 0) + rendered.length;
+      currentLength +
+      (currentMessages.length > 0 ? 1 : 0) +
+      message.rendered.length;
     if (currentMessages.length > 0 && nextLength > chunkSize) {
       chunks.push(renderConversationChunk(currentMessages));
       if (chunks.length > normalizedMessages.length) {
         throw new Error("conversation_chunking_did_not_converge");
       }
-      currentMessages = carryOverConversationMessages(currentMessages, overlap);
+      const carried = carryOverConversationMessages(currentMessages, overlap);
+      currentMessages = carried.messages;
+      currentLength = carried.length;
     }
     currentMessages.push(message);
-    currentLength = renderConversationMessages(currentMessages).length;
+    currentLength =
+      currentMessages.length === 1
+        ? message.rendered.length
+        : currentLength + 1 + message.rendered.length;
   }
 
   if (currentMessages.length > 0) {
@@ -684,9 +711,11 @@ export function chunkSourceContent(
  * or forward when that would leave nothing after `start`.
  */
 function wholeCharacterEnd(content: string, start: number, cut: number) {
+  if (cut <= 0 || cut >= content.length) return cut;
+  const low = content.charCodeAt(cut);
+  const high = content.charCodeAt(cut - 1);
   const splitsPair =
-    /[\uDC00-\uDFFF]/.test(content.charAt(cut)) &&
-    /[\uD800-\uDBFF]/.test(content.charAt(cut - 1));
+    low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff;
   if (!splitsPair) return cut;
   return cut - 1 > start ? cut - 1 : cut + 1;
 }
@@ -695,30 +724,32 @@ function findChunkBoundary(content: string, start: number, hardEnd: number) {
   // Whitespace is already collapsed to single spaces. Search only the part of
   // the window that can hold a boundary, not back to the start of the document.
   const minEnd = start + Math.floor((hardEnd - start) * 0.65);
-  const offset = content.slice(minEnd + 1, hardEnd).lastIndexOf(" ");
-  return offset >= 0 ? minEnd + offset + 2 : hardEnd;
+  if (hardEnd <= minEnd + 1) return hardEnd;
+  const spacePos = content.lastIndexOf(" ", hardEnd - 1);
+  return spacePos > minEnd ? spacePos + 1 : hardEnd;
 }
 
-function renderConversationChunk(
-  messages: Array<ConversationMessageInput & { index: number }>,
-) {
+function renderConversationChunk(messages: RenderedConversationMessage[]) {
+  let startedAt: string | undefined;
+  let endedAt: string | undefined;
+  const roles = new Set<string>();
+  const lines: string[] = [];
+  for (const message of messages) {
+    roles.add(message.role);
+    lines.push(message.rendered);
+    if (message.timestamp) {
+      if (startedAt === undefined) startedAt = message.timestamp;
+      endedAt = message.timestamp;
+    }
+  }
   return {
-    content: renderConversationMessages(messages),
+    content: lines.join("\n").trim(),
     messageStartIndex: messages[0]?.index ?? 0,
     messageEndIndex: messages.at(-1)?.index ?? 0,
-    roles: [...new Set(messages.map((message) => message.role))],
-    startedAt: messages.find((message) => message.timestamp)?.timestamp,
-    endedAt: messages
-      .slice()
-      .reverse()
-      .find((message) => message.timestamp)?.timestamp,
+    roles: [...roles],
+    startedAt,
+    endedAt,
   };
-}
-
-function renderConversationMessages(
-  messages: Array<ConversationMessageInput & { index: number }>,
-) {
-  return messages.map(renderConversationMessage).join("\n").trim();
 }
 
 function renderConversationMessage(
@@ -732,21 +763,28 @@ function renderConversationMessage(
 }
 
 function carryOverConversationMessages(
-  messages: Array<ConversationMessageInput & { index: number }>,
+  messages: RenderedConversationMessage[],
   overlap: number,
-) {
+): { messages: RenderedConversationMessage[]; length: number } {
   if (overlap <= 0) {
-    return [];
+    return { messages: [], length: 0 };
   }
-  const carried: Array<ConversationMessageInput & { index: number }> = [];
-  let length = 0;
-  for (const message of messages.slice().reverse()) {
-    const rendered = renderConversationMessage(message);
-    if (length + rendered.length > overlap) {
+  const carried: RenderedConversationMessage[] = [];
+  let sumRendered = 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]!;
+    if (sumRendered + message.rendered.length > overlap) {
       break;
     }
-    carried.unshift(message);
-    length += rendered.length;
+    carried.push(message);
+    sumRendered += message.rendered.length;
   }
-  return carried;
+  if (carried.length === 0) {
+    return { messages: [], length: 0 };
+  }
+  carried.reverse();
+  return {
+    messages: carried,
+    length: sumRendered + (carried.length - 1),
+  };
 }

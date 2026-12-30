@@ -322,4 +322,23 @@ describe("chunking edge cases", () => {
     expect(chunks[0]?.content).not.toContain("1. user:");
     expect(chunks.at(-1)?.content).toContain("4. user: Third message here");
   });
+
+  test("chunkConversationMessages preserves startedAt, endedAt, roles, and exact boundaries on large transcripts", () => {
+    const messages = Array.from({ length: 300 }, (_, i) => ({
+      role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+      content: `Turn ${i} details for timeline audit`,
+      ...(i % 3 === 0
+        ? { timestamp: `2026-06-01T00:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}Z` }
+        : {}),
+    }));
+    const chunks = chunkConversationMessages(messages, {
+      chunkSize: 500,
+      overlap: 120,
+    });
+    expect(chunks.length).toBeGreaterThan(10);
+    expect(chunks[0]?.startedAt).toBe("2026-06-01T00:00:00Z");
+    expect(chunks[0]?.roles).toEqual(["user", "assistant"]);
+    expect(chunks.at(-1)?.endedAt).toBe("2026-06-01T00:04:57Z");
+    expect(chunks.at(-1)?.messageEndIndex).toBe(299);
+  });
 });
