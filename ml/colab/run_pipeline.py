@@ -28,6 +28,14 @@ from openmemory_ml import (
     format_patch_markdown_report,
     generate_eval_cases_from_graph,
 )
+from openmemory_temporal import (
+    analyze_temporal_drift,
+    audit_patch_quality,
+    build_stratified_eval_suite,
+    cross_validate_memory_lab_config,
+    format_temporal_and_cv_markdown,
+    reconstruct_evolution_chains,
+)
 
 
 def build_demo_export() -> dict[str, Any]:
@@ -269,6 +277,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional previous Colab patch JSON to diff against.",
     )
+    parser.add_argument(
+        "--cv-folds",
+        type=int,
+        default=0,
+        help="Optional k-fold cross-validation folds (e.g. 3) to validate MemoryLabConfig generalization.",
+    )
     return parser.parse_args(argv)
 
 
@@ -302,13 +316,24 @@ def main(argv: list[str] | None = None) -> int:
     args.out.write_text(json.dumps(patch, indent=2) + "\n", encoding="utf-8")
 
     health = analyze_graph_health(export_payload, now=now)
+    drift = analyze_temporal_drift(export_payload, embeddings=embeddings)
+    chains = reconstruct_evolution_chains(
+        export_payload,
+        embeddings=embeddings,
+        similarity_threshold=args.contradiction_threshold,
+    )
+    patch_audit = audit_patch_quality(export_payload, patch)
     effective_cases = (
         eval_cases
         if eval_cases
         else (
-            generate_eval_cases_from_graph(export_payload)
-            if (args.auto_eval or args.demo)
-            else []
+            build_stratified_eval_suite(export_payload, now=now)
+            if args.cv_folds >= 2
+            else (
+                generate_eval_cases_from_graph(export_payload)
+                if (args.auto_eval or args.demo)
+                else []
+            )
         )
     )
     ablation = (
@@ -320,6 +345,18 @@ def main(argv: list[str] | None = None) -> int:
             now=now,
         )
         if effective_cases
+        else None
+    )
+    cv_result = (
+        cross_validate_memory_lab_config(
+            export_payload,
+            effective_cases,
+            k_folds=args.cv_folds,
+            metric=args.metric,
+            embeddings=embeddings,
+            now=now,
+        )
+        if args.cv_folds >= 2 and effective_cases
         else None
     )
     patch_diff = (
@@ -336,6 +373,8 @@ def main(argv: list[str] | None = None) -> int:
             format_patch_markdown_report(patch, export_payload)
             + "\n"
             + format_health_and_ablation_markdown(health, ablation, patch_diff)
+            + "\n"
+            + format_temporal_and_cv_markdown(drift, chains, cv_result, patch_audit)
         )
         args.report.write_text(full_report, encoding="utf-8")
 
