@@ -7,18 +7,43 @@ import type { Env } from "./env";
 
 type GrantClaims = { tenantId: string; grantId: string; grantVersion: string };
 
+type ParsedTokenRequest = {
+  clientId: string | undefined;
+  grantType: unknown;
+  refreshToken: unknown;
+};
+
+const TEXT_DECODER = new TextDecoder();
+const HEX_64_PATTERN = /^[a-f0-9]{64}$/;
+const HEX_BYTE_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) =>
+  i.toString(16).padStart(2, "0"),
+);
+
+function isTokenEndpointRequest(request: Request): boolean {
+  if (!request.url.includes("/oauth2/token")) return false;
+  return new URL(request.url).pathname.endsWith("/oauth2/token");
+}
+
 // Capture one generation before the provider concurrently creates access and
 // refresh tokens. Both artifacts retain this binding across revocation races.
 export function createGrantClaimsResolver(env: Env, request: Request) {
-  const identitySnapshot = request.clone();
-  const refreshSnapshot = request.clone();
+  // Only `/oauth2/token` requests ever invoke `load()`; avoid cloning request
+  // bodies on every other `/api/auth/*` call, and clone at most once here.
+  const tokenSnapshot = isTokenEndpointRequest(request)
+    ? request.clone()
+    : undefined;
   let captured: Promise<GrantClaims> | undefined;
   let capturedUser: string | undefined;
   let redeemedDeviceCode: Partial<GrantClaims> | undefined;
   async function load(userId: string | undefined): Promise<GrantClaims> {
-    if (!env.AUTH_DB || !userId) throw invalidGrant();
-    const clientId = await readTokenClientId(identitySnapshot);
-    if (!clientId) throw invalidGrant();
+    if (!env.AUTH_DB || !userId || !tokenSnapshot) throw invalidGrant();
+    const parsed = await readTokenRequest(tokenSnapshot);
+    if (!parsed.clientId) throw invalidGrant();
+    let priorRefresh: Pick<GrantClaims, "grantId" | "grantVersion"> | undefined;
+    if (parsed.grantType === "refresh_token") {
+      priorRefresh = readRefreshBinding(parsed.refreshToken);
+      if (!priorRefresh) throw invalidGrant();
+    }
     const [grant] = await drizzle(env.AUTH_DB)
       .select({
         id: oauthConsent.id,
@@ -28,24 +53,17 @@ export function createGrantClaimsResolver(env: Env, request: Request) {
       .where(
         and(
           eq(oauthConsent.userId, userId),
-          eq(oauthConsent.clientId, clientId),
+          eq(oauthConsent.clientId, parsed.clientId),
         ),
       )
       .limit(1);
     if (!grant?.grantVersion) throw invalidGrant();
-    const body = refreshSnapshot.headers
-      .get("content-type")
-      ?.includes("application/json")
-      ? ((await refreshSnapshot.json()) as Record<string, unknown>)
-      : Object.fromEntries(new URLSearchParams(await refreshSnapshot.text()));
-    if (body.grant_type === "refresh_token") {
-      const prior = readRefreshBinding(body.refresh_token);
-      if (
-        !prior ||
-        prior.grantId !== grant.id ||
-        prior.grantVersion !== grant.grantVersion
-      )
-        throw invalidGrant();
+    if (
+      priorRefresh &&
+      (priorRefresh.grantId !== grant.id ||
+        priorRefresh.grantVersion !== grant.grantVersion)
+    ) {
+      throw invalidGrant();
     }
     return {
       tenantId: userId,
@@ -137,9 +155,11 @@ export async function bindAuthorizationCode(env: Env, value: string) {
 export function createBoundRefreshToken(
   grant: Pick<GrantClaims, "grantId" | "grantVersion">,
 ) {
-  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+  const randomBytes = crypto.getRandomValues(new Uint8Array(32));
+  let nonce = "";
+  for (const byte of randomBytes) {
+    nonce += HEX_BYTE_TABLE[byte] ?? "00";
+  }
   const binding = btoa(
     JSON.stringify({
       grantId: grant.grantId,
@@ -151,11 +171,12 @@ export function createBoundRefreshToken(
 
 function readRefreshBinding(value: unknown) {
   if (typeof value !== "string" || value.length > 2048) return undefined;
-  const parts = value.replace(/^om_rt_/, "").split(".");
+  const raw = value.startsWith("om_rt_") ? value.slice(6) : value;
+  const parts = raw.split(".");
   if (
     parts.length !== 3 ||
     parts[0] !== "g1" ||
-    !/^[a-f0-9]{64}$/.test(parts[1] ?? "")
+    !HEX_64_PATTERN.test(parts[1] ?? "")
   )
     return undefined;
   try {
@@ -177,26 +198,19 @@ function invalidGrant() {
   });
 }
 
-export async function readTokenClientId(request: Request) {
-  if (!new URL(request.url).pathname.endsWith("/oauth2/token"))
-    return undefined;
-  let bodyClient: unknown;
-  if (request.headers.get("content-type")?.includes("application/json")) {
-    bodyClient = ((await request.json()) as Record<string, unknown>).client_id;
-  } else {
-    const body = new URLSearchParams(await request.text());
-    if (body.getAll("client_id").length > 1) return undefined;
-    bodyClient = body.get("client_id");
-  }
+function resolveClientId(
+  authorization: string | null,
+  bodyClient: unknown,
+): string | undefined {
   if (bodyClient != null && typeof bodyClient !== "string") return undefined;
-  const authorization = request.headers.get("authorization");
   if (authorization?.startsWith("Basic ")) {
     try {
-      const decoded = new TextDecoder().decode(
-        Uint8Array.from(atob(authorization.slice(6)), (char) =>
-          char.charCodeAt(0),
-        ),
-      );
+      const binary = atob(authorization.slice(6));
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      const decoded = TEXT_DECODER.decode(bytes);
       const colon = decoded.indexOf(":");
       if (colon < 1 || colon === decoded.length - 1) return undefined;
       const basicClient = decoded.slice(0, colon);
@@ -209,4 +223,52 @@ export async function readTokenClientId(request: Request) {
     }
   }
   return typeof bodyClient === "string" && bodyClient ? bodyClient : undefined;
+}
+
+async function readTokenRequest(request: Request): Promise<ParsedTokenRequest> {
+  if (!isTokenEndpointRequest(request)) {
+    return {
+      clientId: undefined,
+      grantType: undefined,
+      refreshToken: undefined,
+    };
+  }
+  let bodyClient: unknown;
+  let grantType: unknown;
+  let refreshToken: unknown;
+  if (request.headers.get("content-type")?.includes("application/json")) {
+    const body = (await request.json()) as Record<string, unknown>;
+    bodyClient = body.client_id;
+    grantType = body.grant_type;
+    refreshToken = body.refresh_token;
+  } else {
+    const params = new URLSearchParams(await request.text());
+    let seenClient = false;
+    for (const [key, value] of params) {
+      if (key === "client_id") {
+        if (seenClient) {
+          return {
+            clientId: undefined,
+            grantType: undefined,
+            refreshToken: undefined,
+          };
+        }
+        seenClient = true;
+        bodyClient = value;
+      } else if (key === "grant_type") {
+        grantType = value;
+      } else if (key === "refresh_token") {
+        refreshToken = value;
+      }
+    }
+  }
+  return {
+    clientId: resolveClientId(request.headers.get("authorization"), bodyClient),
+    grantType,
+    refreshToken,
+  };
+}
+
+export async function readTokenClientId(request: Request) {
+  return (await readTokenRequest(request)).clientId;
 }
