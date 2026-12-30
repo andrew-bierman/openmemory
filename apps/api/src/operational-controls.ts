@@ -241,10 +241,12 @@ export async function allowCimdMetadataFetch(
 export const OAUTH_REGISTRATION_LIMITS = { caller: 10, global: 60 };
 
 const OAUTH_REGISTRATION_PATH = "/api/auth/oauth2/register";
+const DEVICE_AUTH_PATH_PREFIX = "/api/auth/device";
 
 export function isOAuthClientRegistrationRequest(request: Request) {
   return (
     request.method === "POST" &&
+    request.url.includes(OAUTH_REGISTRATION_PATH) &&
     new URL(request.url).pathname === OAUTH_REGISTRATION_PATH
   );
 }
@@ -266,13 +268,22 @@ type OAuthLimiter = {
 };
 
 function oauthLimiter(request: Request): OAuthLimiter | undefined {
-  if (isOAuthClientRegistrationRequest(request))
+  const url = request.url;
+  if (
+    !url.includes(OAUTH_REGISTRATION_PATH) &&
+    !url.includes(DEVICE_AUTH_PATH_PREFIX)
+  ) {
+    return undefined;
+  }
+  const pathname = new URL(url).pathname;
+  if (request.method === "POST" && pathname === OAUTH_REGISTRATION_PATH) {
     return {
       name: "oauth_registration",
       key: "oauth-register",
       limits: OAUTH_REGISTRATION_LIMITS,
     };
-  switch (`${request.method} ${new URL(request.url).pathname}`) {
+  }
+  switch (`${request.method} ${pathname}`) {
     case "POST /api/auth/device/code":
       return {
         name: "device_authorization",

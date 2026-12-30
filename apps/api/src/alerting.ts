@@ -266,6 +266,7 @@ async function postJson(
     },
     body: JSON.stringify(body),
   });
+  await response.body?.cancel();
   if (!response.ok) {
     throw new Error(`alert_destination_failed:${response.status}`);
   }
