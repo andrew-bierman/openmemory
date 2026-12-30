@@ -373,13 +373,17 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 - Assigning memories to a lens (`POST /v1/lenses/:lensId/memories`) checks and
   writes up to 1,000 memory ids in a constant number of graph statements. It no
   longer reads each memory and writes its assignment one statement at a time.
-- Memory Lab says what each setting does. Settings that recall does not use yet
-  (weights, hop depth, AI rerank, decay, consolidation, enabled types and default
-  tags) moved to a closed group, "Saved, not used yet". Saved configs and the
-  JSON format are unchanged.
-- The retrieval trace shows the lens, result limit and history switch that were
-  sent, and the reason and score the API returned for each memory. It used to
-  show Lab weights that recall never read.
+- Dashboard recall uses the Memory Lab weights, graph hop depth, decay model and
+  decay half-life. They used to be saved and never sent. The Balanced preset
+  ranks as before; if you picked another preset or moved one of these sliders,
+  results can come back in another order. The Lab warns when the semantic and
+  keyword weights are both 0.
+- Memory Lab says what each setting does. Settings that nothing uses yet (AI
+  rerank, consolidation, enabled types and default tags) moved to a closed
+  group, "Saved, not used yet". Saved configs and the JSON format are unchanged.
+- The retrieval trace shows the lens, result limit, history switch, weights, hop
+  depth and decay that were sent, and the reason and score the API returned for
+  each memory. It used to show Lab weights that recall never read.
 - Copied `add-mcp`, Claude Code and Codex commands quote the address, so zsh
   accepts one with a sandbox or lens.
 - Dreaming in the dashboard starts with "Find overlaps", which leaves every
