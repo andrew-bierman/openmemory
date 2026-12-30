@@ -540,4 +540,158 @@ describe("autoLinkSemanticNeighbors parameter guards", () => {
     expect(added).toEqual([]);
     expect(addEdge).not.toHaveBeenCalled();
   });
+
+  test("semanticSearchMatches overlaps embedding and generation lookup", async () => {
+    const started: string[] = [];
+    let releaseEmbed: (() => void) | undefined;
+    let releaseGen: (() => void) | undefined;
+    const embedGate = new Promise<void>((resolve) => {
+      releaseEmbed = resolve;
+    });
+    const genGate = new Promise<void>((resolve) => {
+      releaseGen = resolve;
+    });
+    let genCalls = 0;
+    const env = fakeEnv({
+      aiRun: vi.fn(async () => {
+        started.push("embed");
+        releaseGen?.();
+        await embedGate;
+        return { data: [[0.1, 0.2, 0.3]] };
+      }),
+      getIngestionGeneration: async () => {
+        genCalls += 1;
+        if (genCalls === 1) {
+          started.push("gen");
+          await genGate;
+          expect(started).toContain("embed");
+          expect(started).toContain("gen");
+          releaseEmbed?.();
+        }
+        return 0;
+      },
+      vectorQuery: vi.fn(async () => ({
+        matches: [{ score: 0.88, metadata: { memoryId: "mem_fast" } }],
+      })),
+    });
+
+    await expect(
+      semanticSearchMatches(env, "tenant-a", "parallel recall", 5),
+    ).resolves.toEqual([{ id: "mem_fast", score: 0.88 }]);
+  });
+
+  test("autoLinkSemanticNeighbors overlaps post-query generation + neighbors and batches candidate lookup via getIndexSnapshot", async () => {
+    const started: string[] = [];
+    let releaseGen: (() => void) | undefined;
+    let releaseNeighbors: (() => void) | undefined;
+    const genGate = new Promise<void>((resolve) => {
+      releaseGen = resolve;
+    });
+    const neighborsGate = new Promise<void>((resolve) => {
+      releaseNeighbors = resolve;
+    });
+
+    const env = fakeEnv({
+      vectorQuery: vi.fn(async () => ({
+        matches: [
+          {
+            id: "t_x:m2",
+            score: 0.91,
+            metadata: { tenantId: "tenant-a", memoryId: "m2" },
+          },
+          {
+            id: "t_x:m3",
+            score: 0.85,
+            metadata: { tenantId: "tenant-a", memoryId: "m3" },
+          },
+        ],
+      })),
+    });
+    const getIndexSnapshot = vi.fn(async (ids: string[]) => ({
+      generation: 0,
+      memories: ids.map((id) => ({
+        id,
+        content: `Memory ${id}`,
+        source: "api",
+        status: (id === "m2" ? "active" : "superseded") as
+          | "active"
+          | "superseded",
+        isLatest: id === "m2",
+      })),
+    }));
+    const getMemory = vi.fn(async () => undefined);
+    const addEdge = vi.fn(async () => ({
+      sourceId: "m1",
+      targetId: "m2",
+      relationship: "relates_to" as const,
+      weight: 0.91,
+      metadata: {
+        relationshipCategory: "associative",
+        relationshipDirection: "bidirectional",
+      },
+      validFrom: undefined,
+      validUntil: undefined,
+      createdAt: "2026-12-20T00:00:00.000Z",
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    }));
+
+    const graph: SemanticAutoLinkGraph = {
+      addEdge,
+      getMemory,
+      getIndexSnapshot,
+      getIngestionGeneration: async () => {
+        started.push("gen");
+        releaseNeighbors?.();
+        await genGate;
+        return 0;
+      },
+      getNeighbors: async () => {
+        started.push("neighbors");
+        await neighborsGate;
+        expect(started).toContain("gen");
+        expect(started).toContain("neighbors");
+        releaseGen?.();
+        return [];
+      },
+    };
+
+    const edges = await autoLinkSemanticNeighbors(
+      env,
+      "tenant-a",
+      graph,
+      { id: "m1" },
+      [0.1, 0.2],
+      { generation: 0 },
+    );
+    expect(edges).toHaveLength(1);
+    expect(getIndexSnapshot).toHaveBeenCalledTimes(1);
+    expect(getIndexSnapshot).toHaveBeenCalledWith(["m2", "m3"]);
+    expect(getMemory).not.toHaveBeenCalled();
+    expect(addEdge).toHaveBeenCalledTimes(1);
+  });
+
+  test("deleteTenantVectors batches deletes with bounded concurrency", async () => {
+    let active = 0;
+    let peak = 0;
+    const vectorDeleteByIds = vi.fn(async (ids: string[]) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await Promise.resolve();
+      await Promise.resolve();
+      active -= 1;
+      return { count: ids.length };
+    });
+    const env = fakeEnv({ vectorDeleteByIds });
+    const ids = Array.from({ length: 450 }, (_, i) => `mem_${i}`);
+
+    const result = await deleteTenantVectors(env, "tenant-a", ids);
+    expect(result).toEqual({
+      attempted: 450,
+      deleted: 450,
+      vectorizeConfigured: true,
+    });
+    expect(vectorDeleteByIds).toHaveBeenCalledTimes(5);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+  });
 });
