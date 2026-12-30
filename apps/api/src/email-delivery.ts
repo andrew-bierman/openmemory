@@ -68,6 +68,11 @@ async function reserveAttempt(
 
 const emailPattern =
   /^[a-zA-Z0-9.!#$%&'*+/=?^_\x60{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+$/;
+const RUN_ID_PATTERN = /^[a-zA-Z0-9_-]{1,80}$/;
+const OTP_CODE_PATTERN = /^\d{6}$/;
+const REDACT_EMAIL_PATTERN =
+  /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/gi;
+const REDACT_OTP_PATTERN = /\b\d{6}\b/g;
 
 export const isValidEmail = (value: unknown): value is string =>
   typeof value === "string" && value.length <= 254 && emailPattern.test(value);
@@ -101,7 +106,7 @@ export function emailDeliveryReady(
     !env.EMAIL ||
     typeof env.EMAIL.send !== "function" ||
     !isValidEmail(env.EMAIL_FROM) ||
-    !["staging", "production"].includes(env.EMAIL_MODE ?? "")
+    (env.EMAIL_MODE !== "staging" && env.EMAIL_MODE !== "production")
   ) {
     return false;
   }
@@ -113,7 +118,7 @@ export function emailDeliveryReady(
   const expiry = Date.parse(env.EMAIL_RUN_EXPIRES_AT ?? "");
   return !!(
     db &&
-    /^[a-zA-Z0-9_-]{1,80}$/.test(env.EMAIL_RUN_ID ?? "") &&
+    RUN_ID_PATTERN.test(env.EMAIL_RUN_ID ?? "") &&
     Number.isFinite(expiry) &&
     expiry > now()
   );
@@ -135,11 +140,8 @@ function redactEmailError(
   const sanitized = rawMessage
     .replaceAll(otp, "[redacted-code]")
     .replaceAll(email, "[redacted-email]")
-    .replace(
-      /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/gi,
-      "[redacted-email]",
-    )
-    .replace(/\b\d{6}\b/g, "[redacted-code]")
+    .replace(REDACT_EMAIL_PATTERN, "[redacted-email]")
+    .replace(REDACT_OTP_PATTERN, "[redacted-code]")
     .slice(0, 240);
   return { errorName, errorMessage: sanitized };
 }
@@ -171,7 +173,7 @@ export async function sendOtpEmail(
     !isValidEmail(normalizedEmail) ||
     (!gateOpen && !recipients.includes(normalizedEmail)) ||
     typeof input.otp !== "string" ||
-    !/^\d{6}$/.test(input.otp) ||
+    !OTP_CODE_PATTERN.test(input.otp) ||
     input.type !== "sign-in" ||
     input.expiresIn !== 300
   ) {

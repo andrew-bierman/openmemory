@@ -41,8 +41,39 @@ const page = z
     cursor: z.string().max(1024).optional(),
   })
   .strict();
+const acceptInvitationBody = z.object({ token: z.string().length(64) }).strict();
+const deleteWorkspaceBody = z
+  .object({
+    confirmWorkspaceId: id,
+    confirmName: z.string().min(1).max(120),
+  })
+  .strict();
+const changeMemberRoleBody = z.object({ role }).strict();
+const createInvitationBody = z
+  .object({ email: z.string().email().max(254), role: role.optional() })
+  .strict();
+const createShareBody = z.object({ memoryId: id, requestId: id }).strict();
+const searchSharedBody = page
+  .extend({ q: z.string().min(1).max(500) })
+  .strict();
+const WORKSPACE_ROUTE_PATTERN =
+  /^\/v1\/(workspaces|workspace-invitations)(\/|$)/;
+const SHARE_CONFLICT_ERRORS = new Set([
+  "share_unavailable",
+  "share_intent_revoked",
+  "share_intent_conflict",
+  "ingestion_cancelled_by_purge",
+  "tenant_deleted",
+]);
+
+function decodePathSegment(segment: string): string {
+  return segment.includes("%") ? decodeURIComponent(segment) : segment;
+}
+
 export function isWorkspaceRoute(path: string) {
-  return /^\/v1\/(workspaces|workspace-invitations)(\/|$)/.test(path);
+  return (
+    path.startsWith("/v1/workspace") && WORKSPACE_ROUTE_PATTERN.test(path)
+  );
 }
 export async function handleWorkspaceRequest(
   env: Env,
@@ -70,7 +101,7 @@ export async function handleWorkspaceRequest(
     const parts = url.pathname
       .split("/")
       .filter(Boolean)
-      .map(decodeURIComponent);
+      .map(decodePathSegment);
     const workspaceId = parts[2] ? id.parse(parts[2]) : "";
     const resource = parts[3],
       resourceId = parts[4] ? id.parse(parts[4]) : "";
@@ -80,10 +111,7 @@ export async function handleWorkspaceRequest(
       resource === "accept" &&
       method === "POST"
     ) {
-      const body = z
-        .object({ token: z.string().length(64) })
-        .strict()
-        .parse(await request.json());
+      const body = acceptInvitationBody.parse(await request.json());
       return respond(
         await acceptWorkspaceInvitation(env, actor, workspaceId, body.token),
       );
@@ -95,13 +123,7 @@ export async function handleWorkspaceRequest(
       return respond(await listWorkspaces(env, actor));
     }
     if (parts.length === 3 && method === "DELETE") {
-      const body = z
-        .object({
-          confirmWorkspaceId: id,
-          confirmName: z.string().min(1).max(120),
-        })
-        .strict()
-        .parse(await request.json());
+      const body = deleteWorkspaceBody.parse(await request.json());
       return respond(await deleteWorkspace(env, actor, workspaceId, body));
     }
     if (resource === "members") {
@@ -112,10 +134,7 @@ export async function handleWorkspaceRequest(
           await removeWorkspaceMembership(env, actor, workspaceId, resourceId),
         );
       if (parts.length === 5 && method === "PATCH") {
-        const body = z
-          .object({ role })
-          .strict()
-          .parse(await request.json());
+        const body = changeMemberRoleBody.parse(await request.json());
         return respond(
           await changeWorkspaceMemberRole(
             env,
@@ -129,10 +148,7 @@ export async function handleWorkspaceRequest(
     }
     if (resource === "invitations") {
       if (parts.length === 4 && method === "POST") {
-        const body = z
-          .object({ email: z.string().email().max(254), role: role.optional() })
-          .strict()
-          .parse(await request.json());
+        const body = createInvitationBody.parse(await request.json());
         return respond(
           await createWorkspaceInvitation(env, actor, workspaceId, body),
           201,
@@ -145,10 +161,7 @@ export async function handleWorkspaceRequest(
     }
     if (resource === "shares") {
       if (parts.length === 4 && method === "POST") {
-        const body = z
-          .object({ memoryId: id, requestId: id })
-          .strict()
-          .parse(await request.json());
+        const body = createShareBody.parse(await request.json());
         return respond(
           await createSharedMemory(env, actor, workspaceId, body),
           201,
@@ -180,10 +193,7 @@ export async function handleWorkspaceRequest(
         );
     }
     if (resource === "search" && parts.length === 4 && method === "POST") {
-      const body = page
-        .extend({ q: z.string().min(1).max(500) })
-        .strict()
-        .parse(await request.json());
+      const body = searchSharedBody.parse(await request.json());
       const search = () => listSharedMemories(env, actor, workspaceId, body);
       return respond(
         actorGraph
@@ -207,16 +217,7 @@ export async function handleWorkspaceRequest(
       error instanceof URIError
     )
       return respond({ error: "invalid_request" }, 400);
-    if (
-      error instanceof Error &&
-      [
-        "share_unavailable",
-        "share_intent_revoked",
-        "share_intent_conflict",
-        "ingestion_cancelled_by_purge",
-        "tenant_deleted",
-      ].includes(error.message)
-    )
+    if (error instanceof Error && SHARE_CONFLICT_ERRORS.has(error.message))
       return respond({ error: "share_unavailable" }, 409);
     console.error(
       JSON.stringify({
