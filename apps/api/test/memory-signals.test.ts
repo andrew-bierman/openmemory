@@ -150,4 +150,35 @@ describe("tag normalization", () => {
     expect(clamped.entityIds).toHaveLength(MEMORY_ENTITY_LIMIT);
     expect(clamped.id).toBe("mem_1");
   });
+
+  test("extracts all seven relationship kinds and skips cleanly when no relationship verb is present", () => {
+    const noRel = extractMemorySignals(
+      "Alice reviewed Cloudflare API documentation yesterday.",
+    );
+    expect(noRel.relationships).toEqual([]);
+    expect(noRel.tags).toEqual(expect.arrayContaining(["cloudflare", "api"]));
+
+    const allKinds = extractMemorySignals(
+      [
+        "Alpha requires Beta.",
+        "Beta enables Gamma.",
+        "Gamma prevents Delta.",
+        "Delta supersedes Epsilon.",
+        "Epsilon builds on Zeta.",
+        "Zeta calls Eta.",
+        "Eta optimizes Theta.",
+      ].join(" "),
+    );
+    expect(allKinds.relationships.map((rel) => rel.relationship).sort()).toEqual(
+      [
+        "blocks",
+        "depends_on",
+        "extends",
+        "improves",
+        "replaces",
+        "supports",
+        "uses",
+      ],
+    );
+  });
 });

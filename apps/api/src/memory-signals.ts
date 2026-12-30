@@ -50,14 +50,19 @@ export function enrichMemoryInput<
   };
 }
 
+const TITLE_ENTITY_REGEX = /\b[A-Z][a-z0-9]+(?:\s+[A-Z][a-z0-9]+){0,3}\b/g;
+const ACRONYM_ENTITY_REGEX = /\b[A-Z]{2,}\b/g;
+const HASHTAG_REGEX = /#([a-zA-Z0-9_-]{2,40})/g;
+const TOKEN_SCAN_REGEX = /[a-z0-9]+/gi;
+const RELATIONSHIP_VERB_HINT =
+  /\b(?:depends on|needs|requires|supports|enables|backs|blocks|prevents|replaces|supersedes|extends|builds on|uses|calls|improves|optimizes)\b/;
+
 export function extractMemorySignals(content: string) {
   const entityIds = new Set<string>();
   const tags = new Set<string>();
   const relationships = new Map<string, ExtractedRelationship>();
 
-  for (const match of content.matchAll(
-    /\b[A-Z][a-z0-9]+(?:\s+[A-Z][a-z0-9]+){0,3}\b/g,
-  )) {
+  for (const match of content.matchAll(TITLE_ENTITY_REGEX)) {
     if (match.index && content[match.index - 1] === "#") {
       continue;
     }
@@ -68,27 +73,32 @@ export function extractMemorySignals(content: string) {
     }
   }
 
-  for (const match of content.matchAll(/\b[A-Z]{2,}\b/g)) {
+  for (const match of content.matchAll(ACRONYM_ENTITY_REGEX)) {
     entityIds.add(entityId(match[0]));
   }
 
-  for (const match of content.matchAll(/#([a-zA-Z0-9_-]{2,40})/g)) {
-    tags.add(match[1].toLowerCase());
+  if (content.includes("#")) {
+    for (const match of content.matchAll(HASHTAG_REGEX)) {
+      tags.add(match[1]!.toLowerCase());
+    }
   }
 
-  for (const term of tokenizeContent(content)) {
+  for (const match of content.matchAll(TOKEN_SCAN_REGEX)) {
+    const term = match[0].toLowerCase();
     if (DOMAIN_TAGS.has(term)) {
       tags.add(term);
     }
   }
 
-  for (const relationship of extractRelationships(content)) {
-    entityIds.add(relationship.sourceEntityId);
-    entityIds.add(relationship.targetEntityId);
-    relationships.set(
-      `${relationship.sourceEntityId}:${relationship.relationship}:${relationship.targetEntityId}`,
-      relationship,
-    );
+  if (RELATIONSHIP_VERB_HINT.test(content)) {
+    for (const relationship of extractRelationships(content)) {
+      entityIds.add(relationship.sourceEntityId);
+      entityIds.add(relationship.targetEntityId);
+      relationships.set(
+        `${relationship.sourceEntityId}:${relationship.relationship}:${relationship.targetEntityId}`,
+        relationship,
+      );
+    }
   }
 
   return {
@@ -158,13 +168,6 @@ export function entityId(value: string) {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 160);
-}
-
-function tokenizeContent(content: string) {
-  return content
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
 }
 
 function stripLeadingCommonTitleWords(value: string) {

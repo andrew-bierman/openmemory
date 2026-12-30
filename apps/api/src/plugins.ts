@@ -3,6 +3,7 @@ import {
   normalizePluginOutput,
   type OpenMemoryPlan,
   PLUGIN_HEADERS,
+  PLUGIN_HOOKS,
   PLUGIN_LIMITS,
   PLUGIN_SDK_VERSION,
   type PluginHook,
@@ -36,6 +37,7 @@ export const PLUGIN_METADATA_KEY = "pluginEnrichment";
 /** Workers for Platforms per-invocation limits for dynamic worker plugins. */
 export const DYNAMIC_WORKER_LIMITS = { cpuMs: 50, subRequests: 5 } as const;
 const DYNAMIC_WORKER_ORIGIN = "https://plugin.openmemory.internal";
+const UTF8_DECODER = new TextDecoder();
 
 export type PluginEnv = Pick<
   Env,
@@ -141,13 +143,15 @@ export async function readBoundedText(
     await reader.cancel().catch(() => undefined);
     throw error;
   }
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return UTF8_DECODER.decode(chunks[0]);
   const merged = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new TextDecoder().decode(merged);
+  return UTF8_DECODER.decode(merged);
 }
 
 /**
@@ -388,8 +392,8 @@ export function invalidatePluginCache(tenantId?: string) {
     noActivePluginsUntil.clear();
     return;
   }
-  for (const key of noActivePluginsUntil.keys()) {
-    if (key.startsWith(`${tenantId}\u0000`)) noActivePluginsUntil.delete(key);
+  for (const hook of PLUGIN_HOOKS) {
+    noActivePluginsUntil.delete(noPluginCacheKey(tenantId, hook));
   }
 }
 
@@ -442,7 +446,7 @@ export async function loadActivePlugins(
 async function runHookForAllPlugins<H extends PluginHook>(
   graph: PluginHookGraph,
   hook: H,
-  data: PluginHookPayloads[H],
+  data: PluginHookPayloads[H] | (() => PluginHookPayloads[H]),
   options: Omit<InvokePluginOptions, "dryRun"> & {
     scope?: PluginRunScope;
     /** Runs only when at least one plugin will be invoked. */
@@ -456,6 +460,7 @@ async function runHookForAllPlugins<H extends PluginHook>(
   if (plugins.length === 0) return [];
   await options.beforeInvoke?.();
 
+  const payload = typeof data === "function" ? data() : data;
   const invokeOptions: InvokePluginOptions = {
     env: options.env,
     fetchImpl: options.fetchImpl,
@@ -464,7 +469,7 @@ async function runHookForAllPlugins<H extends PluginHook>(
   };
   const results = await Promise.all(
     plugins.map((plugin) =>
-      invokePluginHook(plugin, hook, data, invokeOptions),
+      invokePluginHook(plugin, hook, payload, invokeOptions),
     ),
   );
   const at = new Date().toISOString();
@@ -491,11 +496,12 @@ function withoutEnrichment(
   metadata: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
   if (!metadata || typeof metadata !== "object") return {};
-  return Object.fromEntries(
-    Object.entries(metadata ?? {}).filter(
-      ([key]) => key !== PLUGIN_METADATA_KEY,
-    ),
-  );
+  if (!(PLUGIN_METADATA_KEY in metadata)) return { ...metadata };
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(metadata)) {
+    if (key !== PLUGIN_METADATA_KEY) cleaned[key] = value;
+  }
+  return cleaned;
 }
 
 /**
@@ -605,7 +611,7 @@ export async function runRememberPlugins<T extends RememberInput>(options: {
   const results = await runHookForAllPlugins(
     options.graph,
     "on_remember",
-    {
+    () => ({
       memory: toPluginMemorySnapshot({
         content: input.content,
         source: typeof input.source === "string" ? input.source : undefined,
@@ -614,7 +620,7 @@ export async function runRememberPlugins<T extends RememberInput>(options: {
         entityIds: input.entityIds,
         metadata: sanitizedMetadata,
       }),
-    },
+    }),
     {
       env: options.env,
       fetchImpl: options.fetchImpl,
@@ -699,6 +705,13 @@ export function applyRecallOutputs<T extends RecallResultLike>(
       notes.set(annotation.memoryId, list);
     }
   }
+  if (deltas.size === 0) {
+    if (notes.size === 0) return results;
+    return results.map((result) => {
+      const annotations = notes.get(result.id);
+      return annotations ? { ...result, pluginAnnotations: annotations } : result;
+    });
+  }
   // Results can arrive in an order their scores do not show (AI rerank), so
   // adjustments move a result from its position, not from its own score.
   const positionScores = results
@@ -739,7 +752,7 @@ export async function runRecallPlugins<T extends RecallResultLike>(options: {
   const outputs = await runHookForAllPlugins(
     options.graph,
     "on_recall",
-    {
+    () => ({
       query: options.query.slice(0, 4_000),
       results: options.results
         .slice(0, PLUGIN_LIMITS.maxRecallResults)
@@ -747,7 +760,7 @@ export async function runRecallPlugins<T extends RecallResultLike>(options: {
           ...toPluginMemorySnapshot(result),
           score: result.score,
         })),
-    },
+    }),
     { env: options.env, fetchImpl: options.fetchImpl, scope: options.scope },
   );
   return applyRecallOutputs(options.results, outputs);
@@ -866,15 +879,19 @@ export async function listPluginsForTenant(
     graph: Pick<MemoryGraph, "listPlugins">;
   },
 ) {
+  const [workerScriptPrefix, plugins] = await Promise.all([
+    ctx.tenantId
+      ? pluginWorkerScriptPrefix(ctx.tenantId)
+      : Promise.resolve(undefined),
+    ctx.graph.listPlugins(),
+  ]);
   return {
     sdkVersion: PLUGIN_SDK_VERSION,
     plan: ctx.plan,
     limit: ctx.limits.maxPlugins,
     dynamicWorkerDispatcher: Boolean(ctx.env.PLUGIN_DISPATCHER),
-    ...(ctx.tenantId
-      ? { workerScriptPrefix: await pluginWorkerScriptPrefix(ctx.tenantId) }
-      : {}),
-    plugins: await ctx.graph.listPlugins(),
+    ...(workerScriptPrefix ? { workerScriptPrefix } : {}),
+    plugins,
   };
 }
 
