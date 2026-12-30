@@ -1,14 +1,17 @@
 import type {
   DreamProposal,
+  DreamProposalKind,
   DreamRun,
   DreamRunStatus,
 } from "@openmemory/client";
-import { Badge, Button, InfoTooltip, Switch } from "@openmemory/ui";
+import { Badge, Button, InfoTooltip, Input, Switch } from "@openmemory/ui";
+import { useNavigate } from "@tanstack/react-router";
 import { useMachine } from "@xstate/react";
 import { Sparkles, Undo2, Wand2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { fromPromise } from "xstate";
+import { useSafetySnapshotNotice } from "../history/snapshot-restore";
 import { useLensDialogs } from "../lenses/lens-controls";
 import { lensLabel } from "../lenses/lens-model";
 import {
@@ -16,17 +19,29 @@ import {
   useActiveLens,
   useLensesQuery,
 } from "../lenses/lens-queries";
-import { useSafetySnapshotNotice } from "../history/snapshot-restore";
-import { EMPTY_DREAM_RUNS } from "../workspace/query-keys";
 import {
-  useAccountQuery,
   DREAM_JOURNAL_PAGE_SIZE,
+  useAccountQuery,
   useAwaitingData,
   useDreamRunsQuery,
+  usePrefetchMemory,
   useWorkspaceInvalidation,
 } from "../workspace/queries";
+import { EMPTY_DREAM_RUNS } from "../workspace/query-keys";
 import { useWorkspace } from "../workspace/workspace-context";
+import type { BrainSearch } from "./brain-search";
 import { dreamMachine, toErrorMessage } from "./dream-machine";
+import {
+  countProposalsByKind,
+  type DreamProposalKindFilter,
+  type DreamRunStatusFilter,
+  filterDreamProposals,
+  filterDreamRunsByStatus,
+  getProposalMemoryLinks,
+  getProposalRationale,
+  getProposalSimilarity,
+  selectHighConfidenceProposalIds,
+} from "./dream-triage";
 
 type ProposalLabels = Record<DreamProposal["kind"], string>;
 
@@ -229,24 +244,267 @@ function RunEffect({ run }: Readonly<{ run: DreamRun }>) {
   );
 }
 
+const FILTER_PILL_BASE =
+  "cursor-pointer rounded-full border px-2 py-0.5 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const FILTER_PILL_ACTIVE = `${FILTER_PILL_BASE} border-primary bg-muted font-semibold text-foreground`;
+const FILTER_PILL_IDLE = `${FILTER_PILL_BASE} border-border bg-card font-medium text-muted-foreground hover:border-foreground/30 hover:text-foreground`;
+
+function ProposalTriageToolbar({
+  activeKind,
+  highConfidenceIds,
+  kindCounts,
+  labels,
+  onKindChange,
+  onQueryChange,
+  onSetSelected,
+  pending,
+  query,
+  selectedCount,
+  visibleIds,
+}: Readonly<{
+  activeKind: DreamProposalKindFilter;
+  highConfidenceIds: readonly string[];
+  kindCounts: ReadonlyMap<DreamProposalKind, number>;
+  labels: ProposalLabels;
+  onKindChange: (kind: DreamProposalKindFilter) => void;
+  onQueryChange: (query: string) => void;
+  onSetSelected: (opIds: readonly string[]) => void;
+  pending: readonly DreamProposal[];
+  query: string;
+  selectedCount: number;
+  visibleIds: readonly string[];
+}>) {
+  const kinds = Array.from(kindCounts.keys());
+  const showSearch = pending.length >= 4;
+  const isFiltered = activeKind !== "all" || query.trim().length > 0;
+  const hasHighConfidenceSubset =
+    highConfidenceIds.length > 0 && highConfidenceIds.length < pending.length;
+
+  return (
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {kinds.length > 1 ? (
+          <div
+            aria-label="Filter proposals by operation type"
+            className="flex flex-wrap items-center gap-1"
+            role="group"
+          >
+            <button
+              aria-pressed={activeKind === "all"}
+              className={
+                activeKind === "all" ? FILTER_PILL_ACTIVE : FILTER_PILL_IDLE
+              }
+              onClick={() => onKindChange("all")}
+              type="button"
+            >
+              All ({pending.length})
+            </button>
+            {kinds.map((kind) => {
+              const active = activeKind === kind;
+              return (
+                <button
+                  aria-pressed={active}
+                  className={active ? FILTER_PILL_ACTIVE : FILTER_PILL_IDLE}
+                  key={kind}
+                  onClick={() => onKindChange(active ? "all" : kind)}
+                  type="button"
+                >
+                  {labels[kind]} ({kindCounts.get(kind) ?? 0})
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+        {showSearch ? (
+          <Input
+            aria-label="Filter proposed operations"
+            className="h-7 w-44 text-xs"
+            onChange={(event) => onQueryChange(event.target.value)}
+            placeholder="Filter proposals…"
+            value={query}
+          />
+        ) : null}
+      </div>
+      <div
+        aria-label="Bulk proposal selection"
+        className="flex flex-wrap items-center gap-1"
+        role="group"
+      >
+        <Button
+          className="h-6 px-2 text-[11px]"
+          disabled={selectedCount === pending.length}
+          onClick={() => onSetSelected(pending.map((item) => item.id))}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          Select all
+        </Button>
+        {isFiltered && visibleIds.length > 0 ? (
+          <Button
+            className="h-6 px-2 text-[11px]"
+            onClick={() => onSetSelected(visibleIds)}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            Select shown ({visibleIds.length})
+          </Button>
+        ) : null}
+        {hasHighConfidenceSubset ? (
+          <Button
+            className="h-6 px-2 text-[11px]"
+            onClick={() => onSetSelected(highConfidenceIds)}
+            size="sm"
+            type="button"
+            variant="ghost"
+          >
+            High conf ({highConfidenceIds.length})
+          </Button>
+        ) : null}
+        <Button
+          className="h-6 px-2 text-[11px]"
+          disabled={selectedCount === 0}
+          onClick={() => onSetSelected([])}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          Select none
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+const ProposalItem = memo(function ProposalItem({
+  checked,
+  label,
+  nonDestructive,
+  onInspectMemory,
+  onPrefetchMemory,
+  onToggle,
+  proposal,
+}: Readonly<{
+  checked: boolean;
+  label: string;
+  nonDestructive: boolean;
+  onInspectMemory: (memoryId: string) => void;
+  onPrefetchMemory: (memoryId: string) => void;
+  onToggle: (opId: string) => void;
+  proposal: DreamProposal;
+}>) {
+  const id = `dream-op-${proposal.id}`;
+  const rationale = getProposalRationale(proposal, nonDestructive);
+  const similarity = getProposalSimilarity(proposal);
+  const memoryLinks = getProposalMemoryLinks(proposal);
+
+  return (
+    <li className="flex min-w-0 items-start gap-2.5 rounded-md border border-border bg-card px-3 py-2">
+      <input
+        checked={checked}
+        className="mt-0.5 h-4 w-4 shrink-0 rounded border-input accent-primary"
+        id={id}
+        onChange={() => onToggle(proposal.id)}
+        type="checkbox"
+      />
+      <div className="grid min-w-0 flex-1 gap-1.5 text-xs">
+        <label className="grid min-w-0 cursor-pointer gap-1" htmlFor={id}>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="outline">{label}</Badge>
+            <span className="text-muted-foreground tabular-nums">
+              {Math.round(proposal.confidence * 100)}%
+            </span>
+            {similarity !== null ? (
+              <span className="text-muted-foreground tabular-nums">
+                sim {similarity.toFixed(2)}
+              </span>
+            ) : null}
+            {proposal.origin === "workers_ai" ? (
+              <Sparkles
+                aria-label="AI synthesized"
+                className="h-3 w-3 shrink-0 text-muted-foreground"
+              />
+            ) : null}
+          </span>
+          <span className="break-words text-foreground">
+            {proposal.summary}
+          </span>
+          {rationale ? (
+            <span className="break-words text-[11px] text-muted-foreground">
+              {rationale}
+            </span>
+          ) : null}
+        </label>
+        {memoryLinks.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {memoryLinks.map((link) => (
+              <button
+                aria-label={`Inspect ${link.role.toLowerCase()} memory ${link.id}`}
+                className="inline-flex max-w-[200px] cursor-pointer items-center gap-1 rounded border border-border bg-muted/40 px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                key={`${link.role}:${link.id}`}
+                onClick={() => onInspectMemory(link.id)}
+                onFocus={() => onPrefetchMemory(link.id)}
+                onMouseEnter={() => onPrefetchMemory(link.id)}
+                title={`Inspect ${link.role} (${link.id})`}
+                type="button"
+              >
+                <span className="font-medium text-foreground">{link.role}</span>
+                <span className="truncate font-mono text-[10px]">
+                  {link.id.slice(0, 10)}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </li>
+  );
+});
+
 function ProposalReview({
   onApply,
   onDiscard,
+  onInspectMemory,
+  onPrefetchMemory,
+  onSetSelected,
   onToggle,
   run,
   selectedOpIds,
 }: Readonly<{
   onApply: () => void;
   onDiscard: () => void;
+  onInspectMemory: (memoryId: string) => void;
+  onPrefetchMemory: (memoryId: string) => void;
+  onSetSelected: (opIds: readonly string[]) => void;
   onToggle: (opId: string) => void;
   run: DreamRun;
   selectedOpIds: readonly string[];
 }>) {
-  const pending = run.proposals.filter(
-    (proposal) => proposal.status === "pending",
+  const [kindFilter, setKindFilter] = useState<DreamProposalKindFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const pending = useMemo(
+    () => run.proposals.filter((proposal) => proposal.status === "pending"),
+    [run.proposals],
   );
   const labels = proposalLabels(run);
-  const selected = new Set(selectedOpIds);
+  const selected = useMemo(() => new Set(selectedOpIds), [selectedOpIds]);
+  const kindCounts = useMemo(() => countProposalsByKind(pending), [pending]);
+  const effectiveKind =
+    kindFilter !== "all" && kindCounts.has(kindFilter) ? kindFilter : "all";
+  const visibleProposals = useMemo(
+    () =>
+      filterDreamProposals(pending, {
+        kind: effectiveKind,
+        query: searchQuery,
+      }),
+    [effectiveKind, pending, searchQuery],
+  );
+  const highConfidenceIds = useMemo(
+    () => selectHighConfidenceProposalIds(pending),
+    [pending],
+  );
+
   if (pending.length === 0) {
     return (
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
@@ -265,42 +523,41 @@ function ProposalReview({
       className="flex min-w-0 flex-col gap-2"
     >
       <RunEffect run={run} />
-      <ul className="m-0 grid list-none gap-1.5 p-0">
-        {pending.map((proposal) => {
-          const id = `dream-op-${proposal.id}`;
-          return (
-            <li
-              className="flex min-w-0 items-start gap-2.5 rounded-md border border-border bg-card px-3 py-2"
+      {pending.length > 1 ? (
+        <ProposalTriageToolbar
+          activeKind={effectiveKind}
+          highConfidenceIds={highConfidenceIds}
+          kindCounts={kindCounts}
+          labels={labels}
+          onKindChange={setKindFilter}
+          onQueryChange={setSearchQuery}
+          onSetSelected={onSetSelected}
+          pending={pending}
+          query={searchQuery}
+          selectedCount={selectedOpIds.length}
+          visibleIds={visibleProposals.map((item) => item.id)}
+        />
+      ) : null}
+      {visibleProposals.length === 0 ? (
+        <p className="m-0 rounded-md border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+          No proposed operations match this filter.
+        </p>
+      ) : (
+        <ul className="m-0 grid list-none gap-1.5 p-0">
+          {visibleProposals.map((proposal) => (
+            <ProposalItem
+              checked={selected.has(proposal.id)}
               key={proposal.id}
-            >
-              <input
-                checked={selected.has(proposal.id)}
-                className="mt-0.5 h-4 w-4 shrink-0 rounded border-input accent-primary"
-                id={id}
-                onChange={() => onToggle(proposal.id)}
-                type="checkbox"
-              />
-              <label className="grid min-w-0 gap-1 text-xs" htmlFor={id}>
-                <span className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant="outline">{labels[proposal.kind]}</Badge>
-                  <span className="text-muted-foreground tabular-nums">
-                    {Math.round(proposal.confidence * 100)}%
-                  </span>
-                  {proposal.origin === "workers_ai" ? (
-                    <Sparkles
-                      aria-label="AI synthesized"
-                      className="h-3 w-3 text-muted-foreground"
-                    />
-                  ) : null}
-                </span>
-                <span className="break-words text-foreground">
-                  {proposal.summary}
-                </span>
-              </label>
-            </li>
-          );
-        })}
-      </ul>
+              label={labels[proposal.kind]}
+              nonDestructive={Boolean(run.nonDestructive)}
+              onInspectMemory={onInspectMemory}
+              onPrefetchMemory={onPrefetchMemory}
+              onToggle={onToggle}
+              proposal={proposal}
+            />
+          ))}
+        </ul>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <Button
           disabled={selectedOpIds.length === 0}
@@ -318,7 +575,7 @@ function ProposalReview({
   );
 }
 
-function DreamRunRow({
+const DreamRunRow = memo(function DreamRunRow({
   busy,
   lensName,
   onRevert,
@@ -352,13 +609,13 @@ function DreamRunRow({
           type="button"
           variant="outline"
         >
-          <Undo2 aria-hidden="true" />
+          <Undo2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           Undo
         </Button>
       ) : null}
     </li>
   );
-}
+});
 
 function emptyJournalText({
   isAwaiting,
@@ -380,24 +637,76 @@ function DreamJournal({
 }: Readonly<{ busy: boolean; onRevert: (runId: string) => void }>) {
   const { lensId } = useWorkspace();
   const [showsAll, setShowsAll] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<DreamRunStatusFilter>("all");
   const [limit, setLimit] = useState(DREAM_JOURNAL_PAGE_SIZE);
   const viewedLens = showsAll ? null : lensId;
   const runsQuery = useDreamRunsQuery(viewedLens, limit);
   const lenses = useLensesQuery().data ?? EMPTY_LENSES;
-  const lensName = (id: string) => {
-    const lens = lenses.find((item) => item.id === id);
-    return lens ? lensLabel(lens) : id;
-  };
+  const lensNameById = useMemo(
+    () => new Map(lenses.map((item) => [item.id, lensLabel(item)])),
+    [lenses],
+  );
   const isAwaiting = useAwaitingData()(runsQuery);
   const runs = runsQuery.data ?? EMPTY_DREAM_RUNS;
+  const statusCounts = useMemo(() => {
+    const counts = new Map<DreamRunStatus, number>();
+    for (const run of runs) {
+      counts.set(run.status, (counts.get(run.status) ?? 0) + 1);
+    }
+    return counts;
+  }, [runs]);
+  const effectiveStatus =
+    statusFilter !== "all" && statusCounts.has(statusFilter)
+      ? statusFilter
+      : "all";
+  const visibleRuns = useMemo(
+    () => filterDreamRunsByStatus(runs, effectiveStatus),
+    [effectiveStatus, runs],
+  );
   // A full page means older runs may exist; grow the limit to show them.
   const hasMore = runs.length >= limit || runsQuery.isPlaceholderData;
   return (
     <section aria-label="Dream Journal" className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Dream Journal
-        </h4>
+        <div className="flex flex-wrap items-center gap-2">
+          <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Dream Journal
+          </h4>
+          {statusCounts.size > 1 ? (
+            <div
+              aria-label="Filter dream runs by status"
+              className="flex flex-wrap items-center gap-1"
+              role="group"
+            >
+              <button
+                aria-pressed={effectiveStatus === "all"}
+                className={
+                  effectiveStatus === "all"
+                    ? FILTER_PILL_ACTIVE
+                    : FILTER_PILL_IDLE
+                }
+                onClick={() => setStatusFilter("all")}
+                type="button"
+              >
+                All ({runs.length})
+              </button>
+              {Array.from(statusCounts, ([status, count]) => {
+                const active = effectiveStatus === status;
+                return (
+                  <button
+                    aria-pressed={active}
+                    className={active ? FILTER_PILL_ACTIVE : FILTER_PILL_IDLE}
+                    key={status}
+                    onClick={() => setStatusFilter(active ? "all" : status)}
+                    type="button"
+                  >
+                    {RUN_STATUS_LABELS[status]} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
         {lensId === null ? null : (
           <span className="inline-flex items-center gap-2">
             <Switch
@@ -414,7 +723,7 @@ function DreamJournal({
           </span>
         )}
       </div>
-      {runs.length === 0 ? (
+      {visibleRuns.length === 0 ? (
         <p className="m-0 text-xs text-muted-foreground">
           {emptyJournalText({
             isAwaiting,
@@ -424,11 +733,13 @@ function DreamJournal({
         </p>
       ) : (
         <ul className="m-0 grid list-none gap-1.5 p-0">
-          {runs.map((run) => (
+          {visibleRuns.map((run) => (
             <DreamRunRow
               busy={busy}
               key={run.id}
-              lensName={run.lens ? lensName(run.lens) : null}
+              lensName={
+                run.lens ? (lensNameById.get(run.lens) ?? run.lens) : null
+              }
               onRevert={onRevert}
               run={run}
             />
@@ -525,10 +836,25 @@ function AppliedSummary({
 
 /** Review / applied / error body driven by the current machine state. */
 function DreamStage({
+  onInspectMemory,
+  onPrefetchMemory,
   send,
   snapshot,
-}: Readonly<{ send: DreamSend; snapshot: DreamSnapshot }>) {
+}: Readonly<{
+  onInspectMemory: (memoryId: string) => void;
+  onPrefetchMemory: (memoryId: string) => void;
+  send: DreamSend;
+  snapshot: DreamSnapshot;
+}>) {
   const { activeRun, error, lastResult, selectedOpIds } = snapshot.context;
+  const handleToggle = useCallback(
+    (opId: string) => send({ opId, type: "TOGGLE_OP" }),
+    [send],
+  );
+  const handleSetSelected = useCallback(
+    (opIds: readonly string[]) => send({ opIds, type: "SET_SELECTED_OPS" }),
+    [send],
+  );
   if (error) {
     return (
       <DreamError message={error} onDismiss={() => send({ type: "RESET" })} />
@@ -540,9 +866,13 @@ function DreamStage({
   if (snapshot.matches("reviewing")) {
     return (
       <ProposalReview
+        key={activeRun.id}
         onApply={() => send({ type: "APPLY" })}
         onDiscard={() => send({ type: "DISCARD" })}
-        onToggle={(opId) => send({ opId, type: "TOGGLE_OP" })}
+        onInspectMemory={onInspectMemory}
+        onPrefetchMemory={onPrefetchMemory}
+        onSetSelected={handleSetSelected}
+        onToggle={handleToggle}
         run={activeRun}
         selectedOpIds={selectedOpIds}
       />
@@ -577,10 +907,27 @@ export function DreamJournalPanel() {
 
 function DreamWorkbench() {
   const { lensId, usesLocalTenant } = useWorkspace();
+  const navigate = useNavigate();
+  const prefetchMemory = usePrefetchMemory();
   const plan = useAccountQuery().data?.plan;
   const aiAllowed = usesLocalTenant || plan === "pro";
   const [snapshot, send] = useDreamMachine();
   const busy = isDreamBusy(snapshot);
+  const handleInspectMemory = useCallback(
+    (memoryId: string) => {
+      void navigate({
+        params: { memoryId },
+        resetScroll: false,
+        search: (previous: BrainSearch) => previous,
+        to: "/brain/$memoryId",
+      });
+    },
+    [navigate],
+  );
+  const handleRevertRun = useCallback(
+    (runId: string) => send({ runId, type: "REVERT" }),
+    [send],
+  );
 
   return (
     <section
@@ -609,7 +956,7 @@ function DreamWorkbench() {
             size="sm"
             type="button"
           >
-            <Wand2 aria-hidden="true" />
+            <Wand2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             Find overlaps
           </Button>
           {lensId === null ? (
@@ -632,11 +979,16 @@ function DreamWorkbench() {
       >
         {dreamStatusText(snapshot)}
       </p>
-      <DreamStage send={send} snapshot={snapshot} />
+      <DreamStage
+        onInspectMemory={handleInspectMemory}
+        onPrefetchMemory={prefetchMemory}
+        send={send}
+        snapshot={snapshot}
+      />
       <DreamJournal
         // The machine takes no undo while a review is open.
         busy={busy || snapshot.matches("reviewing")}
-        onRevert={(runId) => send({ runId, type: "REVERT" })}
+        onRevert={handleRevertRun}
       />
     </section>
   );
