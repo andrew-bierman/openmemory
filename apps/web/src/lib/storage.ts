@@ -45,6 +45,21 @@ export const safeStringStorage: StringStorageLike = {
   },
 };
 
+export function removeStoredKeysWithPrefix(prefix: string) {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    for (const key of Object.keys(window.localStorage)) {
+      if (key.startsWith(prefix)) {
+        window.localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Ignore private-mode errors.
+  }
+}
+
 export function createSafeJSONStorage<Value>() {
   return createJSONStorage<Value>(() => safeStringStorage);
 }

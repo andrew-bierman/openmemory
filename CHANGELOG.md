@@ -14,6 +14,10 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   (including a stored password) and OAuth clients. Reconnect AI tools after
   that sign-in. Memories and workspaces are unchanged. Accounts are matched
   by email address regardless of capitals (A to Z).
+- The dashboard's recent recall queries are kept per account (per tenant on a
+  local server). They were one list per browser, so the next account to sign in
+  saw the previous one's queries. Signing out or deleting the account now erases
+  them, and the old shared list is discarded.
 
 ### Fixed
 

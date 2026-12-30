@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { cleanBaseUrl } from "../../lib/urls";
+import { clearStoredRecallHistory } from "../memories/recall-history";
 import { sessionQueryKey } from "./query-keys";
 import { useWorkspace, useWorkspaceFeedback } from "./workspace-context";
 
@@ -22,8 +23,8 @@ async function postAuth(apiUrl: string, path: string) {
 
 /**
  * Cancels every in-flight workspace request, then drops all tenant-scoped
- * caches and marks the session signed out, so no refetch can repopulate the
- * previous identity's data after sign-out or account deletion.
+ * caches and stored recall queries and marks the session signed out, so the
+ * previous identity's data is gone after sign-out or account deletion.
  */
 export async function clearWorkspaceSession(
   queryClient: QueryClient,
@@ -34,6 +35,7 @@ export async function clearWorkspaceSession(
     predicate: (query) =>
       query.queryKey[0] === "openmemory" && query.queryKey[1] !== "session",
   });
+  clearStoredRecallHistory();
   queryClient.setQueryData(sessionQueryKey(apiBaseUrl), null);
 }
 
