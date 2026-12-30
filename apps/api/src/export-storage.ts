@@ -65,23 +65,26 @@ async function deleteR2Prefix(
     };
   }
 
+  const bucket = env.MEMORY_EXPORTS;
   let attempted = 0;
   let deleted = 0;
-  let cursor: string | undefined;
+  let nextPage: ReturnType<typeof bucket.list> | undefined;
 
   try {
-    do {
-      const listed = await env.MEMORY_EXPORTS.list({ prefix, cursor });
+    nextPage = bucket.list({ prefix });
+    while (nextPage) {
+      const listed: Awaited<ReturnType<typeof bucket.list>> = await nextPage;
+      nextPage = listed.truncated
+        ? bucket.list({ prefix, cursor: listed.cursor })
+        : undefined;
       const keys = listed.objects.map((object) => object.key);
       attempted += keys.length;
 
       if (keys.length > 0) {
-        await env.MEMORY_EXPORTS.delete(keys);
+        await bucket.delete(keys);
         deleted += keys.length;
       }
-
-      cursor = listed.truncated ? listed.cursor : undefined;
-    } while (cursor);
+    }
 
     return {
       r2Configured: true,
@@ -91,6 +94,8 @@ async function deleteR2Prefix(
       failed: attempted - deleted,
     };
   } catch (error) {
+    // Prevent an unhandled rejection if the pipelined next-page list also fails.
+    void nextPage?.catch(() => {});
     return {
       r2Configured: true,
       prefix,

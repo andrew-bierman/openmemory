@@ -9,6 +9,49 @@ import { loggableErrorMessage } from "./service-errors";
  */
 const MAX_PATH_LENGTH = 96;
 
+function extractRequestPath(url: string): string {
+  const schemeEnd = url.indexOf("://");
+  if (schemeEnd > 0) {
+    const scheme = url.slice(0, schemeEnd);
+    if (scheme === "https" || scheme === "http") {
+      const pathStart = url.indexOf("/", schemeEnd + 3);
+      if (pathStart === -1) return "/";
+      let pathEnd = url.length;
+      const queryIndex = url.indexOf("?", pathStart);
+      if (queryIndex !== -1 && queryIndex < pathEnd) pathEnd = queryIndex;
+      const hashIndex = url.indexOf("#", pathStart);
+      if (hashIndex !== -1 && hashIndex < pathEnd) pathEnd = hashIndex;
+      const rawPath = url.slice(pathStart, pathEnd);
+      if (
+        !rawPath.includes("/.") &&
+        !rawPath.includes("\\") &&
+        isAsciiString(rawPath)
+      ) {
+        return rawPath.length > MAX_PATH_LENGTH
+          ? rawPath.slice(0, MAX_PATH_LENGTH)
+          : rawPath;
+      }
+    }
+  }
+  return new URL(url).pathname.slice(0, MAX_PATH_LENGTH);
+}
+
+function isAsciiString(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 127) return false;
+  }
+  return true;
+}
+
+function statusClassFor(status: number): string {
+  if (status >= 200 && status < 300) return "2xx";
+  if (status >= 400 && status < 500) return "4xx";
+  if (status >= 500 && status < 600) return "5xx";
+  if (status >= 300 && status < 400) return "3xx";
+  if (status >= 100 && status < 200) return "1xx";
+  return `${Math.floor(status / 100)}xx`;
+}
+
 type DataPoint = {
   blobs: string[];
   doubles: number[];
@@ -44,11 +87,10 @@ export function writeRequestAnalytics(
     return;
   }
 
-  const url = new URL(request.url);
   // A URL pathname is percent-encoded ASCII, so one character is one byte.
-  const path = url.pathname.slice(0, MAX_PATH_LENGTH);
+  const path = extractRequestPath(request.url);
   const cf = request as Request & { cf?: { colo?: string } };
-  const statusClass = `${Math.floor(response.status / 100)}xx`;
+  const statusClass = statusClassFor(response.status);
   writeDataPoint(analytics, {
     blobs: [
       "openmemory.request",
@@ -77,9 +119,7 @@ export function writeErrorAnalytics(
     return;
   }
 
-  const path = input.request
-    ? new URL(input.request.url).pathname.slice(0, MAX_PATH_LENGTH)
-    : "worker";
+  const path = input.request ? extractRequestPath(input.request.url) : "worker";
   writeDataPoint(analytics, {
     blobs: [input.event, path, input.message.slice(0, 160)],
     doubles: [1],
