@@ -25,6 +25,8 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
   if they were in Main, so a later run without it skipped those items as
   already uploaded, and the other way round. Each graph now has its own
   entries. Entries written before this release count as Main.
+- A shared memory is no longer readable by teammates after its `validUntil`
+  passes, and a memory that is expired or not yet valid cannot be shared.
 
 ### Added
 

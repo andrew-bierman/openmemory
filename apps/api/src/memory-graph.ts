@@ -551,8 +551,7 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       .toArray()[0];
     if (consumed) throw new Error("share_intent_revoked");
     const memory = this.getMemoryById(input.memoryId);
-    if (memory?.status !== "active" || !memory.isLatest)
-      throw new Error("share_unavailable");
+    if (!memory || !isShareable(memory)) throw new Error("share_unavailable");
     const shareId = crypto.randomUUID();
     const now = new Date().toISOString();
     // Keep only the consumed intent identifier across purge. A retry may carry
@@ -634,7 +633,8 @@ export class MemoryGraph extends DurableObject<MemoryGraphEnv, unknown> {
       .toArray()[0]?.retired;
     if (retired) return undefined;
     const memory = this.getMemoryById(grant.memory_id);
-    if (memory?.status !== "active" || !memory.isLatest) return undefined;
+    // Checked on every read: an expiry passes without any write to act on.
+    if (!memory || !isShareable(memory)) return undefined;
     return {
       shareId: grant.share_id,
       workspaceId: grant.workspace_id,
@@ -7358,6 +7358,11 @@ function isCurrentAt(memory: MemoryRecord, now: string) {
       now,
     })
   );
+}
+
+/** Teammates see a memory only while the owner's own reads would return it. */
+function isShareable(memory: MemoryRecord) {
+  return memory.isLatest && isCurrentAt(memory, new Date().toISOString());
 }
 
 /**
