@@ -155,7 +155,6 @@ CREATE TABLE `memories` (
 CREATE INDEX `memories_created_at_idx` ON `memories` (`created_at`);--> statement-breakpoint
 CREATE INDEX `memories_conversation_id_idx` ON `memories` (`conversation_id`);--> statement-breakpoint
 CREATE INDEX `memories_status_latest_idx` ON `memories` (`status`,`is_latest`);--> statement-breakpoint
-CREATE INDEX `memories_type_idx` ON `memories` (`type`);--> statement-breakpoint
 CREATE INDEX `memories_valid_until_idx` ON `memories` (`valid_until`);--> statement-breakpoint
 CREATE INDEX `memories_superseded_at_idx` ON `memories` (`superseded_at`);--> statement-breakpoint
 CREATE INDEX `memories_updated_order_idx` ON `memories` (`updated_at`,`id`);--> statement-breakpoint
@@ -165,6 +164,7 @@ CREATE INDEX `memories_signals_order_idx` ON `memories` (`signals_count`,`id`);-
 CREATE INDEX `memories_active_updated_idx` ON `memories` (`status`,`is_latest`,`updated_at`,`id`);--> statement-breakpoint
 CREATE INDEX `memories_active_created_idx` ON `memories` (`status`,`is_latest`,`created_at`,`id`);--> statement-breakpoint
 CREATE INDEX `memories_content_length_idx` ON `memories` (length("content"));--> statement-breakpoint
+CREATE INDEX `memories_profile_order_idx` ON `memories` (`type`,"importance" desc,"updated_at" desc,`id`,`status`,`is_latest`);--> statement-breakpoint
 CREATE INDEX `memories_active_type_idx` ON `memories` (`status`,`is_latest`,`type`,`id`);--> statement-breakpoint
 CREATE INDEX `memories_active_signals_idx` ON `memories` (`status`,`is_latest`,`signals_count`,`id`);--> statement-breakpoint
 CREATE TABLE `memory_entities` (

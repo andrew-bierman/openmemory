@@ -201,6 +201,28 @@ export class LegacyProbe extends MemoryGraph {
       generation: q(`select * from ingestion_generation`),
     };
   }
+  // The recall queries, under the SQL limits only workerd enforces.
+  async recall() {
+    for (const [content, type] of [
+      ["kestrel", "fact"],
+      [`kestrel${" filler".repeat(30)}`, "decision"],
+      ["weekly review", "episode"],
+    ]) {
+      await this.createMemory({ content, type });
+    }
+    const results = await this.search({
+      q: "kestrel",
+      limit: 10,
+      tags: [],
+      explain: true,
+    });
+    const profile = await this.getProfile();
+    return {
+      bm25: results.map((result) => result.breakdown?.bm25),
+      stable: profile.stable.length,
+      current: profile.current.length,
+    };
+  }
   migrationRows() {
     const hasTable = rows(
       this.ctx.storage.sql,

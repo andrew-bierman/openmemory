@@ -624,14 +624,23 @@ describe(`lenses over ${COUNT} memories agree with the documented rules`, () => 
             ).toEqual([]);
             // Only the outermost loop may walk many memories. A second one, even
             // through an index, would pair every memory with every other. The
-            // branches of one OR ("INDEX 2" and up) belong to the same loop.
+            // branches of one OR ("INDEX 2" and up) belong to the same loop. The
+            // arms of a merged `union all` run side by side, so each has its own.
+            let walks = 0;
+            let mostWalks = 0;
+            plan.forEach((line, index) => {
+              if (/^(LEFT|RIGHT)$/.test(line)) walks = 0;
+              if (
+                / INDEX memories_/.test(line) &&
+                !/[( ]id=\?/.test(line) &&
+                !/^INDEX ([2-9]|\d{2,})$/.test(plan[index - 1] ?? "")
+              ) {
+                walks += 1;
+                mostWalks = Math.max(mostWalks, walks);
+              }
+            });
             expect(
-              plan.filter(
-                (line, index) =>
-                  / INDEX memories_/.test(line) &&
-                  !/[( ]id=\?/.test(line) &&
-                  !/^INDEX ([2-9]|\d{2,})$/.test(plan[index - 1] ?? ""),
-              ).length,
+              mostWalks,
               `${name}: ${query}\n${plan.join("\n")}`,
             ).toBeLessThanOrEqual(1);
           }

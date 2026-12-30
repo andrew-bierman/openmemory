@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "8637063f-9fea-4ffa-ba00-5e3762a73ac1",
+  "id": "b510fff6-fb70-4a61-9081-ba795d27de22",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "tables": {
     "consumed_share_intents": {
@@ -966,11 +966,6 @@
           "columns": ["status", "is_latest"],
           "isUnique": false
         },
-        "memories_type_idx": {
-          "name": "memories_type_idx",
-          "columns": ["type"],
-          "isUnique": false
-        },
         "memories_valid_until_idx": {
           "name": "memories_valid_until_idx",
           "columns": ["valid_until"],
@@ -1014,6 +1009,18 @@
         "memories_content_length_idx": {
           "name": "memories_content_length_idx",
           "columns": ["length(\"content\")"],
+          "isUnique": false
+        },
+        "memories_profile_order_idx": {
+          "name": "memories_profile_order_idx",
+          "columns": [
+            "type",
+            "\"importance\" desc",
+            "\"updated_at\" desc",
+            "id",
+            "status",
+            "is_latest"
+          ],
           "isUnique": false
         },
         "memories_active_type_idx": {
@@ -1555,6 +1562,16 @@
       "memories_content_length_idx": {
         "columns": {
           "length(\"content\")": {
+            "isExpression": true
+          }
+        }
+      },
+      "memories_profile_order_idx": {
+        "columns": {
+          "\"importance\" desc": {
+            "isExpression": true
+          },
+          "\"updated_at\" desc": {
             "isExpression": true
           }
         }

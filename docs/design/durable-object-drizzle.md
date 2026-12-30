@@ -47,14 +47,14 @@ so one code path serves fresh and old tenants. Order a tenant sees it:
    On `edges`: `valid_from`, `valid_until`. (The base columns have been the same
    since the initial commit, so every tenant's `table_xinfo` order is base
    columns then these.)
-4. Indexes: `memories_status_latest_idx`, `memories_type_idx`,
+4. Indexes: `memories_status_latest_idx`, `memories_profile_order_idx`,
    `memories_valid_until_idx`, `memories_superseded_at_idx`,
    `edges_valid_until_idx`, `edges_weight_order_idx` (weight desc, created_at
    desc, source_id, relationship, target_id), `memories_updated_order_idx`,
    `memories_created_order_idx`, `memories_type_order_idx`,
    `memories_signals_order_idx`, `memories_active_{updated,created,type,signals}_idx`.
-   `drop index if exists memories_visible_order_idx` (retired index; not
-   modelled).
+   `drop index if exists` for `memories_visible_order_idx` and
+   `memories_type_idx` (retired indexes; not modelled).
 5. Tables, in order: `memory_tags` (+`memory_tags_tag_idx`), `memory_entities`
    (+`memory_entities_entity_idx`), `rate_limit_buckets`
    (+`rate_limit_buckets_reset_idx`), `tenant_lifecycle` (`check (id = 1)`,
