@@ -6,7 +6,10 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import { useMemo } from "react";
+import { buildEdgeWeightHistogram } from "./colab-patch-diagnostics";
 import type {
+  ColabEdgeInput,
   ColabPatchDiffSummary,
   ColabPatchQualityAudit,
 } from "./colab-patch-model";
@@ -16,10 +19,92 @@ function formatSignedDelta(value: number, digits = 3): string {
   return value > 0 ? `+${formatted}` : formatted;
 }
 
+function ColabEdgeWeightHistogram({
+  allEdges,
+  minEdgeWeight,
+  onSelectThreshold,
+}: Readonly<{
+  allEdges: readonly ColabEdgeInput[];
+  minEdgeWeight: number;
+  onSelectThreshold?: (next: number) => void;
+}>) {
+  const histogram = useMemo(
+    () => buildEdgeWeightHistogram(allEdges, minEdgeWeight),
+    [allEdges, minEdgeWeight],
+  );
+
+  if (histogram.totalEdges === 0) return null;
+
+  return (
+    <div className="grid gap-1.5 rounded-md border border-border/70 bg-card p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+        <span className="font-medium text-foreground">
+          Weight distribution (click a bin to set cutoff)
+        </span>
+        <span className="tabular-nums">
+          {histogram.retainedEdges} kept · {histogram.prunedEdges} pruned @{" "}
+          {minEdgeWeight.toFixed(2)}
+        </span>
+      </div>
+      <div
+        aria-label="Latent edge weight histogram"
+        className="relative flex h-16 items-end gap-1 pt-2"
+        role="group"
+      >
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-0 bottom-0 z-10 border-l border-dashed border-primary/80"
+          style={{ left: `${histogram.thresholdPct}%` }}
+        />
+        {histogram.bins.map((bin) => {
+          const hasRetained = bin.retainedCount > 0;
+          const barHeight =
+            bin.count > 0 ? `${Math.max(12, bin.heightPct)}%` : "4%";
+          const barClass =
+            bin.count === 0
+              ? "bg-muted/60"
+              : hasRetained
+                ? "bg-emerald-500/85 hover:bg-emerald-500"
+                : "bg-muted-foreground/30 hover:bg-muted-foreground/50";
+          return (
+            <button
+              aria-label={`Edge weight ${bin.label}: ${bin.count} edge(s). Set min weight to ${bin.thresholdTarget.toFixed(2)}`}
+              className="group flex h-full min-w-0 flex-1 cursor-pointer flex-col items-center justify-end gap-0.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              key={bin.id}
+              onClick={() => onSelectThreshold?.(bin.thresholdTarget)}
+              title={`${bin.label}: ${bin.count} edge(s) (${bin.retainedCount} kept)`}
+              type="button"
+            >
+              <span
+                className={`block w-full rounded-t-xs transition-colors ${barClass}`}
+                style={{ height: barHeight }}
+              />
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground tabular-nums">
+        <span>{histogram.bins[0]?.label.split("–")[0] ?? "0.50"}</span>
+        <span>0.75</span>
+        <span>1.00</span>
+      </div>
+    </div>
+  );
+}
+
 export function ColabPatchQualityAuditPanel({
+  allEdges,
   audit,
-}: Readonly<{ audit: ColabPatchQualityAudit }>) {
-  if (audit.totalEdges === 0) return null;
+  minEdgeWeight = 0.5,
+  onMinEdgeWeightChange,
+}: Readonly<{
+  allEdges?: readonly ColabEdgeInput[];
+  audit: ColabPatchQualityAudit;
+  minEdgeWeight?: number;
+  onMinEdgeWeightChange?: (next: number) => void;
+}>) {
+  const histogramEdges = allEdges ?? [];
+  if (audit.totalEdges === 0 && histogramEdges.length === 0) return null;
 
   const segments = [
     {
@@ -40,12 +125,12 @@ export function ColabPatchQualityAuditPanel({
   ];
 
   return (
-    <div className="grid gap-2.5 rounded-lg border border-border bg-muted/20 p-3">
+    <div className="grid min-w-0 gap-2.5 rounded-lg border border-border bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <ShieldCheck
             aria-hidden="true"
-            className="h-3.5 w-3.5 text-muted-foreground"
+            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
           />
           <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Pre-Import Edge Hygiene &amp; Impact
@@ -53,7 +138,7 @@ export function ColabPatchQualityAuditPanel({
         </div>
         {audit.hygieneStatus === "clean" ? (
           <Badge className="gap-1" variant="secondary">
-            <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
+            <CheckCircle2 aria-hidden="true" className="h-3 w-3 shrink-0" />
             {audit.validEdgeCount}/{audit.totalEdges} hygiene clean
           </Badge>
         ) : (
@@ -61,63 +146,81 @@ export function ColabPatchQualityAuditPanel({
             className="gap-1 border-destructive/40 text-destructive"
             variant="outline"
           >
-            <AlertTriangle aria-hidden="true" className="h-3 w-3" />
+            <AlertTriangle aria-hidden="true" className="h-3 w-3 shrink-0" />
             {audit.issues.length} hygiene warning(s)
           </Badge>
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <div className="rounded-md border border-border/70 bg-card px-2.5 py-1.5">
-          <div className="text-[11px] text-muted-foreground">Nodes touched</div>
-          <div className="text-xs font-semibold text-foreground tabular-nums">
-            {audit.uniqueNodesTouched}
-          </div>
-        </div>
-        <div className="rounded-md border border-border/70 bg-card px-2.5 py-1.5">
-          <div className="text-[11px] text-muted-foreground">
-            Cluster bridges
-          </div>
-          <div className="text-xs font-semibold text-foreground tabular-nums">
-            {audit.crossClusterBridgeCount}
-          </div>
-        </div>
-        <div className="rounded-md border border-border/70 bg-card px-2.5 py-1.5">
-          <div className="text-[11px] text-muted-foreground">Mean weight</div>
-          <div className="text-xs font-semibold text-foreground tabular-nums">
-            {audit.meanEdgeWeight.toFixed(2)}
-          </div>
-        </div>
-        <div className="rounded-md border border-border/70 bg-card px-2.5 py-1.5">
-          <div className="text-[11px] text-muted-foreground">
-            High confidence
-          </div>
-          <div className="text-xs font-semibold text-foreground tabular-nums">
-            {audit.weightBuckets.high}/{audit.totalEdges}
-          </div>
-        </div>
-      </div>
+      {histogramEdges.length > 0 ? (
+        <ColabEdgeWeightHistogram
+          allEdges={histogramEdges}
+          minEdgeWeight={minEdgeWeight}
+          onSelectThreshold={onMinEdgeWeightChange}
+        />
+      ) : null}
 
-      <div className="grid gap-1">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-          <span>Edge confidence distribution</span>
-          <span className="tabular-nums">
-            {segments.map((s) => `${s.label}: ${s.count}`).join(" · ")}
-          </span>
-        </div>
-        <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
-          {segments.map((segment) =>
-            segment.count > 0 ? (
-              <div
-                className={segment.color}
-                key={segment.label}
-                style={{ width: `${(segment.count / audit.totalEdges) * 100}%` }}
-                title={`${segment.label}: ${segment.count}`}
-              />
-            ) : null,
-          )}
-        </div>
-      </div>
+      {audit.totalEdges > 0 ? (
+        <>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="rounded-md border border-border/70 bg-card px-2.5 py-1.5">
+              <div className="text-[11px] text-muted-foreground">
+                Nodes touched
+              </div>
+              <div className="text-xs font-semibold text-foreground tabular-nums">
+                {audit.uniqueNodesTouched}
+              </div>
+            </div>
+            <div className="rounded-md border border-border/70 bg-card px-2.5 py-1.5">
+              <div className="text-[11px] text-muted-foreground">
+                Cluster bridges
+              </div>
+              <div className="text-xs font-semibold text-foreground tabular-nums">
+                {audit.crossClusterBridgeCount}
+              </div>
+            </div>
+            <div className="rounded-md border border-border/70 bg-card px-2.5 py-1.5">
+              <div className="text-[11px] text-muted-foreground">
+                Mean weight
+              </div>
+              <div className="text-xs font-semibold text-foreground tabular-nums">
+                {audit.meanEdgeWeight.toFixed(2)}
+              </div>
+            </div>
+            <div className="rounded-md border border-border/70 bg-card px-2.5 py-1.5">
+              <div className="text-[11px] text-muted-foreground">
+                High confidence
+              </div>
+              <div className="text-xs font-semibold text-foreground tabular-nums">
+                {audit.weightBuckets.high}/{audit.totalEdges}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>Edge confidence distribution</span>
+              <span className="tabular-nums">
+                {segments.map((s) => `${s.label}: ${s.count}`).join(" · ")}
+              </span>
+            </div>
+            <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
+              {segments.map((segment) =>
+                segment.count > 0 ? (
+                  <div
+                    className={segment.color}
+                    key={segment.label}
+                    style={{
+                      width: `${(segment.count / audit.totalEdges) * 100}%`,
+                    }}
+                    title={`${segment.label}: ${segment.count}`}
+                  />
+                ) : null,
+              )}
+            </div>
+          </div>
+        </>
+      ) : null}
 
       {audit.relationshipCounts.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -158,12 +261,12 @@ export function ColabPatchDiffPanel({
   if (!baselineError && !diff) return null;
 
   return (
-    <div className="grid gap-2.5 rounded-lg border border-border bg-muted/20 p-3">
+    <div className="grid min-w-0 gap-2.5 rounded-lg border border-border bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <GitCompare
             aria-hidden="true"
-            className="h-3.5 w-3.5 text-muted-foreground"
+            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
           />
           <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Patch Snapshot Diff
@@ -180,7 +283,7 @@ export function ColabPatchDiffPanel({
           type="button"
           variant="ghost"
         >
-          <X aria-hidden="true" className="h-3.5 w-3.5" />
+          <X aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           Clear baseline
         </Button>
       </div>

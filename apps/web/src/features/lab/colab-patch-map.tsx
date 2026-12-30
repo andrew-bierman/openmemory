@@ -1,6 +1,16 @@
-import { Badge, Button } from "@openmemory/ui";
-import { BarChart3, ExternalLink, Map as MapIcon } from "lucide-react";
+import { Badge, Button, Input } from "@openmemory/ui";
+import {
+  BarChart3,
+  ExternalLink,
+  GitBranch,
+  Map as MapIcon,
+  Search,
+} from "lucide-react";
 import { useMemo, useState } from "react";
+import {
+  buildFocusedPointNeighborhood,
+  type FocusedMapNeighborhood,
+} from "./colab-patch-diagnostics";
 import {
   buildMemoryLabConfigFromLeaderboard,
   buildSemanticMapPoints,
@@ -10,24 +20,164 @@ import {
   type ColabEdgeInput,
   type ColabLeaderboardEntry,
   type ParsedColabPatch,
+  type SemanticMapPoint,
 } from "./colab-patch-model";
 
 const MAP_WIDTH = 400;
 const MAP_HEIGHT = 220;
 
+function ScatterMapClusterPills({
+  clusters,
+  effectiveClusterId,
+  onSelectCluster,
+}: Readonly<{
+  clusters: ColabClusterSummary[];
+  effectiveClusterId: string | null;
+  onSelectCluster: (clusterId: string | null) => void;
+}>) {
+  if (clusters.length === 0) return null;
+
+  return (
+    <div
+      aria-label="Filter 2D map by cluster"
+      className="flex flex-wrap items-center gap-1.5"
+      role="group"
+    >
+      <button
+        aria-pressed={effectiveClusterId === null}
+        className={
+          effectiveClusterId === null
+            ? "inline-flex cursor-pointer items-center gap-1 rounded-full border border-primary bg-background px-2 py-0.5 text-[11px] font-semibold text-foreground"
+            : "inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+        }
+        onClick={() => onSelectCluster(null)}
+        type="button"
+      >
+        All clusters
+      </button>
+      {clusters.slice(0, 8).map((cluster, idx) => {
+        const color =
+          CLUSTER_MAP_PALETTE[idx % CLUSTER_MAP_PALETTE.length] ?? "#2563eb";
+        const isActive = effectiveClusterId === cluster.clusterId;
+        return (
+          <button
+            aria-pressed={isActive}
+            className={
+              isActive
+                ? "inline-flex max-w-[200px] cursor-pointer items-center gap-1.5 rounded-full border border-primary bg-background px-2 py-0.5 text-[11px] font-semibold text-foreground"
+                : "inline-flex max-w-[200px] cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+            }
+            key={cluster.clusterId}
+            onClick={() => onSelectCluster(isActive ? null : cluster.clusterId)}
+            type="button"
+          >
+            <i
+              aria-hidden="true"
+              className="inline-block h-2 w-2 shrink-0 rounded-full"
+              style={{ backgroundColor: color }}
+            />
+            <span className="truncate">{cluster.label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function ScatterMapFocusStrip({
+  focusedPoint,
+  neighborhood,
+  onFocusPoint,
+  onInspect,
+}: Readonly<{
+  focusedPoint: SemanticMapPoint;
+  neighborhood: FocusedMapNeighborhood | null;
+  onFocusPoint: (memoryId: string) => void;
+  onInspect: (memoryId: string) => void;
+}>) {
+  return (
+    <div className="grid gap-1.5 rounded-md border border-border/80 bg-card px-2.5 py-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="font-mono font-semibold text-foreground">
+            {focusedPoint.id}
+          </span>
+          <Badge variant="outline">{focusedPoint.clusterLabel}</Badge>
+          {focusedPoint.isMedoid ? (
+            <Badge variant="secondary">Medoid</Badge>
+          ) : null}
+          {neighborhood ? (
+            <span className="text-[11px] text-muted-foreground tabular-nums">
+              {neighborhood.degree} link(s)
+              {neighborhood.bridgeCount > 0
+                ? ` · ${neighborhood.bridgeCount} bridge(s)`
+                : ""}
+            </span>
+          ) : null}
+        </div>
+        <Button
+          onClick={() => onInspect(focusedPoint.id)}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          <ExternalLink aria-hidden="true" className="h-3 w-3 shrink-0" />
+          Inspect
+        </Button>
+      </div>
+      {neighborhood && neighborhood.neighbors.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="text-[11px] text-muted-foreground">Neighbors:</span>
+          {neighborhood.neighbors.slice(0, 5).map((neighbor) => (
+            <button
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 font-mono text-[10px] text-foreground hover:border-primary"
+              key={neighbor.id}
+              onClick={() => onFocusPoint(neighbor.id)}
+              title={`${neighbor.relationship} (${neighbor.weight.toFixed(2)}) · ${neighbor.clusterLabel}`}
+              type="button"
+            >
+              <span>{neighbor.id}</span>
+              <span className="text-muted-foreground tabular-nums">
+                {neighbor.weight.toFixed(2)}
+              </span>
+              {neighbor.isBridge ? (
+                <span className="font-sans text-[9px] font-semibold text-amber-600 dark:text-amber-400">
+                  bridge
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function ColabSemanticScatterMap({
+  activeClusterId: controlledClusterId,
   clusters,
   filteredEdges,
+  onActiveClusterChange,
   onInspect,
   projections,
 }: Readonly<{
+  activeClusterId?: string | null;
   clusters: ColabClusterSummary[];
   filteredEdges: ColabEdgeInput[];
+  onActiveClusterChange?: (clusterId: string | null) => void;
   onInspect: (memoryId: string) => void;
   projections: ParsedColabPatch["projections"];
 }>) {
-  const [activeClusterId, setActiveClusterId] = useState<string | null>(null);
+  const [internalClusterId, setInternalClusterId] = useState<string | null>(
+    null,
+  );
   const [focusedPointId, setFocusedPointId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [bridgesOnly, setBridgesOnly] = useState(false);
+
+  const activeClusterId =
+    controlledClusterId !== undefined ? controlledClusterId : internalClusterId;
+  const setActiveClusterId = onActiveClusterChange ?? setInternalClusterId;
 
   const points = useMemo(
     () =>
@@ -50,7 +200,27 @@ export function ColabSemanticScatterMap({
       ? activeClusterId
       : null;
 
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const matchingPointIds = useMemo(() => {
+    if (!normalizedQuery) return null;
+    const matches = new Set<string>();
+    for (const pt of points) {
+      if (
+        pt.id.toLowerCase().includes(normalizedQuery) ||
+        pt.clusterLabel.toLowerCase().includes(normalizedQuery)
+      ) {
+        matches.add(pt.id);
+      }
+    }
+    return matches;
+  }, [normalizedQuery, points]);
+
   const focusedPoint = focusedPointId ? pointById.get(focusedPointId) : null;
+  const focusedNeighborhood = useMemo(
+    () =>
+      buildFocusedPointNeighborhood(focusedPointId, filteredEdges, pointById),
+    [filteredEdges, focusedPointId, pointById],
+  );
 
   if (points.length === 0) return null;
 
@@ -59,97 +229,77 @@ export function ColabSemanticScatterMap({
       const source = pointById.get(edge.sourceId);
       const target = pointById.get(edge.targetId);
       if (!source || !target) return null;
+      const isBridge =
+        source.clusterId !== null &&
+        target.clusterId !== null &&
+        source.clusterId !== target.clusterId;
+      if (bridgesOnly && !isBridge) return null;
       const dimmed =
         effectiveClusterId !== null &&
         source.clusterId !== effectiveClusterId &&
         target.clusterId !== effectiveClusterId;
-      return { dimmed, edge, source, target };
+      return { dimmed, edge, isBridge, source, target };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
 
   return (
-    <div className="grid gap-2.5 rounded-lg border border-border bg-muted/20 p-3">
+    <div className="grid min-w-0 gap-2.5 rounded-lg border border-border bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <MapIcon
             aria-hidden="true"
-            className="h-3.5 w-3.5 text-muted-foreground"
+            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
           />
           <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             2D Semantic Cluster Map ({points.length} memories)
           </h4>
         </div>
-        {focusedPoint ? (
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="font-mono font-medium text-foreground">
-              {focusedPoint.id}
-            </span>
-            <Badge variant="outline">{focusedPoint.clusterLabel}</Badge>
-            <Button
-              onClick={() => onInspect(focusedPoint.id)}
-              size="sm"
-              type="button"
-              variant="ghost"
-            >
-              <ExternalLink aria-hidden="true" className="h-3 w-3" />
-              Inspect
-            </Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative min-w-0">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 shrink-0 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              aria-label="Search 2D semantic map by memory ID or cluster"
+              className="h-7 w-40 pl-6 text-xs"
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="Find ID / cluster..."
+              value={searchQuery}
+            />
           </div>
-        ) : (
-          <span className="text-[11px] text-muted-foreground">
-            Click a point to inspect · rings mark cluster medoids
-          </span>
-        )}
+          <Button
+            aria-pressed={bridgesOnly}
+            onClick={() => setBridgesOnly((prev) => !prev)}
+            size="sm"
+            type="button"
+            variant={bridgesOnly ? "default" : "outline"}
+          >
+            <GitBranch aria-hidden="true" className="h-3 w-3 shrink-0" />
+            Bridges only
+          </Button>
+        </div>
       </div>
 
-      {clusters.length > 0 ? (
-        <div
-          aria-label="Filter 2D map by cluster"
-          className="flex flex-wrap items-center gap-1.5"
-          role="group"
-        >
-          <button
-            aria-pressed={effectiveClusterId === null}
-            className={
-              effectiveClusterId === null
-                ? "inline-flex cursor-pointer items-center gap-1 rounded-full border border-primary bg-background px-2 py-0.5 text-[11px] font-semibold text-foreground"
-                : "inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
-            }
-            onClick={() => setActiveClusterId(null)}
-            type="button"
-          >
-            All clusters
-          </button>
-          {clusters.slice(0, 8).map((cluster, idx) => {
-            const color =
-              CLUSTER_MAP_PALETTE[idx % CLUSTER_MAP_PALETTE.length] ??
-              "#2563eb";
-            const isActive = effectiveClusterId === cluster.clusterId;
-            return (
-              <button
-                aria-pressed={isActive}
-                className={
-                  isActive
-                    ? "inline-flex max-w-[200px] cursor-pointer items-center gap-1.5 rounded-full border border-primary bg-background px-2 py-0.5 text-[11px] font-semibold text-foreground"
-                    : "inline-flex max-w-[200px] cursor-pointer items-center gap-1.5 rounded-full border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
-                }
-                key={cluster.clusterId}
-                onClick={() =>
-                  setActiveClusterId(isActive ? null : cluster.clusterId)
-                }
-                type="button"
-              >
-                <i
-                  aria-hidden="true"
-                  className="inline-block h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: color }}
-                />
-                <span className="truncate">{cluster.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      ) : null}
+      <ScatterMapClusterPills
+        clusters={clusters}
+        effectiveClusterId={effectiveClusterId}
+        onSelectCluster={setActiveClusterId}
+      />
+
+      {focusedPoint ? (
+        <ScatterMapFocusStrip
+          focusedPoint={focusedPoint}
+          neighborhood={focusedNeighborhood}
+          onFocusPoint={setFocusedPointId}
+          onInspect={onInspect}
+        />
+      ) : (
+        <span className="text-[11px] text-muted-foreground">
+          Click any memory node to inspect neighbors · rings mark cluster
+          medoids · dashed amber lines show cross-cluster bridges
+        </span>
+      )}
 
       <div className="overflow-hidden rounded-md border border-border bg-card">
         <svg
@@ -176,11 +326,12 @@ export function ColabSemanticScatterMap({
             y1={MAP_HEIGHT / 2}
             y2={MAP_HEIGHT / 2}
           />
-          {visibleEdges.map(({ dimmed, edge, source, target }) => (
+          {visibleEdges.map(({ dimmed, edge, isBridge, source, target }) => (
             <line
               key={`${edge.sourceId}:${edge.relationship}:${edge.targetId}`}
-              stroke="currentColor"
-              strokeOpacity={dimmed ? 0.08 : 0.35}
+              stroke={isBridge ? "#d97706" : "currentColor"}
+              strokeDasharray={isBridge ? "4 2" : undefined}
+              strokeOpacity={dimmed ? 0.08 : isBridge ? 0.65 : 0.32}
               strokeWidth={Math.max(1, (edge.weight ?? 0.7) * 2)}
               x1={source.svgX}
               x2={target.svgX}
@@ -189,9 +340,12 @@ export function ColabSemanticScatterMap({
             />
           ))}
           {points.map((pt) => {
-            const isDimmed =
+            const dimmedByCluster =
               effectiveClusterId !== null &&
               pt.clusterId !== effectiveClusterId;
+            const dimmedBySearch =
+              matchingPointIds !== null && !matchingPointIds.has(pt.id);
+            const isDimmed = dimmedByCluster || dimmedBySearch;
             const isFocused = focusedPointId === pt.id;
             return (
               <g
@@ -204,7 +358,7 @@ export function ColabSemanticScatterMap({
                     cx={pt.svgX}
                     cy={pt.svgY}
                     fill="none"
-                    opacity={isDimmed ? 0.2 : 0.9}
+                    opacity={isDimmed ? 0.16 : 0.92}
                     r={isFocused ? 9.5 : 8}
                     stroke={pt.color}
                     strokeWidth={isFocused ? 2 : 1.5}
@@ -214,7 +368,7 @@ export function ColabSemanticScatterMap({
                   cx={pt.svgX}
                   cy={pt.svgY}
                   fill={pt.color}
-                  opacity={isDimmed ? 0.2 : 0.9}
+                  opacity={isDimmed ? 0.16 : 0.92}
                   r={pt.isMedoid ? 5.5 : 4.2}
                 >
                   <title>{`${pt.id} (${pt.clusterLabel})`}</title>
@@ -294,11 +448,11 @@ export function ColabEvalLeaderboardPanel({
   if (leaderboard.length === 0 && !ageBuckets) return null;
 
   return (
-    <div className="grid gap-2.5 rounded-lg border border-border bg-muted/20 p-3">
-      <div className="flex items-center gap-1.5">
+    <div className="grid min-w-0 gap-2.5 rounded-lg border border-border bg-muted/20 p-3">
+      <div className="flex min-w-0 items-center gap-1.5">
         <BarChart3
           aria-hidden="true"
-          className="h-3.5 w-3.5 text-muted-foreground"
+          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
         />
         <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Retrieval &amp; Temporal-Decay Leaderboard
