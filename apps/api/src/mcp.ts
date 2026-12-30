@@ -1255,67 +1255,53 @@ async function handleMcpRequest(
     },
   );
 
-  server.registerResource(
-    "lenses",
-    "openmemory://lenses",
-    {
-      title: "OpenMemory Lenses",
-      description:
-        "Configured memory lenses and their filter rules for scoped recall and writes.",
-      mimeType: "application/json",
-      annotations: {
-        audience: ["assistant"],
-        priority: 0.6,
+  if (!pinnedLens) {
+    server.registerResource(
+      "lenses",
+      "openmemory://lenses",
+      {
+        title: "OpenMemory Lenses",
+        description:
+          "Configured memory lenses and their filter rules for scoped recall and writes.",
+        mimeType: "application/json",
+        annotations: {
+          audience: ["assistant"],
+          priority: 0.6,
+        },
       },
-    },
-    async (uri) => {
-      const lenses = await safely(async () => {
-        if (pinnedLens) {
-          const lens = await graph.getLens(pinnedLens);
-          return lens ? [lens] : [];
-        }
-        return graph.listLenses();
-      });
-      return textResource(
-        uri,
-        JSON.stringify({ lenses }, null, 2),
-        "application/json",
-      );
-    },
-  );
+      async (uri) => {
+        const lenses = await safely(() => graph.listLenses());
+        return textResource(
+          uri,
+          JSON.stringify({ lenses }, null, 2),
+          "application/json",
+        );
+      },
+    );
 
-  server.registerResource(
-    "stats",
-    "openmemory://stats",
-    {
-      title: "OpenMemory Graph Stats",
-      description:
-        "Memory, edge, entity, tag, and relationship statistics for this graph.",
-      mimeType: "application/json",
-      annotations: {
-        audience: ["assistant"],
-        priority: 0.5,
+    server.registerResource(
+      "stats",
+      "openmemory://stats",
+      {
+        title: "OpenMemory Graph Stats",
+        description:
+          "Memory, edge, entity, tag, and relationship statistics for this graph.",
+        mimeType: "application/json",
+        annotations: {
+          audience: ["assistant"],
+          priority: 0.5,
+        },
       },
-    },
-    async (uri) => {
-      const stats = await safely(async () => {
-        if (pinnedLens) {
-          return {
-            lens: pinnedLens,
-            scoped: true,
-            message:
-              "Graph-wide stats are unavailable on a lens-pinned connection.",
-          };
-        }
-        return graph.getStats();
-      });
-      return textResource(
-        uri,
-        JSON.stringify(stats, null, 2),
-        "application/json",
-      );
-    },
-  );
+      async (uri) => {
+        const stats = await safely(() => graph.getStats());
+        return textResource(
+          uri,
+          JSON.stringify(stats, null, 2),
+          "application/json",
+        );
+      },
+    );
+  }
 
   server.registerPrompt(
     "context",
