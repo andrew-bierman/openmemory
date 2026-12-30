@@ -171,6 +171,10 @@ describe("MCP tools over the real transport", () => {
       .map((tool) => tool.name);
     expect(readOnly.sort()).toEqual([
       "dream_list",
+      "get_memory",
+      "lenses",
+      "memory_history",
+      "neighbors",
       "profile",
       "recall",
       "shared_list",
@@ -183,7 +187,7 @@ describe("MCP tools over the real transport", () => {
       .filter((tool) => tool.annotations?.destructiveHint)
       .map((tool) => tool.name);
     expect(destructive).toEqual(["forget"]);
-    expect(tools).toHaveLength(13);
+    expect(tools).toHaveLength(18);
   });
 
   test("input over the limits is refused before anything is charged or written", async () => {
@@ -262,5 +266,140 @@ describe("MCP tools over the real transport", () => {
     expect(revertNoRun.text).toContain(
       "runId is required to revert a run.",
     );
+  });
+
+  test("get_memory, memory_history, link_memories, neighbors, lenses, and resources work end-to-end", async () => {
+    const h = await harness();
+    await h.graph.saveLens("work", {
+      name: "Work",
+      includeTags: ["work"],
+      excludeTags: [],
+      types: [],
+    });
+
+    const first = await h.call("remember", {
+      content: "Kestrel API runs on Cloudflare Workers.",
+      tags: ["work"],
+      type: "fact",
+      validFrom: "2026-01-01T00:00:00Z",
+    });
+    const second = await h.call("remember", {
+      content: "Kestrel API deploys with Wrangler.",
+      tags: ["work"],
+      type: "procedure",
+    });
+    const firstId = /mem_[\w-]+/.exec(first.text)?.[0];
+    const secondId = /mem_[\w-]+/.exec(second.text)?.[0];
+    if (!firstId || !secondId) {
+      throw new Error("Expected memory ids from remember");
+    }
+
+    const detail = await h.call("get_memory", { id: firstId });
+    expect(detail.isError).toBeFalsy();
+    expect(JSON.parse(detail.text)).toMatchObject({
+      id: firstId,
+      content: "Kestrel API runs on Cloudflare Workers.",
+      tags: expect.arrayContaining(["work"]),
+    });
+
+    const linked = await h.call("link_memories", {
+      sourceId: firstId,
+      targetId: secondId,
+      relationship: "depends_on",
+      weight: 0.9,
+      validFrom: "2026-01-01T00:00:00Z",
+      validUntil: "2099-01-01T00:00:00Z",
+    });
+    expect(linked.isError).toBeFalsy();
+    expect(linked.text).toContain(
+      `Linked ${firstId} --[depends_on w=0.90]--> ${secondId}`,
+    );
+
+    const selfLoop = await h.call("link_memories", {
+      sourceId: firstId,
+      targetId: firstId,
+      relationship: "relates_to",
+    });
+    expect(selfLoop.isError).toBe(true);
+
+    const filteredNeighbors = await h.call("neighbors", {
+      id: firstId,
+      relationship: "depends_on",
+    });
+    expect(filteredNeighbors.isError).toBeFalsy();
+    const neighborPayload = JSON.parse(filteredNeighbors.text) as {
+      id: string;
+      items: Array<{ targetId: string; relationship: string }>;
+    };
+    expect(neighborPayload.id).toBe(firstId);
+    expect(neighborPayload.items).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          targetId: secondId,
+          relationship: "depends_on",
+        }),
+      ]),
+    );
+
+    const history = await h.call("memory_history", { id: firstId, limit: 10 });
+    expect(history.isError).toBeFalsy();
+    expect(JSON.parse(history.text)).toMatchObject({
+      current: { id: firstId },
+    });
+
+    const lensesRes = await h.call("lenses", {});
+    expect(lensesRes.isError).toBeFalsy();
+    expect(JSON.parse(lensesRes.text)).toMatchObject({
+      lenses: [expect.objectContaining({ id: "work", name: "Work" })],
+    });
+
+    // recall with includeProfile: false omits Profile section while forwarding full tuning.
+    const recalled = await h.call("recall", {
+      query: "Kestrel API Wrangler",
+      includeProfile: false,
+      hopDepth: 3,
+      decayModel: "act_r",
+      decayHalfLifeDays: 60,
+      semanticWeight: 0.5,
+      keywordWeight: 0.4,
+      graphWeight: 0.3,
+      explain: true,
+    });
+    expect(recalled.isError).toBeFalsy();
+    expect(recalled.text).not.toContain("Profile\n");
+    expect(recalled.text).toContain(firstId);
+
+    // profile supports asOf historical timestamp reconstruction.
+    const historicalProfile = await h.call("profile", {
+      asOf: "2020-01-01T00:00:00Z",
+    });
+    expect(historicalProfile.isError).toBeFalsy();
+
+    // openmemory://lenses and openmemory://stats resources return structured JSON.
+    const lensesResource = (await h.rpc("resources/read", {
+      uri: "openmemory://lenses",
+    })) as { result?: { contents?: Array<{ text: string }> } };
+    expect(
+      JSON.parse(lensesResource.result?.contents?.[0]?.text ?? "{}"),
+    ).toMatchObject({
+      lenses: [expect.objectContaining({ id: "work" })],
+    });
+
+    const statsResource = (await h.rpc("resources/read", {
+      uri: "openmemory://stats",
+    })) as { result?: { contents?: Array<{ text: string }> } };
+    expect(
+      JSON.parse(statsResource.result?.contents?.[0]?.text ?? "{}"),
+    ).toMatchObject({
+      activeMemories: 2,
+    });
+
+    // Forgotten memory is hidden from get_memory, memory_history, and neighbors.
+    await h.call("forget", { id: firstId });
+    expect((await h.call("get_memory", { id: firstId })).isError).toBe(true);
+    expect((await h.call("memory_history", { id: firstId })).isError).toBe(
+      true,
+    );
+    expect((await h.call("neighbors", { id: firstId })).isError).toBe(true);
   });
 });
