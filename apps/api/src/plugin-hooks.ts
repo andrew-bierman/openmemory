@@ -341,13 +341,11 @@ export async function runDreamPlugins(options: {
   const proposals: DreamProposal[] = [];
   const seen = new Set<string>();
   const now = options.now ?? new Date().toISOString();
-  for (const result of results) {
+  const cap = options.maxProposals ?? Number.POSITIVE_INFINITY;
+  outer: for (const result of results) {
     if (!result.ok || !result.output) continue;
     for (const operation of result.output.operations) {
-      if (
-        proposals.length >= (options.maxProposals ?? Number.POSITIVE_INFINITY)
-      )
-        break;
+      if (proposals.length >= cap) break outer;
       const referenced = dreamOperationMemoryIds(operation);
       // A plugin may only propose work on memories it was actually sent.
       if (
@@ -358,7 +356,6 @@ export async function runDreamPlugins(options: {
       }
       const key = `${operation.kind}\u0000${JSON.stringify(operation.payload)}`;
       if (seen.has(key)) continue;
-      seen.add(key);
       try {
         proposals.push(
           DreamProposalSchema.parse({
@@ -370,6 +367,9 @@ export async function runDreamPlugins(options: {
             createdAt: now,
           }),
         );
+        // Mark seen only after a successful parse, so a malformed
+        // operation does not block an identical valid one.
+        seen.add(key);
       } catch {
         // A malformed operation must never abort the dream run.
       }

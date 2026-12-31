@@ -217,11 +217,9 @@ export async function analyzeDreamGraph(options: {
     aiProposals = aiResult.proposals;
   }
 
-  const mergedProposals = mergeDreamProposals(
-    deterministicProposals,
-    aiProposals,
-    parsed.maxProposals,
-  );
+  // Run plugins before merging so their proposals reserve slots:
+  // merging deterministic+AI first at full maxProposals would starve
+  // every plugin proposal when the deterministic pass fills the cap.
   let pluginProposals: DreamProposal[] = [];
   if (options.plugins) {
     // Fail-open: a plugin error, timeout, or bad output never aborts
@@ -238,6 +236,11 @@ export async function analyzeDreamGraph(options: {
     }).catch(() => ({ proposals: [] as DreamProposal[], results: [] }));
     pluginProposals = dreamPlugins.proposals;
   }
+  const mergedProposals = mergeDreamProposals(
+    deterministicProposals,
+    aiProposals,
+    Math.max(0, parsed.maxProposals - pluginProposals.length),
+  );
   const allProposals = mergeDreamProposals(
     mergedProposals,
     pluginProposals,
