@@ -5,6 +5,7 @@ import {
   Button,
   CommandPalette,
   type CommandPaletteItem,
+  rankCommandPaletteItems,
 } from "@openmemory/ui";
 import { useNavigate } from "@tanstack/react-router";
 import { Network } from "lucide-react";
@@ -500,14 +501,18 @@ function CommandPaletteDialog({
           ),
         }));
     const filteredCommands = filterPaletteCommands(commands, trimmed);
-    const commandItems: PaletteItem[] = filteredCommands.map((command) => ({
-      description: command.description,
-      group: command.group,
-      id: command.id,
-      label: command.label,
-      onSelect: command.run,
-      shortcut: command.shortcut,
-    }));
+    const commandItems: PaletteItem[] = rankCommandPaletteItems(
+      filteredCommands.map((command) => ({
+        description: command.description,
+        group: command.group,
+        id: command.id,
+        keywords: command.keywords,
+        label: command.label,
+        onSelect: command.run,
+        shortcut: command.shortcut,
+      })),
+      trimmed,
+    );
     return [...memoryItems, ...commandItems];
   }, [commands, matches, openMemory, query, recent.memories]);
 

@@ -15,6 +15,8 @@ export type CommandPaletteItem = {
   id: string;
   /** Text shown in the item (and used for the accessible name). */
   label: string;
+  /** Extra search terms, e.g. synonyms a caller matches on. */
+  keywords?: readonly string[];
   /** Runs when the item is chosen with the mouse or the keyboard. */
   onSelect: () => void;
   /** Renders the item instead of its plain label, e.g. with highlights. */
@@ -84,7 +86,16 @@ function commandPaletteRank(
   if (label.includes(needle)) {
     return 2;
   }
-  if (tokens.every((token) => label.includes(token) || group.includes(token))) {
+  if (
+    tokens.every(
+      (token) =>
+        label.includes(token) ||
+        group.includes(token) ||
+        (item.keywords ?? []).some((keyword) =>
+          keyword.toLowerCase().includes(token),
+        ),
+    )
+  ) {
     return 3;
   }
   if (isSubsequence(needle, label)) {

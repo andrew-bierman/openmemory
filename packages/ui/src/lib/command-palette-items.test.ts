@@ -7,12 +7,13 @@ import {
 function item(
   id: string,
   label: string,
-  options: { disabled?: boolean; group?: string } = {},
+  options: { disabled?: boolean; group?: string; keywords?: string[] } = {},
 ): CommandPaletteItem {
   return {
     disabled: options.disabled,
     group: options.group,
     id,
+    keywords: options.keywords,
     label,
     onSelect: () => undefined,
   };
@@ -73,6 +74,24 @@ describe("rankCommandPaletteItems", () => {
     expect(ids(rankCommandPaletteItems(items, "lab"))).toEqual([
       "substring",
       "exact",
+    ]);
+  });
+
+  test("matches keyword-only items below label matches", () => {
+    const items = [
+      item("keyword", "Go home", {
+        group: "Go to",
+        keywords: ["recall", "table"],
+      }),
+      item("prefix", "Home dashboard", { group: "Go to" }),
+    ];
+    expect(ids(rankCommandPaletteItems(items, "home"))).toEqual([
+      "prefix",
+      "keyword",
+    ]);
+    expect(ids(rankCommandPaletteItems(items, "recall"))).toEqual(["keyword"]);
+    expect(ids(rankCommandPaletteItems(items, "home recall"))).toEqual([
+      "keyword",
     ]);
   });
 

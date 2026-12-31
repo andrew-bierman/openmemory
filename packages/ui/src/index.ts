@@ -30,10 +30,7 @@ export {
   SectionCard,
   type SectionCardProps,
 } from "./components/card";
-export {
-  CodeBlock,
-  type CodeBlockProps,
-} from "./components/code-block";
+export { CodeBlock, type CodeBlockProps } from "./components/code-block";
 export {
   CommandPalette,
   type CommandPaletteProps,
