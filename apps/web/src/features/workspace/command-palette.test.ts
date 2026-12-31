@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { type CommandPaletteItem, nextActiveItem } from "@openmemory/ui";
 import {
-  filterPaletteCommands,
-  type PaletteFilterableCommand,
-} from "./command-palette-filter";
+  type CommandPaletteItem,
+  nextActiveItem,
+  rankCommandPaletteItems,
+} from "@openmemory/ui";
 
 function item(id: string, disabled = false): CommandPaletteItem {
   return {
@@ -55,26 +55,72 @@ describe("nextActiveItem", () => {
   });
 });
 
-describe("filterPaletteCommands", () => {
-  const commands: PaletteFilterableCommand[] = [
-    { group: "Go to", id: "go-memories", label: "Memories" },
+describe("rankCommandPaletteItems (workspace palette commands)", () => {
+  // Mirrors the command list built by usePaletteCommands, in its original
+  // order: Go to first, then Actions, then Presets.
+  const commands: CommandPaletteItem[] = [
+    {
+      group: "Go to",
+      id: "go-memories",
+      keywords: ["home", "recall", "table"],
+      label: "Memories",
+      onSelect: () => undefined,
+    },
     {
       group: "Go to",
       id: "go-brain",
       keywords: ["graph", "map"],
       label: "Brain",
+      onSelect: () => undefined,
     },
-    { group: "Actions", id: "capture", label: "Capture a memory" },
+    {
+      group: "Actions",
+      id: "capture",
+      label: "Capture a memory",
+      onSelect: () => undefined,
+    },
     {
       group: "Presets",
       id: "preset-coding",
       keywords: ["lab", "preset"],
       label: "Preset: Coding & Decisions",
+      onSelect: () => undefined,
     },
   ];
 
+  test("finds fuzzy-only matches the old pre-filter dropped", () => {
+    expect(rankCommandPaletteItems(commands, "brn").map((c) => c.id)).toEqual([
+      "go-brain",
+    ]);
+    expect(rankCommandPaletteItems(commands, "cpt").map((c) => c.id)).toEqual([
+      "capture",
+    ]);
+  });
+
+  test("keeps groups in original command order, not rank order", () => {
+    // "Brn" is an exact match in the later group; the fuzzy "Brain" in
+    // the earlier group must still come first.
+    const fuzzyFirst: CommandPaletteItem[] = [
+      {
+        group: "Go to",
+        id: "go-brain",
+        label: "Brain",
+        onSelect: () => undefined,
+      },
+      {
+        group: "Actions",
+        id: "brn",
+        label: "Brn",
+        onSelect: () => undefined,
+      },
+    ];
+    expect(rankCommandPaletteItems(fuzzyFirst, "brn").map((c) => c.id)).toEqual(
+      ["go-brain", "brn"],
+    );
+  });
+
   test("returns all commands in original order for blank queries", () => {
-    expect(filterPaletteCommands(commands, "   ").map((c) => c.id)).toEqual([
+    expect(rankCommandPaletteItems(commands, "   ").map((c) => c.id)).toEqual([
       "go-memories",
       "go-brain",
       "capture",
@@ -82,22 +128,7 @@ describe("filterPaletteCommands", () => {
     ]);
   });
 
-  test("ranks exact and prefix label matches ahead of substring and keyword matches", () => {
-    expect(filterPaletteCommands(commands, "brain").map((c) => c.id)).toEqual([
-      "go-brain",
-    ]);
-    expect(filterPaletteCommands(commands, "capture").map((c) => c.id)).toEqual(
-      ["capture"],
-    );
-    expect(
-      filterPaletteCommands(commands, "preset coding").map((c) => c.id),
-    ).toEqual(["preset-coding"]);
-    expect(filterPaletteCommands(commands, "graph").map((c) => c.id)).toEqual([
-      "go-brain",
-    ]);
-  });
-
   test("returns empty array when no command matches", () => {
-    expect(filterPaletteCommands(commands, "needle")).toEqual([]);
+    expect(rankCommandPaletteItems(commands, "needle")).toEqual([]);
   });
 });

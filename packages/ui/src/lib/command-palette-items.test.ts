@@ -77,6 +77,19 @@ describe("rankCommandPaletteItems", () => {
     ]);
   });
 
+  test("keeps groups in first-appearance order even for fuzzy matches", () => {
+    const items = [
+      item("fuzzy", "Brain", { group: "Go to" }),
+      item("exact", "Brn", { group: "Actions" }),
+    ];
+    // The exact match lives in the later group, so the fuzzy match in the
+    // earlier group stays first.
+    expect(ids(rankCommandPaletteItems(items, "brn"))).toEqual([
+      "fuzzy",
+      "exact",
+    ]);
+  });
+
   test("matches keyword-only items below label matches", () => {
     const items = [
       item("keyword", "Go home", {
