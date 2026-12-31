@@ -96,7 +96,7 @@ afterEach(() => errorSpy.mockRestore());
 describe("MCP prompts over the real transport", () => {
   test("lists the context, lens-review and decision-summary prompts", async () => {
     const { rpc } = await harness();
-    const prompts = (await rpc("prompts/list")).result?.prompts ?? [];
+    const prompts = (await rpc("prompts/list"))?.result?.prompts ?? [];
     expect(prompts.map((prompt) => prompt.name).sort()).toEqual([
       "context",
       "review_lens_memories",
@@ -109,7 +109,7 @@ describe("MCP prompts over the real transport", () => {
 
   test("every tool declares all four annotation hints", async () => {
     const { rpc } = await harness();
-    const tools = (await rpc("tools/list")).result?.tools ?? [];
+    const tools = (await rpc("tools/list"))?.result?.tools ?? [];
     expect(tools.length).toBeGreaterThan(0);
     for (const tool of tools) {
       expect(tool.annotations, tool.name).toBeDefined();
