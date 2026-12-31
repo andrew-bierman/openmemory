@@ -50,7 +50,7 @@ async function harness() {
   const env = {
     MEMORY_GRAPHS: { idFromName: (name: string) => name, get: () => graph },
   } as unknown as Env;
-  const post = (body: unknown) =>
+  const post = (body: unknown, extra: Record<string, string> = {}) =>
     createOpenMemoryMcpHandler()(
       new Request("http://localhost:8787/mcp", {
         method: "POST",
@@ -58,18 +58,27 @@ async function harness() {
           "content-type": "application/json",
           accept: "application/json, text/event-stream",
           "x-openmemory-user-id": "user-a",
+          ...extra,
         },
         body: JSON.stringify(body),
       }),
       env,
       {} as ExecutionContext,
     );
-  const rpc = async (method: string, params: unknown = {}) =>
-    (await (await post({ jsonrpc: "2.0", id: 1, method, params })).json()) as
-      | RpcResponse
-      | undefined;
-  const prompt = async (name: string, args: unknown = {}) => {
-    const response = await rpc("prompts/get", { name, arguments: args });
+  const rpc = async (
+    method: string,
+    params: unknown = {},
+    extra: Record<string, string> = {},
+  ) =>
+    (await (
+      await post({ jsonrpc: "2.0", id: 1, method, params }, extra)
+    ).json()) as RpcResponse | undefined;
+  const prompt = async (
+    name: string,
+    args: unknown = {},
+    extra: Record<string, string> = {},
+  ) => {
+    const response = await rpc("prompts/get", { name, arguments: args }, extra);
     return {
       error: response?.error,
       text: response?.result?.messages?.[0]?.content?.text ?? "",
@@ -179,6 +188,68 @@ describe("MCP prompts over the real transport", () => {
     expect(result.text).toContain("Summarize");
     expect(result.text).toContain("Use Durable Objects for session tokens");
     expect(result.text).not.toContain("Kestrel owns billing");
+  });
+
+  test("review_lens_memories rejects a lens other than the pinned one", async () => {
+    const { graph, prompt } = await harness();
+    await graph.saveLens("alpha", { includeTags: ["red"] });
+    await graph.saveLens("beta", { includeTags: ["blue"] });
+    const result = await prompt(
+      "review_lens_memories",
+      { lens: "beta" },
+      { "x-openmemory-lens": "alpha" },
+    );
+    expect(result.error).toBeDefined();
+    expect(result.text).not.toContain("beta");
+  });
+
+  test("review_lens_memories uses the pinned lens when none is given", async () => {
+    const { graph, prompt } = await harness();
+    await graph.saveLens("alpha", { includeTags: ["red"] });
+    await graph.createMemory({
+      content: "Pinned red memory",
+      tags: ["red"],
+    });
+    const result = await prompt(
+      "review_lens_memories",
+      {},
+      {
+        "x-openmemory-lens": "alpha",
+      },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.text).toContain("Pinned red memory");
+  });
+
+  test("summarize_recent_decisions finds decisions behind newer facts", async () => {
+    const { graph, prompt } = await harness();
+    await graph.createMemory({
+      content: "Older decision behind facts",
+      type: "decision",
+    });
+    for (let i = 0; i < 10; i++) {
+      await graph.createMemory({ content: `Newer fact ${i}`, type: "fact" });
+    }
+    const result = await prompt("summarize_recent_decisions");
+    expect(result.error).toBeUndefined();
+    expect(result.text).toContain("Older decision behind facts");
+    expect(result.text).not.toContain("Newer fact");
+  });
+
+  test("summarize_recent_decisions honours limit across pages", async () => {
+    const { graph, prompt } = await harness();
+    await graph.createMemory({ content: "Decision one", type: "decision" });
+    await graph.createMemory({ content: "Decision two", type: "decision" });
+    await graph.createMemory({ content: "Decision three", type: "decision" });
+    for (let i = 0; i < 10; i++) {
+      await graph.createMemory({ content: `Fact ${i}`, type: "fact" });
+    }
+    const result = await prompt("summarize_recent_decisions", { limit: "2" });
+    expect(result.error).toBeUndefined();
+    const decisions = ["Decision one", "Decision two", "Decision three"].filter(
+      (content) => result.text.includes(content),
+    );
+    expect(decisions).toHaveLength(2);
   });
 
   test("summarize_recent_decisions reports when no decisions exist", async () => {

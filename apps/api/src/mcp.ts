@@ -269,7 +269,9 @@ const RECALL_PARAMS = {
   decayModel: z
     .enum(["fademem", "act_r", "none"])
     .optional()
-    .describe("Optional temporal decay model: fademem (default), act_r, or none."),
+    .describe(
+      "Optional temporal decay model: fademem (default), act_r, or none.",
+    ),
   decayHalfLifeDays: SearchTuningSchema.shape.decayHalfLifeDays.describe(
     "Optional temporal decay half-life in days, from 7 to 365.",
   ),
@@ -1148,7 +1150,14 @@ async function handleMcpRequest(
     "Create or update a typed knowledge-graph edge between two existing memories. Counts against daily write quota.",
     LINK_MEMORIES_PARAMS,
     ADDITIVE_TOOL,
-    async ({ sourceId, targetId, relationship, weight, validFrom, validUntil }) =>
+    async ({
+      sourceId,
+      targetId,
+      relationship,
+      weight,
+      validFrom,
+      validUntil,
+    }) =>
       toolResult(async () => {
         const parsed = GraphEdgeSchema.safeParse({
           sourceId,
@@ -1236,7 +1245,10 @@ async function handleMcpRequest(
             request: { lens: scope, nonDestructive: true, maxProposals },
             plugins: {
               graph,
-              scope: { tenantId: effectiveTenantId, maxPlugins: limits.maxPlugins },
+              scope: {
+                tenantId: effectiveTenantId,
+                maxPlugins: limits.maxPlugins,
+              },
             },
           });
           return textTool(JSON.stringify(describeDreamRun(run)));
@@ -1503,7 +1515,7 @@ async function handleMcpRequest(
       argsSchema: REVIEW_LENS_PROMPT_ARGS_SCHEMA,
     },
     async ({ lens, limit }) => {
-      const scope = lens || pinnedLens;
+      const scope = await safely(() => resolveLens(lens));
       if (!scope) {
         const lenses = await safely(() => graph.listLenses());
         const text =
@@ -1560,10 +1572,23 @@ async function handleMcpRequest(
       argsSchema: SUMMARIZE_DECISIONS_PROMPT_ARGS_SCHEMA,
     },
     async ({ limit }) => {
-      const memories = await safely(() =>
-        graph.listMemories(normalizePromptLimit(limit), false, 0, pinnedLens),
-      );
-      const decisions = memories.filter((memory) => memory.type === "decision");
+      const wanted = normalizePromptLimit(limit);
+      const decisions: Awaited<ReturnType<typeof graph.listMemories>> = [];
+      const pageSize = 50;
+      let offset = 0;
+      while (decisions.length < wanted) {
+        const pageOffset = offset;
+        const page = await safely(() =>
+          graph.listMemories(pageSize, false, pageOffset, pinnedLens),
+        );
+        if (page.length === 0) break;
+        for (const memory of page) {
+          if (memory.type === "decision") decisions.push(memory);
+          if (decisions.length >= wanted) break;
+        }
+        if (page.length < pageSize) break;
+        offset += page.length;
+      }
       const listing =
         decisions.length === 0
           ? "No decision memories have been recorded yet."
