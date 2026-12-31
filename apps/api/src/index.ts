@@ -2711,6 +2711,13 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
         graph,
         plan,
         request: parsed,
+        plugins: {
+          graph,
+          scope: {
+            tenantId: "tenantId" in tenant ? tenant.tenantId : "",
+            maxPlugins: limits.maxPlugins,
+          },
+        },
       });
       return status(201, run);
     },

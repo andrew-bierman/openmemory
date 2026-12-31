@@ -583,6 +583,8 @@ async function handleMcpRequest(
     | "listLenses"
     | "listMemories"
     | "listProcedures"
+    | "listActivePluginsForHook"
+    | "recordPluginOutcome"
     | "readDreamScope"
     | "reinforceMemoryWithQuota"
     | "revertDreamRun"
@@ -1212,6 +1214,10 @@ async function handleMcpRequest(
             graph,
             plan,
             request: { lens: scope, nonDestructive: true, maxProposals },
+            plugins: {
+              graph,
+              scope: { tenantId: effectiveTenantId, maxPlugins: limits.maxPlugins },
+            },
           });
           return textTool(JSON.stringify(describeDreamRun(run)));
         }
