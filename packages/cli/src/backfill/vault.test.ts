@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -45,6 +46,13 @@ describe("parseFrontmatter", () => {
       draft: "true",
     });
     expect(body).toBe("# Heading\nBody [[Link]]");
+  });
+
+  test("inline list keeps a quoted entry containing a comma", () => {
+    const { data } = parseFrontmatter(
+      '---\ntags: [alpha, "beta, gamma", \'delta\']\n---\nBody',
+    );
+    expect(data.tags).toEqual(["alpha", "beta, gamma", "delta"]);
   });
 
   test("no fence, and an unclosed fence, leave the text as body", () => {
@@ -101,6 +109,48 @@ describe("planVault", () => {
       item.kind === "source" ? item.title : "",
     );
     expect(titles).toEqual(["Real Heading", "plain"]);
+  });
+
+  test("a secret frontmatter title falls back to the first clean heading", () => {
+    const secret = "ghp_0123456789abcdefghij";
+    write(
+      "note.md",
+      `---\ntitle: ${secret}\n---\n# Real Heading\n\nBody.\n`,
+    );
+    const { candidates } = planVault(root, log);
+    expect(candidates).toHaveLength(1);
+    const item = candidates[0]!.item;
+    expect(item.kind === "source" ? item.title : "").toBe("Real Heading");
+  });
+
+  test("a secret heading falls through to the next heading, then the file name", () => {
+    const secret = "ghp_0123456789abcdefghij";
+    write(
+      "headed.md",
+      `# api_key = ${secret}\n\n# Second Heading\n\nBody.\n`,
+    );
+    write("plain.md", `# api_key = ${secret}\n\nBody only.\n`);
+    const titles = planVault(root, log).candidates.map(({ item }) =>
+      item.kind === "source" ? item.title : "",
+    );
+    expect(titles).toEqual(["Second Heading", "plain"]);
+  });
+
+  test("an unreadable subdirectory is logged and skipped, not fatal", () => {
+    write("keep.md", "Keep me.\n");
+    write("locked/inner.md", "Locked.\n");
+    chmodSync(join(root, "locked"), 0o000);
+    try {
+      const { candidates } = planVault(root, log);
+      expect(
+        candidates.map(({ item }) =>
+          item.kind === "source" ? item.title : "",
+        ),
+      ).toEqual(["keep"]);
+      expect(logs.some((line) => line.includes("locked"))).toBe(true);
+    } finally {
+      chmodSync(join(root, "locked"), 0o755);
+    }
   });
 
   test("removes secret lines and drops secret tags instead of leaking them", () => {

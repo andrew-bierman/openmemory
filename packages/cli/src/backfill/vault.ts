@@ -48,7 +48,26 @@ function unquote(value: string) {
 
 function parseInlineList(value: string): string[] {
   const inner = value.trim().replace(/^\[|\]$/g, "");
-  return inner.split(",").map(unquote).filter(Boolean);
+  // Split on commas only outside quotes, so "beta, gamma" stays one entry.
+  const parts: string[] = [];
+  let current = "";
+  let quote: string | undefined;
+  for (const char of inner) {
+    if (quote) {
+      current += char;
+      if (char === quote) quote = undefined;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+    } else if (char === ",") {
+      parts.push(current);
+      current = "";
+    } else {
+      current += char;
+    }
+  }
+  parts.push(current);
+  return parts.map(unquote).filter(Boolean);
 }
 
 /**
@@ -124,24 +143,42 @@ function frontmatterTags(data: Record<string, unknown>): string[] {
 
 function noteTitle(
   data: Record<string, unknown>,
-  body: string,
+  text: string,
   file: string,
-): string {
+): string | undefined {
+  // First candidate that carries no secret wins: frontmatter title, then
+  // each heading in the (already redacted) text, then the file name.
+  const candidates: string[] = [];
   if (typeof data.title === "string" && data.title.trim())
-    return data.title.trim();
-  for (const line of body.split("\n")) {
+    candidates.push(data.title.trim());
+  for (const line of text.split("\n")) {
     const heading = line.match(HEADING_RE);
-    if (heading) return heading[1]!.trim();
+    if (heading) candidates.push(heading[1]!.trim());
   }
-  return basename(file).replace(/\.(md|markdown)$/i, "");
+  candidates.push(basename(file).replace(/\.(md|markdown)$/i, ""));
+  for (const candidate of candidates) {
+    const safe = safeText(candidate);
+    if (safe !== undefined) return safe;
+  }
+  return undefined;
 }
 
 /** Recursive, sorted, and safe: symlinks are never followed, hidden
  *  entries and `node_modules` are skipped, so a vault cannot escape itself. */
-function* walkVault(directory: string): Generator<string> {
-  const entries = readdirSync(directory, { withFileTypes: true }).sort(
-    (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-  );
+function* walkVault(
+  directory: string,
+  log: Log,
+  root: string,
+): Generator<string> {
+  let entries;
+  try {
+    entries = readdirSync(directory, { withFileTypes: true }).sort(
+      (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+    );
+  } catch {
+    log(`vault: could not list ${relative(root, directory) || "."}`);
+    return;
+  }
   for (const entry of entries) {
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
     const path = join(directory, entry.name);
@@ -152,7 +189,7 @@ function* walkVault(directory: string): Generator<string> {
       continue;
     }
     if (type.isSymbolicLink()) continue;
-    if (type.isDirectory()) yield* walkVault(path);
+    if (type.isDirectory()) yield* walkVault(path, log, root);
     else if (
       type.isFile() &&
       VAULT_EXTENSIONS.has(extname(entry.name).toLowerCase())
@@ -194,7 +231,7 @@ export function planVault(
   let redacted = 0;
   let found = 0;
   let scanned = 0;
-  for (const path of walkVault(root)) {
+  for (const path of walkVault(root, log, root)) {
     if (scanned++ >= MAX_VAULT_FILES) {
       log(`vault: stopped at ${MAX_VAULT_FILES} notes`);
       break;
@@ -214,7 +251,7 @@ export function planVault(
     const safe = removeSecretLines(body);
     redacted += safe?.removed ?? 1;
     if (!safe?.text.trim()) continue;
-    const title = safeText(noteTitle(data, body, path));
+    const title = noteTitle(data, safe.text, path);
     if (title === undefined) {
       redacted++;
       continue;
