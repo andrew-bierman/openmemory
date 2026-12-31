@@ -94,7 +94,10 @@ export async function handleWorkspaceRequest(
     const actorGraph =
       tenantId && env.MEMORY_GRAPHS ? getGraph(env, tenantId) : undefined;
     if (actorGraph) {
-      await enforceTenantRateLimit(env, request, actorGraph, plan, limits);
+      // Verified session cookie above; reads get the global bucket.
+      await enforceTenantRateLimit(env, request, actorGraph, plan, limits, {
+        dashboardSessionRead: true,
+      });
     }
     const url = new URL(request.url),
       method = request.method;

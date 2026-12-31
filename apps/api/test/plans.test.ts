@@ -5,6 +5,7 @@ import {
   assertAsyncIngestionAllowed,
   assertMemoryContentLength,
   assertSourceContentLength,
+  enforceTenantRateLimit,
   getPlanLimits,
   isProEmail,
   limitRequestUrl,
@@ -317,5 +318,71 @@ describe("plan tier resolution and GitHub upgrade CTA", () => {
     });
     expect(run).toHaveBeenCalledTimes(1);
     expect(proResults.map((item) => item.id)).toEqual(["mem_2", "mem_1"]);
+  });
+});
+
+describe("enforceTenantRateLimit dashboard session reads", () => {
+  const env = baseEnv({ OPENMEMORY_RATE_LIMIT_PER_MINUTE: "600" });
+  const freeLimits = getPlanLimits("free");
+
+  function fakeGraph() {
+    const counts = new Map<string, number>();
+    const calls: { key: string; limit: number }[] = [];
+    return {
+      calls,
+      graph: {
+        checkRateLimit: async (input: { key: string; limit: number }) => {
+          calls.push(input);
+          const count = (counts.get(input.key) ?? 0) + 1;
+          counts.set(input.key, count);
+          return {
+            enabled: true,
+            headers: {},
+            limit: input.limit,
+            limited: count > input.limit,
+            remaining: Math.max(0, input.limit - count),
+            retryAfterSeconds: 1,
+            scope: "global" as const,
+          };
+        },
+      },
+    };
+  }
+
+  const request = (method: string) =>
+    new Request("https://example.test/v1/memories", { method });
+
+  test("dashboard session GET uses the global bucket, not the plan limit", async () => {
+    const { graph, calls } = fakeGraph();
+    // 61 reads: past the free plan's 60/min, well under the global 600.
+    for (let i = 0; i < 61; i += 1) {
+      await enforceTenantRateLimit(env, request("GET"), graph, "free", freeLimits, {
+        dashboardSessionRead: true,
+      });
+    }
+    expect(calls).toHaveLength(61);
+    expect(calls.every((c) => c.key === "tenant:dashboard:rpm")).toBe(true);
+    expect(calls.every((c) => c.limit === 600)).toBe(true);
+  });
+
+  test("without the verified-session flag, GET keeps the plan limit", async () => {
+    const { graph, calls } = fakeGraph();
+    for (let i = 0; i < 60; i += 1) {
+      await expect(
+        enforceTenantRateLimit(env, request("GET"), graph, "free", freeLimits),
+      ).resolves.toBeUndefined();
+    }
+    expect(calls.every((c) => c.key === "tenant:rpm" && c.limit === 60)).toBe(true);
+    await expect(
+      enforceTenantRateLimit(env, request("GET"), graph, "free", freeLimits),
+    ).rejects.toMatchObject({ code: "plan_rate_limited", limit: 60 });
+  });
+
+  test("dashboard session writes keep the plan bucket", async () => {
+    const { graph, calls } = fakeGraph();
+    await enforceTenantRateLimit(env, request("POST"), graph, "free", freeLimits, {
+      dashboardSessionRead: true,
+    });
+    expect(calls).toEqual([{ key: "tenant:rpm", limit: 60, now: expect.any(Number) }]);
   });
 });

@@ -23,6 +23,10 @@ Semantic Versioning (`vMAJOR.MINOR.PATCH`).
 
 ### Fixed
 
+- Dashboard page loads no longer eat the free plan's 60 requests/minute. GET and
+  HEAD requests authenticated by the dashboard's browser session now use a
+  separate bucket capped by the global per-minute limit, while writes, API
+  keys, OAuth/MCP calls and sandbox traffic keep the plan limit.
 - Deleting an account no longer leaves stored exports or snapshots behind when
   their storage delete fails. `DELETE /v1/account` now stops with
   `500 export_cleanup_failed` before it deletes the memories and the account,
