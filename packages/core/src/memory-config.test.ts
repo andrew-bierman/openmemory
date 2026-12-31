@@ -1,16 +1,20 @@
 import { describe, expect, test } from "vitest";
 import {
+  applyMemoryLabConfigPatch,
   CapturableMemoryTypeSchema,
   classifyBrainRegion,
   DEFAULT_MEMORY_LAB_CONFIG,
+  diffMemoryLabConfigs,
   getMemoryLabPreset,
   importMemoryLabConfigJson,
+  isMemoryLabConfigPatch,
   MEMORY_LAB_PRESET_LIST,
   MEMORY_LAB_PRESETS,
   MemoryLabConfigSchema,
   memoryLabConfigToSearchTuning,
   parseMemoryLabConfig,
   serializeMemoryLabConfig,
+  validateMemoryLabConfigPatch,
 } from "./memory-config";
 
 describe("memory lab configuration", () => {
@@ -107,5 +111,105 @@ describe("memory lab configuration", () => {
       decayModel: research.evolution.decayModel,
       decayHalfLifeDays: research.evolution.decayHalfLifeDays,
     });
+  });
+});
+
+describe("memory lab config patches", () => {
+  test("validates partial patches and rejects non-finite or out-of-range values", () => {
+    expect(validateMemoryLabConfigPatch({})).toEqual({});
+    expect(
+      validateMemoryLabConfigPatch({ retrieval: { hopDepth: 3 } }),
+    ).toEqual({ retrieval: { hopDepth: 3 } });
+    expect(isMemoryLabConfigPatch({ preset: "coding" })).toBe(true);
+    expect(isMemoryLabConfigPatch({ retrieval: { hopDepth: 99 } })).toBe(false);
+
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -Infinity]) {
+      expect(() =>
+        validateMemoryLabConfigPatch({ retrieval: { semanticWeight: bad } }),
+      ).toThrow();
+      expect(() =>
+        validateMemoryLabConfigPatch({
+          evolution: { decayHalfLifeDays: bad },
+        }),
+      ).toThrow();
+    }
+    expect(() =>
+      validateMemoryLabConfigPatch({ retrieval: { hopDepth: 0 } }),
+    ).toThrow();
+    expect(() =>
+      validateMemoryLabConfigPatch({ capture: { enabledTypes: [] } }),
+    ).toThrow();
+    expect(() => validateMemoryLabConfigPatch({ version: 2 })).toThrow();
+  });
+
+  test("rejects unknown top-level and nested patch keys", () => {
+    expect(() =>
+      validateMemoryLabConfigPatch({ retrival: { hopDepth: 1 } }),
+    ).toThrow();
+    expect(() =>
+      validateMemoryLabConfigPatch({ retrieval: { hopdepth: 1 } }),
+    ).toThrow();
+  });
+
+  test("diffs only changed leaves and replaces arrays wholesale", () => {
+    const base = getMemoryLabPreset("balanced");
+    expect(diffMemoryLabConfigs(base, getMemoryLabPreset("balanced"))).toEqual(
+      {},
+    );
+
+    const changed = {
+      ...base,
+      preset: "custom" as const,
+      retrieval: { ...base.retrieval, hopDepth: 3, semanticWeight: 0.9 },
+      capture: { ...base.capture, defaultTags: ["tuned"] },
+    };
+    expect(diffMemoryLabConfigs(base, changed)).toEqual({
+      preset: "custom",
+      retrieval: { hopDepth: 3, semanticWeight: 0.9 },
+      capture: { defaultTags: ["tuned"] },
+    });
+    // Inputs are untouched by the diff.
+    expect(base.retrieval.hopDepth).toBe(2);
+    expect(base.capture.defaultTags).toEqual([]);
+  });
+
+  test("applying a diff reproduces the target config", () => {
+    for (const from of ["balanced", "coding", "research", "minimal"] as const) {
+      for (const to of ["balanced", "coding", "research", "minimal"] as const) {
+        const base = getMemoryLabPreset(from);
+        const target = getMemoryLabPreset(to);
+        expect(
+          applyMemoryLabConfigPatch(base, diffMemoryLabConfigs(base, target)),
+        ).toEqual(target);
+      }
+    }
+  });
+
+  test("applies a patch without mutating the base and re-validates the result", () => {
+    const base = getMemoryLabPreset("balanced");
+    const patched = applyMemoryLabConfigPatch(base, {
+      retrieval: { hopDepth: 1, semanticWeight: 0.6 },
+      capture: { defaultTags: ["from-colab"] },
+    });
+    expect(patched.retrieval.hopDepth).toBe(1);
+    expect(patched.retrieval.semanticWeight).toBe(0.6);
+    expect(patched.retrieval.keywordWeight).toBe(base.retrieval.keywordWeight);
+    expect(patched.capture.defaultTags).toEqual(["from-colab"]);
+    expect(base.retrieval.hopDepth).toBe(2);
+    expect(base.capture.defaultTags).toEqual([]);
+    expect(patched).not.toBe(base);
+
+    expect(() =>
+      applyMemoryLabConfigPatch(base, { retrieval: { hopDepth: 99 } }),
+    ).toThrow();
+    expect(() =>
+      applyMemoryLabConfigPatch(base, {
+        retrieval: { semanticWeight: Number.NaN },
+      }),
+    ).toThrow();
+    expect(() =>
+      applyMemoryLabConfigPatch(base, { visualization: { linkDistance: 1 } }),
+    ).toThrow();
+    expect(applyMemoryLabConfigPatch(base, {})).toEqual(base);
   });
 });

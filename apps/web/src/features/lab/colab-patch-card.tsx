@@ -1,9 +1,20 @@
-import type { MemoryLabConfig } from "@openmemory/core";
+import {
+  diffMemoryLabConfigs,
+  isMemoryLabConfigPatch,
+  type MemoryLabConfig,
+  validateMemoryLabConfigPatch,
+} from "@openmemory/core";
 import { Badge, Button, Card, Textarea } from "@openmemory/ui";
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Copy, Download, GitCompare, Upload, X } from "lucide-react";
-import { type ChangeEvent, useCallback, useMemo, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { useMemoryLabConfig } from "../../memory-lab-store";
 import {
@@ -132,12 +143,7 @@ function ColabPatchCardHeader({
               <Download aria-hidden="true" className="h-3.5 w-3.5" />
               Export filtered
             </Button>
-            <Button
-              onClick={onCopyCli}
-              size="sm"
-              type="button"
-              variant="ghost"
-            >
+            <Button onClick={onCopyCli} size="sm" type="button" variant="ghost">
               <Copy aria-hidden="true" className="h-3.5 w-3.5" />
               CLI cmd
             </Button>
@@ -311,7 +317,7 @@ export function ColabPatchCard({
   onImportConfigJson: (rawJson: string) => MemoryLabConfig;
 }>) {
   const { canQueryTenant } = useWorkspace();
-  const { config: currentConfig } = useMemoryLabConfig();
+  const { applyConfigPatch, config: currentConfig } = useMemoryLabConfig();
   const navigate = useNavigate();
   const forgetMemory = useForgetMemory();
   const reinforceMemory = useReinforceMemory();
@@ -410,6 +416,21 @@ export function ColabPatchCard({
     label?: string,
   ) {
     try {
+      // A partial patch merges onto the current config instead of replacing
+      // it, so a Colab tuning run cannot drop sections it did not touch.
+      if (isMemoryLabConfigPatch(configObj)) {
+        validateMemoryLabConfigPatch(configObj);
+        const next = applyConfigPatch(configObj);
+        const changed = Object.keys(
+          diffMemoryLabConfigs(currentConfig, next),
+        ).length;
+        toast.success(
+          label
+            ? `Applied leaderboard config ${label} (${changed} section${changed === 1 ? "" : "s"} changed)`
+            : `Applied tuned MemoryLabConfig from Colab patch (${changed} section${changed === 1 ? "" : "s"} changed)`,
+        );
+        return;
+      }
       onImportConfigJson(JSON.stringify(configObj));
       toast.success(
         label

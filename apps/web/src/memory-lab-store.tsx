@@ -1,4 +1,5 @@
 import {
+  applyMemoryLabConfigPatch,
   DEFAULT_MEMORY_LAB_CONFIG,
   getMemoryLabPreset,
   importMemoryLabConfigJson,
@@ -35,6 +36,7 @@ import { safeStringStorage } from "./lib/storage";
 type MemoryLabStore = {
   config: MemoryLabConfig;
   hasLoaded: boolean;
+  applyConfigPatch: (patch: unknown) => MemoryLabConfig;
   importJson: (rawJson: string) => MemoryLabConfig;
   resetConfig: () => void;
   selectPreset: (presetId: NamedMemoryLabPresetId) => void;
@@ -98,6 +100,11 @@ export function MemoryLabProvider({
   const resetConfig = useCallback(() => {
     writeStoredConfig(getMemoryLabPreset("balanced"));
   }, []);
+  const applyConfigPatch = useCallback((patch: unknown) => {
+    const next = applyMemoryLabConfigPatch(readStoredConfig(), patch);
+    writeStoredConfig(next);
+    return next;
+  }, []);
   const importJson = useCallback((rawJson: string) => {
     const parsed = importMemoryLabConfigJson(rawJson);
     writeStoredConfig(parsed);
@@ -105,6 +112,7 @@ export function MemoryLabProvider({
   }, []);
   const value = useMemo(
     () => ({
+      applyConfigPatch,
       config: snapshot ?? DEFAULT_MEMORY_LAB_CONFIG,
       hasLoaded: snapshot !== null,
       importJson,
@@ -112,7 +120,14 @@ export function MemoryLabProvider({
       selectPreset,
       updateConfig,
     }),
-    [importJson, resetConfig, selectPreset, snapshot, updateConfig],
+    [
+      applyConfigPatch,
+      importJson,
+      resetConfig,
+      selectPreset,
+      snapshot,
+      updateConfig,
+    ],
   );
   return (
     <MemoryLabContext.Provider value={value}>

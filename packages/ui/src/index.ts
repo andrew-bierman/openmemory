@@ -30,10 +30,7 @@ export {
   SectionCard,
   type SectionCardProps,
 } from "./components/card";
-export {
-  CodeBlock,
-  type CodeBlockProps,
-} from "./components/code-block";
+export { CodeBlock, type CodeBlockProps } from "./components/code-block";
 export {
   CommandPalette,
   type CommandPaletteProps,
@@ -41,6 +38,7 @@ export {
 export {
   type CommandPaletteItem,
   nextActiveItem,
+  rankCommandPaletteItems,
 } from "./lib/command-palette-items";
 export {
   Collapsible,

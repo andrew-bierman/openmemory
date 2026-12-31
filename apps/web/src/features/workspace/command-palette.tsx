@@ -5,6 +5,7 @@ import {
   Button,
   CommandPalette,
   type CommandPaletteItem,
+  rankCommandPaletteItems,
 } from "@openmemory/ui";
 import { useNavigate } from "@tanstack/react-router";
 import { Network } from "lucide-react";
@@ -31,10 +32,6 @@ import {
   type MatchRange,
   searchMemoryIndex,
 } from "../memories/memory-fuzzy";
-import {
-  filterPaletteCommands,
-  type PaletteFilterableCommand,
-} from "./command-palette-filter";
 import { CopyTextButton } from "./copy-text-button";
 import { useMemoryPages, usePrefetchMemory } from "./queries";
 import { useShortcutsHelp } from "./shortcuts-provider";
@@ -76,9 +73,14 @@ const RECENT_QUERY = {
 } as const;
 const EMPTY_RANGES: readonly MatchRange[] = [];
 
-type PaletteCommand = PaletteFilterableCommand & {
+type PaletteCommand = {
   description?: string;
+  group: string;
+  id: string;
+  keywords?: readonly string[];
+  label: string;
   run: () => void;
+  shortcut?: string;
 };
 
 type PaletteItem = CommandPaletteItem & {
@@ -499,15 +501,21 @@ function CommandPaletteDialog({
             />
           ),
         }));
-    const filteredCommands = filterPaletteCommands(commands, trimmed);
-    const commandItems: PaletteItem[] = filteredCommands.map((command) => ({
-      description: command.description,
-      group: command.group,
-      id: command.id,
-      label: command.label,
-      onSelect: command.run,
-      shortcut: command.shortcut,
-    }));
+    // Rank the commands directly: the pre-filter used to drop fuzzy-only
+    // matches (e.g. "brn" -> "Brain") before ranking ever saw them, and
+    // re-sorted by rank, so group order came from the filtered list.
+    const commandItems: PaletteItem[] = rankCommandPaletteItems(
+      commands.map((command) => ({
+        description: command.description,
+        group: command.group,
+        id: command.id,
+        keywords: command.keywords,
+        label: command.label,
+        onSelect: command.run,
+        shortcut: command.shortcut,
+      })),
+      trimmed,
+    );
     return [...memoryItems, ...commandItems];
   }, [commands, matches, openMemory, query, recent.memories]);
 
