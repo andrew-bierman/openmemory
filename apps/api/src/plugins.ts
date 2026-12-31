@@ -30,6 +30,7 @@ export {
   PLUGIN_METADATA_KEY,
   type PluginRunScope,
   type RememberInput,
+  runDreamPlugins,
   runRecallPlugins,
   runRememberPlugins,
   stripPluginEnrichment,

@@ -41,6 +41,7 @@ export type DreamRunStatus = z.infer<typeof DreamRunStatusSchema>;
 export const DreamProposalOriginSchema = z.enum([
   "deterministic",
   "workers_ai",
+  "plugin",
 ]);
 export type DreamProposalOrigin = z.infer<typeof DreamProposalOriginSchema>;
 
