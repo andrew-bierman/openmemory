@@ -136,7 +136,8 @@ describe("planVault", () => {
     expect(titles).toEqual(["Second Heading", "plain"]);
   });
 
-  test("an unreadable subdirectory is logged and skipped, not fatal", () => {
+  // root can read a chmod 000 directory, so there is nothing to observe there
+  test.skipIf(process.getuid?.() === 0)("an unreadable subdirectory is logged and skipped, not fatal", () => {
     write("keep.md", "Keep me.\n");
     write("locked/inner.md", "Locked.\n");
     chmodSync(join(root, "locked"), 0o000);

@@ -1947,12 +1947,17 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       });
       if (values.help) break;
       noPaths(positionals);
+      const sources = parseSources(values.source);
+      if (sources?.includes("vault"))
+        throw usageError(
+          "collect has no vault digest; use backfill --source vault --vault <dir>",
+        );
       const directory = resolve(
         values.out ?? join(home, ".cache", "openmemory-backfill", "digests"),
       );
       await collect({
         out: directory,
-        sources: parseSources(values.source),
+        sources,
         githubUser: values.github,
         home,
         run: deps.run,
