@@ -394,6 +394,147 @@ export function classifyBrainRegion(memoryType: string): BrainRegion {
   }
 }
 
+/**
+ * A partial `MemoryLabConfig` patch, as produced by a Colab/Lab tuning run.
+ * Every section and field is optional; present fields keep the full
+ * finite-bound validation of `MemoryLabConfigSchema`, and unknown keys are
+ * rejected so a typo in a patch cannot be silently dropped.
+ */
+export const MemoryLabConfigPatchSchema = z
+  .object({
+    version: z.literal(1).optional(),
+    preset: MemoryLabPresetIdSchema.optional(),
+    capture: MemoryLabConfigSchema.shape.capture.partial().strict().optional(),
+    evolution: MemoryLabConfigSchema.shape.evolution
+      .partial()
+      .strict()
+      .optional(),
+    retrieval: MemoryLabConfigSchema.shape.retrieval
+      .partial()
+      .strict()
+      .optional(),
+    visualization: MemoryLabConfigSchema.shape.visualization
+      .partial()
+      .strict()
+      .optional(),
+    consolidation: MemoryLabConfigSchema.shape.consolidation
+      .partial()
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type MemoryLabConfigPatch = z.infer<typeof MemoryLabConfigPatchSchema>;
+
+/** Validates an untrusted patch, rejecting non-finite and out-of-range values. */
+export function validateMemoryLabConfigPatch(
+  input: unknown,
+): MemoryLabConfigPatch {
+  return MemoryLabConfigPatchSchema.parse(input);
+}
+
+export function isMemoryLabConfigPatch(
+  input: unknown,
+): input is MemoryLabConfigPatch {
+  return MemoryLabConfigPatchSchema.safeParse(input).success;
+}
+
+function leafValuesEqual(left: unknown, right: unknown): boolean {
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return (
+      left.length === right.length &&
+      left.every((value, index) => Object.is(value, right[index]))
+    );
+  }
+  return Object.is(left, right);
+}
+
+function diffConfigSection(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const patch: Record<string, unknown> = {};
+  for (const key of Object.keys(after)) {
+    if (!leafValuesEqual(before[key], after[key])) {
+      patch[key] = Array.isArray(after[key]) ? [...after[key]] : after[key];
+    }
+  }
+  return Object.keys(patch).length > 0 ? patch : undefined;
+}
+
+/**
+ * Returns the minimal patch turning `base` into `next`: only changed leaf
+ * values, with arrays replaced wholesale. Identical configs diff to `{}`.
+ * Both inputs are validated first, so a diff never carries a non-finite or
+ * out-of-bounds value.
+ */
+export function diffMemoryLabConfigs(
+  base: MemoryLabConfig,
+  next: MemoryLabConfig,
+): MemoryLabConfigPatch {
+  const before = MemoryLabConfigSchema.parse(base);
+  const after = MemoryLabConfigSchema.parse(next);
+  const patch: Record<string, unknown> = {};
+  if (!Object.is(before.version, after.version)) {
+    patch.version = after.version;
+  }
+  if (!Object.is(before.preset, after.preset)) {
+    patch.preset = after.preset;
+  }
+  for (const section of [
+    "capture",
+    "evolution",
+    "retrieval",
+    "visualization",
+    "consolidation",
+  ] as const) {
+    const sectionDiff = diffConfigSection(
+      before[section] as Record<string, unknown>,
+      after[section] as Record<string, unknown>,
+    );
+    if (sectionDiff) {
+      patch[section] = sectionDiff;
+    }
+  }
+  return patch as MemoryLabConfigPatch;
+}
+
+/**
+ * Merges a validated patch onto a clone of `base` and re-validates the
+ * result, so a patch can never leave the config with a non-finite or
+ * out-of-bounds value. Neither input is mutated; arrays are replaced,
+ * not concatenated.
+ */
+export function applyMemoryLabConfigPatch(
+  base: MemoryLabConfig,
+  patch: unknown,
+): MemoryLabConfig {
+  const validated = validateMemoryLabConfigPatch(patch);
+  const merged = cloneMemoryLabConfig(MemoryLabConfigSchema.parse(base));
+  if (validated.version !== undefined) {
+    merged.version = validated.version;
+  }
+  if (validated.preset !== undefined) {
+    merged.preset = validated.preset;
+  }
+  for (const section of [
+    "capture",
+    "evolution",
+    "retrieval",
+    "visualization",
+    "consolidation",
+  ] as const) {
+    const sectionPatch = validated[section];
+    if (!sectionPatch) {
+      continue;
+    }
+    const target = merged[section] as Record<string, unknown>;
+    for (const [key, value] of Object.entries(sectionPatch)) {
+      target[key] = Array.isArray(value) ? [...value] : value;
+    }
+  }
+  return MemoryLabConfigSchema.parse(merged);
+}
+
 /** Extracts `SearchTuning` parameters from a `MemoryLabConfig`. */
 export function memoryLabConfigToSearchTuning(config: MemoryLabConfig): {
   semanticWeight: number;

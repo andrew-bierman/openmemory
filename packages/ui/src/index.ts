@@ -41,6 +41,7 @@ export {
 export {
   type CommandPaletteItem,
   nextActiveItem,
+  rankCommandPaletteItems,
 } from "./lib/command-palette-items";
 export {
   Collapsible,

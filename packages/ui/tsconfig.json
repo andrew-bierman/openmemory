@@ -1,4 +1,7 @@
 {
   "extends": "@openmemory/typescript-config/react-library",
+  "compilerOptions": {
+    "types": ["vitest"]
+  },
   "include": ["src/**/*.ts", "src/**/*.tsx"]
 }
