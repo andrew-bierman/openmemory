@@ -25,6 +25,7 @@ import {
 } from "./shared";
 import { collectShell, planShell } from "./shell";
 import { collectThreads, planThreads } from "./threads";
+import { planVault } from "./vault";
 
 export { BACKFILL_SOURCES, type BackfillSource, type CommandRunner };
 export {
@@ -46,6 +47,8 @@ function runCommand(command: string[]) {
     return undefined;
   }
 }
+
+export { planVault } from "./vault";
 
 export async function collect(options: {
   out: string;
@@ -97,6 +100,7 @@ function isSafe(item: IngestItem) {
 export async function planBackfill(options: {
   sources?: BackfillSource[];
   githubUser?: string;
+  vault?: string;
   home?: string;
   since?: string;
   limit?: number;
@@ -122,11 +126,14 @@ export async function planBackfill(options: {
     shell: () => planShell(home),
     github: () => planGitHub(run, options.githubUser, log, now, since),
     instructions: () => planInstructions(home, log),
+    vault: () => planVault(options.vault, log, since),
   };
 
   const wanted = new Set(options.sources ?? BACKFILL_SOURCES);
   const skipped: string[] = [];
-  const counts = { threads: 0, shell: 0, github: 0, instructions: 0 };
+  const counts = Object.fromEntries(
+    BACKFILL_SOURCES.map((source) => [source, 0]),
+  ) as Record<BackfillSource, number>;
   let redacted = 0;
   const found: {
     key: string;

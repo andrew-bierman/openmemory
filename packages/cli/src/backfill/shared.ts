@@ -5,6 +5,7 @@ export const BACKFILL_SOURCES = [
   "shell",
   "github",
   "instructions",
+  "vault",
 ] as const;
 export type BackfillSource = (typeof BACKFILL_SOURCES)[number];
 

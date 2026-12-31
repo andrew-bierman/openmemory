@@ -170,6 +170,7 @@ describe("threads", () => {
       shell: 0,
       github: 0,
       instructions: 0,
+      vault: 0,
     });
   });
 
@@ -496,6 +497,7 @@ describe("the plan as a whole", () => {
       shell: 2,
       github: 2,
       instructions: 1,
+      vault: 0,
     });
   });
 
@@ -507,6 +509,7 @@ describe("the plan as a whole", () => {
       "shell: no Atuin history database",
       "github: gh is missing or not logged in",
       "instructions: no agent instruction files found",
+      "vault: no --vault directory given",
     ]);
     writeHome(
       ".local/share/atuin/history.db",
@@ -550,6 +553,7 @@ describe("the plan as a whole", () => {
       shell: 0,
       github: 1,
       instructions: 0,
+      vault: 0,
     });
     await expect(plan(world, { since: "2026-02-30" })).rejects.toThrow(
       CliError,
@@ -605,7 +609,9 @@ describe("the plan as a whole", () => {
       // The clean neighbours are still there.
       expect(items.map((item: IngestItem) => item.tags?.[1])).toEqual(
         expect.arrayContaining(
-          BACKFILL_SOURCES.map((source) => `backfill:${source}`),
+          BACKFILL_SOURCES.filter((source) => source !== "vault").map(
+            (source) => `backfill:${source}`,
+          ),
         ),
       );
     },
