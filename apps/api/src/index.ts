@@ -1007,6 +1007,8 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
           getGraph(requestEnv, tenantId),
           plan,
           getPlanLimits(plan),
+          // Verified session cookie above; reads get the global bucket.
+          { dashboardSessionRead: true },
         );
       }
       return;
@@ -1053,12 +1055,16 @@ export const app = new Elysia({ adapter: CloudflareAdapter })
       });
     }
     // Sandbox traffic shares the parent tenant's per-minute budget.
+    // `sessionTenant` is set only by a verified dashboard session cookie
+    // (never a bearer token or local header), so only those reads get the
+    // global bucket; sandboxes keep the plan limit.
     await enforceTenantRateLimit(
       requestEnv,
       request,
       quotaGraph ?? graph,
       plan,
       limits,
+      { dashboardSessionRead: Boolean(sessionTenant) && !sandboxId },
     );
   })
   .get(

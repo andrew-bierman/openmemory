@@ -424,18 +424,25 @@ export async function enforceTenantRateLimit(
   graph: Pick<MemoryGraph, "checkRateLimit">,
   plan: OpenMemoryPlan,
   limits: PlanLimits,
+  options: { dashboardSessionRead?: boolean } = {},
   now = Date.now(),
 ) {
   const globalSettings = getRateLimitSettings(request, env);
   if (!globalSettings.enabled) return;
-  const effectiveLimit = Math.min(
-    globalSettings.limit,
-    limits.requestsPerMinute,
-  );
+  // Only a verified dashboard session (see the callers) may use the global
+  // bucket, and only for reads: a header or a fake cookie never qualifies,
+  // and writes keep the plan limit. The method check here keeps that true
+  // even if a caller passes the flag for a write.
+  const dashboardSessionRead =
+    options.dashboardSessionRead === true &&
+    (request.method === "GET" || request.method === "HEAD");
+  const effectiveLimit = dashboardSessionRead
+    ? globalSettings.limit
+    : Math.min(globalSettings.limit, limits.requestsPerMinute);
   if (effectiveLimit <= 0) return;
 
   const result = await graph.checkRateLimit({
-    key: "tenant:rpm",
+    key: dashboardSessionRead ? "tenant:dashboard:rpm" : "tenant:rpm",
     limit: effectiveLimit,
     now,
   });
