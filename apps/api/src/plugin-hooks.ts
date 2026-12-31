@@ -1,6 +1,10 @@
 import {
+  createDreamProposalId,
+  DreamProposalSchema,
+  type DreamProposal,
   PLUGIN_HOOKS,
   PLUGIN_LIMITS,
+  type PluginDreamOperation,
   type PluginHook,
   type PluginHookPayloads,
   type PluginLinkProposal,
@@ -21,7 +25,7 @@ const MEMORY_ENTITY_CAP = MEMORY_ENTITY_LIMIT;
 /** Metadata namespace for plugin enrichments (never overwrites user keys). */
 export const PLUGIN_METADATA_KEY = "pluginEnrichment";
 
-type PluginHookGraph = Partial<
+export type PluginHookGraph = Partial<
   Pick<MemoryGraph, "listActivePluginsForHook" | "recordPluginOutcome">
 >;
 
@@ -300,6 +304,93 @@ export async function runRememberPlugins<T extends RememberInput>(options: {
   return { input: merged.input, links: merged.links, results };
 }
 
+/** Run enabled `on_dream` plugins over the dream scope. Fails open. */
+export async function runDreamPlugins(options: {
+  env: PluginEnv;
+  graph: PluginHookGraph;
+  /** Memories in scope for this dream run; only these may be referenced. */
+  memories: Array<
+    Parameters<typeof toPluginMemorySnapshot>[0] & { id?: string }
+  >;
+  runId: string;
+  /** Cap on proposals returned across all plugins. */
+  maxProposals?: number;
+  now?: string;
+  fetchImpl?: typeof fetch;
+  scope?: PluginRunScope;
+}): Promise<{
+  proposals: DreamProposal[];
+  results: PluginInvocationResult<"on_dream">[];
+}> {
+  const sent = options.memories.slice(0, PLUGIN_LIMITS.maxDreamMemories);
+  const knownIds = new Set(
+    sent.flatMap((memory) => (memory.id ? [memory.id] : [])),
+  );
+  const results = await runHookForAllPlugins(
+    options.graph,
+    "on_dream",
+    () => ({
+      memories: sent.map((memory) => toPluginMemorySnapshot(memory)),
+    }),
+    {
+      env: options.env,
+      fetchImpl: options.fetchImpl,
+      scope: options.scope,
+    },
+  );
+  const proposals: DreamProposal[] = [];
+  const seen = new Set<string>();
+  const now = options.now ?? new Date().toISOString();
+  const cap = options.maxProposals ?? Number.POSITIVE_INFINITY;
+  outer: for (const result of results) {
+    if (!result.ok || !result.output) continue;
+    for (const operation of result.output.operations) {
+      if (proposals.length >= cap) break outer;
+      const referenced = dreamOperationMemoryIds(operation);
+      // A plugin may only propose work on memories it was actually sent.
+      if (
+        referenced.length === 0 ||
+        referenced.some((id) => !knownIds.has(id))
+      ) {
+        continue;
+      }
+      const key = `${operation.kind}\u0000${JSON.stringify(operation.payload)}`;
+      if (seen.has(key)) continue;
+      try {
+        proposals.push(
+          DreamProposalSchema.parse({
+            ...operation,
+            id: createDreamProposalId(),
+            runId: options.runId,
+            status: "pending",
+            origin: "plugin",
+            createdAt: now,
+          }),
+        );
+        // Mark seen only after a successful parse, so a malformed
+        // operation does not block an identical valid one.
+        seen.add(key);
+      } catch {
+        // A malformed operation must never abort the dream run.
+      }
+    }
+  }
+  return { proposals, results };
+}
+
+function dreamOperationMemoryIds(operation: PluginDreamOperation): string[] {
+  switch (operation.kind) {
+    case "link_memories":
+      return [operation.payload.sourceId, operation.payload.targetId];
+    case "merge_duplicate":
+      return [operation.payload.keepId, operation.payload.duplicateId];
+    case "supersede_outdated":
+      return [operation.payload.newerId, operation.payload.outdatedId];
+    case "distill_procedure":
+      return operation.payload.sourceIds;
+  }
+}
+
 /** Create plugin-proposed edges to memories that already exist. */
 export async function applyPluginLinks(
   graph: Partial<Pick<MemoryGraph, "addEdge" | "getMemory">>,
@@ -396,7 +487,9 @@ export function applyRecallOutputs<T extends RecallResultLike>(
     if (!notes || notes.size === 0) return results;
     return results.map((result) => {
       const annotations = notes.get(result.id);
-      return annotations ? { ...result, pluginAnnotations: annotations } : result;
+      return annotations
+        ? { ...result, pluginAnnotations: annotations }
+        : result;
     });
   }
   // Results can arrive in an order their scores do not show (AI rerank), so

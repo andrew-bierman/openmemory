@@ -279,6 +279,34 @@ describe("backfill", () => {
     expect(String(posted[0]?.body.content)).toContain("tiny PRs");
   });
 
+  test("imports a markdown vault once, with frontmatter tags and wikilinks", async () => {
+    const vault = join(directory, "vault");
+    mkdirSync(join(vault, "projects"), { recursive: true });
+    writeFileSync(
+      join(vault, "projects", "Alpha.md"),
+      "---\ntitle: Alpha project\ntags: [work]\n---\n# Alpha\n\nShip it. See [[Beta]].\n",
+    );
+    const args = [
+      "backfill",
+      "--source",
+      "vault",
+      "--vault",
+      vault,
+      "--yes",
+    ];
+    expect(await cli(args)).toBe(0);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.path).toBe("/v1/sources");
+    expect(posted[0]?.body).toMatchObject({
+      title: "Alpha project",
+      tags: ["backfill", "backfill:vault", "project:projects", "work"],
+      metadata: { path: "projects/Alpha.md", links: "Beta" },
+    });
+    // The ledger skips the same note on a rerun.
+    expect(await cli(args)).toBe(0);
+    expect(posted).toHaveLength(1);
+  });
+
   test("reports an empty history as success", async () => {
     expect(await cli([...args, "--yes"])).toBe(0);
     expect(out).toEqual(["Nothing to backfill."]);

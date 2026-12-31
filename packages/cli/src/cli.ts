@@ -215,6 +215,7 @@ Usage: openmemory <command> [options]
     --tag <tag>           Add a tag to every item (repeatable)
   backfill                Upload memories made from this machine's own history
     --source <list>       ${BACKFILL_SOURCES.join(",")} (default: all)
+    --vault <dir>         Markdown vault (Obsidian) to import, with --source vault
     --github <user>       GitHub user (default: the account gh is signed in to)
     --since <YYYY-MM-DD>  Ignore older threads and pull requests
     --limit <n>           Upload at most n items, most recent first
@@ -1698,6 +1699,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
     case "backfill": {
       const { values, positionals } = parse(args, {
         source: { type: "string" },
+        vault: { type: "string" },
         github: { type: "string" },
         since: { type: "string" },
         limit: { type: "string" },
@@ -1714,6 +1716,7 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         values.from !== undefined &&
         [
           values.source,
+          values.vault,
           values.github,
           values.since,
           values.limit,
@@ -1721,11 +1724,12 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
         ].some((value) => value !== undefined)
       )
         throw usageError(
-          "--from uploads a reviewed file as it is, so it can't be combined with --source, --github, --since, --limit or --out",
+          "--from uploads a reviewed file as it is, so it can't be combined with --source, --vault, --github, --since, --limit or --out",
         );
       const concurrency = integer("concurrency", values.concurrency, 16);
       const options = {
         sources: parseSources(values.source),
+        vault: values.vault,
         githubUser: values.github,
         since: parseSince(values.since),
         limit: integer("limit", values.limit, 1_000_000),
@@ -1943,12 +1947,17 @@ async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
       });
       if (values.help) break;
       noPaths(positionals);
+      const sources = parseSources(values.source);
+      if (sources?.includes("vault"))
+        throw usageError(
+          "collect has no vault digest; use backfill --source vault --vault <dir>",
+        );
       const directory = resolve(
         values.out ?? join(home, ".cache", "openmemory-backfill", "digests"),
       );
       await collect({
         out: directory,
-        sources: parseSources(values.source),
+        sources,
         githubUser: values.github,
         home,
         run: deps.run,

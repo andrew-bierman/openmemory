@@ -11,10 +11,7 @@ import {
   type MemoryRecord,
   type OpenMemoryPlan,
 } from "@openmemory/core";
-import {
-  type DreamGraphEdge,
-  runWorkersAiDreamPass,
-} from "./dreaming-ai";
+import { type DreamGraphEdge, runWorkersAiDreamPass } from "./dreaming-ai";
 import {
   buildDreamCandidateIndex,
   chooseKeptDuplicate,
@@ -34,6 +31,11 @@ import {
 } from "./dreaming-features";
 import type { Env } from "./env";
 import type { MemoryGraph } from "./memory-graph";
+import {
+  type PluginHookGraph,
+  type PluginRunScope,
+  runDreamPlugins,
+} from "./plugin-hooks";
 import { mergeUnique } from "./memory-signals";
 
 export {
@@ -156,6 +158,12 @@ export async function analyzeDreamGraph(options: {
   now?: string;
   aiModel?: string;
   aiTimeoutMs?: number;
+  /** When set, `on_dream` plugins propose operations over the dream scope. */
+  plugins?: {
+    graph: PluginHookGraph;
+    fetchImpl?: typeof fetch;
+    scope?: PluginRunScope;
+  };
 }): Promise<DreamRun> {
   const parsed = DreamAnalyzeRequestSchema.parse(options.request ?? {});
   const now = options.now ?? new Date().toISOString();
@@ -209,9 +217,33 @@ export async function analyzeDreamGraph(options: {
     aiProposals = aiResult.proposals;
   }
 
+  // Run plugins before merging so their proposals reserve slots:
+  // merging deterministic+AI first at full maxProposals would starve
+  // every plugin proposal when the deterministic pass fills the cap.
+  let pluginProposals: DreamProposal[] = [];
+  if (options.plugins) {
+    // Fail-open: a plugin error, timeout, or bad output never aborts
+    // the run; only operations on memories in scope become proposals.
+    const dreamPlugins = await runDreamPlugins({
+      env: options.env,
+      graph: options.plugins.graph,
+      memories: activeMemories,
+      runId,
+      maxProposals: parsed.maxProposals,
+      now,
+      fetchImpl: options.plugins.fetchImpl,
+      scope: options.plugins.scope,
+    }).catch(() => ({ proposals: [] as DreamProposal[], results: [] }));
+    pluginProposals = dreamPlugins.proposals;
+  }
   const mergedProposals = mergeDreamProposals(
     deterministicProposals,
     aiProposals,
+    Math.max(0, parsed.maxProposals - pluginProposals.length),
+  );
+  const allProposals = mergeDreamProposals(
+    mergedProposals,
+    pluginProposals,
     parsed.maxProposals,
   ).map((proposal) =>
     parsed.nonDestructive ? describeNonDestructive(proposal) : proposal,
@@ -227,8 +259,8 @@ export async function analyzeDreamGraph(options: {
     lens: parsed.lens,
     nonDestructive: parsed.nonDestructive,
     analyzedMemoryCount: activeMemories.length,
-    proposals: mergedProposals,
-    summary: summarizeDreamProposals(mergedProposals),
+    proposals: allProposals,
+    summary: summarizeDreamProposals(allProposals),
     createdAt: now,
   });
 
